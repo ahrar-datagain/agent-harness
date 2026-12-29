@@ -74,16 +74,16 @@ class Comparison:
         return self.many >= _MANY or self.size >= MUCH
 
     def lines(self) -> dict[int, str]:
-        """What changed in each pair that waits, without the lines in which Git names the files. Then nothing waits any more."""
+        """What changed in each pair that waits, without the lines in which Git names the files. Then nothing waits any more.
+        Every line of a file has a sign before it, so none of them can look like the head of the next pair. Git ends with 1 if
+        there is a difference, but also if something went wrong. So the pairs are counted."""
         raw, differ = self._ask() if self.many else b"", self.differ
         self._empty()
-        # Every line of a file has a sign before it, so none of them can look like the head of the next one.
         _, *parts = _ONE.split(raw)
         found: dict[int, str] = {}
         for number, said in zip(parts[::2], parts[1::2], strict=True):
             _, begins, hunks = said.partition(b"\n@@ ")
             found[int(number)] = (begins[1:] + hunks).decode(errors="replace")
-        # 1 says that there is a difference, but Git says it too if something went wrong.
         if len(found) != differ:
             raise failed("eof")
         return found

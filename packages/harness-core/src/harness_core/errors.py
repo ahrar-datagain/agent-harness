@@ -220,11 +220,12 @@ def _errno_number(exc: BaseException) -> int | None:
 
 
 def _errno_name(number: int | None) -> str | None:
+    """Python refuses to write out a number with too many digits."""
     if number is None:
         return None
     try:
         name = _errno.errorcode.get(number, f"E{number}")
-    except ValueError:  # over the decimal digit limit
+    except ValueError:
         return _REDACTED
     return name if _ok(name, _TOKEN_RE) else _REDACTED
 
@@ -271,10 +272,8 @@ class KeyStatus(NamedTuple):
     errno: str | None = None
 
 
-# The key is cached for the process once loaded. A failure is cached for KEY_RETRY_S, so a permanent failure costs
-# one attempt a minute instead of an import and a salt creation on every render. No lock: concurrent first loads agree,
-# because the salt is created by an exclusive link and then read back.
 KEY_RETRY_S: Final = 60.0
+"""A failure counts for so long. Else every render would import and try to create the salt again."""
 _monotonic: Callable[[], float] = time.monotonic
 _key_cache: bytes | None = None
 _key_status: KeyStatus = KeyStatus("not_created")
@@ -321,12 +320,15 @@ def _read_salt(path: str) -> tuple[bytes | None, KeyStatus]:
 
 
 def _harness_paths() -> HarnessPaths:
-    from harness_core import paths  # lazy: paths imports this module
+    """Imported here, because `paths` imports this module."""
+    from harness_core import paths
 
     return paths.resolve()
 
 
 def _load_key() -> tuple[bytes | None, KeyStatus]:
+    """Imports `files` here, because that imports this module. It needs no lock: the salt is created by an exclusive link and
+    then read back, so several first loads agree."""
     try:
         harness = _harness_paths()
         salt = os.fspath(harness.salt_file)
@@ -336,7 +338,7 @@ def _load_key() -> tuple[bytes | None, KeyStatus]:
     if status.state != "not_created":
         return key, status
     try:
-        from harness_core import files  # lazy: files imports this module
+        from harness_core import files
 
         files.ensure_private_dir(harness.salt_file.parent, base=harness.state)
         files.atomic_write(salt, os.urandom(SALT_BYTES), mode=0o600, replace=False)
@@ -443,7 +445,7 @@ def relativise(
 
 
 def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
-    # Every attribute is re-validated here: they are public and may have been changed after construction.
+    """Everything is checked once more. The attributes are public and may have been changed since."""
     code: object = getattr(exc, "code", None)
     fields: list[tuple[str, str]] = [
         ("code", code if _ok(code, _CODE_RE) else "invalid_error_code")
@@ -470,6 +472,7 @@ def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, 
 
 
 def _value_text(value: Detail) -> str:
+    """Python refuses to write out a number with too many digits."""
     if value is True:
         return "true"
     if value is False:
@@ -477,7 +480,7 @@ def _value_text(value: Detail) -> str:
     if type(value) is int:
         try:
             return str(value)
-        except ValueError:  # over the int-to-str digit limit
+        except ValueError:
             return _REDACTED
     if type(value) is float:
         return f"{value:.6g}"
@@ -485,9 +488,8 @@ def _value_text(value: Detail) -> str:
 
 
 def _fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
-    kind = type(
-        exc
-    )  # never `isinstance`: it reads `__class__`, which an exception may override to raise
+    """Never `isinstance`: it reads `__class__`, which an exception may override to raise."""
+    kind = type(exc)
     if issubclass(kind, HarnessError):
         return _harness_fields(exc, roots)
     if issubclass(kind, KeyboardInterrupt):

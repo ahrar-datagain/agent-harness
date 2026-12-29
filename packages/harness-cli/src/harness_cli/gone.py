@@ -8,7 +8,7 @@ import time
 from collections.abc import Iterator, Sequence
 from typing import Final, cast
 
-# By the words of the command. `harness land check` is no landing: it is the check that is still there.
+# By the words of the command. `harness land check` isn't here: that check is still there.
 _GONE: Final[dict[tuple[str, ...], str]] = {
     ("ux",): "`harness ux` is gone: walk the page as the `walkthrough` skill says, and put the walk on Colophon with "
     "`harness ui publish FOLDER`.",
@@ -97,12 +97,12 @@ def said(argv: Sequence[str]) -> str:
 
 def for_a_hook() -> bool:
     """A hook that some machine still has from an older version gets its event on the standard input. Nobody reads the sentence there,
-    and the end code of a wrong command would stop the step of the agent."""
+    and the end code of a wrong command would stop the step of the agent. An event has the whole text of an edit in it, so it
+    comes in many pieces."""
     said, until = bytearray(), time.monotonic() + _WAITS_S
     try:
         if sys.stdin.isatty():
             return False
-        # An event has the whole text of an edit in it, so it comes in many pieces.
         while len(said) < _MOST and select.select([sys.stdin], [], [], max(0.0, until - time.monotonic()))[0]:  # fmt: skip
             if not (piece := os.read(sys.stdin.fileno(), 1 << 20)):
                 break

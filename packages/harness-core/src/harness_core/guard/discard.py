@@ -76,6 +76,7 @@ class Look:
         return raw
 
     def shared(self) -> bool:
+        """In a worktree of several repositories that T3 made, each one lies right inside the folder that is the writer's."""
         if not git_version.here() or git_version.older():
             raise shell.Unreadable
         raw = self.git(
@@ -112,8 +113,6 @@ class Look:
         if self.git("for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"):
             raise shell.Unreadable
         self.branch = self.git("symbolic-ref", "-q", "HEAD", missing=True).strip()
-        # In a T3 multi-repository worktree each linked Git root is
-        # immediately inside the directory bound to the writer.
         linked = self.directory.parent == Path(common) / "worktrees"
         return self.bound(linked)
 
@@ -131,14 +130,14 @@ class Look:
         raise shell.Unreadable
 
     def no_submodules(self) -> bool:
-        """Even without .gitmodules, a gitlink can remain anywhere in the index."""
+        """Even without .gitmodules, a gitlink can remain anywhere in the index. Only files and links without a clash may be in
+        it."""
         try:
             (self.root / ".gitmodules").lstat()
         except FileNotFoundError:
             modes = self.git(
                 "ls-files", "-z", "--format=%(objectmode) %(stage)", top=True
             )
-            # Only regular files and symlinks, with no unresolved stages.
             return set(_names(modes)) <= {"100644 0", "100755 0", "120000 0"}
         return False
 
@@ -190,9 +189,9 @@ class Look:
         return digest.hexdigest()
 
     def ignored(self, names: set[str]) -> set[str]:
+        """Each name gets a `./`, because `check-ignore` refuses magic in a path even with `--literal-pathspecs`."""
         if not names:
             return set()
-        # check-ignore rejects pathspec magic, even --literal-pathspecs.
         raw = self.git(
             "check-ignore",
             "--no-index",
@@ -205,6 +204,8 @@ class Look:
         return {n.removeprefix("./") for n in _names(raw)}
 
     def clean(self, op: operation.Operation) -> str:
+        """Git makes a preview from the options that were checked. The command itself never runs, so no `--no-dry-run` counts.
+        From inside a folder Git can name whole folders without the slash at their end, so the disk is asked."""
         if (
             "-f" not in op.preview
             and self.git(
@@ -213,8 +214,6 @@ class Look:
             != b"false\n"
         ):
             return ""
-        # Assemble a dry run solely from the validated options. Never replay a
-        # supplied command or let a negated option cancel the preview.
         raw = self.git("clean", *op.preview, "-n", "--", *op.paths)
         files: set[str] = set()
         dirs: list[str] = []
@@ -237,8 +236,6 @@ class Look:
                     self.root
                 )
             )
-            # From inside a directory Git can list its children without
-            # the trailing slash, even for a whole directory.
             if stat.S_ISDIR((self.root / name).lstat().st_mode):
                 dirs.append(name)
             else:
@@ -277,11 +274,10 @@ class Look:
     def untracked(
         self, files: set[str], dirs: list[str], *, clean: bool = False
     ) -> str:
+        """Ignored files alone prove no work, so `clean` doesn't spend its time on the digests of a build folder."""
         files.update(self.others(dirs))
         ignored = self.ignored(files)
         if clean:
-            # Ignored output alone isn't proof of work. Don't spend the
-            # deadline hashing a build directory before checking real edits.
             files.difference_update(ignored)
         for name in sorted(files):
             disk = self.file(name)
@@ -294,6 +290,8 @@ class Look:
         return ""
 
     def revision(self, word: str) -> bool:
+        """Whether this is a commit. `checkout` can guess the branch of a remote. And a tree or a broken name is no proof that
+        Git takes the word for a path."""
         if self.git(
             "rev-parse",
             "-q",
@@ -305,8 +303,6 @@ class Look:
             if os.path.lexists(self.folder / word):
                 raise shell.Unreadable
             return True
-        # A unique remote branch can be guessed by checkout. A tree or a
-        # malformed revision is not proof that Git chose the path form.
         if self.git(
             "rev-parse", "-q", "--verify", "--end-of-options", word, missing=True
         ):
@@ -379,6 +375,8 @@ class Look:
         return rev
 
     def may_autostash(self) -> bool:
+        """Git reads the options of the branch after `merge.autoStash`. Beside one that isn't known here, `--no-autostash` could
+        be the text for `-m`."""
         enabled = (
             self.git(
                 "config", "--type=bool", "--get", "merge.autoStash", missing=True
@@ -390,8 +388,6 @@ class Look:
             defaults = self.git(
                 "config", "--get", f"branch.{branch}.mergeOptions", missing=True
             )
-            # Git reads branch options after merge.autoStash. With unfamiliar
-            # options a word like --no-autostash could be an argument to -m.
             for word in shlex.split(defaults.decode()):
                 if word in ("--autostash", "--no-autostash"):
                     enabled = word == "--autostash"
@@ -409,26 +405,31 @@ class Look:
         return enabled
 
     def replaces_ignored(self, incoming: set[str]) -> bool:
+        """Git answers also for names that aren't there. If a file stands where a folder should be, the error goes on, and that
+        is advice. One file that isn't ignored stops the merge. Ignored ones alone don't, also in a folder that no pattern
+        names."""
         dirs = [
             name
             for name in incoming
             if (self.root / name).is_dir(follow_symlinks=False)
         ]
-        # check-ignore matches patterns even for names that don't exist.
-        # A non-directory ancestor can itself be an obstruction. Let that
-        # error, like any other incomplete observation, produce advice.
         for name in self.ignored(incoming.difference(dirs)):
             try:
                 (self.root / name).lstat()
             except FileNotFoundError:
                 continue
             return True
-        # One ordinary untracked child stops the merge. Ignored files alone
-        # do not, even when the directory itself matches no ignore pattern.
         children = self.others(dirs)
         return bool(children) and self.ignored(children) == children
 
     def tracked(self, op: operation.Operation, *, protect_ignored: bool) -> str:
+        """A merge with `--ff-only` stashes nothing if there is nothing to do or both sides have gone on. After a fetch nobody
+        knows the target yet. Files that Git converts can't be compared by their bytes. They are looked for first, because
+        asking for differences could start a filter. Only files whose bytes could change are asked for in the other tree, which
+        costs a walk through its folders. In a partial clone an ID is no proof that the content is here. After `git add -N` the
+        index names an empty file, and that is no saved content. After an autostash Git can bring back the working copy alone,
+        also if an ignored file stopped the merge. Switching protects edits, but no ignored files. Without force `rm` can still
+        delete the only staged copy of a file that is missing. A new time alone is no danger."""
         paths = op.paths
         if not paths:
             self.folder = self.root
@@ -444,8 +445,6 @@ class Look:
         ):
             raise shell.Unreadable
         rev = self.target(op)
-        # A known --ff-only merge creates no autostash if already up to
-        # date or divergent. After a fetch the target is still unknown.
         if op.verb == "merge" and (
             rev == self.head
             or self.git("merge-base", self.head, rev, missing=True).strip()
@@ -481,8 +480,6 @@ class Look:
                 "--",
                 *paths,
             )
-        # File conversions cannot be compared as raw bytes. Check before asking
-        # Git about worktree differences, which could otherwise invoke a filter.
         selected = index.keys() | target.keys()
         if not selected:
             return ""
@@ -508,8 +505,6 @@ class Look:
         for status in rows:
             name = next(rows)
             if status == "A":
-                # An intent-to-add entry has no saved content yet. Its
-                # placeholder in ls-files is the id of an empty blob.
                 index[name] = ""
             elif status not in ("M", "D", "T"):
                 raise shell.Unreadable
@@ -524,8 +519,6 @@ class Look:
                 raise shell.Unreadable
             changed.intersection_update(target)
         if op.ordinary_switch or op.verb == "rm":
-            # Git can reapply only the working copy, even when an ignored
-            # obstruction stops the merge after the autostash was made.
             if auto_stash and any(
                 (staged := index.get(name))
                 and staged != head.get(name)
@@ -539,10 +532,6 @@ class Look:
                 )
             if protect_ignored:
                 return ""
-            # Ordinary branch switching protects local edits, with the exception
-            # of ignored obstructions. Whether the merge succeeds is uncertain.
-            # Even without force, rm can delete the only staged copy
-            # when the working file is missing. A timestamp alone is safe.
             if op.verb in ("pull", "rm") and any(
                 index.get(name) != head.get(name)
                 or self.file(name, text=name in text) != index.get(name)
@@ -563,12 +552,8 @@ class Look:
             elif self.ignored(incoming):
                 raise shell.Unreadable
             return ""
-        # Looking attributes up in another tree visits its directories.
-        # Only files whose bytes could change need the target's attributes.
         if changed and op.disk and op.source:
             text |= self.attributes(_input(changed), rev)
-        # In a partial clone an object id alone is no proof that the
-        # replacement exists locally or that the proposed diff can be read.
         blobs = {
             oid
             for name in changed
@@ -624,13 +609,12 @@ class Look:
         return self.untracked(obstructing, dirs)
 
     def attributes(self, names: bytes, rev: str = "") -> set[str]:
+        """`--all` names only what is set. Five questions of their own would bring five empty answers for each ordinary path."""
         raw = self.git(
             "check-attr",
             *([f"--source={rev}"] if rev else []),
             "-z",
             "--stdin",
-            # --all emits only assigned attributes. Five explicit probes
-            # would also return five empty answers for every ordinary path.
             "--all",
             data=names,
             top=True,
@@ -701,7 +685,7 @@ class Look:
         )
 
     def command(self, args: list[str], names: list[str]) -> str:
-        # Keep a small runnable sample. Never clip a quoted argument in half.
+        """With a few of the names, and never with half of a quoted one."""
         words = ["git", "-C", str(self.root), "--literal-pathspecs", *args, "--"]
         shown = 0
         for name in names[:4]:
@@ -752,6 +736,9 @@ def _input(names: set[str]) -> bytes:
 
 
 def decide(command: str, folder: Path, until: float) -> Verdict:
+    """A fetch may change what comes in. So the merge after it is checked like a pull, never by the branch as it was known
+    before. For a pull ignored files are named one by one: `--directory` can hide the one that is hit beside an ordinary
+    file."""
     if any(
         key.startswith(
             (
@@ -798,15 +785,11 @@ def decide(command: str, folder: Path, until: float) -> Verdict:
             look = Look(here, literal, until)
             if not look.shared():
                 return Verdict(CHANGED if first else later)
-            # The fetch may change the incoming revision. Check the merge
-            # directory as for a pull, never against a stale tracking ref.
             op = operation.parse(["pull"] if fetched else args, look.revision)
             protect_ignored = (
                 fetched or op.verb == "merge"
             ) and "--no-overwrite-ignore" in args
             advice = ""
-            # --directory can hide the only ignored file alongside an
-            # ordinary untracked sibling. An incoming path can hit just it.
             if (
                 op.verb == "pull"
                 and not protect_ignored

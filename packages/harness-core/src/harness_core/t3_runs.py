@@ -121,6 +121,9 @@ def _source() -> tuple[Path, os.stat_result]:
 
 @contextmanager
 def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False) -> Generator[sqlite3.Connection]:  # fmt: skip
+    """SQLite opens a path, so whether a file has taken its place is looked at again: before the first question, and with
+    `stable` also at the end. `json_each` is set up before any change of tables is refused. In WAL mode a connection sees a
+    newer `data_version` only once its own snapshot has ended."""
     path, info = _source()
     with files.connection(
         path,
@@ -129,7 +132,6 @@ def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: b
             path.as_uri() + "?mode=ro", uri=True, timeout=wait, cached_statements=0
         ),
     ) as db:
-        # SQLite accepts a pathname. Detect a replacement before the first query.
         if not os.path.samestat(info, _source()[1]):
             raise HarnessError("t3_run_source_missing")
         db.set_authorizer(None)
@@ -147,15 +149,12 @@ def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: b
         if shape not in _fits:
             _check_shape(db, columns, indexes)
             _fits.add(shape)
-        # Initialize the built-in virtual table before denying DDL.
         db.execute("PRAGMA main.table_info(json_each)")
         stamp = db.execute("PRAGMA data_version").fetchone()[0] if stable else None
         yield db
         db.set_authorizer(None)
         db.rollback()
         if stable:
-            # In WAL mode the same connection sees a newer data_version only
-            # after ending its snapshot. File replacement needs a separate check.
             current = db.execute("PRAGMA data_version").fetchone()[0]
             if current != stamp or not os.path.samestat(info, _source()[1]):
                 raise HarnessError("t3_run_source_changed")
@@ -237,27 +236,26 @@ def thread_of(driver: str, session: str) -> str:
 
 
 def threads_of(driver: str, sessions: Collection[str]) -> dict[str, str]:
-    """The thread of each session of this provider that T3 knows, in one question. T3 has an index for it."""
+    """The thread of each session of this provider that T3 knows, in one question. T3 has an index for it. The words of that
+    index have to stand here as they are, or it wouldn't be used. Of several threads the one that was changed last holds."""
     table = "orchestration_v2_projection_provider_threads"
     columns: _Columns = {table: dict.fromkeys(("thread_id", "driver", "updated_at", "payload_json"), "TEXT")}  # fmt: skip
-    # The same words as in T3's index, or it would not be used.
     native = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END"
     ask = f"SELECT its.value, thread_id FROM json_each(?) its CROSS JOIN {table} WHERE driver=? AND {native}=its.value AND {native} IS NOT NULL ORDER BY updated_at"
     with table_reader(columns, {}, functions=("json_extract", "json_valid")) as db:
-        # The one that was changed last holds.
         return dict(db.execute(ask, (json.dumps([*sessions]), driver)).fetchall())
 
 
 def _field(row: str, path: str) -> str:
-    # One broken payload would stop the whole statement. It reads as an empty
-    # text, which is no valid name, ID or time, so only its own run is left out.
+    """One broken payload would stop the whole statement. It reads as an empty text, which is no valid name, ID or time, so only
+    its own run is left out."""
     return f"""CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json,'{path}')
       WHEN {row}.payload_json IS NOT NULL THEN '' END"""
 
 
 def _turn(field: str, *, second: bool = False) -> str:
-    # Mirrors T3's latestProviderTurnForAttempt. A later turn without a
-    # reported model invalidates the previous turn's model for this lookup.
+    """As T3 has it in latestProviderTurnForAttempt. A later turn that names no model makes the model of the one before invalid
+    for this lookup."""
     return f"""(SELECT {field}
        FROM {_TURNS} p INDEXED BY {_TURNS}_attempt_idx
       WHERE p.run_attempt_id={_field("r", "$.activeAttemptId")}
@@ -316,14 +314,14 @@ def models_at(
     *,
     until: float | None = None,
 ) -> dict[tuple[str, float], ModelAt | None]:
-    """Resolve each unique (thread, Unix seconds) in one read snapshot."""
+    """Resolve each unique (thread, Unix seconds) in one read snapshot. A time without a zone has no Unix second and is left
+    out. The local zone is never put in."""
     requested: dict[tuple[str, float], str] = {}
     result: dict[tuple[str, float], ModelAt | None] = {}
     for thread, instant in pairs:
         try:
             if isinstance(instant, datetime):
                 if instant.utcoffset() is None:
-                    # A naive time has no Unix key. Do not apply a local timezone.
                     continue
                 stamp = instant.timestamp()
                 when = instant.astimezone(UTC)
@@ -457,7 +455,7 @@ def working_in(folders: Collection[str], *, now: bool = False) -> dict[str, list
 
 
 def _check_sync(db: sqlite3.Connection) -> None:
-    # Validate that the forced partial index excludes *all* non-error rows.
+    """The partial index that is forced has to leave out *all* rows that are no errors."""
     for table, key in ((_THREADS, "thread_id"), (_RUNS, "run_id")):
         fields = db.execute(f"PRAGMA main.table_info({table})")
         if [r[1] for r in fields if r[5]] != [key]:
@@ -563,21 +561,20 @@ CONTENT_FILTER_CODES: Final[tuple[str, ...]] = (
 )
 
 
-# Raise this whenever a change in how a run is read, named or credited has to
-# reach the runs that are already stored, and with each new index on them: nobody
-# asks a record that does not follow the rules of its own build.
 _READING = 3
+"""Raise it for each change of how a run is read, named or credited, and for each new index on runs."""
 
 
 def run_rules_version() -> str:
-    """Digest of the rules a stored run was read by. A change rechecks them all once."""
+    """Digest of the rules a stored run was read by. A change rechecks them all once. Nobody asks a stored run that doesn't
+    follow the rules of its own build."""
     return hashlib.sha256(
         json.dumps([_READING, sorted(set(CONTENT_FILTER_CODES))]).encode()
     ).hexdigest()[:16]
 
 
 def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
-    # The predicate is part of the privacy boundary. No failure text is read.
+    """What is asked for here is a part of the privacy boundary: no text of a failure is read."""
     return dict(
         db.execute(
             f"""
@@ -598,12 +595,11 @@ def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
     )
 
 
-# A text can hold what looks like a list. Anything but a list reads as 0 here,
-# which is a list that this build cannot read.
 _LISTED = """CASE WHEN json_valid(p.payload_json) THEN CASE
     WHEN json_type(p.payload_json,'$.turnTokenUsage.models')='array'
       THEN json_extract(p.payload_json,'$.turnTokenUsage.models')
     WHEN json_type(p.payload_json,'$.turnTokenUsage.models')<>'null' THEN '0' END END"""
+"""A text can look like a list. Whatever is none reads as 0, a list that this build can't read."""
 _WHOLE = "CASE WHEN json_valid(r.payload_json) THEN r.payload_json ELSE '{}' END"
 # What shows that a model did something in a run. Kinds only, never what they hold.
 WORK: Final = (
@@ -621,12 +617,11 @@ WORK: Final = (
     "approval_request",
     "user_input_request",
 )
-# Only the selected option's scalar value leaves SQLite. Both T3 encodings
-# (legacy object and an array of id/value pairs) are accepted.
 _EFFORT = f"""FROM json_each({_WHOLE},'$.modelSelection.options') o
          WHERE CASE WHEN typeof(o.key)='text' THEN o.key
                     WHEN o.type='object' THEN json_extract(o.value,'$.id') END
                IN (SELECT value FROM json_each(?2))"""
+"""Only the value of the chosen option leaves SQLite. T3 writes an object, or a list of ID and value."""
 _ROWS = f"""
 SELECT r.run_id, r.thread_id, r.ordinal, {_field("t", "$.lineage.parentThreadId")},
        workspace_digest(t.project_id), {_MODEL}, {_turn(_LISTED)},
@@ -669,6 +664,7 @@ def _names(raw: object) -> list[str] | None:
 
 
 def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
+    """For `answers` T3 itself has to hold a failure of the model's own, and nothing that one did."""
     (
         run,
         thread,
@@ -730,7 +726,6 @@ def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
         _seconds(completed),
         state,
         stop,
-        # T3 itself has to hold a failure of the model's own, and nothing that one did.
         answers(executed, names, failures.get(run) == "other" and worked == 0),
         attempt if isinstance(attempt, str) and _ID.fullmatch(attempt) else None,
     )
@@ -817,9 +812,11 @@ def _prepare(db: sqlite3.Connection, salt: bytes) -> None:
 def _collect(
     db: sqlite3.Connection, ids: set[str], *, proof: bool = False
 ) -> tuple[list[tuple[Any, ...]], list[tuple[str | None, str | None, int | None]]]:
+    """With `proof` a missing failure is refused: the usual reading takes it for "other", and that can't certify a replacement.
+    Of a record that is refused only the safe names are kept for a moment, to notice that a known key belongs to something else
+    now. Nothing of it is stored."""
     failures = _failures(db, list(ids))
     if proof and not all(failures.values()):
-        # Sync treats a missing failure as "other". It cannot certify a replacement.
         raise HarnessError("t3_run_failure_missing")
     db.row_factory = sqlite3.Row
     data = db.execute(_ROWS, (json.dumps(list(ids)), json.dumps(sorted(EFFORT_IDS))))
@@ -829,8 +826,6 @@ def _collect(
         try:
             rows.append(_normalize(row, failures))
         except HarnessError, ValueError, TypeError, OverflowError, OSError:
-            # Keep only safe identity fields momentarily to detect reassignment
-            # of an existing key. None of the rejected record is persisted.
             run, thread, ordinal = row[:3]
             rejected.append(
                 (
@@ -871,7 +866,8 @@ def _all_runs(
 def history(
     *, salt: bytes, high: int, migration: int, size: int, until: float
 ) -> Generator[tuple[str, Generator[list[tuple[Any, ...]]]]]:
-    """One restricted snapshot. Check for concurrent commits after releasing the read lock."""
+    """One restricted snapshot. Check for concurrent commits after releasing the read lock. The two lookups in `_ROWS` that take
+    one row must each have only one possible answer."""
     host = source_id(salt)
     try:
         with reader(ledger=True, stable=True) as db, deadline(db, until):
@@ -885,7 +881,6 @@ def history(
                 raise HarnessError("t3_run_migration_changed")
             if db.execute(f"SELECT max(rowid) FROM {_RUNS}").fetchone()[0] != high:
                 raise HarnessError("t3_run_cursor_changed")
-            # The two LIMIT 1 lookups in _ROWS must each have only one possible answer.
             if db.execute(
                 f"""SELECT 1 FROM {_RUNS} r WHERE (SELECT count(*) {_EFFORT})>1 OR
                     {_turn("p.ordinal")}={_turn("p.ordinal", second=True)} LIMIT 1""",

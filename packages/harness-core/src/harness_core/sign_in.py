@@ -8,6 +8,8 @@ missing. `say` puts it into words.
 has looked (`settle`) or a day is over. So no account is locked by agents that try it one after the other.
 
 The browser itself is driven by `_sign_in.cjs`. It gets the password over a pipe. No picture, video or trace is made.
+It says what came of it in a `kind` of its own, and never the text of an error: Playwright's errors repeat what was typed. If
+a person is needed, the browser stays, and whoever comes next asks at its socket.
 
 A name can have several addresses, and a person has given each of them. The password is typed on one of those or nowhere.
 
@@ -57,8 +59,6 @@ _FORM: Final = 1
 _FOLDER: Final = "harness-sign-in-"
 _RUNNER: Final = Path(__file__).with_name("_sign_in.cjs")
 _USER: Final = ("user", "username", "email", "login")
-# What the browser needs of our own environment. Everything else stays out, because one variable is enough to make
-# Playwright, Node or Chrome write down all that is typed or sent.
 _ENV: Final = (
     "PATH",
     "HOME",
@@ -77,6 +77,7 @@ _ENV: Final = (
     "https_proxy",
     "no_proxy",
 )
+"""Nothing else goes along: one variable can make Playwright, Node or Chrome write down what is typed."""
 
 
 @dataclass(frozen=True)
@@ -143,10 +144,10 @@ def settings(conf: paths.HarnessPaths) -> Settings:
 
 
 def _has_screen(chosen: Settings) -> bool:
+    """Over ssh a window would open for nobody."""
     if chosen.screen:
         return True
     if paths.current_platform() == "darwin":
-        # Over ssh a window would open for nobody.
         return "SSH_CONNECTION" not in os.environ
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
@@ -173,8 +174,8 @@ class _Place:
             raise HarnessError("sign_in_busy") from None
 
     def read(self) -> Doc:
+        """Nothing if another version of the harness wrote it: that isn't ours to read, and a new sign-in is no harm."""
         found = files.read_state(self.path / "kept.json")
-        # Of another version of the harness: not ours to read, and a new sign-in is no harm.
         if not isinstance(found, dict) or found.get("form") != _FORM:
             return {}
         return cast(Doc, found)
@@ -229,16 +230,16 @@ def forget(conf: paths.HarnessPaths, name: str, *, wait_s: float = 0) -> bool:
 
 def look_again(conf: paths.HarnessPaths, name: str, *, wait_s: float = 0) -> bool:
     """An address or the yes was perhaps taken back. If so, its session goes and a browser that waits is closed. A sign-in
-    that is running looks by itself at its end. Says whether something went."""
+    that is running looks by itself at its end. Says whether something went. What another version wrote goes as well, because no
+    sign-in would hand it out. And if nobody can say what holds now, the session goes too: the next sign-in brings another
+    one."""
     place = _Place(conf, name)
     if not place.path.exists():
         return False
     with place.held(conf, wait_s):
         kept = place.read()
         if not kept:
-            # Only the lock, or of another version of the harness: then no sign-in would hand it out.
             return place.empty()
-        # If nobody says what holds now, the session goes too: the next sign-in brings another one.
         with contextlib.suppress(HarnessError):
             if not _taken_back(kept, vault.site(conf, name)):
                 return False
@@ -303,7 +304,10 @@ def _environment(chosen: Settings, folder: Path) -> dict[str, str]:
 
 
 def _start(chosen: Settings, what: Doc, *, window: bool) -> Doc:
-    """One run. If its answer says that a person is needed, the browser is left open, and `folder` says where to find it."""
+    """One run. If its answer says that a person is needed, the browser is left open, and `folder` says where to find it. The
+    shell starts it and is gone, so a browser that waits for a person is nobody's child here. If it breaks, none of its
+    memory is written to a disk. A program in the background gets no input by itself, so it's handed over. If it ends without a
+    word, nobody knows whether the password was on its way, so it counts as tried."""
     found = ui_proof.probe_browser_runtime()
     if not found["ready"]:
         lacks = [
@@ -328,8 +332,6 @@ def _start(chosen: Settings, what: Doc, *, window: bool) -> Doc:
         "run_s": RUN_S,
         "wait_s": WAIT_S,
     }
-    # The shell starts it and is gone, so a browser that waits for a person is nobody's child here. No memory of it is
-    # written to a disk if it breaks. A program in the background gets no input by itself, so it's handed over.
     script = 'ulimit -c 0; exec 3<&0; "$@" <&3 3<&- &'
     process = subprocess.Popen(
         ["/bin/sh", "-c", script, "sh", found["node"], str(_RUNNER)],
@@ -348,7 +350,6 @@ def _start(chosen: Settings, what: Doc, *, window: bool) -> Doc:
             process.stdin.flush()
         got = _line(process, RUN_S + 15)
         if got is None:
-            # It ended without a word. Whether the password was on its way by then, nobody knows.
             got = {"kind": "broke", "tried": what["do"] == "sign-in"}
         if not got.get("waits"):
             _until_it_ends(process, CLOSE_S)
@@ -431,12 +432,11 @@ def sign_in(
 
     ``start`` is where to begin, if the site sends one on to its sign-in page from there. ``proof`` is a text that only
     somebody sees who is signed in. Without it a way to sign out has to be there. ``code`` is for a browser that waits
-    for one. ``window`` opens a window, for a person who sits at this machine."""
+    for one. ``window`` opens a window, for a person who sits at this machine. The vault is asked only when it's our turn.
+    Whoever waited could otherwise go on with a password that was refused in the meantime, or an address that was taken back."""
     if start:
         start = ui_proof.validate_http_url(start, field="start")
     place, code = _Place(conf, name), code.strip()
-    # The vault is asked only when it's our turn. Whoever waited could otherwise go on with what no longer holds: a
-    # password that was refused in the meantime, or an address that was taken back.
     with place.held(conf):
         try:
             with vault.using(conf, name, what=vault_list.SIGN_IN) as entry:
@@ -472,8 +472,8 @@ def _taken_back_since(conf: paths.HarnessPaths, place: _Place) -> bool:
 
 
 def _taken_back(kept: Doc, entry: vault.Entry | vault.Site) -> bool:
-    """Whether a session is there, or a browser waits, that the person would not allow any more."""
-    # Any of them, because the name, a code or a form can have gone to one where the password was not typed.
+    """Whether a session is there, or a browser waits, that the person would not allow any more. Any address counts, because the
+    name, a code or a form can have gone to one where the password was not typed."""
     gone = {*map(_origin, kept.get("pages", []))} - {*map(_origin, entry.pages)}
     trusts = kept.get("trusted", False) or kept.get("waits", {}).get("trusts", False)
     return bool(gone) or (trusts and not entry.trusts)
@@ -494,6 +494,8 @@ class _Work:
     hide: list[str] = field(repr=False)
 
     def answer(self, told: Doc, *, code: str) -> Answer:
+        """Doesn't start where it would only end in the same place: each time the site could send the person a new code. With a
+        captcha in the way the site has most likely not looked at the password. So a person with a window gets one more try."""
         chosen = settings(self.conf)
         if self.window and not _has_screen(chosen):
             raise HarnessError("sign_in_no_screen")
@@ -517,9 +519,7 @@ class _Work:
             self.place.drop_session()
         now, typed = time.time(), self.kept.get("typed")
         if (more := self.kept.get("asks_elsewhere")) and more["until"] > now and [*map(_origin, more["pages"])] == [*map(_origin, told["pages"])]:  # fmt: skip
-            # It would end in the same place, and each time the site could send the person a new code.
             return self._as(more, "asks_elsewhere")
-        # With a captcha in the way the site has most likely not looked at it. A person with a window gets one more try.
         solves = self.window and typed and typed["why"] == "captcha" and not typed.get("window")  # fmt: skip
         if typed and self._held() and not solves:
             if typed["why"] == "refused":
@@ -548,7 +548,9 @@ class _Work:
             self.place.write(self.kept)
 
     def _kept_one(self, told: Doc, chosen: Settings) -> Answer | None:
-        """The session that is there, if it works. None if a new one is needed."""
+        """The session that is there, if it works. None if a new one is needed. A text that also stands there without a session
+        proves nothing. If the site or the browser is in trouble, that says nothing about the session. If perhaps only the new
+        text is wrong, it is asked again with the one that has worked before."""
         kept, proven = self.kept, self.kept.get("proven", False)
         if not proven and not told["proof"]:
             return self._as(kept["unclear"], "unclear") if self._held() else None
@@ -559,7 +561,6 @@ class _Work:
             "proof": told["proof"] or kept["proof"],
             "state": json.loads(files.read_bytes(self.place.state) or b"{}"),
             "tab": (files.read_bytes(self.place.tab) or b"").decode(),
-            # A text that also stands there without a session proves nothing.
             "control": not proven or told["proof"] not in ("", kept["proof"]),
         }
         got = _start(chosen, look, window=False)
@@ -572,13 +573,11 @@ class _Work:
                 self._worked()
             return self._as(got, "kept" if proven else "signed_in")
         if got["kind"] != "dead":
-            # The site or the browser is in trouble. That says nothing about the session.
             return self._as(got, got["kind"])
         if not proven:
             still = {**kept["unclear"], "words": got["words"]}
             return self._as(still, "unclear") if self._held() else None
         if told["proof"] not in ("", kept["proof"]):
-            # Perhaps only the new text is wrong. Asked again with the one that has worked before.
             return self._kept_one({**told, "proof": ""}, chosen)
         return None
 
@@ -606,14 +605,16 @@ class _Work:
         }
 
     def _done(self, got: Doc, chosen: Settings, *, first: bool = True) -> Answer:
-        """Writes down what came of a sign-in, for the vault and for whoever comes next."""
+        """Writes down what came of a sign-in, for the vault and for whoever comes next. The second code offers to have the
+        browser remembered, and no later one does: the person may not want it. An account can also be locked by a wrong code,
+        long after the password was taken. If no form shows, the site perhaps takes what it still knows for a session, so that
+        goes. What is written down here holds also if the vault can't be told."""
         kind, kept, now = str(got["kind"]), self.kept, time.time()
         kept["trusted"] = bool(got.get("trusted")) or kept.get("trusted", False)
         if got.get("waits"):
             if first:
                 trusts = self.entry.trusts
                 kept["waits"] = {"folder": got["folder"], "since": now, "trusts": trusts}  # fmt: skip
-            # Said once, the second time. The person may not want it, and nobody should ask them each time.
             kept["codes"] = kept.get("codes", 0) + (first and kind == "code")
             offers = first and kept["codes"] == 2 and bool(got.get("offers")) and not self.entry.trusts  # fmt: skip
             if got.get("tried") and kind == "captcha":
@@ -632,18 +633,15 @@ class _Work:
             return self._as(got, kind)
         if kind == "unclear":
             kept["unclear"] = self._plain(got)
-        # An account can also be locked by a wrong code, long after the password was taken.
         if got.get("tried") or kind in ("unclear", "locked"):
             self._sent(got, kind)
         if kind == "asks_elsewhere":
             pages = [*self.entry.pages]
             kept["asks_elsewhere"] = {**self._plain(got), "until": now + DAY_S, "pages": pages}  # fmt: skip
         if kind in ("no_form", "proof_before") and "device" in kept:
-            # Perhaps the site takes what it still knows for a session, and never shows its sign-in.
             kept["device"] = []
         self.place.write(kept)
         if kind == "refused":
-            # The mark that was just written stays: it also holds if the vault can't be told.
             self.entry.worked(False)
         return self._as(got, kind)
 
@@ -661,9 +659,9 @@ class _Work:
         return plain
 
     def _as(self, got: Mapping[str, Any], kind: str) -> Answer:
+        """The person may have added the address since, so it's looked up once more."""
         said = self._plain(dict(got))
         there = kind in ("signed_in", "kept", "unclear") and self.place.state.exists()
-        # The person may have added it since.
         added = _origin(said["to"]) in map(_origin, self.entry.pages)
         return Answer(
             self.place.name,
@@ -781,13 +779,13 @@ def _can_be_added(to: str) -> bool:
 
 
 def say(answer: Answer) -> str:
-    """For the agent: what it has, or what is missing and who can do it."""
+    """For the agent: what it has, or what is missing and who can do it. The page has chosen the name of its address, and a name
+    can hold signs that a shell would run. So that is quoted."""
     lines = [_SAYS[answer.kind].format(name=answer.name, at=answer.at, to=answer.to)]
     if answer.kind == "unclear" and answer.to:
         lines.append(f"It ended at {answer.to}, which is no address of this name and wants more there. Perhaps the password was wrong.")  # fmt: skip
     if answer.kind in ("other_address", "asks_elsewhere") or (answer.kind == "unclear" and answer.to):  # fmt: skip
         if _can_be_added(answer.to):
-            # The page has chosen that name, and a name can hold signs that a shell would run.
             lines += [_ASK, f"  {shlex.join(['harness', 'vault', 'page', answer.name, answer.to])}"]  # fmt: skip
         else:
             lines.append("The vault takes only an address of its own with https, so that one can't be added.")  # fmt: skip

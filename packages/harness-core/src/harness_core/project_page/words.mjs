@@ -1,6 +1,6 @@
 // What the four bodies say, in words for somebody who reads no code. Pure, no DOM.
 const CODE = /^(feat|fix|chore|refactor|docs|test)\b.*?:|\b(AST|SHA|CI|CLI|API|TQL|SQL|RLS|JSON|outbox|dispatcher|verify-changed|land-check|parity|schemas?|receipts|sensors|Postgres|round trips?|statement|refactor|regex|pytest|worktrees?|stdin|stdout)\b|V\d\b|^Feat|[_`{}<>]|\w\/\w+\.\w|\w\(\)/;
-// What changed: without the marks of the release, one thought long. ok: somebody who reads no code understands it.
+// What changed, one thought long and without a release's marks. ok: whoever reads no code gets it.
 export function plain(s) {
   let t = String(s).replace(/\s*\(#\d+\)|\s*\(in progress\)/g, '').replace(/^Release [\d.]+: /, '').replace(/^Copies: /, '').trim(); const all = t;
   for (const sep of [': ', '; ', ', and ', ', ']) if (t.length > 84) { const k = t.indexOf(sep, 34); if (k > 0 && k < 110) t = t.slice(0, k); }

@@ -34,7 +34,6 @@ harness("7-word", "desk", "note", word[1] if word else "none", "--matter", "Show
 harness("8-take", "desk", "take", "ORDERS", me=lead)
 harness("8-take", "desk", me=lead)
 harness("8-take", "desk", "open", me=lead)
-# With a reader named, a hand-in brings one by itself, and its writer has nothing left to do.
 harness(
     "9-reader",
     "desk",

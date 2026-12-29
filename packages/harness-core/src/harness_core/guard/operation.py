@@ -7,8 +7,6 @@ from pathlib import Path
 
 from . import shell
 
-# Recognize common calls before asking anything about the checkout. Unknown verbs
-# can be aliases. Only the operations parsed below can ever lead to a refusal.
 _OTHER = frozenset(
     """
     status show log diff diff-index diff-files diff-tree branch tag push fetch
@@ -20,6 +18,7 @@ _OTHER = frozenset(
     merge-tree patch-id var sparse-checkout bisect pack-refs update-ref bundle request-pull
 """.split()
 )
+"""Nothing is asked for these. Any other can be an alias, but only what `parse` reads can be refused."""
 _RISK = re.compile(
     r"\bgit\b.*\b(reset|restore|checkout|switch|clean|rm|stash|read-tree|checkout-index|"
     r"worktree|pull|mv|merge|submodule|apply|interpret-trailers|cherry-pick)\b",
@@ -68,6 +67,8 @@ def _forced_move(options: list[str]) -> bool:
 
 
 def _risk(args: list[str]) -> bool:
+    """Whether this could lose something. What the shell still fills in can be an option that writes. The command of `submodule
+    foreach` runs in other checkouts, so the files here say nothing about it."""
     name, *rest = args
     if name in _OTHER:
         return False
@@ -77,23 +78,19 @@ def _risk(args: list[str]) -> bool:
     if name in ("apply", "interpret-trailers", "submodule") and any(
         re.search(r"[$`*?\[{]", word) for word in flags
     ):
-        # Expansion can introduce a write option or a different subcommand.
         return True
     if name == "submodule":
-        # A foreach payload is a command in another checkout. Never use
-        # the superproject's files as evidence of what it would discard.
         action = next((word for word in flags if not word.startswith("-")), "")
         return action in ("update", "deinit", "foreach")
     if name == "apply":
-        # --apply re-enables writes. An option taking a value can also
-        # consume a word that only looks like a request for a preview.
+        # With `--apply` it writes after all: https://git-scm.com/docs/git-apply#Documentation/git-apply.txt---apply
         previews = {"--check", "--stat", "--numstat", "--summary"}
         safe = previews | {"--index", "--cached", "-R", "--reverse", "-v", "--verbose"}
         return previews.isdisjoint(flags) or any(
             word.startswith("-") and word not in safe and word != "-" for word in flags
         )
     if name == "interpret-trailers":
-        # Git accepts unambiguous abbreviations of --in-place.
+        # Git takes a shortened option too: https://git-scm.com/docs/gitcli#_abbreviating_long_options
         return any(
             word.startswith("--") and "--in-place".startswith(word) for word in flags
         )
@@ -150,17 +147,16 @@ def outside_worktree(args: list[str]) -> bool:
 
 
 def possible(command: str, folder: Path) -> bool:
+    """Goes only by the commands, also by one whose folder nobody can name. One whose words can't be read counts as possible,
+    because its verb is known."""
     if "git" not in command:
         return False
     try:
-        # Look only at commands, including those whose target is unresolved.
-        # A resolved read elsewhere in a sequence says nothing about them.
         for args in shell.git_arguments(command, folder):
             try:
                 if _risk(args):
                     return True
             except shell.Unreadable:
-                # The verb is known even if quoting split its spelling in the original text.
                 return True
         return False
     except shell.Unreadable, RecursionError:
@@ -171,7 +167,8 @@ def possible(command: str, folder: Path) -> bool:
 class Operation:
     verb: str
     paths: tuple[str, ...] = ()
-    source: str = ""  # Empty means the index.
+    source: str = ""
+    """Empty: the index."""
     stage: bool = False
     disk: bool = False
     overlay: bool = False
@@ -248,7 +245,8 @@ def fast_forward(args: list[str]) -> str | None:
 
 
 def _ordinary_submodule(args: list[str]) -> bool:
-    """Only literal calls that do nothing in a checkout without submodules."""
+    """Only literal calls that do nothing in a checkout without submodules. After `foreach` a single word is a script for the
+    shell, so only a plain `git status` counts."""
     words = iter(args)
     quiet = ("-q", "--quiet")
     action = next((word for word in words if word not in quiet), "")
@@ -258,8 +256,6 @@ def _ordinary_submodule(args: list[str]) -> bool:
         for word in words:
             if word in (*quiet, "--recursive"):
                 continue
-            # A single word is a shell script. Never assume a status prefix
-            # proves what follows it, or parse away a command boundary.
             command = list(words) if word == "--" else [word, *words]
             return command in (["git status"], ["git", "status"])
     return False

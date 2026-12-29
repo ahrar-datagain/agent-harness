@@ -1,9 +1,10 @@
-// ---- the same lines stand in ways-a.mjs and ways-b.mjs: a drawing is one file without imports ----
-// How wide the letters are (Newsreader 500, Schibsted Grotesk 400 and 600, in hundredths of the size), so that the names have their room before anything is on a screen.
+// The workflows of a program as strips, like the lines above the doors of a train.
+
+// Newsreader 500, Schibsted Grotesk 400 and 600: each letter's width in hundredths of the size.
 const GLYPHS = Object.fromEntries(Object.entries({ serif: '22 27 36 59 59 80 73 19 28 28 41 53 24 34 23 39 59 59 59 59 59 59 59 59 59 59 26 27 53 53 53 45 89 72 66 70 77 66 60 76 82 35 43 75 61 100 77 78 63 78 68 56 69 77 70 100 73 70 65 31 39 31 53 41 50 48 56 45 57 47 35 50 57 28 26 56 27 85 58 54 57 56 41 39 36 55 54 76 53 54 45 30 23 30 53', sans: '25 24 35 65 56 85 69 20 31 31 44 63 27 49 28 44 61 34 57 58 58 58 59 53 58 59 28 27 63 63 63 53 88 70 64 70 70 59 56 72 72 35 54 66 55 87 73 77 61 77 63 61 64 67 68 93 65 62 60 31 44 31 63 50 50 55 59 55 59 57 34 56 57 24 27 55 26 87 58 60 59 59 40 51 34 58 55 81 56 55 50 33 24 33 63', bold: '23 27 38 69 59 89 69 21 33 33 42 63 28 47 30 47 62 38 59 59 61 60 61 55 60 61 30 29 63 63 63 55 91 72 67 71 72 60 58 73 74 40 57 70 57 91 75 77 65 77 67 63 67 70 70 98 70 65 62 34 47 34 63 50 50 58 61 57 61 59 36 57 59 27 29 59 28 90 60 61 61 61 44 53 36 60 59 85 59 59 53 35 26 35 63' }).map(([k, v]) => [k, v.split(' ').map(Number)]));
 const plainLetter = c => { if (c < '\x7f') return c; const d = c.normalize('NFD'); return d.length > 1 ? d[0] : c; };
 export const measure = (s, face, size) => { let w = 0; for (const c of s) { const k = plainLetter(c).charCodeAt(0); w += GLYPHS[face][k - 32] ?? (k < 0x250 ? 66 : k < 0x2e80 ? 88 : 100); } return w * size / 100 * 1.012; };
-// Breaks a name into lines that fit and are about equally long. A word that is too long for a line is parted with a hyphen: nothing is ever cut off.
+// Lines that fit and are about equally long. A word that is too long gets a hyphen, nothing is cut.
 function wrap(text, face, size, max) {
   const m = s => measure(s, face, size), words = []; for (let w of String(text).trim().split(/\s+/)) { while (m(w) > max && w.length > 2) { let k = w.length - 1; while (k > 2 && m(w.slice(0, k) + '-') > max) k--; words.push(w.slice(0, k) + '-'); w = w.slice(k); } words.push(w); }
   const at = lim => { const out = []; let line = ''; for (const w of words) { const n = line ? line + ' ' + w : w; if (line && m(n) > lim) { out.push(line); line = w; } else line = n; } if (line) out.push(line); return out; };
@@ -11,7 +12,7 @@ function wrap(text, face, size, max) {
 }
 const words = s => (s = String(s).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_./:]+/g, ' ').trim(), s ? s[0].toUpperCase() + s.slice(1) : 'A step without a name');
 const list = a => Array.isArray(a) ? a.filter(x => x !== null && x !== undefined && x !== '').map(String) : [];
-// Reads the body as it comes: a step that is named and not described gets a name of its own, the same step twice in a row is one stop, a workflow without steps falls out.
+// A step without a description gets a name. The same one twice in a row is a single stop.
 export function read(data) {
   const steps = new Map(); for (const s of Array.isArray(data?.steps) ? data.steps : []) if (s && s.id !== undefined && s.id !== null) steps.set(String(s.id), { ...s, id: String(s.id), name: String(s.name || '').trim() || words(s.id), reads: list(s.reads), changes: list(s.changes), outside: list(s.outside) });
   const ways = [], empty = []; for (const w of Array.isArray(data?.ways) ? data.ways : []) { if (!w) continue; const ids = list(w.steps).filter((x, i, a) => x !== a[i - 1]), name = String(w.name || '').trim() || words(w.id ?? 'A workflow'); if (!ids.length) { empty.push(name); continue; }
@@ -20,7 +21,7 @@ export function read(data) {
   const on = new Map(); ways.forEach((w, k) => w.ids.forEach((id, i) => { if (!on.has(id)) on.set(id, []); on.get(id).push({ way: k, at: i }); }));
   return { ways, steps, on, empty };
 }
-// Data and services come under the names they have in the code. Those that read as words are shown as words, the others stand under "For programmers".
+// Names in the code that read as words are shown so, the others stand under "For programmers".
 const SMALL = new Set(['a', 'an', 'at', 'by', 'in', 'my', 'of', 'on', 'or', 'to']);
 const asWords = s => { const w = s.replace(/[_-]+/g, ' ').trim(), parts = w.split(' '); return /^[\p{L} ]+$/u.test(w) && !(w.length > 1 && w === w.toUpperCase()) && parts.every(p => SMALL.has(p) || (p.length > 2 && /[aeiouy]|[^\x00-\x7f]/i.test(p))) ? w : null; };
 const sorted = names => { const plain = new Set(), code = []; for (const n of names) { const w = asWords(n); if (w) plain.add(w); else code.push(n); } return { plain: [...plain], code: [...new Set(code)] }; };
@@ -29,10 +30,10 @@ const KIND = { page: 'Somebody does this on a page of the program.', route: 'Thi
 const SIGN = { close: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>' };
 const COLOURS = 12, colour = no => `--line:var(--ways-${(no - 1) % COLOURS + 1})`;
 
-// Everything around the picture: what is opened, the panel, mouse, touch and keys. `paint(land, model, room)` draws the picture and says how wide it became.
+// All around the picture: what is opened, mouse and keys. `paint` draws it and returns its width.
 function stage(el, data, ctx, paint) {
   const esc = ctx.esc ?? (s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]));
-  let M = read(data), open = null, from = null, size = '', off = false; // open: { way } or { step, way? }, from: what the focus goes back to
+  let M = read(data), open = null, from = null, size = '', off = false;
   el.classList.add('ways'); el.innerHTML = '<div class="stage ways-stage"><div class="ways-land"></div><aside class="part ways-part" aria-label="What is opened" hidden></aside></div>';
   const box = el.firstElementChild, land = box.firstElementChild, part = box.lastElementChild, calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const plate = (k, extra = '') => `<span class="ways-plate${extra}" style="${colour(M.ways[k].no)}">${M.ways[k].no}</span>`;
@@ -93,11 +94,11 @@ function stage(el, data, ctx, paint) {
 }
 // The numbers of other workflows beside a step: as many in a row as fit, the rest below.
 const wideNo = no => no > 9 ? 22 : 16, fold = (nos, max) => { const rows = [[]]; let x = 0, w = 0; for (const n of nos) { if (x && x + 3 + wideNo(n) > max) { rows.push([]); x = 0; } x += (x ? 3 : 0) + wideNo(n); w = Math.max(w, x); rows.at(-1).push(n); } return { w: Math.ceil(w), h: nos.length ? rows.length * 19 - 3 : 0 }; };
-// ---- up to here ----
-// Drawing B, line strips: every workflow is a strip of its own, as above the doors of a train. A step that others share is a change and carries their numbers.
+// A step that others share is a change and has their numbers.
 export function lay(data, opt = {}) { return layStrips(read(data), opt); }
 const T = { name: ['serif', 19, 22], says: ['sans', 13, 18], stop: ['sans', 13.5, 17] }, TALL = { name: ['serif', 20, 23], says: ['sans', 14, 20], stop: ['sans', 15, 20] };
 const text = (t, [face, size, step], max, x, y) => { const { lines, w } = wrap(t, face, size, max); return { x, y, w, h: lines.length * step, lines, size, step }; };
+// Beside an opened panel a name stays on its side if it fits, so whoever pressed it finds it again.
 function layStrips(M, { width = 1152, full = width, tall = width < 620 } = {}) {
   const W = Math.max(280, Math.round(width)), most = Math.max(1, ...M.ways.map(w => w.ids.length)), shared = (id, k) => [...new Set(M.on.get(id).map(o => o.way))].filter(x => x !== k);
   if (tall) { let y = 0; const ways = M.ways.map((w, k) => { const name = text(w.name, TALL.name, W - 34, 34, y), says = w.says ? text(w.says, TALL.says, W - 34, 34, y + name.h + 3) : null, top = y + 11; y += name.h + (says ? says.h + 3 : 0) + 12;
@@ -113,7 +114,6 @@ function layStrips(M, { width = 1152, full = width, tall = width < 620 } = {}) {
     return { form: 'wide', beside, both, fits: !bad && high <= 4, pitch, W, H: Math.max(0, y - 30), ways, cost: y * (beside ? 1 : 1.2) + bad * 400 + Math.max(0, high - 3) * 140 + (both ? 40 : 0) }; };
   const all = [plan(true, false), plan(true, true), plan(false, false), plan(false, true)], best = l => l.reduce((a, b) => b.cost < a.cost ? b : a);
   if (full === width) return best(all);
-  // beside an opened panel every name stays on the side where it was, as long as each word fits: whoever has just pressed something finds it again
   const was = layStrips(M, { width: full }), same = all.filter(p => p.fits && p.beside === was.beside);
   return same.find(p => p.both === was.both) ?? best(same.length ? same : all);
 }

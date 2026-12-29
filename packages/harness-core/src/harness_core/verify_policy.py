@@ -136,15 +136,14 @@ def validate_verify(raw: Mapping[str, Any]) -> VerifyPolicy:
 
 
 def for_workspace(policy: VerifyPolicy, workspace: Path, owner: Path) -> VerifyPolicy:
-    """Give every selector paths relative to its caller, including a linked member."""
+    """Give every selector paths relative to its caller, including a linked member. The committed policy of a member also counts
+    for paths that come from a plain folder around it without settings of its own."""
     from harness_core import radar
 
     local = radar.canonical_workspace(workspace)
     if local == owner:
         return policy
     if owner.is_relative_to(local):
-        # A committed member policy can be authoritative for paths submitted
-        # from a plain container that has no committed settings of its own.
         member = owner.relative_to(local).as_posix()
         return replace(
             policy,

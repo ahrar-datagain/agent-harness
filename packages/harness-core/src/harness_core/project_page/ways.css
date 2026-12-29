@@ -1,4 +1,4 @@
-/* The colours of the lines: printing inks on this paper. They only help, a line is told by its name, its number and its place. */
+/* Printing inks. They only help: a line is told by its name, its number and its place. */
 :root { --ways-1: #1E6B52; --ways-2: #B8561F; --ways-3: #2F5F94; --ways-4: #8C6A08; --ways-5: #7A4380; --ways-6: #1A7A82; --ways-7: #A93A66; --ways-8: #66701F; --ways-9: #5058A3; --ways-10: #84503A; --ways-11: #4C616D; --ways-12: #7C2F42; --ways-hole: var(--surface); --ways-back: .2; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --ways-1: #6FC3A2; --ways-2: #F0A074; --ways-3: #86B0E0; --ways-4: #DDB65C; --ways-5: #C79ACB; --ways-6: #69C1C8; --ways-7: #EC94B2; --ways-8: #B9C06A; --ways-9: #A7AEEA; --ways-10: #D0A68F; --ways-11: #A3B7C2; --ways-12: #DB8797; --ways-hole: var(--bg); --ways-back: .24; } }
 :root[data-theme=dark] { --ways-1: #6FC3A2; --ways-2: #F0A074; --ways-3: #86B0E0; --ways-4: #DDB65C; --ways-5: #C79ACB; --ways-6: #69C1C8; --ways-7: #EC94B2; --ways-8: #B9C06A; --ways-9: #A7AEEA; --ways-10: #D0A68F; --ways-11: #A3B7C2; --ways-12: #DB8797; --ways-hole: var(--bg); --ways-back: .24; }
@@ -24,4 +24,3 @@
 @media (max-width: 767.98px) { .part .ways-steps li { min-height: 44px; } .ways-steps li::before { top: 16px; } .ways-steps li:not(:last-child)::after { top: 22px; bottom: -22px; } .ways-on button, .ways-steps button { min-height: 32px; } .ways-on .ways-plate { margin-top: 5px; } }
 @media (prefers-reduced-motion: reduce) { .ways * { transition: none !important; } }
 
-/* B, the strips */

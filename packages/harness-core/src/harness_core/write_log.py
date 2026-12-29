@@ -48,14 +48,16 @@ class Reader(NamedTuple):
     pid: int
     start: int
     parent: int
-    # Its program, and the address that it came from if that was over ssh.
     name: str
+    """Its program."""
     ssh: str
-    # Whether it can write into the store, and whether it runs in a login session and not as a service.
+    """The address that it came from, if that was over ssh."""
     writes: bool
+    """It can write into the store."""
     login: bool
-    # The same for all that one command over ssh has started.
+    """It runs in a login session, and not as a service."""
     session: int
+    """The same for all that one command over ssh has started."""
 
     @property
     def key(self) -> str:
@@ -127,6 +129,7 @@ def looks() -> None:
 
 
 def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
+    """Whoever waited for it a minute ago can be gone now. So the reason is looked at again as long as it reads."""
     note, size = _note(config.state), _size(store)
     kept = cast(dict[str, Any], files.read_state(note, default={"seen": {}, "said": {}, "at": 0}))  # fmt: skip
     seen, said = cast(dict[str, float], kept["seen"]), cast(dict[str, str], kept["said"])  # fmt: skip
@@ -142,7 +145,6 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
         for key, first in seen.items():
             if now - first < LONG_S or (key == NOBODY and size <= HUGE):
                 continue
-            # Whoever waited for it a minute ago can be gone now. So the reason is looked at again as long as it reads.
             if key in said and (key == NOBODY or said[key].endswith(_stays(_keeps(found[key], store)))):  # fmt: skip
                 continue
             kept["at"] = now
@@ -163,7 +165,8 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
 
 
 def readers(store: Path) -> list[Reader]:
-    """All programs of this user that read this store without a break, but T3 itself and what it has started itself."""
+    """All programs of this user that read this store without a break, but T3 itself and what it has started itself. Most reads
+    take milliseconds, so only one that is seen each time counts."""
     own = 0
     with suppress(OSError, ValueError, LookupError, TypeError):
         own = int(json.loads((store.parent / "server-runtime.json").read_text())["pid"])
@@ -171,7 +174,6 @@ def readers(store: Path) -> list[Reader]:
         shared = _beside(store, "-shm").stat().st_ino
         pids = listener_cost.locked(_PROC, shared)
         for _ in range(SAMPLES - 1):
-            # Most reads take milliseconds, and one that was there by chance is gone by now.
             time.sleep(0.1)
             pids &= listener_cost.locked(_PROC, shared)
     except OSError, ValueError:
@@ -219,7 +221,9 @@ def began(start: int) -> float:
 
 
 def _keeps(one: Reader, store: Path) -> str:
-    """Why nobody but a person may end this one. Empty if nobody waits for it and it can't have changed anything."""
+    """Why nobody but a person may end this one. Empty if nobody waits for it and it can't have changed anything. SQLite opens
+    `-wal` and `-shm` for writing even for somebody who only reads, so those two don't count. What it reads can go to another
+    program first, and that one writes the file."""
     if one.parent != 1:
         parent = _PROC / str(one.parent) / "comm"
         name = ""
@@ -231,9 +235,7 @@ def _keeps(one: Reader, store: Path) -> str:
     if not one.ssh or not one.login:
         return "it was not started over ssh, so it may be a service"
     try:
-        # SQLite opens these two for writing even for somebody who only reads.
         beside = [_beside(store, end).stat() for end in ("-wal", "-shm")]
-        # What it reads can go to another program first, and that one writes the file.
         if leftovers.heard(leftovers.together(one.session), beside):
             return "somebody can still receive what it writes"
     except OSError as exc:
@@ -242,7 +244,7 @@ def _keeps(one: Reader, store: Path) -> str:
 
 
 def _about(config: paths.HarnessPaths, store: Path, one: Reader) -> str:
-    # First the end. What was seen gets old.
+    """The end comes first, because what was seen gets old."""
     why = _keeps(one, store) or _ends(one, store)
     where = f", from {neighbours.name_of(config.state, one.ssh)}" if one.ssh else ""
     who = f"`{one.name}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
@@ -256,7 +258,8 @@ def _stays(why: str) -> str:
 
 
 def _ends(one: Reader, store: Path) -> str:
-    """End it politely, and after ten seconds for good. Empty if it is gone, otherwise why not."""
+    """End it politely, and after ten seconds for good. Empty if it is gone, otherwise why not. Its number can belong to
+    somebody else a moment later, and a handle can't. So it is looked at once more behind that."""
     try:
         handle = os.pidfd_open(one.pid)
     except ProcessLookupError:
@@ -264,7 +267,6 @@ def _ends(one: Reader, store: Path) -> str:
     except OSError as exc:
         return f"that failed ({type(exc).__name__})"
     try:
-        # A number can belong to somebody else a moment later, and this handle can't. So it is looked at once more behind it.
         reads = one.pid in listener_cost.locked(
             _PROC, _beside(store, "-shm").stat().st_ino
         )

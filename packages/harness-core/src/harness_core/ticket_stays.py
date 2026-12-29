@@ -123,6 +123,7 @@ def stay(waits: float = 0) -> None:
 
 
 def _stays(config: paths.HarnessPaths) -> None:
+    """What a person has just done can have a next step, and that isn't kept waiting."""
     began, last = time.monotonic(), 0.0
     if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):  # fmt: skip
         rests(ELSEWHERE_S)
@@ -147,11 +148,11 @@ def _stays(config: paths.HarnessPaths) -> None:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    """Start it if nobody else has. Where systemd keeps it on, it is there already."""
+    """Start it if nobody else has. Where systemd keeps it on, it is there already. A look that is still writing here notes by
+    itself whose turn it is."""
     if not ticket_writer.writes(state, world):
         store = ticket_writer.store(state)
         if store.exists():
-            # A look that is still writing here notes by itself whose turn it is.
             with contextlib.suppress(HarnessError, sqlite3.Error), files.exclusive_lock(store.with_suffix(".lock"), timeout_s=0):  # fmt: skip
                 ticket_writer.turn(state, world, now)
         return

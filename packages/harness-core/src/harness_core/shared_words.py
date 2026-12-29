@@ -107,8 +107,6 @@ _TYPED: Final = f"""
       LEFT JOIN {_PROJECTS} p ON p.project_id = t.project_id
      WHERE m.thread_id = t.thread_id AND m.role = 'user' AND m.updated_at >= ? AND t.deleted_at IS NULL AND {words.TYPED}
 """
-# T3 marks every answer on a card as the owner's. In a helper's thread it was mostly an agent, so those don't count. A card
-# for a password or a key is of another kind, and nothing here reads it.
 _CARDS: Final = f"""
     SELECT r.resolved_at, r.thread_id, p.title, t.title, json_extract(r.payload_json, '$.answers'),
            json_extract(i.payload_json, '$.questions')
@@ -120,14 +118,14 @@ _CARDS: Final = f"""
        AND NOT (json_valid(t.payload_json)
                 AND coalesce(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') = 'subagent')
 """
+"""T3 calls every answer the owner's. In a helper's thread it was mostly an agent, so not those."""
 _LIVE: Final = f"SELECT t.thread_id FROM {_THREADS} t WHERE t.deleted_at IS NULL"
-# In a thread that came from another machine, or from before T3's time, all that anybody has said to it stands there as the
-# owner's.
 _CAME: Final = f"""
     SELECT t.thread_id FROM {_THREADS} t WHERE EXISTS (
       SELECT 1 FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
        WHERE m.thread_id = t.thread_id AND m.role = 'user' AND {words.BROUGHT})
 """
+"""Threads from elsewhere or from before T3. All that anybody said there stands as the owner's."""
 
 
 class Row(NamedTuple):
@@ -200,7 +198,8 @@ def _t3() -> Generator[sqlite3.Connection]:
 
 
 def _typed(db: sqlite3.Connection, since: str) -> list[Row]:
-    """What was typed since then, with all that an agent has said before it. `_clean` makes one sentence of that."""
+    """What was typed since then, with all that an agent has said before it. `_clean` makes one sentence of that. A card for a
+    password or a key is of another kind, and nothing here reads it."""
     rows: list[Row] = []
     for at, thread, project, title, raw, before in db.execute(_TYPED, (since,)):
         text, attached = json.loads(raw)
@@ -295,6 +294,8 @@ def settle() -> None:
 
 
 def _settle(config: paths.HarnessPaths) -> None:
+    """The text can still have a password in it if a run is at work or was cut off, or if somebody has named one only today.
+    Then it is cleaned once more."""
     began, chosen = time.time(), history_state.settings()
     state, known, of = _state(chosen)
     last = _kept(config)
@@ -309,7 +310,6 @@ def _settle(config: paths.HarnessPaths) -> None:
     size, rows = len(known), _clean(rows, known)
     text = _from_text(chosen, state, known, skip)
     if len(known) > size or known.which() != state.secrets:
-        # A run is at work or was cut off, or somebody has named a password only today: the text can still have it.
         rows, text = _clean(rows, known), _clean(text, known)
     rows += text
     since = _utc(began - _BEHIND_S)
@@ -324,13 +324,13 @@ def _lock(config: paths.HarnessPaths, name: str) -> Path:
 
 def _own(config: paths.HarnessPaths) -> tuple[list[list[Row]], float]:
     """What was typed here, up to the last night and since then, and up to when that goes. It is this moment, or if T3 can't be
-    read just now, when that went well last."""
+    read just now, when that went well last. As long as the night is at work, its text and what it knows change all the time, so
+    no new one is begun then."""
     chosen = history_state.settings()
     state, known, of = _state(chosen)
     kept = _kept(config)
     new = not kept or kept.of != of
     if new and not files.lock_is_held(_lock(config, "own")):
-        # As long as the night is at work, its text and what it knows change all the time.
         if not kept or not history_state.at_work(chosen):
             migration_view.away("from harness_core.shared_words import settle; settle()")  # fmt: skip
     if not kept:
@@ -415,7 +415,8 @@ def _others(config: paths.HarnessPaths) -> list[str]:
 
 
 def give(config: paths.HarnessPaths) -> int:
-    """`harness commits words`, started over ssh: take the list of the machine that has come, and give it all others."""
+    """`harness commits words`, started over ssh: take the list of the machine that has come, and give it all others. The other
+    one hangs up only after the last word. Else it could do so while its list is being put down here."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(_LIMIT_S)
     out: list[bytes] = []
@@ -447,7 +448,6 @@ def give(config: paths.HarnessPaths) -> int:
         _tidy(config, others)
         for data in out:
             files.write_all(1, data)
-        # The other one hangs up only after this. Else it could do so while its list is being put down here.
         shared.say(1, {"kept": True})
     except No as no:
         with suppress(BrokenPipeError):
@@ -503,14 +503,14 @@ def due(config: paths.HarnessPaths, place: Place) -> None:
 
 
 def visit(config: paths.HarnessPaths, place: Place) -> None:
-    """Leave the list of this machine at the place, and take along those of the others that have changed."""
+    """Leave the list of this machine at the place, and take along those of the others that have changed. If the place has only
+    now left on this machine by what it is known, it is asked once more."""
     with files.exclusive_lock(_lock(config, "visit"), timeout_s=0):
         last, row = _seen(config), dict[str, Any]()
         try:
             try:
                 row = _visit(config, place, last)
             except Again:
-                # The place has only now left on this machine by what it is known.
                 row = _visit(config, place, last)
         except (No, HarnessError, OSError, KeyError, TypeError, ValueError) as exc:
             why = _why(exc)
@@ -563,7 +563,8 @@ def _visit(
 
 def everywhere(config: paths.HarnessPaths, *, visits: bool = True) -> Found:
     """All that the owner has typed, as far as it is known here, and how old the part of each machine is. Without `visits` nobody
-    else is asked first, for whoever can't wait."""
+    else is asked first, for whoever can't wait. As long as the place doesn't answer, nothing new comes from any other machine
+    either. The place doesn't always stand in its own settings: it is the one to which others have come."""
     place = shared.place(config)
     me = neighbours.name_here(config.state) or "this machine"
     if place and not place.here and visits:
@@ -579,10 +580,8 @@ def everywhere(config: paths.HarnessPaths, *, visits: bool = True) -> Found:
         ages.append(Age(me, 0, _why(exc)))
     seen = _seen(config)
     if place and not place.here:
-        # As long as the place doesn't answer, nothing new comes from any other machine either.
         there, late = seen.get("there", {}), seen.get("why", "")
     else:
-        # The place doesn't always stand in its own settings. It is the one to which others have come.
         others, late = _others(config), ""
         there = {x: seen.get(x, {}) for x in others if seen.keys() & {*others}}
     if place and not there:

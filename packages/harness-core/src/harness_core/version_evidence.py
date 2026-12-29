@@ -17,22 +17,27 @@ from typing import NamedTuple
 from harness_core import selection
 from harness_core.roster_contract import WRITING_KINDS
 
-NAMED = 3  # hand-ins and failures that are named
+NAMED = 3
+"""Hand-ins and failures that are named."""
 
 
 type Of = tuple[str, str]
-type Proof = tuple[str, str]  # a run, and what it was taken for
+type Proof = tuple[str, str]
+"""A run, and what it was taken for."""
 
 
 class Target(NamedTuple):
     instance: str
     model: str
-    since: float  # its first sight here. What it did well before does not count
-    # When a person took it back in. What it did badly before is forgiven.
+    since: float
+    """Its first sight here. What it did well before doesn't count."""
     allowed: float
+    """When a person took it back in. What it did badly before is forgiven."""
     until: float
-    after: float = 0  # what it did badly counts only if it ended after that
-    chosen: float = 0  # when a person chose it
+    after: float = 0
+    """What it did badly counts only if it ended after that."""
+    chosen: float = 0
+    """When a person chose it."""
 
 
 class HandIn(NamedTuple):
@@ -50,30 +55,32 @@ class Failure(NamedTuple):
 
 @dataclass
 class Evidence:
-    finished: str | None = None  # the last run that it finished
-    clean: str | None = None  # a hand-in of written code that needed no correction
-    returned: str | None = None  # one that did
-    # Why it plainly does not work here: a rule of ours broken in two threads, or two threads
-    # in which it did not start and a run of another model between them.
+    finished: str | None = None
+    """The last run that it finished."""
+    clean: str | None = None
+    """A hand-in of written code that needed no correction."""
+    returned: str | None = None
+    """One that did."""
     bad: tuple[str, tuple[Proof, ...]] | None = None
-    # The same by what ended after a person chose it alone, and whether what was there up to
-    # their word is enough by itself. Exactly then they knew of it.
+    """A rule broken in two threads, or no start in two and a run of another model between them."""
     since: tuple[str, tuple[Proof, ...]] | None = None
+    """The same by what ended after a person chose it alone."""
     knew: bool = False
+    """What was there up to their word is enough by itself. Exactly then they knew of it."""
     unmarked: list[HandIn] = field(default_factory=list[HandIn])
-    more: bool = False  # there are more of those
-    # Runs that asked for it, of which nobody can tell who answered.
+    more: bool = False
+    """There are more of those."""
     unclear: bool = False
-    # The first run that it finished since anybody forgave it, and when that ended.
+    """Runs asked for it, and nobody can tell who answered."""
     worked: tuple[str, float] | None = None
+    """The first run that it finished since anybody forgave it, and when that ended."""
 
 
 _KINDS = ",".join(f"'{kind}'" for kind in WRITING_KINDS)
 _GIVEN = """WITH t AS MATERIALIZED (SELECT value->>0 instance,value->>1 model,
   value->>2 since,value->>3 allowed,value->>4 until,value->>5 after FROM json_each(?1))"""
-# A run is about a version as it was settled when it was read in (`runs.version`). Either
-# that version answered it, or nobody did.
 _ASKED = "r.instance=t.instance AND r.configured_model=t.model COLLATE NOCASE"
+# A run is about the version of when it was read in. Either that one answered it, or nobody did.
 _OF = f"{_ASKED} AND r.version=t.model AND r.answered<>'[]'"
 _NOBODY = f"{_ASKED} AND r.version=t.model AND r.answered='[]'"
 
@@ -90,8 +97,8 @@ _BROKE_OF = f"r.broke_of={_of(selection.BROKE_OF, 'r')}"
 
 def _counts(since: str, until: str = "t.until") -> str:
     """The one rule for which runs count. A time in the future is no evidence, nor an end
-    before the start, nor a run that T3 now shows otherwise than it was recorded."""
-    # The second line says nothing new. It is there so that no index is read from its start.
+    before the start, nor a run that T3 now shows otherwise than it was recorded. That it ended after `since` says nothing new.
+    It is there so that no index is read from its start."""
     return f"""r.completed_at<={until} AND r.completed_at>={since}
     AND coalesce(r.started_at,r.requested_at) BETWEEN {since} AND r.completed_at
     AND r.run_id NOT IN (SELECT run_id FROM refused)"""
@@ -139,9 +146,9 @@ def _unclear(version: str) -> str:
       WHERE {_ASKED} AND r.version {version} AND r.status='completed' AND {_counts("t.since")})"""
 
 
-# The last hand-in of each thread in which nobody marked one. A review is none, and a mark
-# without the kind of work says nothing about writing.
 _CODE = f"(%s.kind IS NULL OR %s.kind IN ({_KINDS}))"
+"""A review is no hand-in, and a mark without the kind of work says nothing about writing."""
+# The last hand-in of each thread in which nobody marked one.
 _UNMARKED = f"""{_GIVEN} SELECT t.instance,t.model,
     (SELECT json_group_array(json_array(run_id,thread_id,kind)) FROM (
       SELECT r.run_id,r.thread_id,r.kind FROM runs r INDEXED BY versions
@@ -257,9 +264,9 @@ def fallen(
 
 
 def asked(db: sqlite3.Connection, models: Iterable[tuple[str, str, str]]) -> set[Of]:
-    """The lines of those versions that were ever asked for here, also if nobody answered."""
+    """The lines of those versions that were ever asked for here, also if nobody answered. With DISTINCT, SQLite would read
+    every run of a version whose line it has found before."""
     rows = db.execute(
-        # With DISTINCT, SQLite reads every run of a version whose line it has found before.
         """SELECT c.value->>0,c.value->>1 FROM json_each(?) c WHERE EXISTS(
           SELECT 1 FROM runs WHERE instance=c.value->>0
             AND configured_model=c.value->>2 COLLATE NOCASE)""",

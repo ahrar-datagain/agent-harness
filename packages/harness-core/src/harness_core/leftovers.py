@@ -48,11 +48,11 @@ again."""
 
 
 def _managers() -> list[int]:
-    """Who adopts what nobody waits for any more: the first program of the machine, and the manager of this user."""
+    """Who adopts what nobody waits for any more: the first program of the machine, and the manager of this user. The manager's
+    helper for sign-ins stands there as well, and has no children."""
     me = os.getuid()
     its = f"/sys/fs/cgroup/user.slice/user-{me}.slice/user@{me}.service/init.scope/cgroup.procs"
     try:
-        # Its helper for sign-ins stands there as well, and has no children.
         return [1, *map(int, Path(its).read_text().split())]
     except OSError:
         return [1]
@@ -126,7 +126,8 @@ def _is_shell(pid: int) -> bool:
 
 
 def found(session: str, managers: Sequence[int] = ()) -> dict[int, int]:
-    """What the ended commands of this session have left running: its number, and when it began."""
+    """What the ended commands of this session have left running: its number, and when it began. One that was put into a unit of
+    its own is to go on, so it isn't among them."""
     now, out = time.monotonic(), dict[int, int]()
     seen = [pid for one in managers or _managers() for pid in children(one)]
     for pid in _others.keys() - set(seen):
@@ -139,7 +140,6 @@ def found(session: str, managers: Sequence[int] = ()) -> dict[int, int]:
             _others[pid] = now
             continue
         agent = int(tags.get(_AGENT, "")) if tags.get(_AGENT, "").isdigit() else 0
-        # Whoever was put into a unit of its own is to go on.
         if tags.get(_MINE) != session or not agent or _group(pid) != _group(agent):
             continue
         if (began := _started(pid)) and not _goes_on(pid, agent):
@@ -177,7 +177,6 @@ _SHELLS: Final = frozenset(("bash", "dash", "sh"))
 _FOLDERS: Final = frozenset(("", "/bin", "/usr/bin", "/usr/local/bin", "~/.local/bin", f"{Path.home()}/.local/bin"))  # fmt: skip
 """Where these programs lie if somebody names the folder. In any other, one that is called `find` can be anything."""
 _OPTIONS: Final = {
-    # What starts another program or writes a file. A longer name that begins like one is refused as well.
     **dict.fromkeys(("find", "bfs"), re.compile(r"-(exec|ok|delete|rm|fprint|fls)")),
     "rg": re.compile(r"--(pre|hostname-bin)"),
     **dict.fromkeys(
@@ -187,6 +186,7 @@ _OPTIONS: Final = {
     "sort": re.compile(r"--(o|co)|-[^-]*o"),
     "date": re.compile(r"--s|-[Ru]*s"),
 }
+"""What starts a program or writes a file. A longer name that begins like one is refused as well."""
 _OPEN: Final = "\0"
 """Stands in a word for what the shell only fills in later."""
 _TIMEOUT: Final = re.compile(
@@ -219,10 +219,10 @@ class Program(NamedTuple):
     pid: int
     began: int
     parent: int
-    # The same for all that one command over ssh has started: sshd gives each a session of its own.
     session: int
-    # The program file itself. What it calls itself can be anything.
+    """The same for all that one command over ssh has started: sshd gives each a session of its own."""
     name: str
+    """The program file itself. What it calls itself can be anything."""
     words: tuple[str, ...]
 
 
@@ -277,24 +277,26 @@ def forgotten() -> list[Program]:
 
 
 def together(session: int) -> list[Program]:
-    """All that this command has started, but what has left its session. Whatever can't be looked at is in it without a name."""
+    """All that this command has started, but what has left its session. Whatever can't be looked at is in it without a name.
+    Whoever could start something else comes first. What has no beginning any more only waits to be cleared away."""
     pids = [int(name) for name in os.listdir(_PROC) if name.isdigit()]
     found = [_program(pid) or Program(pid, _started(pid), 0, session, "?", ()) for pid in pids if _session(pid) == session]  # fmt: skip
-    # Whoever could start something else first. What has no beginning any more only waits to be cleared away.
     return sorted((one for one in found if one.began), key=lambda one: one.name not in _SHELLS)  # fmt: skip
 
 
 def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> bool:
     """Whether one of these writes to where somebody can still find or receive it: a file, a program, a connection. Then it was
-    meant to go on, and isn't forgotten. What lies ``beside`` a store and only SQLite writes doesn't count."""
+    meant to go on, and isn't forgotten. What lies ``beside`` a store and only SQLite writes doesn't count. What belongs to
+    somebody else is for `_does_more` to say. A place for events of the kernel has no kind, and a file without a name is one for
+    sorting, so neither counts."""
     inside, ends = set[tuple[int, int]](), list[tuple[Program, Path, os.stat_result]]()
     for one in all_:
-        if one.name == "?":  # It belongs to somebody else. `_does_more` says so.
+        if one.name == "?":
             continue
         folder = _PROC / str(one.pid)
         with _while_there(one):
             for handle in os.listdir(folder / "fd"):
-                with suppress(FileNotFoundError):  # It was closed just now.
+                with suppress(FileNotFoundError):
                     what = os.stat(folder / "fd" / handle)
                     flags = (folder / "fdinfo" / handle).read_text().split("flags:", 1)[1]  # fmt: skip
                     mode = int(flags.split()[0], 8) & os.O_ACCMODE
@@ -306,7 +308,6 @@ def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> boo
                         ends.append((one, folder / "fd" / handle, what))
     for one, path, what in ends:
         kind = stat.S_IFMT(what.st_mode)
-        # A place for events of the kernel has no kind. A file without a name is one for sorting.
         if not kind or kind == stat.S_IFREG and not what.st_nlink or any(os.path.samestat(what, each) for each in beside):  # fmt: skip
             continue
         if kind == stat.S_IFCHR and what.st_rdev == os.makedev(1, 3):
@@ -342,14 +343,13 @@ def _goes(one: Program) -> bool:
 
 def _commands(text: str) -> list[list[str]] | None:
     """The commands of a shell text and their words. None if there is more in it than words, joined by `|`, `;`, `&&`, `||` or a
-    new line."""
+    new line. To a shell a backslash at the end of a line joins it with the next one, also in the middle of a word."""
     out, word, at = [list[str]()], "", 0
     inside = False
     while at < len(text):
         if not (found := _TEXT.match(text, at)):
             return None
         at, kind = found.end(), str(found.lastgroup)
-        # To a shell the two lines are one, also in the middle of a word.
         if kind == "joined":
             continue
         if kind in ("space", "next", "away"):
@@ -368,7 +368,8 @@ def _commands(text: str) -> list[list[str]] | None:
 
 
 def _reads(words: Sequence[str]) -> bool:
-    """Whether this command can do nothing but read, and say what it has read."""
+    """Whether this command can do nothing but read, and say what it has read. The second file of `uniq` is where it writes to,
+    and one word with a star can become two."""
     words = [*words]
     while words and _LANGUAGE.fullmatch(words[0]):
         words.pop(0)
@@ -391,7 +392,6 @@ def _reads(words: Sequence[str]) -> bool:
     refused = _OPTIONS.get(name)
     if refused and any(refused.match(one) or one.startswith(_OPEN) or one.startswith("-") and _OPEN in one for one in rest):  # fmt: skip
         return False
-    # The second file of `uniq` is where it writes to, and one word with a star can become two.
     several = "--" in rest or _OPEN in "".join(rest) or sum(one == "-" or not one.startswith("-") for one in rest) > 1  # fmt: skip
     return name != "uniq" or not several
 
@@ -439,7 +439,8 @@ def _writes(one: Program) -> bool:
 
 
 def look(state: Path) -> None:
-    """Once a minute, for the listener. An end can take twenty seconds, so that has a process of its own."""
+    """Once a minute, for the listener. An end can take twenty seconds, so that has a process of its own. What the listener
+    before this one has named only the note knows."""
     if sys.platform != "linux":
         return
     from harness_core import migration_view
@@ -448,7 +449,6 @@ def look(state: Path) -> None:
     for key in _first.keys() - here.keys():
         del _first[key]
     if not _asked:
-        # What the listener before this one has named only the note knows.
         _asked.update({"": 0, **dict.fromkeys(_named(state), NAMED_S)})
     waited = {key: now - _first.setdefault(key, now) for key in here}
     due = {key: int(s // NAMED_S) * NAMED_S or WAITS_S for key, s in waited.items() if s >= WAITS_S}  # fmt: skip
@@ -465,14 +465,15 @@ def look(state: Path) -> None:
 
 
 def ends(ask: str) -> None:
-    """End those of them that only read, and name the others once."""
+    """End those of them that only read, and name the others once. An end takes twenty seconds at most, and there can be
+    several, so it waits long for its lock. Its programs are asked for before it is ended, and whatever is said waits until all
+    of them are."""
     from harness_core import files, paths
     from harness_core.errors import HarnessError
 
     config, asked = paths.resolve(), cast(dict[str, list[str]], json.loads(ask))
     config.ensure_state_dir(config.state)
     note = _note(config.state)
-    # An end takes twenty seconds at most, and there can be several.
     with suppress(HarnessError), files.exclusive_lock(note.with_suffix(".lock"), timeout_s=300):  # fmt: skip
         kept = cast(dict[str, Any], files.read_state(note, default={"named": [], "ended": []}))  # fmt: skip
         before = json.dumps(kept)
@@ -481,12 +482,10 @@ def ends(ask: str) -> None:
         for key in asked["due"]:
             if not (one := _still(key)) or key in kept["named"]:
                 continue
-            # Nobody can ask it for its programs once it is gone.
             programs, came = _programs(one)
             why = _end(one)
             if why is not None and (not why or key in asked["named"]):
                 went.append((one, programs, came, why))
-        # Whatever is said waits until all of them are ended.
         for one, programs, came, why in went:
             what = _what(config.state, one, programs, came)
             if not why:
@@ -513,8 +512,8 @@ def _over(state: Path, key: str) -> bool:
 
 
 def _programs(one: Program) -> tuple[str, str]:
-    """Its programs, and the address that it came from."""
-    # Only which programs, and never what they were started with. A password can stand anywhere in that.
+    """Its programs, and the address that it came from. Never what they were started with, because a password can stand anywhere
+    in that."""
     names = dict.fromkeys(each.name for each in together(one.session))
     what = ", ".join([name for name in names if name not in (*_SHELLS, "?")][:4]) or one.name  # fmt: skip
     try:
@@ -547,13 +546,13 @@ def _names(state: Path, one: Program, what: str, why: str) -> bool:
 
 def _end(one: Program) -> str | None:
     """End it with all that it has started, politely, and after ten seconds for good. Empty if it is gone, otherwise why not, and
-    None if somebody hears it after all."""
+    None if somebody hears it after all. A number can belong to somebody else a moment later, and a handle can't. So all of it
+    is looked at once more behind the handles."""
     handles: dict[str, int] = {}
     try:
         for each in together(one.session):
             with suppress(ProcessLookupError):
                 handles[_key(each)] = os.pidfd_open(each.pid)
-        # A number can belong to somebody else a moment later, and these handles can't. So all of it is looked at behind them.
         all_ = together(one.session)
         if not _still(_key(one)) or not all_ or {_key(each) for each in all_} - handles.keys():  # fmt: skip
             return "it was no longer the same when it was looked at again"

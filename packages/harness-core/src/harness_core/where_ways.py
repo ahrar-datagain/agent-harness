@@ -198,9 +198,9 @@ def _in_order(some: Collection[str], needs: Mapping[tuple[str, str], float], dem
 
 
 def _weight(deed: Deed, demand: Counter[str]) -> float:
-    """How much would be missing without it: what many need, and where many come in."""
+    """How much would be missing without it: what many need, and where many come in. Where a person or another program comes in
+    counts more than what starts inside."""
     kind = {MAKES: 1.5, CHANGES: 1.0, READS: 0.5, REMOVES: 0.4}[deed.what]
-    # Where a person or another program comes in counts more than what starts inside.
     kind *= 0.4 if all(step.kind == EVENT for step in deed.doors) else 1.0
     return math.sqrt(deed.worth) * kind * math.log(2 + demand[deed.data]) * (1 + math.log(1 + len(deed.doors) + deed.uses))  # fmt: skip
 
@@ -216,8 +216,8 @@ def _needs_first(a: Deed, b: Deed) -> bool:
 
 
 def _before(a: Deed, b: Deed, at: Mapping[str, int], calls: Collection[tuple[str, str]]) -> float:  # fmt: skip
-    """How much says that `a` comes before `b`, and not the other way round."""
-    # Whoever makes something comes before all that finds it there.
+    """How much says that `a` comes before `b`, and not the other way round. Whoever makes something comes before all that finds
+    it there. To look at something and to clear it away comes last."""
     says = 1.0 * len(a.makes & (b.reads | b.writes) - b.makes)
     says += (
         1.0 if a.data in b.reads and a.data not in b.makes and a.what == MAKES else 0.0
@@ -228,7 +228,6 @@ def _before(a: Deed, b: Deed, at: Mapping[str, int], calls: Collection[tuple[str
         says += 0.6
     if a.data == b.data and _WHEN[a.what] < _WHEN[b.what]:
         says += 0.8
-    # To look at something and to clear it away comes last.
     if _WHEN[a.what] < 2 <= _WHEN[b.what]:
         says += 2.0
     return says
@@ -308,10 +307,10 @@ def _also(ways: Sequence[Way], all_: Sequence[Deed], demand: Counter[str]) -> li
 
 
 def ways(steps: Sequence[Step], links: Sequence[Link]) -> list[Way]:
-    """What people do with this program, the ways that most of it is there for first."""
+    """What people do with this program, the ways that most of it is there for first. Only what is handed on holds steps
+    together: one writes it, and one reads it."""
     all_ = deeds(steps, links)
     pairs, needs, demand = _hang(all_)
-    # Only what is handed on holds steps together: one writes it, and one reads it.
     handed = {one for deed in all_ for one in deed.writes} & {one for deed in all_ for one in deed.reads}  # fmt: skip
     pairs = {pair: w for pair, w in pairs.items() if w > 0 and handed.issuperset(pair)}
     near = where_parts.around(pairs, handed)

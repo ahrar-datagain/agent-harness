@@ -78,12 +78,13 @@ def _kept(at: Path) -> Row:
 
 
 def said(folder: Path) -> str | None:
-    """For a hook: the text for whoever works in this folder. Empty if it is no program that is read here, and None as long as it isn't made."""
+    """For a hook: the text for whoever works in this folder. Empty if it is no program that is read here, and None as long as
+    it isn't made. The first text of a program without its ways is held back while these are looked for: whoever waits for them
+    has all of it in one."""
     around = own_changes.checkouts(folder)
     if not 0 < len(around) <= ONE_PROJECT:
         return ""
     kept = _kept(_store([git for _, git in around]))
-    # The first one of a program without its ways, while these are looked for: whoever waits for them has all of it in one.
     if not kept or kept.get("asks") and 0 <= time.time() - kept["made"] < ASKS_S:
         return None
     return str(kept["text"])
@@ -169,7 +170,8 @@ _BROKEN: Final = (HarnessError, OSError, sqlite3.Error, ValueError, LookupError,
 
 def keep(folder: str) -> None:
     """Make the map of the main line as it stands now, its parts, the ways through it and then this text. In a process of its own, one for
-    each program."""
+    each program. Until the ways of this picture are there, everybody has the text of before. That there is no code to read
+    holds as long as the commit does, and any other reason can be gone the next time. If another one is at it, this one ends."""
     signal.alarm(LIMIT_S)
     around = own_changes.checkouts(Path(folder))
     at = _store([git for _, git in around])
@@ -240,7 +242,8 @@ def _ways(
 
 def _text(kept: Mapping[str, Any], often: Sequence[tuple[str, int]], left: str, ways: Sequence[Mapping[str, Any]]) -> str:  # fmt: skip
     """As much as fits. First the second file of each part goes, then the end of its sentence, then the ways that say least, the rest of the
-    sentences, and at last what would be the smallest parts."""
+    sentences, and at last what would be the smallest parts. With a name as long as a page, for example, only the first line and
+    how to ask are left."""
     parts: list[where_picture.Part] = sorted(kept["parts"], key=lambda part: -part["lines"])  # fmt: skip
     if not parts:
         return ""
@@ -264,16 +267,15 @@ def _text(kept: Mapping[str, Any], often: Sequence[tuple[str, int]], left: str, 
         )
         if tokens(text) <= MOST:
             return text
-    # A name as long as a page, for example.
     return "\n".join([BEGINS, more, _ASK])
 
 
 def tokens(text: str) -> int:
     """How many tokens a provider makes of it at most. On ten texts, seven of real programs and three with awkward names of files, this was one to
-    a fifth more than what Claude counted. By letters alone one with numbers in its names had twice as many as it should."""
+    a fifth more than what Claude counted. By letters alone one with numbers in its names had twice as many as it should. A
+    letter of another alphabet is one or two."""
     found = 0.0
     for one in _PIECE.finditer(text):
-        # A letter of another alphabet is one or two.
         found += (
             1.6
             if one["wide"]
@@ -304,7 +306,8 @@ def _rows(parts: Sequence[where_picture.Part], many: int, letters: int, ways: Se
 
 
 def _short(named: Sequence[str]) -> dict[str, str]:
-    """Up to two folders in which many of these files lie, so that their long beginning is said once: `core/src/ lies in packages/`."""
+    """Up to two folders in which many of these files lie, so that their long beginning is said once: `core/src/ lies in
+    packages/`. Every second folder is called `src`, so that alone would say nothing."""
     found: dict[str, str] = {}
     left = [*named]
     tops = {file.partition("/")[0] for file in named}
@@ -313,7 +316,6 @@ def _short(named: Sequence[str]) -> dict[str, str]:
         for file in left:
             steps = file.split("/")[:-1]
             for n in range(1, len(steps)):
-                # Every second folder is called `src`, so that alone would say nothing.
                 name = (
                     steps[n] if steps[n] not in _ANY else "/".join(steps[n - 1 : n + 1])
                 )

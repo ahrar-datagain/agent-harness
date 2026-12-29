@@ -181,12 +181,11 @@ class Server:
 
     def _ask(self, method: str, path: str, body: Row | None = None, *, why: str) -> Row | None:  # fmt: skip
         """The answer, or None if nothing is there. An entry whose newest version was deleted in the server's own page is
-        nothing too, and only `Held.version` still counts."""
+        nothing too, and only `Held.version` still counts. A sign-in counts for an hour, so after a 403 there is one more."""
         if not self._token:
             self._sign_in()
         status, said = self._send(method, path, body, why)
         if status == 403:
-            # The sign-in counts for an hour.
             self._sign_in()
             status, said = self._send(method, path, body, why)
         if status in (200, 204):
@@ -201,18 +200,18 @@ class Server:
         raise no("silent")
 
     def get(self, name: str, *, why: str, version: int = 0) -> Held:
-        """With its values. ``why`` stands in the server's log, and without `SAID` in front it counts as a use."""
+        """With its values. ``why`` stands in the server's log, and without `SAID` in front it counts as a use. What somebody
+        has put in by hand has no `_about`, so nobody knows for whom it is. A field that a person has added in the server's own
+        page is hidden, because nobody has said that it may be read."""
         asked = f"?version={version}" if version else ""
         said = self._ask("GET", f"vault/data/open/{quote(name)}{asked}", why=why)
         if said is None:
             return Held(name, 0, {}, {}, {})
         data, more = cast(Row, said["data"]), cast(Row, said["data"]["metadata"])
         values = dict(cast(Row, data.get("data") or {}))
-        # What somebody has put in by hand has no `_about`, so nobody knows for whom it is.
         about, notes = _sound(values.pop(ABOUT, None)), cast(Row, more.get("custom_metadata") or {})  # fmt: skip
         if about:
             values = {one: it if isinstance(it, str) else json.dumps(it) for one, it in values.items()}  # fmt: skip
-            # A field that a person has added in the server's own page is hidden, because nobody has said that it may be read.
             about = about | {"fields": {one: about["fields"].get(one, True) for one in values}}  # fmt: skip
         return Held(name, int(more["version"]), about, values, notes)
 
@@ -237,6 +236,9 @@ class Server:
             return Held(name, int(info["current_version"]), {}, {}, {})
 
     def _held(self, name: str, info: Row) -> Held:
+        """If the notes are of another version, whoever wrote was cut off, or a person has changed it in the server's own page.
+        There a new password keeps the number of the one before, and would count as refused with it. So it gets a new one
+        here."""
         version = int(info["current_version"])
         notes = cast(dict[str, str], info.get("custom_metadata") or {})
         versions = cast(dict[str, Row], info["versions"])
@@ -245,12 +247,10 @@ class Server:
             return Held(name, version, {}, {}, notes)
         if notes.get("of") == str(version) and (about := _about(notes)):
             return Held(name, version, about, {}, notes)
-        # Whoever wrote the value was cut off before the metadata, or a person has changed it in the server's own page.
         held = self.get(name, why=f"{SAID}look")
         if held.about:
             shown = [one for one, hidden in held.about["fields"].items() if not hidden]
             if (mark := self.mark(held.values, shown)) != held.about["mark"]:
-                # There a new password keeps the number of the one before, and would count as refused with it.
                 held = held._replace(about=held.about | {"id": secrets.token_hex(12), "mark": mark, "refused": False})  # fmt: skip
                 self.put(held)
                 return held._replace(version=version + 1, values={})
@@ -285,8 +285,8 @@ class Server:
         self._note(held._replace(version=version))
 
     def _note(self, held: Held) -> None:
+        """What there was of an older one goes. The words about a value stay, because they name the one that they mean."""
         new: dict[str, str | None] = {**_notes(held.about), "of": str(held.version)}
-        # What there was of an older one goes. The words about a value stay, they name the one that they mean.
         before = {one for one in held.notes if one.partition(".")[0] in _SHAPES}
         broken = [one for one in held.notes if one.startswith(BROKEN)]
         newest = sorted(broken, key=lambda one: held.notes[one], reverse=True)
@@ -338,11 +338,12 @@ def _notes(about: Row) -> dict[str, str | None]:
 
 
 def _about(notes: Mapping[str, str]) -> Row:
+    """A line goes on only if it is full. Else the next one is left from a longer text, by somebody who wrote at the same
+    time."""
     about: Row = {}
     for key in _SHAPES:
         text = line = notes.get(key, "")
         n = 1
-        # A line goes on only if it is full. Else the next one is left from a longer text, by somebody who wrote at the same time.
         while (more := notes.get(f"{key}.{n}")) and len((line + more[0]).encode()) > _NOTE:  # fmt: skip
             text, line, n = text + more, more, n + 1
         with suppress(ValueError):

@@ -131,6 +131,7 @@ class _Folder:
 
 
 def _folders(seen: threads.Look) -> dict[str, _Folder]:
+    """Who works in the folder of another thread comes after it."""
     found: dict[str, _Folder] = {}
 
     def add(at: str, own: bool, who: Address, active: bool) -> None:
@@ -139,7 +140,6 @@ def _folders(seen: threads.Look) -> dict[str, _Folder]:
             one.people.append(who)
             one.active |= active
 
-    # Who works in the folder of another thread comes after it.
     for t in sorted(seen.threads, key=lambda t: bool(t.parent)):
         who = seen.machine, t.id
         add(t.folder or t.root, bool(t.folder), who, t.state in ACTIVE)
@@ -194,13 +194,13 @@ def _rules(
 ) -> dict[str, Row]:
     """What the policy that holds for each repository says: which files count for nobody, and which lines are published.
     All worktrees of a repository have the same, so it is asked for once. `was` has the last ones by repository: they go
-    on for as long as the file cannot be read, because somebody may just be writing it."""
+    on for as long as the file cannot be read, because somebody may just be writing it. It is read in the main checkout, because
+    a worktree can go at any time and all have the same rule."""
     from harness_core import migration_map, workspace_policy
 
     found: dict[str, Row] = {}
     for checkout, git in inside:
         if git not in known:
-            # A worktree can go at any time, and all others have the rule of this one.
             main = Path(git).parent if Path(git).name == ".git" else Path(checkout)
             rule: Row = {"ignore": [], "lines": [], **was.get(git, {}), "broken": ""}
             try:
@@ -243,26 +243,28 @@ def _lists(path: str, ignore: tuple[str, ...]) -> frozenset[str]:
 class Memory:
     """What the process that stays has read. All of it can be read again, and none of it changes without a sign."""
 
-    # What the last comparison wants to know of Git.
     git: Asked = Asked()
-    # Of each log the sign of the file, and what it says.
+    """What the last comparison wants to know of Git."""
     logs: dict[Path, tuple[object, own_changes.Log]] = field(
         default_factory=dict[Path, tuple[object, own_changes.Log]]
     )
-    # By repository: commits that are on no branch any more, or that are gone, and what the published lines have.
+    """Of each log the sign of the file, and what it says."""
     old: dict[str, dict[str, own_changes.Commit | None]] = field(
         default_factory=dict[str, dict[str, own_changes.Commit | None]]
     )
+    """By repository, commits that are on no branch any more, or that are gone."""
     copies: dict[str, tuple[list[str], set[str]]] = field(
         default_factory=dict[str, tuple[list[str], set[str]]]
     )
-    # What Git has said of the open files, and by repository of the open commits: for which published lines and branches.
+    """By repository, what the published lines have."""
     diffs: own_changes.Diffs = field(default_factory=dict[Path, Any])
+    """What Git has said of the open files."""
     open: dict[str, tuple[list[str], set[str], dict[str, own_changes.Commit]]] = field(
         default_factory=dict[str, tuple[list[str], set[str], Any]]
     )
-    # How far the clock is from the one that nobody can set.
+    """By repository, the published lines and branches that Git was asked for, and their open commits."""
     clock: float = field(default_factory=lambda: time.time() - time.monotonic())
+    """How far the clock is from the one that nobody can set."""
 
     def forgets(self) -> None:
         """If somebody has set the clock, no time says any more whether a file is still the same."""
@@ -275,12 +277,12 @@ class Memory:
     def commits(
         self, main: Path, heads: Iterable[str], tips: list[str]
     ) -> dict[str, own_changes.Commit]:
-        """The open commits of these branches."""
+        """The open commits of these branches. What was thrown away may be gone. If what is known can't be used for that reason,
+        Git is asked for all of it."""
         wanted, key = {*heads} - {""}, str(main)
         last, before, known = self.open.pop(key, (tips, set[str](), {}))
         found: dict[str, own_changes.Commit] | None = None
         if before and last == tips:
-            # What was thrown away may be gone.
             with suppress(HarnessError):
                 found = own_changes.commits(main, wanted, tips, before, known)
         if found is None:
@@ -318,21 +320,25 @@ class _Asked:
     """What is to be known of one repository."""
 
     git: Path
-    # The checkouts in it that open threads work in, the names of its lines, and where other machines say that these
-    # stand.
     theirs: Collection[str]
+    """The checkouts in it that open threads work in."""
     lines: Sequence[str]
+    """The names of its lines."""
     told: Mapping[str, Collection[str]]
-    # The commits that somebody says are open, here or on another machine, by the repository.
+    """Where other machines say that these stand."""
     open: Mapping[str, Collection[str]]
-    # What was in no commit yet at the last look, by the checkout.
+    """By repository, the commits that somebody says are open, here or on another machine."""
     loose: Mapping[str, Row]
+    """By checkout, what was in no commit yet at the last look."""
 
 
 def _repository(
     memory: Memory, asked: _Asked, kept: Row, now: float, languages: str
 ) -> Row:
-    """What each of these checkouts has made itself. Read again only if one of them or a line has moved."""
+    """What each of these checkouts has made itself. Read again only if one of them or a line has moved. A branch that Git can't
+    read counts from where it stood last. If nobody knows where that was, what it had made goes on. A rebase is only in the log
+    of the folder, and a folder that was made anew has only that of its branch, so both are read. Who made a commit is asked of
+    all branches, and what it changed only of those that somebody works in."""
     from harness_core import parity
 
     main = asked.git.parent if asked.git.name == ".git" else asked.git
@@ -352,7 +358,6 @@ def _repository(
         for tree in parity.worktrees(main)
         if "prunable" not in tree
     ]
-    # A branch that Git cannot read counts from where it stood last.
     lost = {
         one.branch: parity.stood(main, one.branch)
         for one in checkouts
@@ -376,7 +381,6 @@ def _repository(
         if ref.startswith("refs/heads/"):
             logs[ref] = memory.log(beside / ref)
     for checkout in checkouts:
-        # A rebase is only in the log of the folder, and a folder that was made anew has only that of its branch.
         with suppress(OSError, ValueError, HarnessError):
             branch = logs.pop(checkout.branch, own_changes.Log({}, {}))
             folder = memory.log(parity.ref_log(Path(checkout.folder), "HEAD"))
@@ -384,7 +388,6 @@ def _repository(
     old = memory.left(
         main, {oid for log in logs.values() for oid in log.made} - found.keys()
     )
-    # Who made a commit is asked of all branches, and what it changed only of those that somebody works in.
     of_each = own_changes.own(found, done, open_, logs, old)
     before: Row = kept.get("own", {})
     known: dict[str, own_changes.Places] = {
@@ -402,7 +405,6 @@ def _repository(
         last: Row = before.get(checkout.folder, {})
         loose = asked.loose.get(checkout.folder, {})
         if not checkout.head and checkout.branch in lost:
-            # Nobody knows where it stood. What it had made then goes on.
             own_[checkout.folder] = last
             continue
         own_[checkout.folder] = {
@@ -442,9 +444,10 @@ class _Work:
     now: float
     seen: threads.Look
     who: dict[str, _Folder]
-    # What was read of each folder and each repository, and of one that nothing has happened in, what is kept of it.
     folders: dict[str, Row]
+    """What was read of each folder, and of one that nothing has happened in, what is kept of it."""
     settings: dict[str, Row]
+    """By folder, its settings and the rule of each checkout in it. Kept like the folders."""
     claims: dict[str, dict[str, list[Address]]] = field(
         default_factory=dict[str, dict[str, list[Address]]]
     )
@@ -469,7 +472,8 @@ class _Work:
         )
 
     def part(self, git: str, repo: Row, before: Row) -> Row:
-        """What each thread changes in one repository."""
+        """What each thread changes in one repository. A claim ends after a while, and the commit is still theirs. Whoever has
+        moved may have taken the folder along, and its log, so what was made here is known from before."""
         found: Row = {}
 
         def of(person: Address) -> Row:
@@ -495,7 +499,6 @@ class _Work:
                             continue
                         people = self.people(at, checkout, path)
                         if not folder.own:
-                            # A claim ends after a while, and the commit is still theirs.
                             people = people or [
                                 one for one in folder.people if was(one, key, path)
                             ]
@@ -513,7 +516,6 @@ class _Work:
                         ranges(person, "", path, places)
                         times = {name: when for name, (when, _) in places.items()}
                         of(person)["loose"][path] = times
-        # Whoever has moved may have taken the folder along, and its log. What was made here is known from before.
         done = set(repo["published"])
         for old, (to, _) in self.seen.moved.items():
             last = before.get(join(to)) or before.get(join((self.seen.machine, old)))
@@ -572,18 +574,20 @@ def _whole(state: Path) -> None:
 
 @dataclass
 class _Look:
+    """`failed` names a repository by its `.git`, a checkout by its path, and what a folder holds by its path with a stroke
+    behind it. Nothing else knows of these."""
+
     config: paths.HarnessPaths
     now: float
     asked: Sequence[str]
     memory: Memory
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
-    # The repositories of which something was read that is in no part yet, also by a look that was cut off.
     due: set[str] = field(default_factory=set[str])
-    # By repository, what its policy says now.
+    """Repositories of which something was read that is in no part yet, also by a look that was cut off."""
     rules: dict[str, Row] = field(default_factory=dict[str, Row])
-    # What could not be read: a repository by its `.git`, a checkout by its path, and what a folder holds by its path with
-    # a stroke behind it. Each with the reason, the time, and how long it is left alone. Nothing else knows of it.
+    """By repository, what its policy says now."""
     failed: dict[str, list[Any]] = field(default_factory=dict[str, list[Any]])
+    """What could not be read, each with the reason, the time and how long it is left alone."""
     ends: float = float("inf")
     began: float = field(default_factory=time.monotonic)
 
@@ -596,12 +600,12 @@ class _Look:
 
     def tries[T](self, what: str, ask: Callable[[], T], last: T) -> T:
         """What `ask` finds. If that fails, the last goes on, and it is left alone like a machine that does not answer: at
-        first shortly, then twice as long each time, whoever asks."""
+        first shortly, then twice as long each time, whoever asks. If another one has used up the time, that one is left alone
+        now, and this one is read at the next look."""
         _, at, rest = self.failed.get(what, ("", 0.0, 0))
         if 0 <= self.now - at < rest:
             return last
         if time.monotonic() >= self.ends:
-            # Another one has used up the time. That one is left alone now, and this one is read at the next look.
             self.failed.setdefault(what, ["no_time_left", self.now, 0])
             return last
         try:
@@ -897,7 +901,8 @@ class _Look:
         return sorted(found)
 
     def offer(self, kept: Mapping[str, tuple[float, Any]]) -> Row:
-        """What this machine has for new work. It is read once in a minute."""
+        """What this machine has for new work. It is read once in a minute. In a project that somebody has switched off nothing
+        is read. If it fails, this machine is named as one that says nothing of its room, and the list doesn't wait for it."""
         from harness_core import radar
 
         at, last = kept.get("offer", (0.0, {"said": {}, "ids": {}}))
@@ -905,7 +910,6 @@ class _Look:
             return last
         try:
             projects, links = threads.for_work()
-            # In a project that somebody has switched off nothing is read.
             off = [
                 folder
                 for _, folder in projects
@@ -917,7 +921,6 @@ class _Look:
                     self.config, wanted, links, last["ids"], self.failed
                 )
         except ERRORS:
-            # Then this machine is named as one that says nothing of its room. The list does not wait for it.
             return {**last, "said": {}}
         return {"said": said, "ids": ids, "off": off, "unread": unread}
 
@@ -933,7 +936,10 @@ class _Look:
         return {"to": ways, "over": over, "urls": sorted(urls)}
 
     def troubled(self, seen: threads.Look) -> bool:
-        """T3 is here and cannot be read. The threads stay as they were known last, and everybody is told why."""
+        """T3 is here and cannot be read. The threads stay as they were known last, and everybody is told why. The versions are
+        looked at all the same, because whoever still said an old one would count as one that stays behind. If what was known
+        here can't be read either, the others still know it. A full disk can be the reason, and then no session begins there
+        that would hear of it, so that is said too. A command says its end without T3."""
         empty: Row = {
             "threads": {},
             "moved": {},
@@ -945,7 +951,6 @@ class _Look:
         out: list[Row] | None = None
         with suppress(OSError, sqlite3.Error, HarnessError):
             out = handed.everywhere(self.config.state, self.now)
-        # A new version can come meanwhile. Whoever still said the old one would count as one that stays behind.
         more: Row = {}
         with suppress(*ERRORS):
             from harness_core import versions
@@ -957,13 +962,10 @@ class _Look:
             _this_machine(db, seen.machine, self.now)
             number, last = own(db, seen.machine).get(THREADS, (0, empty))
             if "threads" not in last:
-                # What was known here cannot be read either. The others still know it.
                 return False
-            # A full disk is one reason why T3 cannot be read. Then no session begins there that would hear of it.
             full = disk_said.alarm(self.config, self.now, alone=True)
             said = {THREADS: {**last, **more, "trouble": seen.trouble, "full": full}}
             if out is not None:
-                # A command says its end without T3.
                 said[HANDED] = own(db, seen.machine).get(HANDED, (0, {}))[1] | {"jobs": out}  # fmt: skip
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
@@ -982,7 +984,9 @@ class _Look:
         languages: str,
     ) -> None:
         """Read the folders that something may have changed in, and their settings. The repositories in which it may have
-        are due. What was read is kept a few at a time, so that a first look that is cut off goes on from there."""
+        are due. What was read is kept a few at a time, so that a first look that is cut off goes on from there. Settings that
+        were broken are read again, because whoever was writing the file is soon done. What is no longer read here may still be
+        read elsewhere, and there it is to lose what was here."""
         from harness_core import radar
 
         for at in who:
@@ -998,7 +1002,6 @@ class _Look:
                     was[git] = rule
                     if rule.get("broken"):
                         broken[git] = [checkout, git]
-        # Whoever was writing the file is soon done.
         _rules(broken.values(), self.rules, was)
 
         def quiet(at: str) -> bool:
@@ -1025,8 +1028,8 @@ class _Look:
                 }
 
                 def one_of_them(at: str, off: Collection[str] = off) -> Row:
+                    """Nothing is read any more in a folder that is switched off, so nothing in it can fail."""
                     if at in off:
-                        # Nothing in it is read any more, so nothing in it can fail.
                         self.failed.pop(f"{at}/", None)
                         return {"checkouts": [], "links": [], "loose": {}, "read": []}
                     return self.read(languages, at, named, folders[at])
@@ -1036,7 +1039,6 @@ class _Look:
                 for at, one in zip(some, fresh, strict=True):
                     last = folders[at]
                     self.due.update(one["read"])
-                    # What is no longer read here may still be read elsewhere, and there it is to lose what was here.
                     gone = [
                         x
                         for x in last.get("checkouts", ())
@@ -1099,16 +1101,17 @@ class _Look:
 
     def read(self, languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
         """What a folder holds, and what is in no commit there. If something inside was named, only that repository is
-        read again, and one that has failed. `read` has the ones that were."""
+        read again, and one that has failed. `read` has the ones that were. `many` has the time of now, because this look may
+        have begun long ago."""
 
         last = before.get("links", []), before.get("checkouts", [])
 
         def holds() -> tuple[list[str], list[list[str]]]:
+            """Of a checkout that is broken, perhaps only for a moment, the last repository goes on."""
             known: dict[str, str] = dict(last[1])
             inside: list[list[str]] = []
             for one, git in own_changes.checkouts(Path(at)):
                 where = os.path.realpath(one)
-                # Of one that is broken, perhaps only for a moment, the last goes on.
                 was = str(git) if git.is_dir() else known.get(where, str(git))
                 inside.append([where, was])
             return own_changes.linked(Path(at)), inside
@@ -1133,7 +1136,6 @@ class _Look:
                 ask = partial(_loose, Path(checkout), languages, Path(git), diffs, said)
                 new = self.tries(checkout, ask, said)
                 if known and not stayed and len(new.keys() - said.keys()) > AT_ONCE:
-                    # Of now, because this look may have begun long ago.
                     late = self.now + time.monotonic() - self.began
                     many[checkout] = late if since is None else since
                 else:
@@ -1335,7 +1337,10 @@ def reader() -> None:
     """Look whenever a hook has noted something, and tell the other machines. One at a time on each machine.
 
     To begin takes much longer than to look. So it stays for the next edits, and ends when there have been none for a
-    minute. It never stays for long, or a new harness would not come to anything."""
+    minute. It never stays for long, or a new harness would not come to anything. A move whose thread has gone can wait for a
+    machine that was away, and nobody runs a command for that, so it goes on here. If somebody from another machine is just
+    looking, that is over soon, so this one waits. A step of a move that is under way holds up nobody: the next look goes on
+    beside it, and leaves that move alone."""
     quietly(LIMIT_S)
     config = paths.resolve()
     state, lock = config.state, files_beside(config.state) / "look.lock"
@@ -1344,11 +1349,9 @@ def reader() -> None:
             cannot(db, "this machine", "its own state folder speaks for it. This one is another, and tells nobody anything")  # fmt: skip
         neighbours.leaves(state)
         return
-    # A move whose thread has gone can wait for a machine that was away, and nobody runs a command for that.
     moves, more = move_rest.Rest(config), False
     readers = fresh_readers.Beside(config)
     try:
-        # Somebody from another machine may just be looking. That is over soon.
         with files.exclusive_lock(lock, timeout_s=ANSWER_S):
             more = _reads(config, moves, readers)
     except HarnessError as exc:
@@ -1357,7 +1360,6 @@ def reader() -> None:
                 cannot(db, "this machine", exc.code)
     if more and neighbours.starts(state, time.time()):
         neighbours.begin()
-    # A step of a move that is under way holds up nobody: the next look goes on beside it, and leaves that move alone.
     signal.alarm(move_rest.LONGEST_S)
     readers.ends()
     moves.ends()
@@ -1371,16 +1373,23 @@ def _spent() -> float:
 
 def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_readers.Beside) -> bool:  # fmt: skip
     """What `reader` does while it is the only one. True if something is left that nobody has looked at yet, or that
-    nobody else knows."""
+    nobody else knows. After an update the others may have what an older version has dropped here, so each is met soon. Another
+    machine may have brought that somebody has stopped, so that is told after each comparison. Git has a rest of its own, so
+    that no look waits for it, and nobody on another machine. For the next rest it also counts what the meetings took since the
+    last time. The first look has much to read that the next ones know, and there is one for each process. A step of a move that
+    is under way holds up nobody: it ends outside of this one's lock. What an old version has seen it could only say in the old
+    way, so whoever comes next looks once more. Whoever noted something while the mark was taken away took this one for alive,
+    so the notes are looked at after that. After a failure the mark goes too, or nobody would begin again until it is old. What
+    follows then can take a minute, and no other move is begun meanwhile. What is left is noted, because whoever begins next
+    knows nothing of it."""
     state = config.state
     _whole(state)
     with neighbours.writing(state) as db:
         if migration_view.kept(db, "door").get("door") != DOOR:
-            # After an update the others may have what an older version has dropped here, so each is met soon.
             now = time.time()
             keep_all(db, now, {"door": DOOR, "news": now})
     teller, memory, asker = Teller(config), Memory(), pulls_ask.Asker(config)
-    # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
+    # One that stays open keeps all others from being the last, which would clean up: https://www.sqlite.org/wal.html
     stays = files.open_sqlite(neighbours.store(state))
     try:
         stays.execute("SELECT count(*) FROM kept").fetchone()
@@ -1397,14 +1406,12 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                 teller.new.clear()
                 before = time.thread_time()
                 memory.git = compare_here(state)
-                # Another machine may have brought that somebody has stopped.
                 stopped.tells(state, time.time())
                 handed.at_look(state)
                 cost = time.thread_time() - before
                 compared += cost
                 next_ = time.monotonic() + ALONE * cost
             if memory.git.asks and now >= rests:
-                # Git has a rest of its own, so that no look waits for it, and nobody on another machine.
                 before = _spent()
                 memory.git = neighbours_clash.settle(state, memory.git, time.time())
                 cost = _spent() - before
@@ -1419,10 +1426,8 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                     last = time.monotonic()
                 if asked or not teller.due():
                     teller.go()
-                    # What the meetings took since the last time counts as well.
                     spent = cpu() - compared
                     cost, first = spent - used, not used
-                    # The first look has much to read that the next ones know, and there is one for each process.
                     pause, used = min(PAUSE * cost, SOON_S if first else ALL_S), spent
                     ready = time.monotonic() + pause
                     with neighbours.writing(state) as db:
@@ -1431,26 +1436,21 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                 asker.goes()
                 moves.goes()
                 readers.goes()
-            # A step of a move that is under way holds up nobody: it ends outside of this one's lock.
             over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
             if over or (idle and not moves.open() and not readers.open() and teller.due() == float("inf")):  # fmt: skip
                 if old:
-                    # What this one has seen it could only say in the old way. So whoever comes next looks once more.
                     neighbours.notes(state, str(Path.home()))
                 neighbours.leaves(state)
-                # Whoever noted something in this moment took this one for alive.
                 waits = neighbours.noted(state) or neighbours.handed_over(state)
                 if over or not waits:
                     break
                 teller.new.set()
             time.sleep(LOOKS_S)
     except BaseException:
-        # Or nobody would begin again until the mark is old.
         neighbours.leaves(state)
         raise
     finally:
-        # What follows can take a minute, and no other move is begun meanwhile.
         moves.over = True
         asker.ends()
         teller.ends()
@@ -1459,7 +1459,6 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
         memory.git = compare_here(state)
     left = bool(neighbours_clash.settle(state, memory.git, time.time()).asks)
     if left:
-        # Whoever begins next knows nothing of it.
         neighbours.leaves_over(state)
     more = bool(neighbours.noted(state)) or moves.open() or readers.open()
     return left or more or teller.due() < float("inf")

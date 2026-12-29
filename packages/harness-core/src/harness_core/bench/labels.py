@@ -53,7 +53,8 @@ def text(moment: dict[str, Any]) -> str:
 
 
 def sort(moments: Sequence[dict[str, Any]]) -> tuple[dict[str, dict[str, str]], int, str]:  # fmt: skip
-    """The label of each moment by its ID, what it cost in tokens, and why some have none."""
+    """The label of each moment by its ID, what it cost in tokens, and why some have none. Half a label is thrown away, or that
+    moment would never be asked again."""
     got = asking.sort(SYSTEM, [(one["id"], text(one)) for one in moments], PACK)
     labels = {
         one: {key: str(said.get(key) or "")[:300] for key in ("kind", "quote", "why")}
@@ -74,13 +75,13 @@ def sort(moments: Sequence[dict[str, Any]]) -> tuple[dict[str, dict[str, str]], 
         if about in ABOUT:
             labels[one]["about"] = str(about)
         else:
-            # Half a label would never be asked again.
             del labels[one]
     return labels, got.tokens + more.tokens, got.why or more.why
 
 
 def label(state: Path) -> Labelled:
-    """Sort whatever has no label yet."""
+    """Sort whatever has no label yet. It ends with the first question that brings nothing: without room or network each further
+    one would end like it."""
     done, tokens, why = Counter[tuple[str, str]](), 0, ""
     with store.writing(state) as db:
         rows = db.execute("SELECT id FROM moments WHERE kind = '' ORDER BY at DESC")
@@ -100,6 +101,5 @@ def label(state: Path) -> Labelled:
         done.update((one["project"], labels[one["id"]]["kind"]) for one in some if one["id"] in labels)  # fmt: skip
         left -= len(labels)
         if not labels:
-            # No room or no network. Each further question would end like this one.
             break
     return Labelled(done, left, tokens, why)

@@ -166,7 +166,8 @@ def _label(field: object) -> str:
 
 def _yes(said: Row, label: str) -> bool | None:
     """Whether a person has typed yes under this label of ours, or None if the card does not have it. The field and its file
-    are out of ``said`` then."""
+    are out of ``said`` then. Whoever passes on a text has asked nobody. And of two fields with one name nobody knows which one
+    was answered."""
     fields = cast(list[Row], said["fields"])
     if not (mine := [one for one in fields if _label(one) == label]):
         return None
@@ -176,7 +177,6 @@ def _yes(said: Row, label: str) -> bool | None:
     typed_ = [_text(said, name) for name in names]
     for name in names:
         said["files"].pop(name, None)
-    # Whoever passes on a text has asked nobody. And of two fields with one name nobody knows which one was answered.
     if said["chat"] or len(typed_) != 1 or typed_[0] is None or all_.count(names[0]) > 1:  # fmt: skip
         return False
     return typed_[0].strip().casefold() == "yes"
@@ -217,11 +217,12 @@ def card(
     entry from before says nothing either, and then the environment is asked.
 
     One in `never` gets no value out of a card, whatever the card says of it and whatever comes of it. So T3's files are read
-    and gone before anything is asked or started that can fail or take long."""
+    and gone before anything is asked or started that can fail or take long. A card with a `value` isn't from a person: the
+    agent has passed on what one had written in the conversation. If nobody listens any more, the name comes to the thread at a
+    later step (`main`). If the server doesn't answer at all, nothing is kept, and not everybody can be told that later."""
     files: object = got.get("files") or {"value": got.get("file")}
     found = cast(Row, files) if isinstance(files, dict) else {}
     if not any(found.values()) and not got.get("secretRef"):
-        # Turned down, or too late.
         return ""
     fields: object = args.get("fields")
     said: Row = {
@@ -231,7 +232,6 @@ def card(
         "files": found,
         "agent": agent,
         "gone": "",
-        # Not from a person: the agent has passed on what one had written in the conversation.
         "chat": bool(args.get("value")),
     }
     try:
@@ -254,13 +254,11 @@ def card(
         try:
             out, _ = child.communicate(json.dumps(said).encode(), WAIT_S)
         except subprocess.TimeoutExpired:
-            # Nobody listens there any more, so the name comes to the thread at a later step (`main`).
             assert child.stdout
             child.stdout.close()
             hears = "You hear its name at a later step, and `harness vault` shows it."
             if not os.environ.get("T3CODE_THREAD_ID"):
                 hears = "`harness vault` shows its name then."
-            # If the server doesn't answer at all, nothing is kept, and not everybody can be told that later.
             by = "ask the person once more" if said["gone"] else "give it by hand, from the file of this card"  # fmt: skip
             return (
                 f"What was typed into this card is on its way into the vault, and it is there only once `harness vault` shows it. {hears}"
@@ -272,7 +270,8 @@ def card(
 
 
 def _take_away(said: Row) -> None:
-    """Read T3's files into ``said`` and remove them. In ``gone`` stands what the agent hears if nothing else comes of it."""
+    """Read T3's files into ``said`` and remove them. In ``gone`` stands what the agent hears if nothing else comes of it. What
+    can't be written over goes all the same."""
     from harness_core import creds
 
     said["typed"] = typed = dict[str, str]()
@@ -284,7 +283,6 @@ def _take_away(said: Row) -> None:
         with suppress(OSError, HarnessError):
             creds.shred(file, root=_t3_files())
         with suppress(OSError):
-            # What can't be written over can go all the same.
             file.unlink(missing_ok=True)
     if any(one and os.path.lexists(str(one)) for one in files.values()):
         said["stays"] = True
@@ -308,7 +306,8 @@ def _text(said: Row, name: str) -> str | None:
 
 
 def _values(said: Row) -> tuple[dict[str, str], list[str]]:
-    """What a person has typed, by field, and which of it may be read."""
+    """What a person has typed, by field, and which of it may be read. Two names of a card can come out as one here, and then
+    each still has a value of its own."""
     asked = [cast(Row, one) for one in said["fields"] if isinstance(one, dict)]
     open_ = {str(one.get("name")) for one in asked if one.get("secret") is False}
     values: dict[str, str] = {}
@@ -319,7 +318,6 @@ def _values(said: Row) -> tuple[dict[str, str], list[str]]:
         value = as_typed(text)
         plain = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-_")[:28]
         field = plain if FIELD.fullmatch(plain) else f"field-{at}"
-        # Two names of a card can come out as one here, and each has a value of its own.
         tries = (f"{field}-{n}" for n in itertools.count(2))
         field = next(
             one
@@ -351,16 +349,16 @@ def _short(text: str, hide: list[str]) -> str:
 
 
 def _from_card(said: Row, done: list[Row]) -> str:
-    """What the agent hears. In ``done`` comes what the vault has said to it."""
+    """What the agent hears. In ``done`` comes what the vault has said to it. What was typed as an answer to us needs no word
+    about its file, but a file that is still there has to be named. The value is kept first, because the rest may wait for a
+    slow server."""
     yes, remember = _yes(said, YES), _yes(said, REMEMBER)
     if not any(said["files"].values()) and not said.get("stays"):
-        # All that was typed is an answer to us, and what came of that is said here. But a file that is still there has to be named.
         said["gone"] = ""
     words, out = str(said["reason"]).splitlines(), list[str]()
     trusts = remember if remember is None else remember and TRUST in words
     said["reason"] = "\n".join(one for one in words if one != TRUST)
     if said["take"] and any(said["files"].values()):
-        # First, because the rest may wait for a slow server.
         try:
             out.append(_kept(said, trusts, done))
             if trusts and done and done[-1]["trusts"]:
@@ -435,17 +433,17 @@ def _rank(one: credential_text.Found) -> tuple[int, int]:
 
 def _value(text: str, one: credential_text.Found) -> str | None:
     """The value as whoever uses it needs it: empty if this is another field, and None if nobody can say where it begins
-    or ends. A wrong password is worse than none: the agent hears that there may be one, and can read it."""
+    or ends. A wrong password is worse than none: the agent hears that there may be one, and can read it. Only the words around
+    it speak for a `possible password`, so that one is taken only out of a cell. Where the shape of a key says where it ends,
+    nothing may go on there."""
     value, start, dsn = text[one.start : one.end], one.start, one.kind == "dsn secret"
     if one.kind == "private key":
         return value if _PEM.fullmatch(value) else None
     if one.kind == "possible password" and not _IN_A_CELL.search(
         text[max(0, start - 40) : start]
     ):
-        # Only the words around it speak for this one.
         return "" if _OTHER.match(value) else None
     if one.kind.endswith(" secret") and not (dsn or one.kind in (_GENERIC, _NAMED)):
-        # The shape of such a key says where it ends.
         before, after = text[one.start - 1 : one.start], text[one.end : one.end + 1]
         goes_on = re.match(r"[\w+/-]", before) or re.match(r"[\w+/=-]", after)
         return None if goes_on else value
@@ -510,7 +508,9 @@ def _sentence(text: str, at: int) -> str:
 
 
 def _sure(text: str) -> tuple[dict[str, str], bool]:
-    """What in a message is surely a secret, each once with its kind, and whether there may be another one."""
+    """What in a message is surely a secret, each once with its kind, and whether there may be another one. A guess is nearly
+    always an ordinary word, as in "the token is expired", so it counts only if it looks like a key. And whoever writes a
+    password twice has written it once so that it can be read."""
     sure: dict[str, str] = {}
     unread: list[str] = []
     maybe, end = False, 0
@@ -534,9 +534,7 @@ def _sure(text: str) -> tuple[dict[str, str], bool]:
             elif value is None:
                 unread.append(text[first : max(one.end for one in place)])
         elif word := _WORD.match(text, first):
-            # A guess is nearly always an ordinary word, as in "the token is expired". A key does not look like one.
             maybe = maybe or bool(_KEY.fullmatch(word[0]))
-    # Whoever writes a password twice has written it once so that it can be read.
     maybe = maybe or any(not any(one in place for one in sure) for place in unread)
     several = (one["v"] for one in _SEVERAL.finditer(text))
     maybe = maybe or any(not _SAID.search(one) for one in several)
@@ -612,10 +610,10 @@ def _from_message(said: Row, all_: list[Row]) -> str:
 
 
 def _failed(why: str, *, card: bool = False) -> str:
+    """T3 keeps the file of a card for a day, so the card can still be named."""
     text = f"What the person typed was not put into the vault ({why})."
     if why == "vault_silent":
         text = "The vault does not answer, so what the person typed is NOT in it, and nothing of it was kept."
-    # T3 keeps the file of a card for a day.
     by = "--file FIELD=PATH, with the file of this card" if card else "--stdin FIELD"
     return f'{text} Give it by hand, or once it answers: `harness vault give NAME --kind KIND --for "WHAT" {by}`.'
 

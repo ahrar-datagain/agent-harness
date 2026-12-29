@@ -60,7 +60,7 @@ LARGEST: Final = 2_000_000
 
 # What stands only in a text is marked with this, so that nobody is shown it: it can be a password.
 _TOLD: Final = "\x01"
-# A longer one is data and no name. Each of these patterns takes a sign once, however long the line is.
+# A longer one is data and no name. Each pattern here takes a sign once, however long the line is.
 _NAME: Final = re.compile(r"(?<![\w$])\x01?[A-Za-z_$][\w$]{3,63}+(?![\w$])")
 _WORD: Final = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]{3,63}+(?![\w$])")
 _CAMEL: Final = re.compile(r"[a-z][A-Z]")
@@ -82,8 +82,7 @@ _ROUTE: Final = re.compile(
     r"([A-Za-z_$][\w$]*\.(?:get|post|put|patch|delete|use|all)\(\s*[\"'`][^\"'`\s]*)"
 )
 
-# Remarks and texts in the order in which they stand, so that a quote in a remark, or `#` in a text, is what it is. One that
-# nobody closes ends with its line, or with the file.
+# Remarks and texts as they stand, so that a quote in a remark, or `#` in a text, is what it is.
 _PLAIN_PYTHON: Final = re.compile(
     r"""\#[^\n]*+
     |\"{3}[^"\\]*+(?:(?:\\.|"(?!""))[^"\\]*+)*+(?:"{3}|\Z)
@@ -92,8 +91,8 @@ _PLAIN_PYTHON: Final = re.compile(
     |'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+(?:'|(?=\n)|\Z)""",
     re.S | re.X,
 )
-# A template can hold texts and templates of its own in `${…}`. And `/` begins a pattern only behind a sign after which nothing
-# can be divided. Each number is a limit, so that a long line without an end is not read again from every sign in it.
+"""One that nobody closes ends with its line, or with the file."""
+# A template can hold others in `${…}`. `/` begins a pattern only where nothing can be divided.
 _PLAIN_SCRIPT: Final = re.compile(
     r"""//[^\n]*+
     |/\*[^*]*+(?:\*(?!/)[^*]*+)*+(?:\*/|\Z)
@@ -103,16 +102,17 @@ _PLAIN_SCRIPT: Final = re.compile(
     |(?P<before>(?:=>|[(,=:\[!&|?{;]|\breturn\b)\s*+)/(?![*/])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.){0,99}+\]){1,499}+/""",
     re.S | re.X,
 )
+"""Each number is a limit, so that a long line without an end is not read again from every sign in it."""
 # The lines of the files themselves have a sign before them, so none of them begins like this.
 _HUNK: Final = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
-# A name in more places than this says nothing about what a place is for. These and the weights below were chosen on one half
-# of the measured repairs, and the figures come from the other half. Whoever changes one of them measures again.
+# A name in more places than this says nothing about what a place is for.
 _RARE: Final = 40
 _USUAL: Final = 150
 _CALLED: Final = 60
 _RELATIVES: Final = 25
 _WEIGHTS: Final = {"relative": 1.0, "rare": 1.0, "lines": 1.0, "calls": 0.5}
+"""Chosen like the numbers above on half of the measured repairs (docs/reach.md). Measure each change."""
 _SAME_FILE: Final = 0.3
 
 
@@ -170,9 +170,10 @@ def _is_python(path: str) -> bool:
 
 def _words(found: re.Match[str]) -> str:
     """Nothing of a remark. Of a sentence only what looks like a name in the code, such as a table in a query. What follows
-    a text on its last line never comes to stand at the start of that line, where the next place would begin."""
+    a text on its last line never comes to stand at the start of that line, where the next place would begin. Of a pattern
+    nothing stays, only what stands before it. Each line of a text still has something on it: it belongs to the place around
+    it."""
     if found.lastgroup:
-        # Of a pattern nothing, and what stands before it stays.
         return found[found.lastgroup] + '""'
     said = found[0]
     lines = said.count("\n")
@@ -181,7 +182,6 @@ def _words(found: re.Match[str]) -> str:
     some: list[str] = _WORD.findall(said)
     if lines or " " in said:
         some = [one for one in some if "_" in one or _CAMEL.search(one)]
-    # Each line of the text still has something on it: it belongs to the place around it.
     return '"' + " ".join([_TOLD + one for one in some]) + '"' + '\n "' * lines
 
 
@@ -232,24 +232,23 @@ def _brackets(line: str) -> int:
 
 def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
     """The first line of each place and its name. Decorators belong to what stands below them. What belongs to no place,
-    such as imports, has no name."""
+    such as imports, has no name. `inside` is the class around a method, or nothing for a block such as `if` or `try` at the
+    top. How far its lines are indented (`body`) is known from the first one, and before that the brackets of `class Desk(` or
+    `if (` have to be closed again. `above` is the first decorator of what comes next. A line inside a text (`_words`) and the
+    rest of a value or of a call that goes over several lines are passed over. What stands below a method belongs to the class
+    again."""
     found: list[tuple[int, str]] = []
-    # The class around a method, or a block such as `if` or `try` at the top, which has no name. How far its lines are
-    # indented is known from the first one. And the first decorator of what comes next.
-    # Before that the brackets of `class Desk(` or `if (` have to be closed again.
     inside: str | None = None
     body, above, depth, brackets = 0, 0, 0, 0
     for n, line in enumerate(lines, 1):
         if line[:1] in ("", " ", "\t") and (inside is None and not above):
             continue
-        # The second one is a line inside a text, see `_words`.
         if brackets > 0 and line[:1] in (" ", "\t", ")", "]", "}"):
             brackets += _brackets(line)
             continue
         if line.startswith(' "'):
             continue
         bare = line.lstrip()
-        # Also the rest of a value or of a call that goes over several lines.
         if not bare or bare[0] in ")]}":
             continue
         indent = len(line[: len(line) - len(bare)].expandtabs())
@@ -265,7 +264,6 @@ def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
         if indent and named:
             found.append((above or n, f"{inside}.{named[1]}" if inside else named[1]))
         elif indent:
-            # What stands below a method belongs to the class again.
             if found[-1][1] != inside:
                 found.append((n, inside or ""))
         else:
@@ -285,10 +283,10 @@ def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
 
 
 def _script(lines: Sequence[str], raw: Sequence[str]) -> list[tuple[int, str]]:
+    """A line that goes on with the one above begins nothing, such as `> = {` or `| "other"`."""
     found: list[tuple[int, str]] = []
     above = 0
     for n, line in enumerate(lines, 1):
-        # Also what goes on with the line above: `> = {`, `| "other"`.
         if not line or line[0] in " \t)]}>|&?:.=":
             continue
         if line[0] == "@":
@@ -314,7 +312,8 @@ class File(NamedTuple):
 
 
 def read(path: str, text: str) -> File:
-    """Every place of a file."""
+    """Every place of a file. Empty lines and remarks between two places belong to none of them. A table of test files is left
+    out like the files themselves."""
     lines = _plain(path, text).split("\n")
     raw = () if _is_python(path) else text.removeprefix("\ufeff").split("\n")
     starts = _python(lines) if _is_python(path) else _script(lines, raw)
@@ -323,7 +322,6 @@ def read(path: str, text: str) -> File:
     for (n, name), end in zip(starts, ends, strict=True):
         if not name:
             continue
-        # Empty lines and remarks between two places belong to none of them.
         while end > n and not lines[end - 1].strip():
             end -= 1
         _, at, words = found.setdefault(name, (n, [], set()))
@@ -334,7 +332,6 @@ def read(path: str, text: str) -> File:
         told = {one[1:] for one in words if one[0] == _TOLD}
         code = {one for one in words if one[0] != _TOLD}
         names = code | told
-        # A table of test files is left out like the files themselves.
         tests = sum(one.startswith("test_") for one in names)
         if tests < 3 or 2 * tests < len(names):
             one = Place(path, name, n, frozenset(names), frozenset(told - code))
@@ -342,7 +339,7 @@ def read(path: str, text: str) -> File:
     return File(lines, places)
 
 
-# What a file brings in from others. A list in brackets can go over many lines, and each pattern takes a sign once.
+# What a file brings in from others. A list in brackets can go over many lines.
 _BRINGS_PYTHON: Final = re.compile(
     r"^[ \t]*(?:from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]{0,20000}+\)|[^\n]*)|import[ \t]+([^\n]+))", re.M
 )  # fmt: skip
@@ -360,17 +357,16 @@ def module(path: str) -> str:
 
 def brings(path: str, text: str) -> frozenset[tuple[str, str]]:
     """The names that a file brings in from others, each with the file it comes from (`module`), or the name that it had before
-    `as`. That file stands there too, with nothing behind it."""
+    `as`. That file stands there too, with nothing behind it. Each dot after the first is one folder up. What gets another name
+    here stands for the first one."""
     found: set[tuple[str, str]] = set()
     if _is_python(path):
         for at, some, whole in _BRINGS_PYTHON.findall(text):
-            # Each dot after the first is one folder up.
             above = path.split("/")[: -max(1, len(at) - len(at.lstrip(".")))]
             of = at.strip(".").rpartition(".")[2] or (above or [""])[-1]
             names = re.findall(r"\w+", re.sub(r"#[^\n]*", "", some))
             found.update((name, of) for name in names)
             found.update((one, "") for one in re.findall(r"\w+", f"{at} {whole}"))
-            # What gets another name here stands for the first one.
             found.update((b, a) for a, b in re.findall(r"(\w+)\s+as\s+(\w+)", f"{some} {whole}"))  # fmt: skip
             found.add((of, ""))
         return frozenset(found - {("as", ""), ("", "")} - {("as", of) for _, of in found})  # fmt: skip
@@ -400,7 +396,7 @@ def texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, s
     for path, _ in blobs:
         head = raw.index(b"\n", at)
         said = raw[at:head].split()
-        # Two words say that it is not here.
+        # Two words say that it is not here: https://git-scm.com/docs/git-cat-file
         size = int(said[2]) if len(said) == 3 else -1
         if 0 <= size <= LARGEST:
             yield path, raw[head + 1 : head + 1 + size].decode(errors="replace")
@@ -437,11 +433,12 @@ class _Change(NamedTuple):
 def _changes(
     repo: Path, base: str, tip: str, counts: Callable[[str], bool]
 ) -> list[_Change]:
-    # Only programs, so that nobody waits for the difference of a large file of data. A renamed file is still the same.
+    """Only programs, so that nobody waits for the difference of a large file of data. First comes the list with exact names,
+    then the patch in the same order. A renamed file is still the same, but what was a test, or no program, is new as a whole.
+    What is a link or another repository has no lines, and a file that became one is there twice in the patch."""
     plain = ("-r", "-z", "--raw", "--no-abbrev", "-p", "-U0", "-M", "--no-color")
     only = [f":(icase)*.{ending}" for ending in _CODE]
     raw = calm_git.look(repo, "diff-tree", *plain, base, tip, "--", *only)
-    # First comes the list with exact names, then the patch in the same order.
     head, _, patch = raw.partition(b"\0\0")
     said = iter(head.split(b"\0"))
     files: list[tuple[str, str, str, str, bool]] = []
@@ -452,12 +449,10 @@ def _changes(
         name = was = next(said)
         if kind[0] in "RC":
             name = next(said)
-        # What is a link or another repository has no lines. A file that became one is there twice in the patch.
         old, new = (
             blob if m.startswith("100") else ""
             for m, blob in ((old_mode, old), (mode, new))
         )
-        # What was a test, or no program, is new as a whole.
         moved_in = was != name and not counts(os.fsdecode(was))
         one = os.fsdecode(name), os.fsdecode(was), "" if moved_in else old, new, moved_in  # fmt: skip
         files += [one] * (1 + (kind[0] == "T"))
@@ -547,9 +542,9 @@ class _Names:
     """How rare each name is, and in which places it stands."""
 
     def __init__(self, places: Mapping[Key, Place]) -> None:
+        """In a small project a name that stands in 40 places is not rare."""
         self.places = places
         self.count = Counter(name for one in places.values() for name in one.names)
-        # In a small project a name that stands in 40 places is not rare.
         self.most = min(max(len(places) // 10, 8), len(places) - 1)
         self.weight = {
             name: math.log(len(places) / count) for name, count in self.count.items()
@@ -565,9 +560,9 @@ class _Names:
         return {name for name in names if 1 < self.count[name] <= most}
 
     def shared(self, names: Iterable[str], power: int = 1) -> dict[Key, float]:
-        """How much of these names each place has."""
+        """How much of these names each place has. Always in the same order, so that the same question has the same answer to
+        the last digit."""
         found = defaultdict[Key, float](float)
-        # Always in the same order, so that the same question has the same answer to the last digit.
         for name in sorted(names):
             for key in self.at[name]:
                 found[key] += self.weight[name] ** power
@@ -622,7 +617,8 @@ def _code(one: Place) -> frozenset[str]:
 
 def _brought(names: _Names, work: Changed) -> list[tuple[str, int]]:
     """What several changed places call now and did not name before, with the number of places. Only what the project itself
-    defines and what is not in use everywhere: that is where a new rule is asked."""
+    defines and what is not in use everywhere: that is where a new rule is asked. Of those in as many places the rarest comes
+    first."""
     defined = {key[1].rpartition(".")[2] for key in names.places}
     calls = names.rare(work.calls, _USUAL) & defined
     places = Counter[str]()
@@ -630,19 +626,19 @@ def _brought(names: _Names, work: Changed) -> list[tuple[str, int]]:
         had = _code(work.before[key]) if key in work.before else frozenset[str]()
         places.update(_code(one) & calls - had - {one.name.rpartition(".")[2]})
     several = [(name, n) for name, n in places.items() if n > 1]
-    # Of those in as many places the rarest comes first.
     return sorted(several, key=lambda row: (-row[1], names.count[row[0]], row[0]))
 
 
 def compare(
     places: Mapping[Key, Place], work: Changed
 ) -> tuple[list[tuple[str, int]], list[Found]]:
-    """What is new in several of the changed places, and all others that have something rare in common with them."""
+    """What is new in several of the changed places, and all others that have something rare in common with them. A name that
+    stands only in texts can be a password, and is shown to nobody. What the piece asks now is no place that forgot to ask
+    it."""
     names = _Names(places)
     new = _brought(names, work)
     order, like = _ordered(names, list(work.places.values()), work.names)
     asked = [name for name, _ in new[:ASKED]]
-    # A name that stands only in texts can be a password, and is shown to nobody.
     shown = {name for one in places.values() for name in _code(one)}
 
     def found(key: Key) -> Found:
@@ -657,7 +653,6 @@ def compare(
             tuple(shares[:4]),
         )
 
-    # What the piece asks now is no place that forgot to ask it.
     return new, [found(key) for key in order if key[1] not in asked]
 
 

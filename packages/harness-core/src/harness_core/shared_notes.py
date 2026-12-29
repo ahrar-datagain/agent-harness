@@ -87,7 +87,8 @@ class _Note(NamedTuple):
 
 
 def give(config: paths.HarnessPaths) -> int:
-    """`harness commits notes`, started over ssh."""
+    """`harness commits notes`, started over ssh. Whoever is not in `[machines]` here gets nothing, and nobody gets it by an
+    exception. That the notes lie there is written down only when the other end has said so."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(LIMIT_S)
     who, data = "", b""
@@ -95,7 +96,6 @@ def give(config: paths.HarnessPaths) -> int:
         asked = shared.hear(0)
         if asked.get("v") != VERSION:
             raise No("its harness has another version of this")
-        # Whoever is not in `[machines]` here gets nothing, and nobody gets it by an exception.
         who = shared.caller(config, asked)
         said, data = _answer(config, who, *_question(asked))
     except No as no:
@@ -110,7 +110,6 @@ def give(config: paths.HarnessPaths) -> int:
     except No, BrokenPipeError:
         return 0
     if kept and who and "of" in said:
-        # Only now it is sure that they lie there.
         row: files.JSON = {"at": time.time(), "of": said["of"]}
         shared.change(config, "notes.json", lambda known: {**known, who: row})
         shared.say(1, {"noted": True})
@@ -152,6 +151,7 @@ def _answer(
     add: Mapping[str, str],
     retires: Mapping[str, str],
 ) -> tuple[Row, bytes]:
+    """The marks stand beside the notes and not in them: a machine with an older harness takes no more than it knows there."""
     said: Row = {"added": _add(config, add)} if add else {}
     if retires:
         said["retired"] = _retire(config, who, retires)
@@ -170,7 +170,6 @@ def _answer(
                 data += file.data
                 sends.append(one.rel)
     said |= {"at": time.time(), "notes": [[*one] for one in fit], "sends": sends}
-    # Beside the notes and not in them: a machine with an older harness takes no more than it knows there.
     said |= {"marks": {rel: one._asdict() for rel, one in marks.items()}}
     said |= {"stay": stay, "more": len(sends) < len(lacks), "of": goes.number}
     return said, bytes(data)
@@ -193,7 +192,8 @@ class _Goes(NamedTuple):
 
 def _fit(looked: ask.Folder, screen: sharing.Screen) -> _Goes:
     """The notes that go to every machine. One with a line that looks like a credential stays: here that
-    line is only left out of answers, and there the whole file would lie."""
+    line is only left out of answers, and there the whole file would lie. On some machines two names that differ only in capital
+    letters are one file. Then only the first one goes."""
     if not looked.steady:
         raise No("somebody is just changing its notes")
     if screen.no_list:
@@ -203,7 +203,6 @@ def _fit(looked: ask.Folder, screen: sharing.Screen) -> _Goes:
         for one in looked.notes
         if one.whole and one.size <= MOST and not one.hidden and _plain(one.rel)
     ]
-    # On some machines two names that differ only in capital letters are one file. Then the first one goes.
     names = {one.rel.lower(): one for one in reversed(fit)}
     fit = [one for one in fit if names[one.rel.lower()] is one]
     gone = {one.rel for one in fit if one.retired is not None}
@@ -243,11 +242,12 @@ def _add(config: paths.HarnessPaths, said: Mapping[str, str]) -> Row:
 
 
 def _refused(exc: HarnessError) -> Row:
-    """What another machine hears of it."""
+    """What another machine hears of it. An error of another kind goes on as it is, because its detail can be about the private
+    list."""
     if exc.code == "memory_private_list_required":
         raise No("it has no private list to screen it with") from None
     if not exc.code.startswith("memory_"):
-        raise exc  # Its detail can be about the list.
+        raise exc
     shown = {key: exc.detail[key] for key in ("in", "line") if key in exc.detail}
     return {"code": exc.code, "detail": shown}
 
@@ -388,7 +388,7 @@ def visit(
     retires: Row | None = None,
 ) -> Row:
     """Ask the place which notes hold, and make the copy say the same. With `add` it records that one first, and with
-    `retires` it does that first."""
+    `retires` it does that first. If the place has only now left on this machine by what it is known, it is asked once more."""
     top = config.ensure_state_dir(stores.copy_folder(config).parent)
     asks = {"add": add, "retire": retires}
     with files.exclusive_lock(top / "visit.lock", timeout_s=wait):
@@ -396,7 +396,6 @@ def visit(
             try:
                 return _visit(config, top, place, asks)
             except Again:
-                # The place has only now left on this machine by what it is known.
                 return _visit(config, top, place, asks)
         except (No, HarnessError, OSError) as exc:
             why = shared.plain(exc) if isinstance(exc, No) else _kind(exc)
@@ -408,6 +407,7 @@ def visit(
 def _visit(
     config: paths.HarnessPaths, top: Path, place: Place, asks: Mapping[str, Row | None]
 ) -> Row:
+    """If the last word is not heard any more, the place only believes that something is still missing here."""
     here = _here(stores.copy_store(config))
     coming = config.ensure_state_dir(top / _NEXT)
     texts = {sha: path for path, sha, _ in here.values()} | _came(coming)
@@ -428,7 +428,6 @@ def _visit(
                 raise No("it has not sent all that it says it has")
             _switch(config, top, here, said, texts, place)
             assert line.stdin and line.stdout
-            # If this is not heard any more, the place only believes that something is still missing here.
             with suppress(No, BrokenPipeError):
                 shared.say(line.stdin.fileno(), {"kept": True})
                 shared.hear(line.stdout.fileno())
@@ -542,7 +541,8 @@ def _switch(
     texts: Mapping[str, Path],
     place: Place,
 ) -> None:
-    """Make the copy say what the place says, in one step. Whatever breaks off before that has changed nothing for anybody."""
+    """Make the copy say what the place says, in one step. Whatever breaks off before that has changed nothing for anybody. The
+    old folder gets the time of now, because from now on it counts how long nobody new has come to it."""
     last, now = stores.copied(config), time.time()
     there: dict[str, _Note] = said["notes"]
     row: Row = {"from": place.name, "at": now, "tried": now, "why": ""}
@@ -558,7 +558,6 @@ def _switch(
         _make(new, was, ours, there, marks, here, texts)
         row["in"] = new.name
         if was and was.is_dir():
-            # From now on it counts how long nobody new has come to it.
             os.utime(was)
     _write(top, row)
     _point(stores.copy_folder(config), row["in"])
@@ -594,7 +593,8 @@ def _make(
     here: Mapping[str, tuple[Path, str, int]],
     texts: Mapping[str, Path],
 ) -> None:
-    """A folder with these notes and marks. Nobody looks into it yet."""
+    """A folder with these notes and marks. Nobody looks into it yet. What somebody else has put into the old one is no note,
+    and not ours to delete, so it comes along."""
     for rel, one in there.items():
         path, sha, at = here.get(rel, (None, "", 0))
         if path and (sha, at) == (one.sha, one.at):
@@ -602,7 +602,6 @@ def _make(
         else:
             files.atomic_write(new / rel, texts[one.sha].read_bytes())
             os.utime(new / rel, ns=(one.at, one.at))
-    # What somebody has put there is no note, and not ours to delete.
     for entry in os.scandir(was) if was and was.is_dir() else ():
         if entry.is_file(follow_symlinks=False) and entry.name not in ours:
             with suppress(FileExistsError):

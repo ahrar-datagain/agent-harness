@@ -26,25 +26,26 @@ _HEAD: Final = re.compile(r"(#{1,6})\s+")
 _ITEM: Final = re.compile(r"(\s*)(?:[-*+]|\d+[.)])\s+")
 _CODE: Final = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)?(```+|~~~+)[^`]*$")
 _SENTENCE: Final = re.compile(r".{25,}?[.?!](?=\s|$)")
-# The two forms of a finding. Wherever else a weight stands at a beginning, nobody knows for certain what is meant.
 _W: Final = "(?:CRITICAL|HIGH|MEDIUM|LOW)"
 _WEIGHT: Final = re.compile(rf"\b{_W}\b")
+# The two forms of a finding, this and `_LISTED`. Of a weight elsewhere nobody knows what it means.
 _HEADED: Final = re.compile(rf"(?:\d+[.)]?\s+)?{_W}(?:\s*[:—–]|\s+-)\s*\S")
 _LISTED: Final = re.compile(rf"(?:\*\*|\[)?{_W}\b(?!-\w)\W*\w")
 _NEAR: Final = re.compile(rf"(?!\s*\|)\W*(?:\*\*[^*]*?\b{_W}\b|(?:[A-Z][A-Z\d-]*\d\W+)?{_W}\b|(?i:{_W})\s*[:*\])]|(?i:severity|priority)\W+(?i:{_W})\b)")  # fmt: skip
 # In the place of its weight, once it is repaired. It needs no line any more.
 _GONE: Final = re.compile(r"(?:\*\*)?GONE\b")
 FORM: Final = "A finding is `### HIGH: what is wrong` with all about it below, or `- LOW: what is wrong` in a list that isn't indented."  # fmt: skip
-# What a ticket says of itself, and what goes into the note of its line. Whatever else it has would be lost with it.
 _ITSELF: Final = frozenset(
     "key project type summary description status status_category version rank parent reporter created_by created_at updated_at"
     " permissions conversations_enabled can_link_creator client_ref transitions".split()
 )
+"""What a ticket says of itself. All else would be lost with it, but `_ALONG` goes into its line."""
 _ALONG: Final = ("priority", "labels", "components", "due", "due_at", "fields")
 _TIMES: Final = ("estimate_s", "remaining_s", "spent_s")
-# What an entry that its type has given to every ticket says of itself, and what Colophon says of its own counts.
 _GIVEN: Final = frozenset("id kind state title origin position human_required proof_required owner_mode".split())  # fmt: skip
+"""What an entry that its type has given to every ticket says of itself."""
 _COUNTS: Final = frozenset("todo_count criterion_count proof_missing human_count missing_definition".split())  # fmt: skip
+"""What Colophon says of its own counts."""
 _REASON: Final = re.compile(r"Define at least one verifiable outcome in Definition of Done\.|(?:Finish|Verify|Provide evidence for) \d+ [a-z -]+\.")  # fmt: skip
 
 
@@ -151,7 +152,9 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
     with its number and the reason.
 
     Two forms count: a heading that begins with its weight, with all below it up to the next one of the same or a higher level,
-    and an entry of a list that isn't indented and begins with its weight."""
+    and an entry of a list that isn't indented and begins with its weight. `over` is the level of the heading whose finding we
+    are in, `entry` whether we are in an entry, and `plain` has the entries of this list without a weight. What stands below one
+    that is repaired is no part of it."""
     parts: list[tuple[int, int, str, list[str]]] = []
     gap = True
     lines_, since = _coded(text)
@@ -171,7 +174,6 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
         gap = False
     wrong = [(since, "```", "begins a block of code that never ends")] if since else []
     found, rest = list[list[str]](), list[list[str]]()
-    # The level of the heading whose finding we are in, whether we are in an entry, and the entries of this list without a weight.
     over, entry, listed, plain = 0, False, False, list[tuple[int, str, str]]()
     shut = False
     for n, (at, depth, kind, lines) in enumerate(parts):
@@ -200,7 +202,6 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
         if over or entry:
             found[-1] += lines
         elif head or gone or shut or not rest or _WEIGHT.search(" ".join(lines)):
-            # What stands below one that is repaired is no part of it.
             shut = bool(gone)
             rest.append([*lines])
         else:
@@ -275,12 +276,12 @@ def _own_list(row: Row) -> list[str]:
 
 
 def more(row: Row) -> list[str]:
-    """What a ticket holds beyond its text, by name. Whatever isn't known for certain counts, and so does what is missing."""
+    """What a ticket holds beyond its text, by name. Whatever isn't known for certain counts, and so does what is missing.
+    Whoever has opened it is told of it, always, and stands wherever a person is named, so that alone counts for nothing."""
     who = {"person": cast(Row, row.get("reporter") or {}).get("person")}
     none: Row = {"items": [], "total": 0}
     empty: dict[str, list[Any]] = {
         **{"comments": [none], "links": [none], "evidence": [[]]},
-        # Whoever has opened it is told of it, always.
         "watchers": [none, {"items": [who], "total": 1}],
         "context_summary": [{"artifact_count": 0, "artifacts_visible": True}],
     }
@@ -289,7 +290,6 @@ def more(row: Row) -> list[str]:
         found.append("work that has begun")
     if not _ways(row):
         found.append("no step that closes it")
-    # Everybody who is named is whoever has opened it.
     people = (("assignee", "reporter"), ("current_worker", "created_by"))
     for name, first in people:
         its, known = cast(Row, row.get(name) or {}), cast(Row, row.get(first) or {})
@@ -336,7 +336,8 @@ def put(key: str, lines: Sequence[Row], anew: bool) -> list[Row]:
 
 
 def fold(row: Row, into: str) -> list[str]:
-    """Close a ticket that is a line of another one now."""
+    """Close a ticket that is a line of another one now. If it is closed already, another agent may have done the same, or
+    something else."""
     why = f"It is a line of {into} now."
     try:
         colophon_tickets.call(["issue", "move", row["key"], _ways(row)[0], "--if-version", str(row["version"]), "--comment", why, "--json"])  # fmt: skip
@@ -344,7 +345,6 @@ def fold(row: Row, into: str) -> list[str]:
         now = colophon_tickets.call(["issue", "view", row["key"], "--json"])
         if now["status_category"] != "done":
             raise
-        # Another agent may have done the same, or something else.
         if why not in [one.get("body") for one in now["comments"]["items"]]:
             raise No("piece_closed", f"Somebody else has closed {row['key']} meanwhile. Its line stands in {into}: look whether it still belongs there.") from None  # fmt: skip
     return []

@@ -115,13 +115,12 @@ def unquoted(said: str) -> str:
 
 def table(about: Mapping[str, str], files: Iterable[File]) -> bytes:
     """The table of one piece. The path stands last, because everything else has no spaces that matter. It says itself how many
-    files it has, so that one that lost its end does not count as whole."""
+    files it has, so that one that lost its end does not count as whole. Of a private part neither the path nor the commit goes
+    in, so nobody can check the whole tree. Then the tree stays out, and older readers understand that and the warning."""
     head = dict(about)
     these: list[str] = []
     for one in files:
         if one.why == PRIVATE:
-            # With neither the path nor the gitlink we cannot verify the whole tree.
-            # Even older readers understand a missing tree and the table-wide warning.
             head["tree"] = ""
             lacks = head.get("lacks", "")
             if PRIVATE not in lacks:
@@ -163,7 +162,7 @@ class Table(NamedTuple):
 
 def tables(raw: bytes) -> list[Table]:
     """The tables of a file. Those of the old states of one week stand one below the other. Of one that was cut off comes what
-    is left."""
+    is left. Without an empty line below it what stands above the files has lost its end."""
     found: list[Table] = []
     for row in _lines(raw):
         key, _, value = row.partition("\t")
@@ -179,7 +178,6 @@ def tables(raw: bytes) -> list[Table]:
         else:
             about[key] = value
     for about, its in found:
-        # Without an empty line below it what stands above the files has lost its end.
         many_ = about.setdefault(_FILES, "")
         about[_FILES] = str(len(its)) if many_ == _UNSAID else many_
     return found
@@ -295,7 +293,8 @@ _WORDS: Final = {end: said for said, ends in _GROUPS.items() for end in ends.spl
 
 
 def _reason(one: File) -> str:
-    """Why a file is not in the copy as it is, in words that count many of them. Empty if it is."""
+    """Why a file is not in the copy as it is, in words that count many of them. Empty if it is. A text that only stays out
+    because it is in no commit yet says so, because somebody may miss it."""
     if one.why == PRIVATE:
         return PRIVATE
     if one.state == CUT:
@@ -305,7 +304,6 @@ def _reason(one: File) -> str:
     if one.why.endswith((KIND, LOOSE)):
         end = one.why.partition(",")[0]
         other = f"{end} file*" if end.isalnum() else "file* of other kinds"
-        # Somebody may miss a text that only stays out because it is in no commit yet.
         return _WORDS.get(end, other) + " held back" * one.why.endswith(LOOSE)
     if one.mode == PART and one.oid:
         return _COMMIT
@@ -681,7 +679,6 @@ def listing(state: Row) -> str:
         part = sum(bool(pressing(_short_of(piece))) for piece in pieces)
         text += f"\n{name}: {many(len(pieces), 'piece')}"
         text += f", {many(part, 'needs', 'need')} a look" if part else ""
-        # Somebody who looks for one finds its text there.
         text += f". Their texts are in {pieces[0]['text'].rpartition('/')[0]}/\n"
         if repo["at"] < state["began"]:
             text += f"  As it was on {moment(repo['at']).strip()}. It was not copied since.\n"
@@ -784,7 +781,9 @@ CUT_OFF: Final = "its table has lost its end, so it no longer names all files"
 
 def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list[str]]:
     """Everything that is not in the copy of a repository or not as it is, and what lacks it. It comes from the tables, which
-    say what the copy really has, and goes into the row of the repository in numbers."""
+    say what the copy really has, and goes into the row of the repository in numbers. One table that can't be read doesn't keep
+    the list of the others back, and it is asked for anew each time, because somebody can bring it back. What is not on this
+    machine any more is counted by itself, and so is what is kept of earlier days."""
     parts = [(title(one), "", one) for one in repo["pieces"].values()]
     parts += [(_SHARE, "shared", one) for one in repo["lines"].values()]
     parts += [
@@ -803,10 +802,8 @@ def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list
             raw = read(at)
             said = f"somebody took {at} away" if raw is None else CUT_OFF
         except HarnessError, OSError:
-            # This runs for all repositories at once, and one table must not keep the list of the others back.
             said = f"{at} could not be read"
         these = tables(raw or b"")
-        # Asked anew each time: somebody can bring it back.
         one.pop("table", None)
         if not whole(these):
             its.add(Missing("", said, said))
@@ -828,7 +825,6 @@ def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list
             if not (grouped and it.why == UNCERTAIN):
                 found[it][who] = None
             known[part].add((it.reason, it.path or who))
-    # What is not on this machine any more is counted by itself, and so is what is kept of earlier days.
     repo["lacks"] = lacks(known[""] | known["shared"])
     repo["shared"] = lacks(known["shared"])
     repo["kept"] = lacks(known["old"])

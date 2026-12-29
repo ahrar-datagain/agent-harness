@@ -78,9 +78,9 @@ class _Count:
 
 
 def _claude(rows: Iterable[bytes], count: _Count) -> None:
+    """Somebody can quote what a hook has said, so it only counts in a line of its own."""
     for raw in rows:
         if not count.has and where_start.BEGINS.encode() in raw and b'"hook_additional_context"' in raw:  # fmt: skip
-            # Somebody can quote it as well. What a hook has said stands in a line of its own.
             its = cast(Row, cast(Row, json.loads(raw)).get("attachment") or {})
             if its.get("type") == "hook_additional_context":
                 count.had()
@@ -107,6 +107,8 @@ def _claude(rows: Iterable[bytes], count: _Count) -> None:
 
 
 def _codex(rows: Iterable[bytes], count: _Count) -> None:
+    """One that Codex has started inside a turn begins with what its parent tells it, and one that T3 has handed out is its own.
+    What a hook says comes from the `developer`, and whoever quotes it is a `user`."""
     for raw in rows:
         begins = not count.has and where_start.BEGINS.encode() in raw
         if count.ten and not begins:
@@ -119,12 +121,10 @@ def _codex(rows: Iterable[bytes], count: _Count) -> None:
         said = cast(Row, row.get("payload") or {})
         what = str(said.get("type") or "")
         if row.get("type") == "session_meta" and not count.at:
-            # One that Codex has started inside a turn begins with what its parent tells it. One that T3 has handed out is its own.
             if said.get("parent_thread_id"):
                 return
             count.at, count.folder = _when(row["timestamp"]), str(said.get("cwd") or "")
         elif what == "message" and said.get("role") == "developer":
-            # What a hook says comes as this one. Somebody who quotes it is a `user`.
             if begins:
                 count.had()
         elif what in _CALLS:
@@ -139,10 +139,10 @@ def _when(text: str) -> float:
 
 
 def read(file: Path, claude: bool) -> Begun | None:
-    """How this conversation began. Nothing if nobody has asked anything in it yet, or if a provider has started it inside a turn."""
+    """How this conversation began. Nothing if nobody has asked anything in it yet, or if a provider has started it inside a
+    turn. The last line can be half written."""
     count = _Count()
     with file.open("rb") as lines:
-        # The last line can be half written.
         (_claude if claude else _codex)((raw for raw in lines if raw.endswith(b"\n")), count)  # fmt: skip
     if not count.at:
         return None
@@ -202,7 +202,8 @@ def _projects(new: Mapping[tuple[str, str], Begun]) -> dict[tuple[str, str], str
 
 def told(said: Iterable[Mapping[str, list[list[int]]]], until: str) -> Row:
     """Of one project, from all machines: since when there is the picture, whom it has reached, and the first ten steps in the week up to this
-    day and in the one before the picture. Empty as long as nobody has it."""
+    day and in the one before the picture. Empty as long as nobody has it. Who began before that day can have got it since, but
+    had none in their first steps."""
     by = defaultdict[str, list[list[int]]](list)
     for one in said:
         for day, rows in one.items():
@@ -215,7 +216,6 @@ def told(said: Iterable[Mapping[str, list[list[int]]]], until: str) -> Row:
         rows = [row[1:] for day, some in by.items() if first <= day < end for row in some if row[0] in had and len(row) > 1]  # fmt: skip
         return {"cases": len(rows), **({"searched": round(statistics.mean(row[0] for row in rows), 1), "letters": round(statistics.median(row[1] for row in rows))} if rows else {})}  # fmt: skip
 
-    # Who began before that day can have got it since, but had none in their first steps.
     after = [row for day, rows in by.items() if day >= since for row in rows]
     return {
         **{"since": since, "conversations": len(after), "had_it": sum(row[0] > 0 for row in after)},
