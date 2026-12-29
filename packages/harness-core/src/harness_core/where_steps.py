@@ -43,11 +43,10 @@ class Step(NamedTuple):
     """What the code calls it: `POST /bills`, `harness desk`."""
     path: str
     name: str
-    place: int
     does: dict[str, dict[str, float]]
     """What it reads, makes, changes and removes, and how much that says about it."""
-    by: dict[tuple[str, str], int]
-    """In which place each of these is done."""
+    by: dict[tuple[str, str], tuple[str, int]]
+    """The repository prefix and place where each of these is done."""
     outside: tuple[str, ...]
     reached: dict[str, float]
     """All places that it goes through, as `file:name`, and how much each says about it."""
@@ -385,6 +384,7 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
 
 
 def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], prefix: str) -> tuple[list[Step], list[Link]]:  # fmt: skip
+    """Collect data and calls behind each door. A route may just return a URL, so a request from it needs an HTTP method."""
     data = _data(program)
     ends = frozenset(doors)
     reached = {i: _reached(program, i, ends, DEEP) for i in doors}
@@ -400,7 +400,7 @@ def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str],
     for i, door in doors.items():
         path, name, _, _, says = program.places[i]
         does: dict[str, dict[str, float]] = {what: {} for what in (READS, MAKES, CHANGES, REMOVES)}  # fmt: skip
-        by: dict[tuple[str, str], int] = {}
+        by: dict[tuple[str, str], tuple[str, int]] = {}
         outside = Counter[str]()
         for j, far in reached[i].items():
             if j != i and j in ends:
@@ -409,18 +409,17 @@ def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str],
             weight = much(j) * 0.93**far
             for what, one in data.get(j, ()):
                 if weight > does[what].get(one, 0.0):
-                    does[what][one], by[what, one] = weight, j
+                    does[what][one], by[what, one] = weight, (prefix, j)
             for what, one, more in program.facts.get(j, ()):
                 if what == where_facts.OUTSIDE and weight >= LEAST:
                     outside[one] += 1
                 elif what == where_facts.SENDS and (to := waits.get(one)) and to != keys[i]:  # fmt: skip
                     links.append(Link(keys[i], to, "call"))
-                # An address in the answer of another one is only named there, unless it says how it is asked.
                 elif what == where_facts.ASKS and (more or door.kind != ROUTE) and (address := _address(one)):  # fmt: skip
                     links += [Link(keys[i], to, "call") for to in addresses.of(address, more) if to != keys[i]]  # fmt: skip
         found.append(
             Step(
-                *(keys[i], door.kind, door.label, prefix + path, name, i),
+                *(keys[i], door.kind, door.label, prefix + path, name),
                 {what: {one: w for one, w in sorted(some.items(), key=lambda row: (-row[1], row[0])) if w >= LEAST} for what, some in does.items()},
                 by,
                 tuple(one for one, _ in outside.most_common(6)),
