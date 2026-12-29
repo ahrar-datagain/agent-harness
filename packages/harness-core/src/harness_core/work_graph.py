@@ -234,6 +234,7 @@ class Look:
         self.landed: set[str] = set()
         self.goes: set[str] = set()
         self.unseen: set[str] = set()
+        self.recorded: dict[tuple[Address, str], float] = {}
         self.came: dict[str, Came] = {}
         self.back: set[str] = set()
         self.went_in: set[str] = set()
@@ -374,16 +375,46 @@ class Look:
                 partial = {name: own[one] for name, one in full.items() if name not in candidates and one in own and _enough(has, own[one], runs.line)}
                 if partial and runs.tip and running.took_out(runs, ""):
                     candidates.update(partial)
+                receipts: dict[tuple[Address, str], desk.Line] = {}
+                if partial and runs.sees and not runs.tip:
+                    surviving = {name for name, parts in partial.items() if len(parts) > 1 and has.get((parts[0], runs.line), (0, 0))[0]}
+                    receipts = self._receipts(repo, surviving) if surviving else {}
                 handed = {hand.tip: hand.began for hand in self.hands.values() if hand.tip in candidates and self.now - hand.when < _BACK_S}
+                for line in receipts.values():
+                    candidates[line.tip] = partial[line.tip]
+                    handed[line.tip] = min(line.when, handed.get(line.tip, line.when))
                 its = older_git.files_of(runs.repo, {part for name in handed for part in candidates[name]})
                 pieces = {
                     name: _Piece(candidates[name], {path for part in candidates[name] for path in its.get(part, ())}, when) for name, when in handed.items()
                 }
                 back = self._taken(runs, pieces)
                 self.back |= back
-                self.came |= self._came(runs, was, {name: one for name, one in pieces.items() if name not in partial or name in back}, merges)
+                recorded = {line.tip for line in receipts.values()}
+                dated = {name: one for name, one in pieces.items() if name not in partial or name in back or name in recorded}
+                came = self._came(runs, was, dated, merges, recorded)
+                self.came |= {name: when for name, when in came.items() if name not in recorded}
+                for key, line in receipts.items():
+                    if (when := came.get(line.tip)) and line.when <= when.line <= self.world.mark(line.key).first:
+                        self.recorded[key] = when.line
 
-    def _came(self, runs: running.Runs, was: Mapping[str, float], pieces: Mapping[str, _Piece], merges: Mapping[str, list[str]]) -> dict[str, Came]:
+    def _receipts(self, repo: str, surviving: set[str]) -> dict[tuple[Address, str], desk.Line]:
+        found: dict[tuple[Address, str], desk.Line] = {}
+        counts = Counter((line.key, line.at) for line in self.world.lines if line.ready)
+        for key, line in self.lines.items():
+            if not line.ready or line.tip not in surviving or counts[line.key, line.at] != 1 or self.now - line.when >= _BACK_S:
+                continue
+            hand, mark = self.hands.get(key), self.world.mark(line.key)
+            if not hand or hand.tip != line.tip or hand.when != line.when or mark.said != desk.LANDED or mark.over != line.at:
+                continue
+            known = desk.repo_of(self.world, line)
+            places = {known} if known else set(self.world.repos.get(key[0], ()))
+            if places == {repo}:
+                found[key] = line
+        return found
+
+    def _came(
+        self, runs: running.Runs, was: Mapping[str, float], pieces: Mapping[str, _Piece], merges: Mapping[str, list[str]], recorded: set[str]
+    ) -> dict[str, Came]:
         if not pieces:
             return {}
         rows = older_git.line_of(runs.repo, runs.line, _LINE)
@@ -397,6 +428,7 @@ class Look:
         }
         pairs = {(part, rows[n][0]) for name, indices in changes.items() for part in pieces[name].own if part not in merges for n in indices}
         has = self._asks_git(runs.repo, runs.line, pairs) if pairs else {}
+        reverted, reversals = older_git.taken_back(runs.repo, runs.line, self.now) if recorded else (set[str](), set[str]())
         found: dict[str, Came] = {}
         for name, one in pieces.items():
             present: Collection[int]
@@ -411,6 +443,10 @@ class Look:
                     continue
                 present = versions
                 n = max(versions)
+                if name in recorded and (
+                    not reverted.isdisjoint(one.own) or rows[n][0] in reverted or any(rows[i][0] in reversals for i in changes[name] if i < n)
+                ):
+                    continue
             else:
                 after = [(len(one.files & paths_), n) for n, (commit, when, paths_) in enumerate(rows) if commit in one.own or when >= one.handed]
                 most = max(after, default=(0, 0))[0]
@@ -524,6 +560,8 @@ class Look:
             return came, _BACK
         if mark and taken and mark.said == desk.LIVE:
             return mark.first or mark.over, desk.LIVE
+        if key in self.recorded:
+            return self.recorded[key], _UNSEEN
         if self._goes(key):
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):
