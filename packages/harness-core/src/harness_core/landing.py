@@ -9,10 +9,9 @@ more, from the very commit that was expected. What was said on a machine that is
 import json
 import subprocess
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from itertools import chain
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -47,7 +46,7 @@ slowest 35."""
 _PAUSE_S, _MERGED = 30, 200
 _RED, _CLASH, _ALONG = "red", "clash", "along"
 _ANEW: Final = "commit, and hand it in once more"
-_DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once that is settled. Or take it out, {_ANEW}"}  # fmt: skip
+_DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}"}  # fmt: skip
 
 
 class Said(NamedTuple):
@@ -100,17 +99,6 @@ def said(state: Path, now: float) -> Said:
     return Said(world, reads, who_read.with_verdicts(words, reads), silent)
 
 
-def _whose(its: Said) -> dict[str, list[desk.Line]]:
-    """By commit, whose it is: of each piece of which something was said there, or that was read there. The next word of a piece takes the place
-    of the last one, so what was handed in before is only known by its reading."""
-    found = dict[str, list[desk.Line]]()
-    read = (desk.Line(x.writer, x.unit, x.lead, True, "", "", "", x.tip, "", x.at, x.when) for x in its.reads.readings)  # fmt: skip
-    for one in chain(its.world.lines, read):
-        if one.tip:
-            found.setdefault(one.tip, []).append(one)
-    return found
-
-
 def _some(names: Sequence[str]) -> str:
     return ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")  # fmt: skip
 
@@ -149,17 +137,15 @@ class Lands:
 
     def held(self, its: Said, one: Piece) -> str:
         """Who holds it, or on which machine somebody may have said something that nobody knows here: one that has to do with this piece,
-        or any that says itself that it can't tell right now. One that is only away for the night holds up nobody else's work. Nor does the
-        reader of something that comes along, if what they have said of it is known."""
-        world, reads = its.world, its.reads
+        or any that says itself that it can't tell right now. One that is only away for the night holds up nobody else's work."""
+        world, reads, read = its.world, its.reads, its.reads.of(one.tip)
         units, writers = {x.unit for x in one.lines}, {world.now(x.sender) for x in one.lines}  # fmt: skip
         if stopped := [x.unit for x in one.lines if reads.stopped(world.now(x.lead), x.unit)]:  # fmt: skip
             return f"{stopped[0]} is stopped"
         for ask in world.asks:
             if ask.kind == desk.DONT and world.open(ask) and (ask.unit in units or writers & {world.now(ask.sender), world.now(ask.lead)}):  # fmt: skip
                 return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
-        read = [x.reader for tip in {one.tip, *(x.tip for x in one.lines)} if (x := reads.of(tip)) and (tip == one.tip or x.state == readings.OPEN)]  # fmt: skip
-        who = {*writers, *(world.now(x.lead) for x in one.lines), *read}
+        who = {*writers, *(world.now(x.lead) for x in one.lines), *([read.reader] if read else [])}  # fmt: skip
         its_own = {x[0] for x in who} - {"", desk.PART}
         for machine in sorted(its_own | {x for x, (_, itself) in its.silent.items() if itself}):  # fmt: skip
             why, _ = its.silent.get(machine, ("", False))
@@ -167,40 +153,40 @@ class Lands:
                 return f"nobody knows here what was said on {world.told.get(machine, (machine, 0.0))[0]}: {why}"  # fmt: skip
         return world.trouble
 
+    def _stuck(self, its: Said, line: str) -> dict[str, dict[str, str]]:
+        """By commit that isn't on the line, the open pieces that have it and can't go, each with who holds it, or nothing if only its yes is missing."""
+        world, on = its.world, dict[str, dict[str, str]]()
+        for x in (x for x in world.latest() if x.tip and not x.note):
+            lead, why = world.now(x.lead), self.held(its, Piece(x.tip, [x]))
+            goes = world.verdicts.get(x.tip) == readings.GO or (plan := its.reads.plan(lead, x.unit)) and not plan.target and not plan.joined  # fmt: skip
+            if its.reads.stopped(lead, x.unit) or not world.dealt(x) and (why or x.ready and not goes):  # fmt: skip
+                on.setdefault(x.tip, {})[x.unit] = why
+        tips = {*who_has.commits_of(self.root, [*on])} - {""}
+        for commit, below in ((x, y) for x, its_ in parity.outside(self.root, tips, [line]).items() for y in its_):  # fmt: skip
+            on.setdefault(below, {}).update(on.get(commit, {}))
+        return on
+
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
-        """Each of these that has its yes or needs none, and why it can't go all the same. What it brings along is held by whoever may hold the
-        piece that it belongs to."""
-        found, answered, whose = list[Piece](), its.reads.answered(), _whose(its)
+        """Each of these that has its yes or needs none, and why it can't go all the same."""
+        found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line)  # fmt: skip
         for one in some:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
-            along = [x for tip in new for x in whose.get(tip, [])]
-            nobody = self._nobody(its, one, new, along)
-            if state != readings.GO and (state != readings.VOID or one.tip not in nobody and not all(x in nobody or live.needs_nobody(self.how, its_) for x, its_ in new.items())):  # fmt: skip
+            plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
+            nobody = any(x and not x.target and not x.joined for x in plans)
+            if state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
                 continue
-            kind, why = "", self.held(its, one)
-            if not why and (why := self.held(its, one._replace(lines=along))):  # fmt: skip
-                kind, why = _ALONG, f"it brings something along: {why}"
+            others = {x: {who: why for who, why in on.get(x, {}).items() if who not in {y.unit for y in one.lines}} for x in new}  # fmt: skip
+            stuck = next((f"it shares commits with {who}: {why}" for its_ in others.values() for who, why in its_.items() if why), "")  # fmt: skip
+            kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
                 answers = who_read.answers(self.state, self.root, [*new], [line], its.words, time.time(), lets_in=True, answered=answered)  # fmt: skip
                 no = [x[:9] for x, its_ in answers.items() if its_.state in (who_read.NO, who_read.LOOK)]  # fmt: skip
-                unread = [x[:9] for x, its_ in answers.items() if its_.state == who_read.NOBODY and x not in nobody and not live.needs_nobody(self.how, new[x])]  # fmt: skip
+                unread = [x[:9] for x, its_ in answers.items() if its_.state == who_read.NOBODY and (not nobody or others[x]) and not live.needs_nobody(self.how, new[x])]  # fmt: skip
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
                 kind = _ALONG if why else ""
             found.append(one._replace(title=live.titled(new), why=why, kind=kind))
         return found
-
-    def _nobody(self, its: Said, one: Piece, new: Mapping[str, Any], along: Collection[desk.Line]) -> set[str]:  # fmt: skip
-        """What in it nobody has to read, because its lead has said so of the piece that it belongs to: the first one that has it, and where
-        several have it side by side, each of them. What its own writer has only reported on the way is no piece."""
-        writers, said_ = {its.world.now(x.sender) for x in one.lines}, dict[str, bool]()
-        for x in along:
-            if x.ready or its.world.now(x.sender) not in writers:
-                plan = its.reads.plan(its.world.now(x.lead), x.unit)
-                said_[x.tip] = said_.get(x.tip, False) or bool(plan and not plan.target and not plan.joined)  # fmt: skip
-        under = {tip: live.under(tip, new) for tip in said_}
-        own = {tip: has.difference(*(under[x] for x in has & said_.keys() - {tip})) for tip, has in under.items()}  # fmt: skip
-        return {x for tip, has in own.items() if said_[tip] for x in has}.difference(*(has for tip, has in own.items() if not said_[tip]))  # fmt: skip
 
     def all(self) -> None:
         """Put on the line what may go there, and then what got its yes meanwhile. Another one at work does it as well."""
