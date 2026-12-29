@@ -20,15 +20,15 @@ def compare(folder: Path, anew: dict[str, str]) -> list[str]:
             return [f"{folder.name}: its answers stay as they were. `{its['ANEW']}` ended with {new.returncode} and gave {len(lines)}. {(new.stderr or new.stdout)[-400:].strip()}"]  # fmt: skip
         kept.write_text(f"{mark} {zlib.compress(json.dumps(lines).encode(), 9).hex()}\n")  # fmt: skip
     model, said = kept.read_text().split()
-    if model != mark:
-        return [f"{folder.name}: the model has changed since it was asked. `uv run python promises/compare.py {folder.name}` asks it again."]  # fmt: skip
+    lines = json.loads(zlib.decompress(bytes.fromhex(said)))
+    if model != mark or not lines:
+        return [f"{folder.name}: the model has changed since it was asked, or has no answers. `uv run python promises/compare.py {folder.name}` asks it again."]  # fmt: skip
     try:
-        asked = [*its["ask"](json.loads(zlib.decompress(bytes.fromhex(said))))]
+        asked = [*its["ask"](lines)]
     except (AttributeError, ImportError, TypeError, ValueError) as exc:
         at = [x for x in traceback.extract_tb(exc.__traceback__) if x.filename == str(asks)][-1]  # fmt: skip
         return [f"{exc}. A function has another name now, or takes something else. Enter that in {asks}, line {at.lineno}."]  # fmt: skip
     wrong = [f"{what} The model says {a}, the program says {b}." for what, a, b in asked if a != b]  # fmt: skip
-    wrong += ["No answer of the model is there, so nothing was compared."] * (not asked)
     print(f"{folder.name}: {len(asked)} questions, {len(wrong)} answers differ")
     return wrong[:5] + ["What to do then stands in docs/promises.md."] * bool(wrong)
 
