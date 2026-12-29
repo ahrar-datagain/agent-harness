@@ -743,20 +743,6 @@ def run_gc(
                 files.atomic_write(cache_file, b"{}\n")
         except OSError:
             pass  # best-effort cache invalidation after gc
-    telemetry.record(
-        config,
-        ws,
-        radar.current_actor(),
-        "gc_run",
-        ok=True,
-        count=len(cleaned),
-        meta={
-            "applied": apply,
-            "worktrees": include_worktrees,
-            "branches": include_branches,
-        },
-        now=int(ts),
-    )
 
     inventory = snap["leftovers"]
     if apply and wt_branch_report:

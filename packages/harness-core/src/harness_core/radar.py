@@ -3293,4 +3293,4 @@ def hook() -> None:
         # Never break or block an agent turn if radar state is unreadable.
         message = ""
     if message or acp:
-        inbox.emit("radar", data, inbox.context(event, acp, message))
+        inbox.emit(inbox.context(event, acp, message))

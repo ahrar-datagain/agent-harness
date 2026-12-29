@@ -834,4 +834,4 @@ def hook() -> None:
             text = "\n\n".join(filter(None, (known, said_once.plain(said))))
             reply = {**_dict(reply), **inbox.context(event, False, text)}
     if reply:
-        inbox.emit("compact", data, reply)
+        inbox.emit(reply)

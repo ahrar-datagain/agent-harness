@@ -154,18 +154,14 @@ def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
     return new
 
 
-def _update_advisory(
-    slot: Path, change: Callable[[files.JSON], files.JSON], payload: dict[str, Any]
-) -> bool:
+def _update_advisory(slot: Path, change: Callable[[files.JSON], files.JSON]) -> bool:
+    """False while somebody else writes there. Nothing is noted then, so a later step says it."""
     try:
         files.update_state(slot, change, timeout_s=LOCK_S)
         return True
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             raise
-        from harness_core import inbox
-
-        inbox.record_hook("scale", payload, skipped_busy=True)
         return False
 
 
@@ -292,7 +288,7 @@ def context(
         return result
 
     files.ensure_private_dir(slot.parent, base=state)
-    if not _update_advisory(slot, record, data) or not new:
+    if not _update_advisory(slot, record) or not new:
         return ""
     if event == "UserPromptSubmit":
         return f"{PLAN} {describe(new)}"
@@ -342,7 +338,7 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
                     ready.update(_claim(slot, unpack(data)[0]))
                 return data
 
-            if not _update_advisory(slot, take, payload):
+            if not _update_advisory(slot, take):
                 return ""
             if ready:
                 return f"Scale Architect review hint. {describe(ready)} {REVIEW}"
@@ -421,4 +417,4 @@ def hook() -> None:
     if message or acp:
         from harness_core import inbox, said_once
 
-        inbox.emit("scale", data, inbox.context(event, acp, said_once.plain(message)))
+        inbox.emit(inbox.context(event, acp, said_once.plain(message)))

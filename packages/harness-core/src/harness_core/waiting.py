@@ -1323,7 +1323,7 @@ def hook() -> None:
         print("{}")
     elif text:
         name = "PostToolUse" if event == STEP else event
-        inbox.emit("waiting", payload, inbox.context(name, False, said_once.plain(text)))  # fmt: skip
+        inbox.emit(inbox.context(name, False, said_once.plain(text)))  # fmt: skip
 
 
 def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> str:

@@ -317,13 +317,13 @@ once per hour per thread. The most specific project path supplies the suggested 
 
 ## What it costs can't grow unseen
 
-`listener/costs.json` keeps 48 hourly totals. They include text accounting (`counts`) and children collected later
-(`background`). An hour over 20 ms per step alerts the lead once a day with the costliest part.
+`listener/costs.json` keeps 48 hourly totals. They include children collected later (`background`).
+An hour over 20 ms per step alerts the lead once a day with the costliest part.
 
 ## When something is wrong
 
 An empty queue needs one indexed query. Independent notices run after the urgent checks on the same 20-second schedule.
-The reply can leave before text counts are written. Hourly `waits` groups elapsed time by event. The headline divides
+Hourly `waits` groups elapsed time by event. The headline divides
 time across all events by completed steps. A busy CPU store leaves the baseline intact until the next sample.
 At the next migration map refresh, the writer separates the index of names from large values in the same transaction.
 This keeps reservation lookups small even when many worktrees share a map.

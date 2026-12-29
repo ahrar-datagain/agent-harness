@@ -260,9 +260,6 @@ class Front:
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
-        # Where each one works, and what was said there since a worker last wrote it down.
-        self.of = dict[tuple[str, str], Row]()
-        self.counts = list[Row]()
         self.last = dict[tuple[str, str], float]()
         self.costs = Costs(folder(config.state) / "costs.json")
         self.checks = listener_checks.Checks(self.costs)
@@ -374,8 +371,6 @@ class Front:
                         asked.looked.set()
                     if "said" not in row:
                         continue
-                    if row["said"] and asked.who[0]:
-                        self.of[asked.who] = row["of"]
                     if late and asked.who[0] and row["said"] and row["part"] != "clock":
                         self.late[asked.who].append(
                             (time.time(), row["part"], row["said"])
@@ -424,8 +419,6 @@ class Front:
             deadline=began + (0.8 * DECIDES_S if limit.holds else limit.soon),
             reads=self.reading < READ_AT_ONCE,
         )
-        if self.waiting < CROWD:
-            head["counts"], self.counts = self.counts, []
         window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
         if window:
             head["looks"] = self.said.trial
@@ -506,7 +499,6 @@ class Front:
                 self.late[asked.who] = [(now, *one) for one in held]
             texts = self.said.lets(asked.who, asked.thread, told, now)
             self.told.left_out(asked.who, told, texts)
-            self.count(asked.who, texts)
         if asked.provider == "antigravity":
             # What was checked stands in a step of its own.
             apart = [[text for part, text in texts if (part == "checks") is own] for own in (False, True)]  # fmt: skip
@@ -527,12 +519,6 @@ class Front:
         elif inside := rest.pop("hookSpecificOutput", None):
             rest["hookSpecificOutput"] = {"hookEventName": asked.event, **inside}
         return json.dumps(rest).encode() if rest else b""
-
-    def count(self, who: tuple[str, str], texts: list[said_once.Text]) -> None:
-        """What has really been said. A worker writes it down with its next question, because here nothing may wait for a disk."""
-        if texts and (of := self.of.get(who)) and len(self.counts) < CROWD:
-            sizes = [(part, len(text)) for part, text in texts]
-            self.counts.append({"of": of, "sizes": sizes})
 
     async def line(
         self, reads: asyncio.StreamReader, writes: asyncio.StreamWriter
@@ -656,7 +642,6 @@ class Front:
         self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
-            self.of.pop(who, None)
         # After an update nobody has asked yet, and all of them are still there.
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)

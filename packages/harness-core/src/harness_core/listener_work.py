@@ -537,7 +537,6 @@ def _known(ask: Ask) -> str:
     return ""
 
 
-_WHERE: Final = ("session_id", "conversationId", "cwd")
 """What of a question says where its text belongs, in the record of what conversations are filled with."""
 
 
@@ -784,7 +783,7 @@ def _fits(name: str, ask: Ask) -> bool:
 
 
 def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
-    from harness_core import inbox, paths
+    from harness_core import paths
 
     for name, value in head["env"].items():
         if value:
@@ -833,8 +832,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             continue
         text, more = _apart(said)
         row: Row = {"part": name, "said": text, "more": more}
-        if text:
-            row["of"] = {k: payload[k] for k in _WHERE if k in payload}
         says({**row, "ms": round(_spent() - began, 3)})
         if more.get("go_on"):
             # The turn has not ended.
@@ -845,14 +842,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         began = _spent()
         did, failed = improve.seen(tried, calls(ask))
         says({"part": "tried", "ms": round(_spent() - began, 3), "did": did, "failed": failed})  # fmt: skip
-    if counts := cast(list[Row], head.get("counts") or []):
-        # The front knows what it has said of all that. Whoever asks here doesn't wait for this.
-        says({"ready": True})
-        began = _spent()
-        # harness: allow-loop-io what was said since the last question, a few conversations at most
-        for one in counts:
-            inbox.record_texts(one["of"], [(part, size) for part, size in one["sizes"]])
-        says({"part": "counts", "ms": round(_spent() - began, 3)})
 
 
 def _work(line: socket.socket) -> None:
