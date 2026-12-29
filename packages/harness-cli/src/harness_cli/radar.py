@@ -659,11 +659,10 @@ def _json(report: dict[str, Any]) -> str:
 
 
 def _print_deleted(report: dict[str, Any]) -> None:
-    """The old comments that `--fix` has taken out, for whoever has never read them. At most a screen of them."""
     old = report["deleted_old_comments"]
     if not old:
         return
-    print("  Old comments that are gone now. Read them. Does one say why? Then move that into a name, into the sentence at the top of the function, or behind a link:")  # fmt: skip
+    print(f"  Read the old comments removed below. {comments.KEEP}")
     room, ws = 30, Path(report["workspace"])
     for n, one in enumerate(old):
         text = str(one["text"]).split("\n")

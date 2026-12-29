@@ -60,3 +60,6 @@ harness("6-rule", "verify-changed", "src/late.py")
 harness("7-travels", "verify-changed", "src/there.py")
 (SHOP / "src/there.py").write_text((SHOP / "src/there.py").read_text().replace('("there",)', '("there", "prices")'))  # fmt: skip
 harness("7-travels", "verify-changed", "src/there.py")
+(SHOP / ".harness-sensors.json").write_text('{"strict_python_comments": true}')
+(SHOP / "src/prices.py").write_text('"""Prices."""\nRATE = 4\n"""The rate."""\n')
+harness("8-strings", "verify-changed", "src/prices.py")

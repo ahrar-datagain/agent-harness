@@ -312,6 +312,26 @@ def _bare(text: str) -> str:
     return "\n".join(line.strip() for line in text.split("\n"))
 
 
+def _merge_sources(repo: Path, files: list[str]) -> list[dict[str, str]]:
+    if not (repo / ".git").exists():
+        return []
+    merge = Repository.at(repo).gitdir / "MERGE_HEAD"
+    if not merge.is_file():
+        return []
+    parents = [oid(line) for line in merge.read_text("ascii").splitlines()]
+    sources: list[dict[str, str]] = []
+    for commit in ("HEAD", *parents):
+        refs = _prior(repo, commit, files)
+        with tempfile.TemporaryDirectory(prefix="merge-") as folder:
+            root = Path(folder)
+            _stage(root, refs, repo)
+            paths = {p: root / ref.path for p, ref in refs.items()}
+            sources.append(
+                {p: _bare(f.read_text("utf-8", "replace")) for p, f in paths.items()}
+            )
+    return sources
+
+
 def _rule_rows(
     result: Comparison,
     repo: Path,
@@ -320,6 +340,7 @@ def _rule_rows(
     before: dict[str, Path],
     cfg: sensors.SensorConfig,
 ) -> None:
+    parents = _merge_sources(repo, list(found)) if found else []
     for path, hits in sorted(found.items()):
         if cfg.ignores(path):
             continue
@@ -332,11 +353,27 @@ def _rule_rows(
         for row in sensors.idle_marks(path, text, said, cfg):
             if where.at & {row.line, row.line + 1}:
                 result.new.append({**row.to_dict(), "path": prefix + path, "category": "sensor"})  # fmt: skip
+        scope, parts = where, hits
+        sides = [side.get(path, "") + "\n" for side in parents]
+        if sides:
+            now = _bare(text) + "\n"
+            changes = [code_rules.change(side, now).lines for side in sides]
+            fresh = changes[0].intersection(*changes[1:])
+            scope = code_rules.Change(fresh, fresh, {})
+            parts = [h for h in hits if h.rule != code_rules.PART + "function"]
+            parts = [
+                h for h in parts if not fresh.isdisjoint(range(h.first, h.last + 1))
+            ]
+        strict = cfg.strict_python_comments and path.endswith((".py", ".pyi"))
         for hit in (
             *code_rules.faults(hits, where),
-            *comments.faults(path, data, hits, where),
+            *comments.faults(path, data, parts, scope, strict),
         ):
             if hit.rule in cfg.disabled_rules:
+                continue
+            if hit.rule == comments.RULE and any(
+                _bare(hit.text) + "\n" in side for side in sides
+            ):
                 continue
             row = sensors.SensorFinding(
                 hit.rule, prefix + path, hit.first, hit.says, hit.fix

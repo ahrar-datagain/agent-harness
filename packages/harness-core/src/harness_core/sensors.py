@@ -174,6 +174,7 @@ class SensorConfig:
     disabled_rules: frozenset[str] = frozenset()
     ignore_globs: tuple[str, ...] = ()
     check_tests: bool = False
+    strict_python_comments: bool = False
 
     def without(self, rule: str) -> SensorConfig:
         return replace(self, disabled_rules=self.disabled_rules | {rule})
@@ -197,7 +198,6 @@ def clash_finding(path: str, line: int) -> SensorFinding:
 
 
 def load_config(workspace: Path) -> SensorConfig:
-    """Load optional per-workspace `.harness-sensors.json` config. Without one that counts, all rules hold."""
     said = workspace_policy.beside(workspace.resolve(), CONFIG)
     if said is None:
         return SensorConfig()
@@ -225,6 +225,7 @@ def load_config(workspace: Path) -> SensorConfig:
         disabled_rules=disabled,
         ignore_globs=ignores,
         check_tests=check_tests,
+        strict_python_comments=typed.get("strict_python_comments") is True,
     )
 
 
