@@ -2583,13 +2583,6 @@ def build_review_packet(
     since: str = "",
     rules: Ruleset | None = None,
 ) -> str:
-    """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access.
-
-    It shows what was changed after the commit `since`, or else since the branch began. A reader is sent to these files and
-    reads more of them than is shown. So nothing goes out at all (`change_shown.Held`) as long as anything in them may not,
-    wherever it stands and whoever has put it there, or if nobody could look for that. The room is for what is critical first,
-    in whichever repository that is. If the caller has attached no context, the documents at the top of the repositories are
-    looked up. Each line of a diff begins with a sign or a word of Git, so none ends the block."""
     from harness_core import change_shown
 
     leaks = [one for one in (*report.get("leak_hits", ()), *report.get("leaks_now", ())) if rules is None or rules.looks_for(one["pattern"])]  # fmt: skip
@@ -2656,7 +2649,7 @@ def build_review_packet(
 
     (access_hdr, _), (ws_hdr, _) = review_packet_workspace_headers(ws)
     lines = [
-        "# Cross-Provider Architecture-Aware Review Packet",
+        "# Review Packet",
         "",
         "## Independent Review Rubric (Full Codebase & Architecture Access)",
         access_hdr,
@@ -2685,12 +2678,9 @@ def build_review_packet(
     consult_target = cast(dict[str, Any] | None, report.get("consult_target"))
     if consult_target and consult_target.get("target"):
         lines.append("")
+        lines.append("## Recommended Reviewer (`delegate_task` target)")
         lines.append(
-            "## Recommended Opposite-Provider Reviewer (`delegate_task` target)"
-        )
-        lines.append(
-            f"- Author provider: `{consult_target.get('author_provider', 'unknown')}` -> "
-            f"Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)"
+            f"- Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)"
         )
         lines.append("```json")
         lines.append(json.dumps(consult_target["target"], indent=2))

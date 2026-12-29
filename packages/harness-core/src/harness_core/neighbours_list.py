@@ -108,7 +108,7 @@ SETTINGS: Final = "the settings of "
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _DAY: Final = re.compile(r"\d{4}-\d\d-\d\d", re.ASCII)
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
-_WAY: Final = re.compile(r"[\w.-]+/[\w.:/-]+(?: [\w-]+=[\w.-]+)*", re.ASCII)
+
 _ENDS: Final = re.compile(r"[0-9a-f]{7,40}(\.\.[0-9a-f]{7,40})?")
 _PULL: Final = re.compile(
     r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII
@@ -357,6 +357,10 @@ def _fresh_targets(said: Row) -> Row:
         "review": _list(said.get("review", []), target),
         "writer": _list(said.get("writer", []), target),
         "named": _list(said.get("named", []), named),
+        "readers": _list(
+            said.get("readers", []),
+            lambda row: named(row) | {"lines": _ids(row["lines"])},
+        ),
     }
 
 
@@ -432,13 +436,6 @@ def _waits(said: Any) -> Row:
     return {}
 
 
-def _way(said: Any) -> str:
-    """A provider with its model and options. It comes to stand in a call that an agent sends."""
-    if len(said) > 200 or not _WAY.fullmatch(said):
-        raise ValueError("no provider")
-    return said
-
-
 def _desk(said: Any) -> Row:
     """What agents have said to their leads, and what the leads have done with it. See `desk`."""
 
@@ -492,7 +489,6 @@ def _desk(said: Any) -> Row:
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
             "word": None if row.get("word") is None else bool(row["word"]),
-            "ways": _those(row.get("ways", []), _way),
             "to": _addresses(row["to"]) if row.get("to") else "",
         }
 

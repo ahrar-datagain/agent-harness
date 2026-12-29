@@ -104,17 +104,15 @@ def key_of(author: str, when: str, subject: str) -> str:
     return hashlib.sha256(text).hexdigest()[:16]
 
 
-def definition(said: str) -> str:
-    return name[1] if (name := _NAMED.search(said)) else ""
-
-
 def place_in(path: str, said: str) -> str:
     """The name of the place in the head of a hunk. Nothing where it is no place of its own. It is written as other machines get
     it, or the same place would have two names."""
     said = said.strip()
     if path.rpartition(".")[2].lower() not in _DRIVERS or _HEAD.match(said):
         return ""
-    return definition(said) or threads.one_line(" ".join(said.lstrip("#").split())[:60])
+    if named := _NAMED.search(said):
+        return named[1]
+    return threads.one_line(" ".join(said.lstrip("#").split())[:60])
 
 
 def path_in(line: str) -> str:

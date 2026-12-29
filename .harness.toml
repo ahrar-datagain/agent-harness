@@ -1,7 +1,6 @@
 # Agent Harness workspace policy (generic, zero private strings)
 
 [review]
-cross_provider_review = true
 high_risk_paths = [
   "packages/harness-core/src/harness_core/receipts.py",
   "packages/harness-core/src/harness_core/work.py",

@@ -602,7 +602,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness consult",
-        description="Pick an opposite-provider reviewer target (`delegate_task` JSON) and emit an architecture-grounded, context-rich review or second-opinion brief.",
+        description="Pick an available reviewer target (`delegate_task` JSON) and emit an architecture-grounded, context-rich review or second-opinion brief.",
     )
     cli.add_argument(
         "paths",
@@ -636,21 +636,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         type=Path,
         default=None,
         help="Optional markdown/text file with goal/spec/architecture context to include.",
-    )
-    cli.add_argument(
-        "--author-provider",
-        default="",
-        help="Override detected author provider (antigravity, codex, claudeAgent).",
-    )
-    cli.add_argument(
-        "--author-model",
-        default="",
-        help="Optional author model ID (used for family provenance checks on multi-model hosts).",
-    )
-    cli.add_argument(
-        "--prefer-provider",
-        default="",
-        help="Prefer a specific opposite provider when allowed by workspace policy.",
     )
     cli.add_argument(
         "--visual",
@@ -700,9 +685,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             context=extra_context,
             raw_paths=names,
             mode=opts.mode,
-            author_provider=opts.author_provider,
-            author_model=opts.author_model,
-            prefer_provider=opts.prefer_provider,
             visual_receipt_id=opts.visual_receipt,
             include_visual=True,
             force_visual=opts.visual,
@@ -742,10 +724,9 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         ctx = cast(dict[str, Any], packet.get("context") or {})
         print(
             f"Consult ({ws.name}, {packet['mode']}): "
-            f"author={sel['author_provider']} -> reviewer={sel['reviewer_provider']} "
+            f"reviewer={sel['reviewer_provider']} "
             f"({sel['reviewer_model']}, policy={sel['policy_source']})"
         )
-        print(f"  Author model {sel['author_model']} ({sel['author_model_source']})")
         if resolution := sel.get("resolution"):
             print(
                 f"  {resolution['providerInstanceId']}/{resolution['line']} via {resolution['matched_via']} · catalog age {resolution['age_seconds']}s"
@@ -997,7 +978,6 @@ def run_ui(argv: Sequence[str]) -> int:
         return 0
 
     if action == "attach":
-        author = consult.detect_author_provider()
         if len(opts.route) != len(opts.image):
             cli.error("Name one --route for each --image, in the same order.")
         if opts.before and len(opts.before) != len(opts.image):
@@ -1020,7 +1000,6 @@ def run_ui(argv: Sequence[str]) -> int:
             viewport=opts.viewport,
             repo_filter=repo_rel,
             raw_paths=radar_cli.names_typed(ws, opts.paths, named),
-            author_provider=author,
         )
         if as_json:
             print(json.dumps(res, indent=2))

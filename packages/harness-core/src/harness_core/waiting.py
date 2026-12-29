@@ -1065,7 +1065,7 @@ def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
     )
     lead = who_hears.leads(world, to)
     if lead == (here, me):
-        return f"{out} You lead it{', and `harness desk` has the calls with which it can go on now' if ask.ways else ''}."
+        return f"{out} You lead it."
     if lead:
         title = threads.one_line(world.titles.get(lead, ("", 0))[0], 90)
         out += f' If it can\'t wait, write to its lead "{title}": {neighbours.send(*lead, world.states.get(lead, ""))}.'  # fmt: skip
