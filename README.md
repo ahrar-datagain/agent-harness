@@ -8,74 +8,87 @@ T3 Code connects agents across threads. Colophon holds shared tickets and publis
 
 ## Quick start
 
+To **install or upgrade**, run `uv run harness setup` in a clone of this
+repository. It installs the committed version of `harness` and sets up
+skills, role instructions and hooks for the agents it finds.
+[Ask your agent](#let-your-agent-set-it-up) or [use a terminal](#set-up-from-a-terminal).
+
 ### What the machine needs
 
-| | Version | If it is missing or older |
-| --- | --- | --- |
-| Git | **2.54.0 or newer** (`git --version`) | See below |
-| uv | 0.13.7 or newer (`uv --version`) | [Install uv](https://docs.astral.sh/uv/getting-started/installation/). It brings Python 3.15 itself |
-| System | macOS or Linux, on Windows the [Linux inside it](CONTRIBUTING.md#set-up) | |
+Use macOS, Linux or [Linux on Windows (WSL)](CONTRIBUTING.md#set-up).
+Check both tools on the machine where your agent runs.
 
-**An agent that sets this up checks both first and updates Git itself.** Many systems come with an older Git. With
-that, some commands refuse, such as closing work or proving it ([which parts, and why](docs/protect-a-repository.md#which-git-it-needs)).
+- **Git 2.54.0 or newer** (`git --version`). To install or update Git, use
+  the commands for your system below or see the instructions for
+  [macOS](https://git-scm.com/install/mac) or [Linux](https://git-scm.com/install/linux).
+- **uv 0.13.7 or newer** (`uv --version`). [Install or update uv](https://docs.astral.sh/uv/getting-started/installation/).
+  It gets Python and the packages for you.
 
 ```sh
-# macOS, with Homebrew. A new terminal has to find this one first: `which git`
+# macOS with Homebrew
 brew install git
-
-# Ubuntu, also inside Windows: Git's own package source
-sudo add-apt-repository -y ppa:git-core/ppa
-sudo apt update
-sudo apt install -y git
 ```
 
-For other systems see [Git's own page](https://git-scm.com/install/linux). Afterwards `git --version` has to say 2.54.0 or
-newer. If a command asks for a password, the agent shows it to you, and you run it.
+```sh
+# Ubuntu, including Ubuntu on WSL
+sudo add-apt-repository ppa:git-core/ppa
+sudo apt update
+sudo apt install git
+```
 
-Git can lose a commit that several threads fetch at the same moment. One line in your Git settings prevents that for
-commits with a name: `git config --global repack.packKeptObjects true`. The installation sets it for you
-([why, and how to say no](docs/git-packs.md)).
+After installing either tool, check its version in a new terminal.
 
 ### Let your agent set it up
 
-1. Install T3 Code and sign in to one agent on its **Welcome** page.
-2. Open a new T3 chat and paste the entire [setup message](docs/setup-prompt.txt).
-3. Replace `PASTE_URL_HERE` with the HTTPS or SSH address from **Code**
-   on GitHub, without credentials. Press **Send**.
+Sign in to an agent in T3 Code. Paste the [setup message](docs/setup-prompt.txt)
+into a new chat. Replace `PASTE_URL_HERE` with the HTTPS or SSH address
+under **Code** on GitHub. Leave credentials out of the address.
+Your agent will show you the plan and wait for your approval.
 
-Your agent gets the repository, links the skills and reports what it could
-verify. You approve installing uv if needed and handle sign-ins yourself.
-Never paste a password, key or sign-in code into chat.
+The lead opens or reuses a visible T3 thread to forward your words to the
+subject's captain, who gives each writer and independent reviewer a visible
+thread and reserves hidden helpers for short, read-only questions.
 
 ### Set up from a terminal
 
-[Get the repository and tools](CONTRIBUTING.md#set-up). From the folder
-containing this README, on the machine where your agent runs, enter
+**Upgrading?** Clone the new version as shown below to leave work in
+progress alone. If you have a clean clone at the version you want,
+open its folder and skip the clone step.
+
+In a new, empty folder outside any repository, use the address from
+**Code** on GitHub in place of `PASTE_URL_HERE`.
 
 ```sh
-uv sync --frozen
-uv run harness skills validate
-uv run harness skills install --dry-run
+git clone PASTE_URL_HERE agent-harness
+cd agent-harness
 ```
 
-Expect `ok: 14 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
-The preview lists links for detected agents. If none appear, set up an agent
-and preview again. To install all skills, run
+Run setup in the folder with this README. It shows the plan and asks
+whether to continue.
 
 ```sh
-uv run harness skills install
+uv run harness setup
 ```
 
-Expect `installed` or `already installed`. Start a new chat and ask your
-agent to use `centaur` to check a claim.
+For a preview only, use `uv run harness setup --dry-run`.
 
-Links reflect edits immediately. After pulling changes, rerun install
-to link new skills and remove links to retired ones.
+### What to approve
 
-**Moving or copying the repository?** Run `uv run harness onboard` in the
-new folder to redirect the links. A skill found only in the old copy keeps
-its link. If you delete that copy, run the same command in the remaining
-one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-problems).
+Check the version and which old Harness hooks, rules and programs the
+plan replaces. Keep your own rules, unrelated hooks and disabled settings
+intact. Never remove a program based on its name alone.
+
+Press **Enter** to decline or type **y** to proceed. `--yes` skips the
+question. Use it only for changes you already reviewed and approved.
+
+Setup saves the original files before changing rules or hooks. Check the
+backup location in the plan and the folder it prints afterwards, if any.
+An upgrade also prints where it kept the previous program.
+
+Run `~/.local/bin/harness --version` and compare it with the preview.
+Start a new agent session. If setup found no agent, open one and run
+setup again. Handle sign-ins and any Codex `/hooks` review yourself.
+Rerun setup after approval. Never paste secrets into chat.
 
 ## Optional checks and shared rules
 
