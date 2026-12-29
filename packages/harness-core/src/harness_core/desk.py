@@ -305,6 +305,7 @@ class World:
     past: list[tuple[float, Address, Address]] = field(default_factory=list[tuple[float, Address, Address]])
     spoke: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
     launches: dict[Address, tuple[Address, float]] = field(default_factory=dict[Address, tuple[Address, float]])
+    continued: dict[Address, tuple[Address, float]] = field(default_factory=dict[Address, tuple[Address, float]])
     reported: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
     still: dict[Address, tuple[bool, str]] = field(default_factory=dict[Address, tuple[bool, str]])
     origins: dict[Address, tuple[str, Collection[str]]] = field(default_factory=dict[Address, tuple[str, Collection[str]]])
@@ -703,6 +704,8 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
         said_, again = row["text"], AGAIN if left < 0 else ""
         if row["kind"] == WENT:
             said_, again = f"stopped at {clock(resets)}, its account was empty, and has gone on with {said_} since {clock(when)}", ""
+            if row.get("goes") and row.get("to"):
+                world.continued[machine, row["thread"]] = neighbours.address(row["to"]), resets
         elif left > 0 and row.get("goes"):
             said_, again = f"{said_}. It goes on by itself in {_until(left)} at the latest, at {clock(resets)}", ITSELF
         elif left > 0:
@@ -1118,7 +1121,9 @@ def _led_by(world: World) -> None:
         if ask.kind == WENT and ask.lead == NOBODY and (launch := world.launches.get(ask.sender)):
             parent, told = launch
             status = world.states.get(ask.sender, world.rested.get(ask.sender))
-            if status in ("completed", "failed") and min(told, world.began.get(ask.sender, 0)) >= ask.when - NEAR_S:
+            caller, stopped = world.continued.get(ask.sender, (NOBODY, 0.0))
+            since = stopped if caller == parent and status == "completed" and 0 < stopped <= ask.when else ask.when
+            if status in ("completed", "failed") and told >= since - NEAR_S and world.began.get(ask.sender, 0) >= ask.when - NEAR_S:
                 text = f'The thread you launched continued after its interruption and {status}. Read its result with t3_thread_read(threadId="{ask.sender[1]}", environmentId="{ask.sender[0]}").'
                 kept.append(ask._replace(id=key(ask.id, RESULT)[:6], lead=parent, text=text, meanwhile=RESULT))
         if ask.kind in (LIMIT, WENT, STOPPED) and ask.lead != NOBODY:

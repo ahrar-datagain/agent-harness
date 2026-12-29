@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from invented import HOME, SHOP, git, harness, migration, note, put, shop, t3
 
 from harness_core import (
+    desk,
     machine_sample,
     neighbours,
     neighbours_list,
@@ -115,3 +116,23 @@ for event in (places.DELEGATE, places.BULK):
     call = order if event == places.DELEGATE else {"threads": [{"title": "Prices", "prompt": order["task"], "target": order["target"]}]}
     answer = places.decide(config, {"tool_name": event, "tool_input": call}, one, time.time())
     note("10-full", f"{event} {json.dumps(answer, sort_keys=True)}")
+
+desk.leads(config.state, desk.world(config.state, here), (here, one), [repo], time.time())
+(config.config / "starts.toml").write_text(f'provider = "codex"\nuntil = {(now_at + timedelta(days=1)).isoformat()}\nall_projects = true\n')
+provider, name = "antigravity", "gemini-4-carbon"
+(config.config / "start-roles.toml").write_text(f'[[allow]]\nrepos = ["{repo}"]\nrole = "research"\nprovider = "{provider}"\nmodel = "{name}"\n')
+(t3_home / "userdata/settings.json").write_text(json.dumps({"providerInstances": {provider: {"driver": provider}}}))
+level = {"id": "thought_level", "type": "select", "options": [{"id": "high"}]}
+researcher = {"slug": name, "capabilities": {"optionDescriptors": [level]}}
+(t3_home / f"caches/{provider}.json").write_text(json.dumps(profile | {"instanceId": provider, "driver": provider, "models": [researcher]}))
+request = {
+    "clientRequestId": "compare-rates",
+    "title": "Compare public rates",
+    "message": "Which public rates changed this month?",
+    "notifyOnCompletion": True,
+    "modelSelection": {"instanceId": provider, "model": name, "options": {"thought_level": "high"}},
+}
+carrier = harness("11-research", "work", "research", text=json.dumps(request), me=one)
+if carrier:
+    decision = places.decide(config, {"tool_name": places.LAUNCH, "tool_input": json.loads(carrier)}, one, time.time())
+    note("11-research", json.dumps(decision, sort_keys=True))
