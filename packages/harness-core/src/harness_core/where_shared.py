@@ -84,6 +84,23 @@ class Program(NamedTuple):
             return True
         return False
 
+    def may_replace(self, row: Row) -> bool:
+        """Keep the starting point only when Git can show this machine is behind."""
+        for first, (repo, _, tip) in self.repos.items():
+            before = row["commits"][row["prefixes"][first]]
+            if before == tip:
+                continue
+            try:
+                base = calm_git.look(repo, "merge-base", before, tip, missing=True)
+            except HarnessError as exc:
+                logging.getLogger(__name__).warning(
+                    "Git could not compare picture commits (%s)", exc.code
+                )
+                continue
+            if base.strip() == tip.encode():
+                return False
+        return True
+
 
 def program(root: Path) -> Program:
     """Remember which repositories have code. Looking up a known picture must not read every tree again."""
@@ -400,7 +417,7 @@ def _answer(
                     *(name for name in before[: where.KEPT - 1] if name != key),
                 ]
                 if "last" not in recent or (
-                    not (found or draft) and (not prior or here.follows(prior))
+                    not (found or draft) and (not prior or here.may_replace(prior))
                 ):
                     recent["last"] = key
                 files.atomic_write(latest, json.dumps(recent).encode())
@@ -615,7 +632,7 @@ def keep(
         if not row.get("busy"):
             with files.exclusive_lock(last.with_suffix(".last.lock"), timeout_s=wait_s):
                 prior = earlier()
-                if not prior or here.follows(prior):
+                if not prior or here.may_replace(prior):
                     files.atomic_write(last, data)
         files.atomic_write(at, data)
 
