@@ -1,16 +1,3 @@
-"""Folders in which a check can start at once with the files of a commit and its packages.
-
-Each machine keeps a few places for each project and kind. A place has the same path every time, and one run has it at a
-time. From run to run only what differs is written. A place keeps its own packages for as long as their inputs and
-the installed files are unchanged.
-
-**A place that could be wrong is made new and not used**: its holder was ended, or it could not be tidied up. With
-`cold` the folder and packages are always fresh.
-
-The files come from a store of this machine (`put`), to which only what is new travels (`bring`). No commit goes along,
-so no name, no address and no history. A store is for one day. After two more it is removed.
-"""
-
 import fcntl
 import hashlib
 import json
@@ -47,15 +34,12 @@ _DAY_S: Final = 86_400
 _STORE_DAYS: Final = 2
 _PLACE_DAYS: Final = 2
 _TOLD: Final = 40
-"""So many of the last trees are named to whoever wants to bring one."""
 _BASES: Final = 9
-"""A changed file is written against these. Git looks at no more."""
 _BUILD_S: Final = 1500
 _CACHE: Final = "__pycache__"
 _MODULES: Final = "node_modules"
 _PNPM_BYTES: Final = 40_000_000_000
 _IN_MODULES: Final = (".cache", ".vite", ".vite-temp")
-"""What tools put into the packages while they run. It doesn't make them changed ones."""
 _PYTHON: Final = ("uv.lock", "pyproject.toml", ".python-version")
 _NODE: Final = (
     "package.json",
@@ -71,9 +55,6 @@ type Files = Mapping[bytes, tuple[bytes, bytes]]
 
 @dataclass
 class Place:
-    """`path` is the top of the project. A command gets `env` on top of its own, and `hold` as one of its open files: then
-    nobody else gets the place while anything of the command is left, whoever has been ended before."""
-
     path: Path
     env: dict[str, str]
     hold: int
@@ -86,7 +67,6 @@ class Place:
     wrong: str = field(default="", init=False)
 
     def spoiled(self, why: str) -> None:
-        """It was ended in the middle, or may have changed what is kept. The next run gets a new one."""
         self.wrong = why or "spoiled"
 
 
@@ -97,7 +77,6 @@ def bring(
     project: str,
     stop: Stop | None = None,
 ) -> int:
-    """Send a commit to the chosen machine or its open line. Return the number of pack bytes sent."""
     from harness_core import trip
 
     safe_name(project, what="project")
@@ -132,7 +111,6 @@ def _git(
 
 @contextmanager
 def _lock(path: Path, how: int) -> Generator[bool]:
-    """Whether it could be had. Only with `LOCK_NB` it may not be."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
@@ -147,13 +125,11 @@ def _lock(path: Path, how: int) -> Generator[bool]:
 
 
 def _today(root: Path, project: str) -> Path:
-    """What the store of today and its lock are called, without their endings."""
     safe_name(project, what="project")
     return root / "stores" / project / time.strftime("%Y-%m-%d", time.gmtime())
 
 
 def _stores(root: Path, project: str) -> list[Path]:
-    """The newest first."""
     with suppress(FileNotFoundError):
         found = [
             one for one in (root / "stores" / project).iterdir() if one.suffix == ".git"
@@ -167,7 +143,6 @@ def _ref(commit: str) -> str:
 
 
 def known(root: Path, project: str) -> list[str]:
-    """A bounded tail of hints. The actual names of queued commits are Git refs, independent of these hints."""
     log = _today(root, project).with_suffix(".git") / "known"
     try:
         with log.open("rb") as stream:
@@ -181,13 +156,11 @@ def known(root: Path, project: str) -> list[str]:
         return []
 
 
-# Git goes on where the file stands, and Python may have read ahead of that.
 def _back_to_the_start(file: IO[bytes]) -> None:
     os.lseek(file.fileno(), 0, os.SEEK_SET)
 
 
 def packed(repo: Path, tree: str, there: Iterable[str]) -> Generator[bytes]:
-    """What is in this tree and in none of those that are there, in blocks. The ones that nobody has here say nothing."""
     asked = "".join(f"{one}\n" for one in there).encode()
     said = content.git(
         repo, "cat-file", "--batch-check=%(objecttype) %(objectname)", data=asked
@@ -220,9 +193,6 @@ def packed(repo: Path, tree: str, there: Iterable[str]) -> Generator[bytes]:
 
 
 def put(root: Path, project: str, commit: str, tree: str, pack: IO[bytes]) -> None:
-    """Take what has been brought into the store of today, and prove that nothing of the tree is missing.
-
-    Two may do that at once: Git gives an object its name only when it is whole."""
     ref = _ref(commit)
     day = _today(root, project)
     store = day.with_suffix(".git")
@@ -252,7 +222,6 @@ def put(root: Path, project: str, commit: str, tree: str, pack: IO[bytes]) -> No
 
 
 def has(root: Path, project: str, commit: str, tree: str) -> bool:
-    """A ref alone does not prove that the objects it names are still present."""
     today = _today(root, project).with_suffix(".git")
     if not today.is_dir():
         return False
@@ -266,7 +235,6 @@ def has(root: Path, project: str, commit: str, tree: str) -> bool:
 
 
 def _away(root: Path, path: Path) -> None:
-    """Take it out of the way at once. It is removed later, when nobody waits (`_tidy`)."""
     if path.is_symlink() or not path.exists():
         path.unlink(missing_ok=True)
         return
@@ -275,13 +243,11 @@ def _away(root: Path, path: Path) -> None:
     path.rename(old / uuid.uuid4().hex)
 
 
-# A command may have linked another file here, and a chmod would change that one too.
 def _has_other_names(info: os.stat_result) -> bool:
     return info.st_nlink != 1
 
 
 def _remove(path: Path) -> None:
-    """Remove a folder for good, also what a test has left without the right to change it."""
 
     def let_in(act: Any, name: str, _error: BaseException) -> None:
         with suppress(OSError):
@@ -298,7 +264,6 @@ def _remove(path: Path) -> None:
 
 
 def _swept(top: Path, files: Files) -> None:
-    """Nothing untracked survives, except installed packages beside their manifest."""
     if not stat.S_ISDIR(top.lstat().st_mode):
         raise HarnessError("workplace_not_clean")
     folders = {b""}
@@ -339,7 +304,6 @@ def _swept(top: Path, files: Files) -> None:
 
 
 def _tidy(root: Path) -> None:
-    """Remove what nobody has used for days, and what was taken out of the way. Nobody waits for it."""
     now = time.time()
     with _lock(root / "tidy.lock", fcntl.LOCK_EX | fcntl.LOCK_NB) as mine:
         if not mine:
@@ -377,7 +341,6 @@ def _tidy(root: Path) -> None:
 
 
 def _all_away(root: Path, place: Path) -> None:
-    """A place with all that is kept beside it, but for its lock."""
     for end in (
         "",
         ".env",
@@ -396,7 +359,6 @@ def _all_away(root: Path, place: Path) -> None:
 def downloads(
     root: Path, packages: Path, uv: Path, most: int = 3 * GIB
 ) -> Generator[None]:
-    """Trips share downloads. Only the last user may evict entries, including after a failed command."""
     lock = root / "downloads.lock"
     with ExitStack() as held:
         try:
@@ -418,9 +380,6 @@ def downloads(
 
 
 def _trim(node: Path, packages: Path, uv: Path, most: int) -> None:
-    """Keep whole cache entries. One disk walk counts their bytes and newest modification times.
-    uv has a folder for each archive, but a store such as `_cacache` of npm stays whole. uv is told which packages went, because
-    a reference to an archive that is gone breaks the next installation."""
     roots = [p for p in (node, packages) if p.is_dir(follow_symlinks=False)]
     if not roots:
         return
@@ -472,7 +431,6 @@ def _trim(node: Path, packages: Path, uv: Path, most: int) -> None:
 
 
 def _key(files: Files, names: Sequence[str], *more: str) -> str:
-    """One word for all files that decide about the packages. It changes with each of them."""
     told = hashlib.sha256("\n".join(more).encode())
     for name in sorted(files):
         base = os.path.basename(name).decode(errors="replace")
@@ -486,7 +444,6 @@ def _key(files: Files, names: Sequence[str], *more: str) -> str:
 
 
 def _call(argv: Sequence[str | Path], folder: Path, env: Mapping[str, str]) -> None:
-    """Build something. What it says is only of use if it fails."""
     tool = Path(argv[0]).name
     with tempfile.TemporaryFile() as said:
         try:
@@ -519,7 +476,6 @@ def _uv() -> str:
 def _python(
     root: Path, top: Path, files: Files, version: str, said: dict[str, Any], own: Path
 ) -> dict[str, str]:
-    """The packages of Python, as `.venv` at the top of the project."""
     env = {**os.environ, "UV_LINK_MODE": "copy"}
     uv = _uv()
     key = _key(files, _PYTHON, version, uv)
@@ -578,7 +534,6 @@ def _python(
 
 
 def _modules(top: Path, files: Files) -> list[Path]:
-    """Each folder with packages of Node: beside a `package.json`, and nowhere else."""
     rows = [
         Path(os.fsdecode(name)).parent
         for name in files
@@ -591,8 +546,6 @@ def _modules(top: Path, files: Files) -> list[Path]:
 def _seen(
     folders: Iterable[Path], *, python: bool = False, guarded: bool = False
 ) -> str:
-    """Check each installation before reuse. ctime changes even when a command puts the old mtime back.
-    A guard may rename a launcher and put it back, so of those the content counts."""
     told = hashlib.sha256()
     for folder in folders:
         if guarded:
@@ -644,8 +597,6 @@ def _seen(
 def _node(
     root: Path, top: Path, files: Files, said: dict[str, Any], own: Path
 ) -> dict[str, str]:
-    """The packages of Node. pnpm in the version that the project names, or npm.
-    Each trip has a new HOME, so the downloads lie outside it."""
     cache = root / "downloads"
     more = {
         "COREPACK_HOME": os.environ.get("COREPACK_HOME", str(cache / "corepack")),
@@ -694,7 +645,6 @@ def _package_state(path: Path) -> dict[str, Any]:
 
 
 def _pinned(top: Path, files: Files, pin: Path) -> str:
-    """Only a frozen pnpm tree with no required lifecycle scripts can be kept."""
     node = shutil.which("node")
     if not node or os.environ.get("CI") != "true" or os.environ.get("HUSKY") != "0":
         return ""
@@ -761,8 +711,6 @@ def _report_packages(
 
 
 def pnpm() -> None:
-    """Receiver hook. Restore, or permit an install in a clean tree. Seal only after success.
-    If something can't be taken away, the setup stops: no installer may find half of the packages."""
     top = Path.cwd()
     step, pin = sys.argv[2:]
     start = time.monotonic()
@@ -828,7 +776,6 @@ def package_result(place: Place) -> tuple[str, int]:
 
 
 def _keep_packages(root: Path, top: Path, files: Files, said: dict[str, Any]) -> bool:
-    """Validate the pre-command snapshot and park packages outside the next clean source folder."""
     state = _package_state(top.with_suffix(".tmp") / "state")
     if state.get("status") not in ("ready", "installed"):
         return False
@@ -890,13 +837,11 @@ def _find(root: Path, project: str, commit: str) -> tuple[Path, str]:
 
 
 def _written(store: Path, tree: str, top: Path, index: Path) -> None:
-    """Make every file of the commit exact. Git looks at each one that is there, and writes only what differs."""
     env = {"GIT_INDEX_FILE": str(index)}
     _git(store, f"--work-tree={top}", "read-tree", "--reset", "-u", tree, env=env)
 
 
 def fresh(root: Path, project: str, commit: str, tree: str, into: Path) -> None:
-    """Use the store only for transport. Release it before the first preparation can run."""
     store, actual = _find(root, project, commit)
     if tree != actual:
         raise HarnessError("workplace_wrong_tree")
@@ -907,7 +852,6 @@ def fresh(root: Path, project: str, commit: str, tree: str, into: Path) -> None:
 
 
 def _free(pool: Path) -> tuple[int, Path] | None:
-    """The first place that nobody has, with its lock. Up to one for every four processors."""
     pool.mkdir(parents=True, exist_ok=True)
     for number in range(1, max(2, (os.cpu_count() or 1) // 4) + 1):
         lock = os.open(
@@ -930,7 +874,6 @@ def _note(place: Path, said: Mapping[str, Any]) -> None:
     new.rename(place.with_name(f"{place.name}.json"))
 
 
-# A copy, because a command may write it, and this place is put in order by the first one.
 def _its_own_index(index: Path, place: Path) -> None:
     shutil.copyfile(index, place / ".git/index")
 
@@ -945,11 +888,6 @@ def take(
     root: Path | None = None,
     python: str = "",
 ) -> Generator[Place]:
-    """A folder with exactly this commit and its packages, for one run. It is given back at the end, whatever happens.
-
-    The commit has to be in the store (`bring`). `python` is the version for a project that names none. If all kept places
-    are in use, or with `cold`, the run gets a fresh folder, and that is removed at the end.
-    """
     safe_name(project, what="project")
     safe_name(kind, what="kind")
     root = (root or ROOT).expanduser().absolute()

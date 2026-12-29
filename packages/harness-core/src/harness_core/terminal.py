@@ -1,5 +1,3 @@
-"""Discourage unattended approvals. A terminal and its environment cannot authenticate a person."""
-
 import os
 import sys
 
@@ -13,7 +11,6 @@ _AGENT_MARKERS = (
 
 
 def refusal() -> str | None:
-    """Explain a refused interaction without disclosing any variable's value."""
     for name in _AGENT_MARKERS:
         if name in os.environ:
             return (

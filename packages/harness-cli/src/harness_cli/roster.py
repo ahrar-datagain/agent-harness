@@ -63,7 +63,6 @@ def _line(row: Report) -> str:
 
 
 def _version(row: Report) -> str:
-    """Only what differs from the plain case of one version, in use and not pinned."""
     return " (pinned)" if row.get("version", {}).get("pinned") else ""
 
 

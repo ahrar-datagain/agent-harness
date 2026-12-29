@@ -1,9 +1,3 @@
-"""The map of a program: every place of one commit, the words that stand in it, and which places name each other.
-
-It is one SQLite file outside the checkout, made from the commit and never from files that somebody has open. What `reach` reads of a
-file goes in here, and nothing else reads source code. A map of a later commit is the one before it with the changed files taken in
-anew (`replace`), and the open changes of whoever asks are taken in the same way, into a copy in memory."""
-
 import math
 import re
 import sqlite3
@@ -16,14 +10,9 @@ from typing import Final, NamedTuple, cast
 from harness_core import calm_git, reach, where_facts
 
 FORM: Final = 3
-"""Which form a map has. Raise it with every change of the tables or of what goes into them, so that no old map is read as a new one."""
 SAID: Final = 4000
-"""So many commits of the past say in their own words what they have changed."""
 _WORN: Final = 1.25
-"""SQLite's search weighs a word by how many places there ever were, also those that are gone. When it's this many times as many as
-there are, the next map is made anew instead of going on, or the weights would move away a little with each commit."""
 _TOGETHER: Final = 30
-"""A commit that has changed more files than this says little about each of them."""
 
 _TABLES: Final = """
 CREATE TABLE about(name TEXT PRIMARY KEY, said) WITHOUT ROWID;
@@ -51,9 +40,7 @@ _THROUGH: Final = re.compile(r"(?<![\w$])(?=([\w$]+)\s*\??\.\s*([\w$]+))")
 _PLAINLY: Final = re.compile(
     r"(?<![\w$.\x01])([A-Za-z_$][\w$]{3,63}+)(?![\w$])(?!\s*(?::(?!:)|=(?![=>])))"
 )
-"""A name that stands for itself, and is no word behind a dot, no key and no name of an argument."""
 _SHORT: Final = re.compile(r"(?<![\w$.\x01])([A-Za-z_$][\w$]{0,2})(?=\()")
-"""A call of a name that is too short to be a word anywhere (`reach._NAME`): `_go()`, and `put()` that the file brings in."""
 _BY_NAME: Final = re.compile(r"\bgetattr\(\s*([\w$]+)\s*,\s*[\"'](\w+)[\"']")
 _CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
 _SIGNS: Final = re.compile(r"[_./-]")
@@ -69,12 +56,10 @@ _FIRST: Final = (
 
 
 def apart(text: str) -> str:
-    """The words that a name consists of: `paidBills` and `paid_bills` are found with "paid bills"."""
     return _SIGNS.sub(" ", _CAMEL.sub(r"\1 \2", text))
 
 
 def _above(lines: Sequence[str], a: int) -> str:
-    """The remark right above a place."""
     k = a - 2
     while k >= 0 and lines[k].strip().startswith(_REMARK):
         k -= 1
@@ -82,8 +67,6 @@ def _above(lines: Sequence[str], a: int) -> str:
 
 
 def _below(lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
-    """The description of a Python place: right below the head of a function or class, or right below a constant. One of a field
-    or of a function inside is not its own. `plain` has the same lines without texts and remarks."""
     deep = 0
     at, begins = b, ""
     for n in range(a, b + 1):
@@ -101,7 +84,6 @@ def _below(lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
 
 
 def says(text: str) -> str:
-    """What a file says about itself in its first words."""
     head = text[:3000]
     found = next((m for rule in _FIRST if (m := rule.match(head))), None)
     return " ".join(found[1].replace("*", " ").split())[:200] if found else ""
@@ -115,14 +97,12 @@ def description(
 
 
 def reads(path: str, text: str) -> set[int]:
-    """The lines on which the map reads a remark: the first of the file, and the one right above each place."""
     first = next((m for rule in _FIRST if (m := rule.match(text[:3000]))), None)
     top = {text.count("\n", 0, first.start(1)) + 1} if first else set[int]()
     return top | {a - 1 for _, at in reach.read(path, text).places for a, _ in at}
 
 
 def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
-    """The number of each name. They stay in `asked` until somebody counts (`_count`)."""
     db.execute(
         "CREATE TEMP TABLE IF NOT EXISTS asked(name TEXT PRIMARY KEY) WITHOUT ROWID"
     )
@@ -133,7 +113,6 @@ def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
 
 
 def _count(db: sqlite3.Connection) -> None:
-    """How many places define each of the names that were asked for, and how many have it."""
     db.execute(
         "UPDATE names SET defined = (SELECT count(*) FROM places WHERE last = names.id),"
         " used = (SELECT count(*) FROM uses WHERE name = names.id) WHERE name IN (SELECT name FROM asked)"
@@ -148,8 +127,6 @@ def replace(
     *,
     checkout: tuple[Path, Path, str, str] | None = None,
 ) -> int:
-    """The files at these paths are no longer what they were, and these are there now, each with its path, its blob and its text.
-    So many places have come in."""
     db.execute("CREATE TEMP TABLE IF NOT EXISTS gone(place INTEGER PRIMARY KEY)")
     db.execute("DELETE FROM gone")
     rows = [(path,) for path in gone]
@@ -194,8 +171,6 @@ class _File(NamedTuple):
 
 
 def _parse(path: str, text: str) -> _File:
-    """Only what follows from the path and the text. All numbers in the store belong to this question alone. A name can stand
-    for itself, for what it was called before `as`, and for the file that it comes from."""
     places: list[_Place] = []
     lines = text.split("\n")
     some = reach.brings(path, text)
@@ -228,11 +203,9 @@ def _parse(path: str, text: str) -> _File:
 
 
 _KEEP_BYTES: Final = 4 * 1024 * 1024
-"""Rows of a 238 kB file took 2.8 MB. What needs more than this is still read, but not kept."""
 
 
 def _bytes(value: object) -> int:
-    """The keys and parse values contain only tuples, frozen sets, strings and integers. Count shared parts each time."""
     size = sys.getsizeof(value)
     if isinstance(value, (tuple, frozenset)):
         size += sum(map(_bytes, cast(Iterable[object], value)))
@@ -240,9 +213,6 @@ def _bytes(value: object) -> int:
 
 
 class _Previous(threading.local):
-    """In a worker keep at most one checkout's last open files, within the same byte budget.
-    Nothing here depends on a question, a connection or the time of a file."""
-
     checkout: tuple[Path, Path, str, str] | None = None
     parsed: dict[tuple[str, str], tuple[_File, int]]
 
@@ -258,7 +228,6 @@ def _take(
     files: Iterable[tuple[str, str, str]],
     checkout: tuple[Path, Path, str, str] | None,
 ) -> int:
-    """What belongs to no place stands under the number of its file, with a minus."""
     last = "SELECT (SELECT coalesce(max(id), 0) FROM files), (SELECT coalesce(max(id), 0) FROM places)"
     file, place = db.execute(last).fetchone()
     rows: list[tuple[int, int, str, int, int, str]] = []
@@ -311,7 +280,6 @@ def _take(
 
 
 def _past(db: sqlite3.Connection, repo: Path, commit: str) -> None:
-    """What earlier commits say, and which files they have changed."""
     raw = calm_git.look(
         *(repo, "log", "--no-merges", f"-{SAID}", "--name-only", "--no-renames", "-z"),
         *("--format=%x01%B%x02", commit),
@@ -336,13 +304,11 @@ def _about(db: sqlite3.Connection, name: str) -> int:
 
 
 def worn(db: sqlite3.Connection) -> bool:
-    """Whether the next map had better be made anew than from this one."""
     (now,) = db.execute("SELECT count(*) FROM places").fetchone()
     return _about(db, "ever") > _WORN * now
 
 
 def make(db: sqlite3.Connection, repo: Path, commit: str) -> None:
-    """The map of a commit: the whole one into an empty store, and a map of another commit goes on to this one."""
     if not db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]:
         db.executescript(_TABLES)
     db.execute("BEGIN")
@@ -359,19 +325,13 @@ def make(db: sqlite3.Connection, repo: Path, commit: str) -> None:
 
 _FROM_B: Final = """(x.of = f.module OR EXISTS(SELECT 1 FROM files g JOIN brings v ON v.file = g.id AND v.name = f.module
     WHERE g.module = x.of AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = g.id)))"""
-"""What comes from there comes from the file of `b`, or through one that passes it on."""
 SURE: Final = f"""(a.file = b.file
 OR EXISTS(SELECT 1 FROM through x JOIN files f ON f.id = b.file WHERE x.place = a.id AND x.name = n.id AND {_FROM_B})
 OR NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file)
     AND EXISTS(SELECT 1 FROM brings x JOIN files f ON f.id = b.file WHERE x.file = a.file AND x.name = n.id AND {_FROM_B}))"""
-"""Whether place `a`, which has the name `n`, means the place `b` that defines it: it's in the same file, or the place says `desk.close()` and
-`desk` is the file of `b`, or else its own file doesn't define it and brings it in from there. Otherwise it can be two things with one
-name. Tried against Python's own parser: docs/where.md."""
 
 
 def between_files(db: sqlite3.Connection) -> dict[tuple[str, str], float]:
-    """How much each file uses each other one, by what is sure. What a file defines itself is looked at first: that leaves a
-    sixth of the pairs."""
     (places,) = db.execute("SELECT count(*) FROM places").fetchone()
 
     def worth(used: int) -> float:
@@ -388,7 +348,6 @@ def between_files(db: sqlite3.Connection) -> dict[tuple[str, str], float]:
 
 
 def known(db: sqlite3.Connection) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """The names that hardly anybody else has: the files that define each of them, and those that have one that isn't defined here."""
     defines: dict[str, list[str]] = {}
     uses: dict[str, list[str]] = {}
     for name, path in db.execute("SELECT DISTINCT n.name, f.path FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file WHERE n.defined <= 4 AND length(n.name) > 5"):  # fmt: skip
@@ -399,5 +358,4 @@ def known(db: sqlite3.Connection) -> tuple[dict[str, list[str]], dict[str, list[
 
 
 def weight(places: int, used: int) -> float:
-    """How much it says that a place has this name: the rarer, the more."""
     return math.log(1 + places / (1 + used))

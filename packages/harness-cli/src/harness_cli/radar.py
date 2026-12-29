@@ -1,5 +1,3 @@
-"""CLI commands for live shared-checkout radar, auto-brief, and safe landing checks."""
-
 from __future__ import annotations
 
 import argparse
@@ -57,11 +55,6 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
 def names_typed(
     ws: Path, names: Sequence[str] | None, named: Path | None = None
 ) -> list[str]:
-    """File names as somebody has typed them, each named from the workspace.
-
-    A name belongs to the folder where it is typed, and only if it isn't there to the workspace. Of a new or deleted file
-    its folder tells which. Whoever has `named` the workspace names the files from there.
-    """
     here = Path.cwd()
     if named is not None or not here.is_relative_to(ws):
         here = ws
@@ -83,17 +76,14 @@ def names_typed(
     return [*map(typed, names or ())]
 
 
-# A command of ours in a line, up to its own words. The proof check puts no quotes around it.
 _NAMED: Final = re.compile(
     r"(`harness (?:work|verify(?:-changed)?|land|consult|ui|radar)|\b[Rr]un harness verify(?:-changed)?)(?= )"
     r"(?![^`]*--workspace)"
 )
-# A command on its own. A note in it can hold anything, a quote too.
 _ALONE: Final = re.compile(
     r"\A(harness (?:work|verify(?:-changed)?|land|consult|ui|radar))(?= )(?!.*--workspace)",
     re.DOTALL,
 )
-# Members of a result that this program wrote. Titles, notes and what tests printed stay as is.
 _OUR_LINES: Final = frozenset(
     {
         *("reasons", "message", "hint", "fix", "warnings", "elsewhere", "not_closed"),
@@ -104,12 +94,6 @@ _OUR_LINES: Final = frozenset(
 
 
 def typed_here[T](value: T, ws: Path, config: paths.HarnessPaths) -> T:
-    """A line or a result as it is printed: each command in it is for this workspace.
-
-    What is stored names no folder, so a line has none. The person who reads it can have
-    asked about another workspace than the one they are in, and there the command would
-    act on theirs. Every command that prints such lines passes them through here.
-    """
     if radar.resolve_workspace() == ws:
         return value
     option = shlex.quote(f"--workspace={ws}")
@@ -610,7 +594,6 @@ def _print_findings(report: dict[str, Any]) -> None:
 
 
 def _json(report: dict[str, Any]) -> str:
-    """Each sentence once, by its rule. The findings only say where."""
     says: dict[str, dict[str, Any]] = {}
 
     def short(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -643,7 +626,6 @@ def _print_comparison(report: dict[str, Any]) -> None:
 def _quick_files(
     workspace: Path, values: list[str], as_json: bool, *, explicit: bool
 ) -> list[str]:
-    """Resolve shell paths from the invoking member before workspace normalization."""
     resolved: list[str] = []
     for value in names_typed(workspace, values, workspace if explicit else None):
         candidate = workspace / value

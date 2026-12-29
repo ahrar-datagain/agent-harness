@@ -1,11 +1,3 @@
-"""One report for doctor and onboard, with no persistent setup state.
-
-JSON v1: {schema: 1, command, exit_code, checks: [Check], changes: [string]}.
-Each Check has section, code, state, message, next and note. New sections and
-codes may be added. A note is optional even when its state is unknown. Checks
-describe the last observation, changes only the work of this invocation.
-"""
-
 import argparse
 import contextlib
 import json
@@ -65,8 +57,6 @@ RELEASE_RETRY = "Run harness doctor --fix."
 
 @dataclass
 class Links:
-    """The placements of one source: the checkout, or the installed release on a managed machine."""
-
     root: Path | None
     release: skills.Manifest
     homes: list[skills.Home]
@@ -76,7 +66,6 @@ class Links:
     store: bundle.Store | None = None
     retired: list[str] = field(default_factory=list[str])
     shut: bool = False
-    """Whether this repair took the write permission from the release's bundle."""
 
     def rows(
         self, *, repair: bool
@@ -138,8 +127,6 @@ class Inspection:
 def first_problem(
     root: Path, problems: list[validation.Problem], scanner: Scanner
 ) -> str:
-    """A content error tells the author more than the stale manifest beside it. If the old inventory can't be decoded, the
-    finding holds all the same."""
     problem = next(
         (p for p in problems if p.code != "skill_manifest_mismatch"), problems[0]
     )
@@ -165,7 +152,6 @@ def first_problem(
 
 
 def _scanner() -> Scanner:
-    """What hides private names, where no checkout was validated with it."""
     return Scanner(authoring.rules(argparse.Namespace(action="install"), quiet=True)[0])
 
 
@@ -214,13 +200,6 @@ def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] 
 def _matches_release_copy(
     dest_path: Path, expected_entries: tuple[manifest.Entry, ...]
 ) -> bool:
-    """Whether an unrecorded folder, or a link to one, holds exactly the checkout's files.
-
-    Read-only and bounded: the walk stops at the first entry the skill does not
-    have, and a file is read only when its size already matches.
-    The system says where a link leads. That very folder is compared, reached again without following a link and read through
-    its handle.
-    """
     if not expected_entries:
         return False
     try:
@@ -245,7 +224,6 @@ def link_check(
     note: authoring.Refusal | None = None,
     release: bool = False,
 ) -> Check:
-    """``release``: the row is judged against the installed release, not a checkout."""
     if note is not None and row.state != "ok":
         whose = "fix" if note.repair else "you"
         return Check("skills", "skills.link", whose, f"{label}  {note.what}", note.fix)
@@ -310,7 +288,6 @@ def link_check(
 
 
 def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
-    """The notes of this workspace, only where there are any."""
     from harness_core.memory import notice, stores
 
     try:
@@ -326,8 +303,6 @@ def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
 
 
 def history_checks() -> list[Check]:
-    """The daily text and its timer, only where they are set up. On a Mac something else starts the nightly run, and if it
-    doesn't come the text itself says so."""
     from harness_core import history_night
 
     found = history_night.health()
@@ -362,8 +337,6 @@ def history_checks() -> list[Check]:
 
 
 def _copies_checks(config: paths.HarnessPaths) -> list[Check]:
-    """The nightly copy of unfinished work, where an installation has put its timer. How late it is stands with all that runs
-    regularly (`late`)."""
     from harness_core import copies_night, installation
 
     if sys.platform != "linux" or not installation.finished(config).exists():
@@ -390,7 +363,6 @@ def _copies_checks(config: paths.HarnessPaths) -> list[Check]:
 
 
 def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
-    """Whether the vault answers, is open and has a copy, only where this machine has a sign-in for it."""
     from harness_core import vault_server
 
     if not (found := vault_server.health(config)):
@@ -401,7 +373,6 @@ def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
 
 
 def _late_checks(config: paths.HarnessPaths) -> list[Check]:
-    """What of ours runs regularly and is late. What isn't to be said now is a note."""
     from harness_core import late
 
     if found := late.found(config):
@@ -410,7 +381,6 @@ def _late_checks(config: paths.HarnessPaths) -> list[Check]:
 
 
 def _everywhere_checks(config: paths.HarnessPaths) -> list[Check]:
-    """What holds on every machine and not on this one, only where there is a list of it. What comes by itself is a note."""
     from harness_core import everywhere
 
     found, rest = everywhere.found(config)
@@ -420,7 +390,6 @@ def _everywhere_checks(config: paths.HarnessPaths) -> list[Check]:
 
 
 def _limits_checks() -> list[Check]:
-    """Whether T3 lets a thread go on whose account was empty. Nothing without T3."""
     from harness_core import goes_on
 
     if (on := goes_on.resumes()) is None:
@@ -432,8 +401,6 @@ def _limits_checks() -> list[Check]:
 
 
 def _index_checks() -> list[Check]:
-    """Whether T3 still has each index that our code names. Without one the question that names it fails, and mostly where nobody
-    hears of it. Nothing without T3."""
     named = set[str]()
     ours = Path(t3_runs.__file__).parent, Path(__file__).parent
     for file in (file for one in ours for file in one.rglob("*.py")):
@@ -451,7 +418,6 @@ def _index_checks() -> list[Check]:
 
 
 def _disk_checks() -> list[Check]:
-    """The hourly run that watches the disk, only where it is set up."""
     from harness_core import disk_night
 
     try:
@@ -555,7 +521,6 @@ def _worktree_check(
 
 
 def run_names_check() -> Check:
-    """Fail when recorded runs are filed under a name that no advice looks up."""
     code = "t3.run_names"
     try:
         found = selection.unread_names(catalog.Catalog())
@@ -595,7 +560,6 @@ def run_names_check() -> Check:
 
 
 def run_sync_check() -> Check:
-    """Tell of a sync that failed or refused a run. Nobody reads its output later."""
     code = "t3.run_sync"
     try:
         last = selection.last_sync()
@@ -643,7 +607,6 @@ def run_sync_check() -> Check:
 
 @workspace_policy.only_shows()
 def reviewer_check(workspace: Path) -> Check:
-    """Show the actual configured targets without echoing arbitrary provider options."""
     from harness_core import consult
 
     try:
@@ -689,7 +652,6 @@ def reviewer_check(workspace: Path) -> Check:
 
 
 def ui_policy_check(workspace: Path) -> Check:
-    """Report effective requirements without exposing URLs, storage or assertion values."""
     try:
         policy = ui_proof.load_ui_policy(workspace)
     except HarnessError as exc:
@@ -713,7 +675,6 @@ def ui_policy_check(workspace: Path) -> Check:
 
 @workspace_policy.only_shows()
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
-    """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
     try:
         ws, broken = parity.usable(workspace)
     except parity.UnsafeCheckout as exc:
@@ -1057,9 +1018,6 @@ def inspect(
     *,
     checkout_path: Path | None = None,
 ) -> Inspection:
-    """The machine decides where skills come from, and a managed one never uses a checkout. A failed write can look like a
-    missing link again, so `failures` counts only while that link still needs work. What is kept is somebody's, whatever the
-    machine has or lacks, and a place with a line of its own (`covered`) isn't named there once more."""
     result = Inspection()
     result.checks.append(git_version_check())
     if git_version.here():
@@ -1335,8 +1293,6 @@ def onboard(
 
 
 def line(item: Check) -> str:
-    """A hook that waits for a person holds up nothing here, but something is missing until somebody has approved it or switched
-    it on."""
     note = " (optional)" if item.note and item.state != "ok" else ""
     if note and item.state == "you" and item.code.startswith("hooks.") and (item.code.endswith(".codex.runtime") or item.code.startswith("hooks.handed.")):  # fmt: skip
         note = " (waits for a person)"
@@ -1344,8 +1300,6 @@ def line(item: Check) -> str:
 
 
 def run(command: str, argv: Sequence[str]) -> int:
-    """Never installs or repairs a blocking `PreToolUse` hook, also not with `--fix` or `onboard`. A workspace in
-    doubt has its own line already, so its checks don't say it again."""
     usage = (
         f"Usage: uv run harness {command} [--json] [--checkout PATH] [--workspace PATH] [--pin-checkout]"
         + (" [--fix]" if command == "doctor" else "")

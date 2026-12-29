@@ -19,8 +19,6 @@ START = "import sys; sys.path.append(sys.argv[1]); from harness_core.compact imp
 DEFAULTS = {"soft": 200_000, "step": 50_000}
 RESERVE = 33_000
 WINDOW = 500_000
-"""When Claude sums up a conversation, where its settings don't say it. A smaller window of a model counts first. Counted over 59,381
-steps on 26 Dec 2026: 300,000 costs the same as this and sums up every 26 steps instead of every 68. 700,000 costs 17 % more."""
 
 
 def entry(
@@ -74,7 +72,6 @@ def valid(conf: dict[str, Any]) -> dict[str, int]:
 
 
 def windows(path: Path) -> list[tuple[str, int]]:
-    """Configured auto-compact windows: top level, per model, and the environment override."""
     found: list[tuple[str, int]] = []
     try:
         data = json.loads(path.read_bytes())
@@ -101,9 +98,6 @@ def windows(path: Path) -> list[tuple[str, int]]:
 def for_home(
     config: paths.HarnessPaths, path: Path, action: str, dry: bool, conf: dict[str, int]
 ) -> bool:
-    """What somebody else has changed in any group is refused before the first change. The state that all share is looked at
-    before the first event is edited, and is still the same when it goes. It goes only with an installation that this call has
-    really removed."""
     root = config.state / "compact"
     projects = Path(os.path.realpath(path.parent / "projects"))
     remove = action == "remove"
@@ -200,7 +194,6 @@ def _said(root: Path, path: Path, action: str, conf: dict[str, int]) -> bool:
 
 
 def run(argv: Sequence[str]) -> int:
-    """The thresholds are saved only once the hooks that carry them are in place."""
     cli = argparse.ArgumentParser(
         prog="harness compact",
         description="Show the thread's edits, what small conversations cost, and manage Claude Code's compaction advice.",

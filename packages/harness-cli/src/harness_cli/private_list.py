@@ -1,5 +1,3 @@
-"""The optional local list shared by authoring and repository checks."""
-
 import os
 import sys
 from collections.abc import Callable
@@ -34,7 +32,6 @@ def read(
 def with_report[**P](
     command: Callable[Concatenate[WorkspaceScan, P], int],
 ) -> Callable[P, int]:
-    """Report even on early returns and failures, without changing JSON stdout."""
 
     @wraps(command)
     def run(*args: P.args, **kwargs: P.kwargs) -> int:

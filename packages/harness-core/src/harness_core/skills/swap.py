@@ -1,5 +1,3 @@
-"""Install into vacant paths exclusively. Exchange every occupied path."""
-
 import ctypes
 import errno
 import os
@@ -43,7 +41,6 @@ def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> N
 def move_at(
     src: int, name: str, dst: int, target: str, *, exchange: bool = False
 ) -> None:
-    """Keep both directories pinned through the rename and durability barriers."""
     _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
     os.fsync(dst)
     os.fsync(src)
@@ -55,16 +52,10 @@ def _move(stage: Path, destination: Path, *, exchange: bool) -> None:
 
 
 def closed(path: Path) -> bool:
-    """True for a folder without write permission. The system moves such a folder into no other one.
-
-    Its permissions are its owner's to change. A step that changed them for a
-    moment could stop before it had put them back.
-    """
     return not path.is_symlink() and path.is_dir() and not os.access(path, os.W_OK)
 
 
 def exchange_back(stage: Path, dest: Path) -> None:
-    """Undo an exchange with an unexpected occupant. Always preserve both names."""
     _move(stage, dest, exchange=True)
 
 
@@ -124,6 +115,5 @@ def require_supported(scratch: Path, new: str, old: str | None) -> None:
 
 
 def publish(stage: Path, destination: Path, new: str, old: str | None) -> None:
-    """Asks again what the volume can do: an exchange that is taken up anew can be older than that question."""
     require_supported(stage.parent, new, old)
     _move(stage, destination, exchange=old is not None)

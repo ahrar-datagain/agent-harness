@@ -1,16 +1,3 @@
-"""What a person has given once: every agent that may uses it by its name, on every machine, and nobody sees it.
-
-This is what everybody calls. There is one vault. It is a server, and every machine asks it (`vault_ask`). What an entry is and
-who may have it is in `vault_list`, and who asks, and what this machine allows, in `vault_rules`.
-
-A value comes to the machine that uses it for one use, and nothing of it stays there. If the server doesn't answer, nobody gets
-anything. What does stay here says no value: which command of a thread got which entry (`worked`), and under which name lies
-what a person has typed into a message (`typed_names`).
-
-What this protects from is an accident: a password in a chat, a log, a commit or a copy. All agents run as the same
-user, so one that wants a value gets at it. Kinds that need more than that are known and refused (`Kind.ready`).
-"""
-
 import json
 import os
 import sqlite3
@@ -74,10 +61,8 @@ __all__ = [
 ]
 
 BUSY_S: Final = 3.0
-"""How long a change waits for a sign-in with the same name that runs just now. What that one keeps goes at the next use."""
 COMMANDS_S: Final = 30 * 86_400
 TYPED: Final = 5000
-"""So many words from messages are known by their names, the newest ones."""
 _HERE: Final = (
     "CREATE TABLE IF NOT EXISTS typed(thread TEXT NOT NULL, at TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(thread, at, name)) STRICT",
     "CREATE TABLE IF NOT EXISTS commands("
@@ -110,7 +95,6 @@ def _here(conf: paths.HarnessPaths) -> Generator[sqlite3.Connection]:
 def _asked[T](
     conf: paths.HarnessPaths, do: Callable[[Server, Who], T], me: Who | None = None, *, free: bool = False
 ) -> T:  # fmt: skip
-    """``free`` is what a person gives: it goes in, whichever agent has opened the card."""
     me = me or who(conf)
     if not free:
         allow(conf, me)
@@ -121,21 +105,12 @@ def _asked[T](
 
 @dataclass(frozen=True)
 class Entry:
-    """Something from the vault for one use. ``fields`` are values: never print one."""
-
     name: str
     pages: tuple[str, ...]
-    """Where to sign in. A password is typed only on a page of exactly one of these origins. The first is the whole address,
-    and each other one, which a person has added, only scheme, host and port."""
     trusts: bool
-    """Whether a person has said that the site may remember this browser, and then ask for a code less often. Whoever gets at
-    the machine could then sign in without one."""
     fields: dict[str, str] = field(repr=False)
     hidden: tuple[str, ...]
     version: str
-    """Which value it is. It never comes back for another one, also when the name is taken out and given anew. So whatever was
-    made with another one, such as a kept session, is old. Whoever only says what it is, with another name, page or kind, leaves
-    it as it is, and with another user it is another one."""
     _conf: paths.HarnessPaths = field(repr=False)
 
     @property
@@ -143,8 +118,6 @@ class Entry:
         return self.pages[0] if self.pages else ""
 
     def worked(self, ok: bool) -> None:
-        """Say whether the site or service took it. After a no nobody gets it again until somebody gives another one, so
-        no account is locked. Say nothing if nobody can know, for example when the site did not answer."""
         _say(self._conf, self.name, self.version, ok)
 
 
@@ -154,8 +127,6 @@ def _say(conf: paths.HarnessPaths, name: str, id_: str, ok: bool, at: int = 0) -
 
 @contextmanager
 def using(conf: paths.HarnessPaths, name: str, *, what: str) -> Generator[Entry]:
-    """One use. The server writes it down, and it is refused if it may not be. Keep the values out of arguments, output and
-    errors. Whoever leaves without a word on whether it worked has said nothing about the value."""
     held = _asked(conf, lambda v, me: vault_list.use(v, me, name, what))
     about = held.about
     hidden = tuple(one for one, is_hidden in about["fields"].items() if is_hidden)
@@ -174,10 +145,6 @@ def give(
     page: str | None = None,
     chat: bool = False,
 ) -> Row:
-    """Keep something under a name. The server keeps what was there before (`back`), and of it stays whatever is not said now:
-    the kind, what it is for, the page, the projects, and the fields that agents may read. ``shown`` names those, ``chat``
-    says that it was typed into a conversation, where it still stands. Says whether it is ``new``, and in ``closes`` whether it
-    is another kind now, or for others."""
     said: Row = {"name": name, "kind": kind, "what": what, "page": page, "chat": chat}
     said |= {"fields": dict(fields), "shown": [*shown], "projects": [*projects]}
     return _asked(conf, lambda v, me: vault_list.give(v, me, said))
@@ -197,12 +164,6 @@ def take(
     agent: str = "",
     chat: bool = False,
 ) -> Row:
-    """Take in what a person has given without a name for it, whoever has asked for it. Says under which ``name`` it is
-    and its ``state``: ``new``, ``known`` or ``broken`` if the same is there already, or ``renewed``. ``may`` says whether whoever
-    asks may use it, and ``never`` that they are to get no value at all. ``trusts`` is what a person has said on the same card
-    (`Entry.trusts`), and in the answer whether that counts. ``at`` is the time of the message it was typed into, where it has
-    no label of its own, and ``thread`` whose message, and ``chat`` says that it was a message if nobody knows which. ``agent``
-    is who asks, where the environment doesn't say it."""
     me, rules = who(conf), settings(conf)
     me = me._replace(agent=agent or me.agent, thread=thread or me.thread)
     allowed = may(conf, me.agent)
@@ -220,8 +181,6 @@ def take(
 def typed_names(
     conf: paths.HarnessPaths, words: Collection[tuple[str, object]]
 ) -> dict[tuple[str, str], list[str]]:
-    """Under which names lies what a person typed into these messages on this machine, each the thread and the time. One
-    that is missing means: not yet."""
     asked = [(thread, str(at)) for thread, at in words]
     if not asked or not _file(conf).exists():
         return {}
@@ -235,9 +194,6 @@ def typed_names(
 
 
 def _renamed(conf: paths.HarnessPaths, name: str, to: str) -> None:
-    """No session stays on this machine that was signed in under the name of before. On every other one it ends at its next
-    use, because it is one of another value or of no name (`sign_in`). Whoever has used it can still say under both names
-    whether it worked."""
     if _file(conf).exists():
         with _here(conf) as db:
             if to:
@@ -250,7 +206,6 @@ def _renamed(conf: paths.HarnessPaths, name: str, to: str) -> None:
 
 
 def _session(conf: paths.HarnessPaths, name: str, *, over: bool = False) -> None:
-    """A sign-in that is just running looks by itself at its end, so nothing is lost if this one can't wait for it."""
     if not (conf.state / "sign-in").exists():
         return
     from harness_core import sign_in
@@ -271,8 +226,6 @@ def sort(
     texts: Mapping[str, str] | None = None,
     field: str = "",
 ) -> None:
-    """Say of something what it is, and put it under the name it belongs to. Under a name that is there it is the new
-    value. ``field`` renames its one hidden field, and ``texts`` are more fields that agents may read."""
     said: Row = {"name": name, "to": to, "kind": kind, "what": what, "page": page}
     said |= {"projects": [*projects], "fields": dict(texts or {}), "field": field}
     _asked(conf, lambda v, me: vault_list.sort(v, me, said))
@@ -286,7 +239,6 @@ class Site(NamedTuple):
     pages: tuple[str, ...]
     trusts: bool
     version: str = ""
-    """As in `Entry`."""
 
 
 def site(
@@ -299,9 +251,6 @@ def site(
     person: bool = False,
     agent: str = "",
 ) -> Site:
-    """Where its password may be typed, and whether the site may remember the browser (`Entry`), after this change or as it
-    stands. A new password keeps both. Only a person opens it to more: at a terminal, or on a card, and ``person`` says that
-    whoever calls has seen their yes there. ``agent`` is as with `take`."""
     me = who(conf)
     me = me._replace(agent=agent or me.agent)
     said: Row = {"name": name, "add": add, "remove": remove, "trusts": trusts, "person": person}  # fmt: skip
@@ -312,20 +261,16 @@ def site(
 
 
 def read(conf: paths.HarnessPaths, name: str) -> dict[str, str]:
-    """The fields that agents may read."""
     return _asked(conf, lambda v, me: vault_list.facts(v, me, name))
 
 
 class Listing(NamedTuple):
     rows: list[Row]
     others: int
-    """How many more there are, for other projects."""
     odd: list[str]
-    """Those that somebody has put in, changed or deleted in the server's own page, so that nobody can read what they are."""
 
 
 def listing(conf: paths.HarnessPaths) -> Listing:
-    """All that this project may have, with the last use of each, and no value."""
     return Listing(*_asked(conf, vault_list.entries))
 
 
@@ -334,13 +279,10 @@ def uses(conf: paths.HarnessPaths, name: str = "", *, most: int = 50) -> list[Ro
 
 
 def used_on(conf: paths.HarnessPaths, machine: str) -> tuple[list[Row], list[str]]:
-    """All that a machine has used, each name once. If it has used nothing, the names of those that have."""
     return _asked(conf, lambda v, _: vault_list.uses(v, "", machine, 0))
 
 
 def worked(conf: paths.HarnessPaths, name: str, ok: bool) -> bool:
-    """Whether it worked, from somebody who gave it to a command: of the last command of this thread. False if somebody has given
-    another value since then, so it changes nothing for that one."""
     row = None
     if _file(conf).exists():
         with _here(conf) as db:
@@ -352,27 +294,21 @@ def worked(conf: paths.HarnessPaths, name: str, ok: bool) -> bool:
 
 
 def take_out(conf: paths.HarnessPaths, name: str) -> None:
-    """Out of the vault, with all its versions."""
     _asked(conf, lambda v, me: vault_list.take_out(v, me, name))
     _renamed(conf, name, "")
 
 
 def signed_in(conf: paths.HarnessPaths, name: str) -> list[str]:
-    """The other machines that have signed in with it lately. A session there ends at the next sign-in with this name."""
     rows = uses(conf, name, most=TYPED)
     begun = {row["machine"] for row in rows if row["for"].startswith(vault_list.SIGN_IN)}  # fmt: skip
     return sorted(begun - {vault_rules.here(conf)})
 
 
 def back(conf: paths.HarnessPaths, name: str) -> Row:
-    """Make the older value the present one again. Says in ``closes`` whether that is something that nobody may have now,
-    because it is for another site."""
     return _asked(conf, lambda v, me: vault_list.back(v, me, name))
 
 
 class Place(NamedTuple):
-    """Where a command gets one field: in the environment variable itself, or in a file that the variable names."""
-
     variable: str
     field: str = ""
     file: bool = False
@@ -397,8 +333,6 @@ def run(
     *,
     limit: float,
 ) -> int:
-    """Give one entry to one command. What it prints is read first, and the hidden values are taken out of it. The command's
-    exit says nothing about the value, so the caller says with `worked` whether it was good."""
     if not command or not places or not all(creds.variable(p.variable) for p in places):
         raise no("command")
     what = f"command {Path(command[0]).name}"

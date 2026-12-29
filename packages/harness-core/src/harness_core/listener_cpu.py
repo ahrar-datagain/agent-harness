@@ -1,5 +1,3 @@
-"""Completed commands charged to a Claude session by Linux, shared by the listener's workers for one hour."""
-
 import json
 import os
 import sqlite3
@@ -34,7 +32,6 @@ CREATE INDEX IF NOT EXISTS by_time ON spent(at);
 CREATE TABLE IF NOT EXISTS advised(thread TEXT PRIMARY KEY, at REAL) STRICT;
 """
 _known: dict[tuple[Path, str], tuple[int, int]] = {}
-"""From Claude's own records, for this worker. Only the kernel says if a PID is still the same process."""
 _scanned: dict[Path, tuple[int, int]] = {}
 
 
@@ -96,8 +93,6 @@ def record(
     light: bool,
     now: float,
 ) -> float:
-    """One baseline per process, even across simultaneous hooks and a change of release. Only a step can earn advice. A single
-    command can run longer than the time that is reported on."""
     pid, started = process
     file = listener_cost.folder(state) / "commands.sqlite3"
     with migration_view.writing(state, file, 0, also=_DDL) as db:
@@ -140,7 +135,6 @@ def record(
 def at_event(
     state: Path, payload: Mapping[str, Any], event: str, settings: Mapping[str, Any]
 ) -> str:
-    """If the store is busy, nothing is lost: the counters of the kernel only grow."""
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     session = payload.get("session_id")
     if (
@@ -179,7 +173,6 @@ def at_event(
 def busiest(
     state: Path, now: float, most: int, *, wait: float = 1
 ) -> list[tuple[str, float]] | None:
-    """CPU seconds charged in the last hour, or None without a store."""
     ask = """SELECT thread, sum(seconds) AS used FROM spent INDEXED BY by_time
              WHERE at > ? AND at <= ? GROUP BY thread ORDER BY used DESC, thread LIMIT ?"""
     file = listener_cost.folder(state) / "commands.sqlite3"
@@ -188,7 +181,6 @@ def busiest(
 
 
 def top(state: Path, now: float) -> list[dict[str, Any]]:
-    """Only resolve the five names when somebody asks to see them."""
     rows = busiest(state, now, 5)
     if not rows:
         return []

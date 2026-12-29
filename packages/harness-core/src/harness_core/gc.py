@@ -1,13 +1,3 @@
-"""Continuous workspace & state garbage collection (OpenAI 'Harness Engineering' GC pattern).
-
-Audits (read-only by default; safe cleanup with --fix):
-1. Expired Radar claims & orphaned thread indexes across all tracked workspaces.
-2. Stale /dev/shm scratch directories owned by the current user with verified 0 open handles.
-3. Stale dead-PID `.git/index.t3-refresh-*.lock` files older than 24 hours.
-4. Unclaimed dirty-file buildup per repository.
-5. Rule-file bloat (`AGENTS.md` / `CLAUDE.md` exceeding recommended ~250-line / 20 KB map budget).
-"""
-
 from __future__ import annotations
 
 import os
@@ -40,11 +30,9 @@ from harness_core.skills import tree
 _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
 _CUT_OFF_WALK_AGE_S: Final = 14 * 86_400
 _SAFE_LOCK_AGE_S: Final = 86_400
-"""How old the lock of a process that is gone has to be before `--fix` removes it."""
 
 
 def _open_paths_under(prefix: str) -> set[str]:
-    """Check /proc/*/fd for any live process holding a handle inside `prefix` (stdlib only)."""
     hits: set[str] = set()
     proc = Path("/proc")
     if not proc.is_dir():
@@ -126,7 +114,6 @@ def _remove_lock(lock: dict[str, Any]) -> bool:
 def clean_dead_git_locks(
     workspace: Path, *, min_age_s: int = 3600, now: float | None = None
 ) -> int:
-    """Session-end cleanup never follows an alias or removes a replaced lock."""
     ts = time.time() if now is None else now
     removed = 0
     try:
@@ -218,14 +205,8 @@ def _remove_registered(
     missing: bool,
     slot: Path | None = None,
 ) -> None:
-    """Pin the approved registration before scoped, non-forcing removal.
-
-    Git accepts a path, so a concurrent rename after the final check cannot be excluded by
-    a held directory handle. Never substitute global pruning.
-    """
 
     def there() -> None:
-        """Raises where the registration can't be read."""
         _ = parity.registered(slot) if slot else parity.registration(path)
 
     if missing:
@@ -246,8 +227,6 @@ def _remove_registered(
 def _remove_task_folder(
     folder: Path, *, root: Path, expected: fs.LinkFolder | None = None
 ) -> bool:
-    """Only unlink symlinks in a verified task container. Never recurse. The registered T3 worktrees root contains a project and
-    a task."""
     with fs.SafeDir.open(
         folder.parent, root=root, expected=expected.parent if expected else None
     ) as parent:
@@ -277,7 +256,6 @@ def cleanup_worktrees_and_branches(
     config: paths.HarnessPaths | None = None,
     snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Remove what the line has: checkouts and branches of which it holds every commit."""
     cfg = config or paths.resolve()
     if snapshot is not None:
         snap = snapshot
@@ -543,7 +521,6 @@ def cleanup_worktrees_and_branches(
 def _cut_off_walks(
     config: paths.HarnessPaths, *, now: float, remove: bool
 ) -> list[dict[str, Any]]:
-    """Private copies of walks whose run was killed and never repeated. They can hold a client's pictures."""
     items: list[dict[str, Any]] = []
     for path in sorted((config.state / "walks").glob("*/")):
         lock = path.with_name(f"{path.name}.lock")
@@ -579,8 +556,6 @@ def run_gc(
     shm_root: Path = Path("/dev/shm"),
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Audit the workspace, and clean up if `apply`. A repository that can't be read is named beside the others, and stops the clean-up.
-    Size and age alone never show whose shared scratch something is."""
     if scratch and not apply:
         raise HarnessError("gc_scratch_requires_fix")
     requested = apply
@@ -790,7 +765,6 @@ def run_gc(
 
 
 def cleanup_details(wb: dict[str, Any]) -> list[str]:
-    """Explain exactly what build output was removed and what was preserved."""
     lines = [
         f"{parity.describe(i, full=True)}. Run {i['next_command']}"
         if i["code"] == "parity_changed_during_scan"

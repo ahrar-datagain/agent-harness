@@ -1,5 +1,3 @@
-"""Local checks after edits. Workers identify the checkout, the front shares one queue, and only that agent gets its answer."""
-
 import asyncio
 import itertools
 import json
@@ -42,16 +40,11 @@ type Key = tuple[str, str, str, int]
 type Findings = dict[Key, str]
 
 _SETTLE = 0.35
-# `git status` took up to 96 ms. Room for a second one, and for the rest before the client's 250 ms.
 _GIT_WAIT = 0.16
-# A ready answer gets this long for its files, also if the others have used up the step's own time.
 _HAND_OVER = 0.03
-# A writer who never pauses still gets a whole look after this many pauses.
 _LONGEST = 3
-# Quick looks have places of their own. They take seconds and never wait for a whole one.
 _QUICK_AT_ONCE = 3
 _QUICK_SECONDS = 60
-# Another machine may have no room. Its look is asked for so often, then the next edit does it.
 _TRIES = 3
 _COMMENTS: Final[Row] = {
     "comments": True,
@@ -61,7 +54,6 @@ _COMMENTS: Final[Row] = {
     ],
     "suffixes": ".py .pyi .ts .tsx .mts .cts .js .jsx .mjs .cjs .go .css .sh .bash .zsh .ksh .bats".split(),
 }
-"""The look at new comments that every checkout gets, beside what `host.toml` names for its project."""
 
 
 def _handing_in(command: str, cwd: Path) -> bool:
@@ -97,8 +89,6 @@ def _suffixes(entry: Row) -> tuple[str, ...]:
 
 
 def _visited(command: str, owners: Iterable[Path], home: Path) -> dict[Path, Path]:
-    """The checkouts that a command names by a whole path, each with its project. The folder of a task stands for the one of each
-    project in it. Nothing is run, no folder is listed, and each is asked once."""
     from harness_core import migration_view
 
     values = dict(_A_VALUE.findall(command)) | {"HOME": str(home)}
@@ -128,8 +118,6 @@ def _visited(command: str, owners: Iterable[Path], home: Path) -> dict[Path, Pat
 
 
 def requests(ask: Ask, settings: Row) -> list[Row]:
-    """What to look at after this step. `visits` has the checkouts outside the writer's own folder: whose it is, the files that they
-    have named there, and whether they hand it in."""
     from harness_core import listener_work, migration_view, radar
 
     data = ask.payload
@@ -244,7 +232,6 @@ def _versions(repo: Path, names: Iterable[str]) -> Versions:
 
 
 def _index(repo: Path) -> tuple[int, ...] | None:
-    """Linked worktrees have their own index, even when they share the project settings."""
     from harness_core import radar
 
     try:
@@ -384,7 +371,6 @@ def _tools(
 
 
 def _untidy(rule: str) -> bool:
-    """Whether the program runs all the same: an unused import, a style. In the middle of a change much of it is only early."""
     lint = re.fullmatch(r"([A-Z]+)\d+|\w[\w-]*\(.*\)", rule)
     return bool(lint) and not rule.startswith(("TS", "F5", "F6", "F7", "F82", "E9"))
 
@@ -394,7 +380,6 @@ def _one(text: str) -> str:
 
 
 def _changed(repo: Path, names: set[str]) -> dict[str, list[range]]:
-    """Ignore diagnostics outside the added lines unless the checker itself compared both versions."""
     from harness_core import own_changes
 
     if not names:
@@ -434,7 +419,6 @@ def _changed(repo: Path, names: set[str]) -> dict[str, list[range]]:
 
 
 def _before(repo: Path, dirty: Versions) -> dict[str, set[int]]:
-    """Files already dirty on entry may hold someone else's changes. Remember line hashes, never source."""
     return {
         p: {hash(line.strip()) for line in (repo / p).read_bytes().splitlines()}
         for p in dirty
@@ -449,9 +433,6 @@ def _findings(
     original: dict[str, set[int]],
     others: Callable[[str], bool],
 ) -> tuple[Findings, Versions]:
-    """Inserting a line moves a finding, so it goes by its words, and two identical mistakes in different places still count
-    twice. If something is wrong in a file that somebody else has changed in here, it is theirs to hear, and nobody is told that
-    all is clean. Old problems can still fail the gate, and they never count as new ones of this writer."""
     parsed: list[tuple[str, int, Row]] = []
     hidden = False
     for row in report.findings:
@@ -518,10 +499,6 @@ def _findings(
 
 
 def _still(repo: Path, files: Versions, found: Findings) -> Findings:
-    """Of the comments that a look has found those that still stand between the same lines, each with its line now.
-
-    Whoever changes something right beside one may have made it a good one. The look after that edit says so.
-    """
     now = _versions(repo, {key[0] for key in found})
     kept: Findings = {}
     for path, its in itertools.groupby(found.items(), key=lambda one: one[0][0]):
@@ -541,7 +518,6 @@ def _still(repo: Path, files: Versions, found: Findings) -> Findings:
 
 
 def told(counts: Row) -> list[str]:
-    """What an hour's looks took, kind by kind, and how the quick ones compare with the whole ones."""
     lines: list[str] = []
     looks: dict[str, dict[str, int]] = counts.get("looks", {})
     for kind, look in sorted(looks.items()):
@@ -573,8 +549,6 @@ def told(counts: Row) -> list[str]:
 
 @dataclass
 class Quick:
-    """The look right after an edit. It can name a mistake. Its silence says nothing, so nobody hears of it."""
-
     running: asyncio.Task[None] | None = None
     files: Versions | None = None
     related: Versions = field(default_factory=dict[str, tuple[int, ...]])
@@ -603,9 +577,7 @@ class Work:
     edited: float = 0
     started: float = 0
     oldest: float = 0
-    """The oldest edit that no whole look has answered."""
     due: float = 0
-    """When the look for it was to begin."""
     at_once: bool = False
     running: asyncio.Task[None] | None = None
     quick: Quick = field(default_factory=Quick)
@@ -625,9 +597,7 @@ class Work:
     reminded: set[Key] = field(default_factory=set[Key])
     handoff: bool = False
     visits: bool = False
-    """Somebody at work in a worktree that isn't their own folder."""
     named: set[str] = field(default_factory=set[str])
-    """The file names that their commands had there."""
     removed: str = ""
     more: str = ""
     shown: Versions = field(default_factory=dict[str, tuple[int, ...]])
@@ -643,12 +613,10 @@ class Work:
 
     @property
     def away(self) -> bool:
-        """The whole look runs on another machine. If it can't, nobody looks here, and nobody is told."""
         return "line" in self.entry
 
     @property
     def guarded(self) -> bool:
-        """No whole look runs on this machine, because people work on it. So the quick one gives way to them too."""
         return self.away or not self.whole and self.kind == "quick"
 
     @property
@@ -656,7 +624,6 @@ class Work:
         return "comments" if "comments" in self.entry else "quick"
 
     def new(self, found: Findings) -> list[str]:
-        """What this writer hasn't heard yet. What breaks when it runs stands before what is only untidy."""
         keys = [k for k in found if k not in self.told]
         return [found[k] for k in sorted(keys, key=lambda k: _untidy(k[1]))]
 
@@ -669,7 +636,6 @@ class Work:
         return [*rows[: space - 1], f"+{len(rows) - space + 1} more · {cmd}"]
 
     def pending(self) -> bool:
-        """Silent and already reported findings do not count as answers waiting for a hook."""
         r = self.ready
         return bool(
             r
@@ -684,7 +650,6 @@ class Work:
         )
 
     def take_quick(self, *, dated: bool = False) -> str:
-        """Only what is wrong. The files stay open for the whole look, which alone may call them clean."""
         quick = self.quick
         quick.ready = False
         fresh = {k: row for k, row in quick.found.items() if k not in self.told}
@@ -729,7 +694,6 @@ class Work:
         )
 
     def take(self, *, dated: bool = False) -> str:
-        """At the actual reply. A timed-out question consumes nothing and no unversioned text enters the late mailbox."""
         report = self.ready
         if not report or self.paused:
             return ""
@@ -783,7 +747,6 @@ class Work:
 
 class Checks:
     def __init__(self, costs: Costs) -> None:
-        """`asker` is under which name the front knows whoever asks. It has that before a worker has read the question."""
         self.costs = costs
         self.by_agent: dict[tuple[str, ...], Work] = {}
         self.asker: dict[tuple[str, str], set[tuple[str, ...]]] = {}
@@ -800,19 +763,16 @@ class Checks:
         row[name] = row.get(name, 0) + n
 
     def look(self, kind: str, away: bool = False, **more: int) -> None:
-        """What each kind of look took, where it ran and how long its answer waited for a step."""
         looks = self.costs.hour().setdefault("checks", {}).setdefault("looks", {})
         row = looks.setdefault(f"{kind} {'elsewhere' if away else 'here'}", {})
         for name, n in more.items():
             row[name] = row.get(name, 0) + n
 
     def holds(self, who: tuple[str, str]) -> bool:
-        """Whether a finished answer lies here for whoever asks. Without it no step waits for anything."""
         works = (self.by_agent.get(key) for key in self.asker.get(who, ()))
         return any(w and (w.pending() or w.quick.ready) for w in works)
 
     def offer(self, request: Row, who: tuple[str, str] = ("", "")) -> Work | None:
-        """Take up what a step has changed. Its scan may only now find the edit that it commits, so `at_once` holds for that too."""
         if self.closed:
             return None
         key = (*request["agent"], request["repo"], str("comments" in request["entry"]))
@@ -857,7 +817,6 @@ class Checks:
         return work if work.ready or work.quick.ready or work.handoff else None
 
     def visited(self, who: tuple[str, str], ends: bool) -> list[Work]:
-        """What has an answer in a worktree that is not the asker's own folder. No later step has to name it again."""
         found = [self.by_agent.get(key) for key in self.asker.get(who, ())]
         works = [w for w in found if w and w.visits]
         for work in works:
@@ -869,8 +828,6 @@ class Checks:
         return [w for w in works if w.ready or w.quick.ready]
 
     def others(self, work: Work, files: Versions) -> Callable[[str], bool]:
-        """Which places are not this writer's to hear of. In a worktree that isn't their own folder that is all but what they
-        have changed, and in their own what a visitor has changed."""
         if work.visits:
             return lambda path: path not in files
         theirs = {
@@ -884,7 +841,6 @@ class Checks:
     def visitors(
         self, work: Work, now: Versions, named: set[str], since: int
     ) -> Versions:
-        """What a visitor's command has named, and written in its own time. Somebody else at work there has their own files."""
         theirs = {
             p
             for o in self.by_agent.values()
@@ -911,11 +867,6 @@ class Checks:
     async def scan(
         self, work: Work, seed: bool, since: int, verifying: bool = False
     ) -> None:
-        """One outstanding status per checkout and agent. A second shell command while it runs needs just one more. An edit may
-        arrive before the first status has even started, and then it is none of what was there before. While files clash all
-        edits are remembered, also a solution that was written before `git add`. A visitor hears of what they have written here
-        themselves. Another writer's earlier edits were already there when the command ran. If it fails, the inputs stay for the
-        next hook, because a missing checkout must not start Git every 200 ms."""
         try:
             while True:
                 named, work.named = work.named, set[str]()
@@ -1000,7 +951,6 @@ class Checks:
             work.scan = None
 
     def cancel(self, work: Work, *, edits: bool = False) -> None:
-        """End what runs. If the writer only edits on, the comments that were found are told all the same, or they would never hear of them."""
         work.ready = None
         if work.running and not work.running.cancelling() and work.running.cancel():
             self.count("superseded")
@@ -1011,7 +961,6 @@ class Checks:
             self.look(work.kind, stopped=1)
 
     def leave(self, work: Work) -> None:
-        """Somebody else has written in a visitor's file since. What is wrong in it now may be theirs."""
         work.files.clear()
         self.waiting.pop(work, None)
         self.quick_waiting.pop(work, None)
@@ -1051,7 +1000,6 @@ class Checks:
             self.driver = asyncio.create_task(self.dispatch())
 
     def indexed(self, work: Work, index: tuple[int, ...] | None) -> bool:
-        """Use a status only for the index it saw. On change start a scan without waiting for Git."""
         if work.index is None:
             return False
         if work.index != index:
@@ -1064,7 +1012,6 @@ class Checks:
         return self.indexed(work, await asyncio.to_thread(_index, work.repo))
 
     def overdue(self, now: float) -> None:
-        """Count even an agent that never asks again. Charge each answer only once."""
         for work in self.by_agent.values():
             if (
                 work.ready
@@ -1078,7 +1025,6 @@ class Checks:
     async def replies(
         self, works: list[Work], deadline: float, latest: float = math.inf
     ) -> str:
-        """Wait once for the scans of completed checks only. Never cancel a scan with the hook. After `latest` nobody hears it."""
         repos = {w.repo for w in works if w.pending() or w.quick.ready}
         scans = {w.scan for w in self.by_agent.values() if w.repo in repos and w.scan}
         replies: list[str] = []
@@ -1097,7 +1043,6 @@ class Checks:
         return "\n\n".join(replies)
 
     async def answer(self, work: Work) -> str:
-        """What this writer hears now. The first reply is counted, in its own hour, and never the reminder at hand-in."""
         dated = any(w.scan for w in self.by_agent.values() if w.repo == work.repo)
         if work.ready:
             report = work.ready
@@ -1165,8 +1110,6 @@ class Checks:
         return await self.readable(work) and quick.ready and seen == now
 
     async def valid(self, work: Work) -> bool:
-        """A second writer in the same checkout can change a different file. Then what was said of all of it (`equals`,
-        `existing`) no longer holds."""
         report = work.ready
         if not report:
             return False
@@ -1204,10 +1147,6 @@ class Checks:
         return []
 
     async def dispatch(self) -> None:
-        """Only jobs that are due or running are watched, because a merge can start or finish between hooks. A light host keeps
-        to the project's number, and begins nothing while another project holds its starts. The services already run at idle CPU
-        weight, so the bound for the whole machine is one on memory. Whoever hands in goes first, then whoever has paused
-        longest. Elsewhere the places are the machine's, not the project's."""
         while self.waiting or self.active or self.quick_waiting or self.quick_active:
             now = time.monotonic()
             due_now = {
@@ -1287,7 +1226,6 @@ class Checks:
         work.quick.running = None
 
     async def run_quick(self, work: Work, due: float) -> None:
-        """One quick look. Only what such a look has named can be gone for it, because it knows nothing about the other rules."""
         began, stamp, quick = time.monotonic(), time.time_ns(), work.quick
         files = work.files.copy()
         self.look(work.kind, started=1, wait_ms=round((began - due) * 1000))
@@ -1348,7 +1286,6 @@ class Checks:
         work.reminded.difference_update(gone)
 
     def compare(self, work: Work, files: Versions, found: Findings) -> None:
-        """What the quick look had said about the very same files. Each mistake counts once while it stays."""
         if "quick" not in work.entry:
             return
         rows = self.costs.hour().setdefault("checks", {})
@@ -1378,9 +1315,6 @@ class Checks:
     async def invoke(
         self, work: Work, tool: str, cmd: list[str], *, quick: bool = False
     ) -> Report:
-        """Elsewhere it may stand in line for a minute first, so it has longer. At idle weight a quick look would wait on a full
-        machine for the whole ones. A light machine has none, and people work there, so nothing of ours takes anything from
-        them."""
         from harness_core import listener_service
 
         if not cmd:
@@ -1412,10 +1346,6 @@ class Checks:
             return Report([], [], [tool])
 
     async def run(self, work: Work) -> None:
-        """After a merge a look begins without an edit of its own. What another machine could not ask keeps its answer from
-        being clean, and that is all. The checkout is verified here in the background, because a hook's reply never starts Git.
-        A fast checker may have finished before the queue saw the new index. The tool that found something may be the one that
-        could not run now, and then nobody knows whether it is still there."""
         began = work.started = time.monotonic()
         stamp = time.time_ns()
         wait = round((began - work.due) * 1000)
@@ -1521,8 +1451,6 @@ class Checks:
             self.count("over_minute")
 
     def later(self, work: Work) -> None:
-        """No room there, no connection, or the files changed meanwhile. The edits still wait for a whole look. After the last
-        try its writer hears nothing and may take that for good news, so at least the numbers say it."""
         self.look("whole", work.away, failed=1)
         work.tries += 1
         if work.tries < _TRIES:

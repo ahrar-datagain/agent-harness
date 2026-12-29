@@ -1,5 +1,3 @@
-"""Show who has taken the disk of this machine, and when it will be full."""
-
 import argparse
 import json
 import re
@@ -136,7 +134,6 @@ def run(argv: Sequence[str]) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    """A wrong setting is said now, and not by a look in the middle of the night."""
     config = paths.resolve()
     if args.command == "hourly":
         return _hourly(args, config)
@@ -299,7 +296,6 @@ def _short(path: str, home: str) -> str:
 
 
 def _beside(rows: Sequence[Mapping[str, Any]], home: str) -> list[Mapping[str, Any]]:
-    """The folders that lie beside each other, without those inside of one that is named already."""
     found: list[Mapping[str, Any]] = []
     for row in rows:
         inside = any(row["path"].startswith(f"{one['path']}/") for one in found)
@@ -370,8 +366,6 @@ def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
 
 
 def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
-    """`always.nightly` takes the one time in which nobody needs the machine, and says itself at the next session what went
-    wrong. `hourly.tell` is what the listener does an hour after the last one. Here it is for when that is dead."""
     if args.now:
         from . import always, hourly
 

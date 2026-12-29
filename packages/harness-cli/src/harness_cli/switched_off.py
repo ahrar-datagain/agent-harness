@@ -1,5 +1,3 @@
-"""Nothing of the harness lies switched off without a day: what is built is on, and a holding order has an end (`limits.toml`)."""
-
 import re
 import sys
 import tomllib

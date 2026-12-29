@@ -1,13 +1,3 @@
-"""The main ways of a program, gone on the old and on the new version: what is different, and had anybody asked for that?
-
-A project names three to twenty ways in `[ways]` of its `.harness.toml`, each one command that goes the whole way and leaves in `$OUT`
-what came out. Nobody writes down what is right: the version that is live says it. It goes each way twice, and where it differs from
-itself is noise (`ways_compare`). What else is different has to come a second time, in a second pair of runs. Only then a model gets
-it, together with what was asked for, and says whether somebody wanted that. The words it rests on have to stand there letter by letter.
-
-Each version lies in a clean folder of its own and gets an empty home, so nothing here reaches a checkout, a live system or what
-another run has left. All of it is gone afterwards."""
-
 import math
 import os
 import re
@@ -66,20 +56,15 @@ ROOM: Final = "room"
 MOST: Final = 20
 KEPT_S: Final = 90 * 86_400
 LINES: Final = 40
-"""So many differences of one way are kept with a run. The rest is counted."""
 LONG: Final = 300
-"""So much of a name and of a reason is kept. What came out is shorter already (`ways_compare.CUT`)."""
 
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
 _TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
 NO_MORE: Final = "is no way any more in the new version"
 ELSEWHERE: Final = 3
-"""So many other machines are asked before this one, which may have what they lack: two that agree, and one that can't say anything."""
 PATIENCE_S: Final = 900
-"""So long they stand in line at the other machines. After that they go here."""
 AGAIN_S: Final = 600
-"""For a second look nobody waits longer than this. Without it the first one counts."""
 HERE: Final = "this machine"
 
 
@@ -90,23 +75,19 @@ class Result:
     live: str
     ways: list[Way] = field(default_factory=list[Way])
     why: str = ""
-    """Why nothing was compared. Empty if it was."""
     seconds: float = 0
     tokens: int = 0
     on: str = ""
-    """The other machine that went the ways, or why none did although there are some."""
     here: str = ""
     pictures: dict[str, Any] = field(default_factory=dict[str, Any])
 
     @property
     def nobody(self) -> bool:
-        """Not one way could be gone, on any machine that was asked. So nobody has looked at this version."""
         its = [one for one in self.ways if NO_MORE not in one.notes]
         return bool(its) and all(one.state in (FAILED, NOT_GONE) for one in its)
 
     @property
     def good(self) -> bool:
-        """Nothing in the way of going live. What nobody could go or compare is not good either."""
         return not self.why and all(one.state not in BAD and one.state != NOT_GONE for one in self.ways)  # fmt: skip
 
 
@@ -115,7 +96,6 @@ def _wrong(key: str, reason: str) -> HarnessError:
 
 
 def plan(table: Mapping[str, Any]) -> Plan:
-    """What stands in `[ways]`. A word in `needs` has to be one that a machine can say of itself, or nobody would ever go there."""
     ways: dict[str, str] = {}
     its: dict[str, Any] = {}
     pictures: list[str] = []
@@ -150,7 +130,6 @@ def plan(table: Mapping[str, Any]) -> Plan:
 
 
 def named(root: Path) -> Plan:
-    """The ways that this checkout names. A worktree can have others than the main checkout, which holds for all other settings."""
     with suppress(OSError, tomllib.TOMLDecodeError):
         if table := tomllib.loads((root / ".harness.toml").read_text()).get("ways"):
             return plan(table)
@@ -167,7 +146,6 @@ def commit_of(root: Path, name: str) -> str:
 
 
 def live(root: Path) -> tuple[str, str]:
-    """The commit that is live, and how that is known. Where the project says how to see it, nothing else counts."""
     from harness_core import live as live_
 
     if workspace_policy.load_section(root, "live").get("seen"):
@@ -180,16 +158,11 @@ def live(root: Path) -> tuple[str, str]:
 
 class Wish(NamedTuple):
     words: str
-    """What somebody asked for, in their words."""
     commits: list[tuple[str, str]]
-    """The commits that only the new version has: which, and what they say."""
     undone: list[str]
-    """The first lines of those that only the old one has."""
     cut: bool = False
-    """There are older commits whose words nobody has read."""
 
     def where(self, copy: str) -> str | None:
-        """Where the copy stands. None if it stands nowhere."""
         if _plain(copy) in _plain(self.words):
             return ""
         return next((c[:9] for c, said in self.commits if _plain(copy) in _plain(said)), None)  # fmt: skip
@@ -217,7 +190,6 @@ def _message(said: str) -> str:
 
 
 def _tickets(root: Path, text: str) -> str:
-    """The words of the tickets that the commits name, where this project has tickets."""
     out: list[str] = []
     with suppress(HarnessError, OSError, subprocess.SubprocessError):
         if not colophon_tickets.read_workspace_config(root):
@@ -238,7 +210,6 @@ def export(root: Path, commit: str, to: Path) -> None:
 
 def remove(folder: Path) -> None:
     def again(act: Callable[[str], object], path: str, _error: BaseException) -> None:
-        """Some programs leave folders that nobody may write to."""
         with suppress(OSError):
             os.chmod(os.path.dirname(path), 0o700)
             os.chmod(path, 0o700)
@@ -248,8 +219,6 @@ def remove(folder: Path) -> None:
 
 
 class _Folder:
-    """One folder for all of a run. Its lock says that somebody is at work in it: one without is left over, and goes."""
-
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.all = files.ensure_private_dir(config.state / "ways" / "now", base=config.state)  # fmt: skip
         for old in self.all.iterdir():
@@ -290,13 +259,6 @@ def run(
     purpose: Purpose = "hand-in",
     tell: Callable[[str], None] = lambda _text: None,
 ) -> Result:
-    """Whether what people do with this program is the same in `new` as in `old`, or whoever asked for `wish` wanted it otherwise.
-
-    Without `old` it is what is live, and without `wish` the tickets that the commits name. `keep` is a new folder for what came
-    out, for whoever wants to look. `tell` hears what it waits for and where it goes.
-
-    They go on another machine if one has room, and otherwise here. What fails or is different there without a wish counts only when
-    a second machine says the same (`_settled`)."""
     began, config = time.monotonic(), paths.resolve()
     here, how = (commit_of(root, old), "") if old else live(root)
     there = commit_of(root, new)
@@ -333,17 +295,13 @@ def run(
 
 
 class _Looks:
-    """One machine after another goes the ways, each time only those of which nobody knows yet what to think."""
-
     def __init__(self, config: paths.HarnessPaths, root: Path, wish: str, result: Result, stop: Stop, purpose: Purpose, tell: Callable[[str], None]) -> None:  # fmt: skip
         self.config, self.root, self.wish, self.result = config, root, wish, result
         self.stop, self.tell = stop, tell
         self.purpose: Purpose = purpose
         self.told = ""
         self.wants: Wish | None = None
-        """What was asked for. Nobody looks it up before something is different."""
         self.judged: dict[tuple[str, Difference], Verdict] = {}
-        """What was said of a difference of a way that is the same letter by letter."""
 
     def go(self, task: Task, keep: Path | None) -> None:
         found = {name: list[tuple[str, Way]]() for name in task.names}
@@ -381,7 +339,6 @@ class _Looks:
             self.tell(f"the main ways {text}")
 
     def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:  # fmt: skip
-        """Which other machine has gone them, or none if it was this one, and how each came out. Nothing if nobody could who hasn't yet."""
 
         def brought(on: str, ways: list[Way]) -> tuple[str, list[Way]]:
             if task.plans["new"].pictures and ways and not self.stop.is_set() and (folder / "back").is_dir():  # fmt: skip
@@ -415,12 +372,8 @@ class _Looks:
             return brought("", gone.ways)
 
     def _think(self, ways: Sequence[Way]) -> None:
-        """Whether somebody wanted what is different. What was said of it on one machine isn't asked again on the next, and holds for no
-        other one, however alike: 100 that became 105 can be wanted, and 100 that became 99,999 beside it not. Where no model
-        could say anything, the next machine asks again."""
 
         def at(way: Way, one: Difference) -> tuple[str, Difference]:
-            """How often it occurs changes nothing about it."""
             return way.name, one._replace(times=1)
 
         if new := [(way, one) for way in ways for one in way.differences if at(way, one) not in self.judged]:  # fmt: skip
@@ -439,18 +392,12 @@ class _Looks:
 
 
 def _part(task: Task, names: Sequence[str]) -> Task:
-    """Only these ways. Where a program has to run they go one after another, and one can rest on what another has done."""
     if any(one.start for one in task.plans.values()):
         return task
     return Task(task.plans, task.commits, [*names])
 
 
 def _settled(looks: Sequence[tuple[str, Way]]) -> Way | None:
-    """What counts of all that the machines have said of a way. None as long as one more has to be asked.
-
-    A program that is broken is broken everywhere. So where nothing is wrong on one machine, the others lack something, or somebody else
-    keeps them busy. And what is wrong counts when two of them say the same, on which the old version could be gone. That one
-    machine was only busy is no news. What it puts out is another matter."""
     if fine := next((way for _, way in looks if not way.stuck and way.state != UNASKED), None):  # fmt: skip
         for on, way in looks:
             if way is not fine and way.state not in (SAME, ASKED):
@@ -472,7 +419,6 @@ def _settled(looks: Sequence[tuple[str, Way]]) -> Way | None:
 
 
 def _unwanted(way: Way, *kinds: str) -> list[Difference]:
-    """What of it is wrong, of all that is different."""
     if way.state != UNASKED:
         return []
     kinds = kinds or (NOT_MEANT, OPEN, NOBODY)
@@ -480,7 +426,6 @@ def _unwanted(way: Way, *kinds: str) -> list[Difference]:
 
 
 def _only(way: Way, both: set[tuple[str, str, str, str]]) -> Way:
-    """This way with what a second machine has said as well. The rest was wrong on one of them alone, and stays as a note."""
     alone = [one for one in _unwanted(way) if one.kind not in both]
     if not alone:
         return way
@@ -492,14 +437,11 @@ def _only(way: Way, both: set[tuple[str, str, str, str]]) -> Way:
 
 
 def _last(looks: Sequence[tuple[str, Way]]) -> Way:
-    """Nobody has settled it. Then this machine counts, if it had room for that."""
     mine = next((way for on, way in looks if not on), looks[-1][1])
     return mine if mine.state != NOT_GONE else looks[0][1]
 
 
 def version(root: Path, commit: str) -> Plan:
-    """The settings can also stand in the folder around several repositories, which has no versions, or beside a repository that
-    others read too, where Git doesn't know the file. Then they hold for every version."""
     table: dict[str, Any] = {}
     with suppress(ValueError):
         if calm_git.look(root, "ls-tree", "--name-only", commit, "--", ".harness.toml"):
@@ -536,7 +478,6 @@ empty","why":"one sentence of at most 25 words that a person without the code un
 
 
 def _judge(those: Sequence[tuple[Way, Difference]], wish: Wish) -> tuple[list[Verdict], int]:  # fmt: skip
-    """What is behind each difference, in the same order, and the tokens that it took."""
     text = _words(wish)
     parts = [those[i : i + _MOST_ASKED] for i in range(0, min(len(those), 4 * _MOST_ASKED), _MOST_ASKED)]  # fmt: skip
 
@@ -557,7 +498,6 @@ def _judge(those: Sequence[tuple[Way, Difference]], wish: Wish) -> tuple[list[Ve
 
 
 def _words(wish: Wish) -> str:
-    """The first line of each commit always, and the rest as long as there is room."""
     left = _TEXT - sum(len(said.split("\n")[0]) for _, said in wish.commits)
     rows: list[str] = []
     for commit, said in wish.commits:
@@ -582,7 +522,6 @@ def _answers(reply: ask.Reply) -> dict[int, dict[str, Any]]:
 
 
 def _checked(row: dict[str, Any] | None, one: Difference, wish: Wish, why: str) -> Verdict:  # fmt: skip
-    """What the answer is worth. Without the words it rests on, nothing was meant."""
     if row is None:
         return NOBODY, f"no model could judge it ({why})" if why else "it wasn't judged"  # fmt: skip
     is_, copy, said = (str(row.get(key) or "").strip() for key in ("is", "words", "why"))  # fmt: skip
@@ -614,12 +553,10 @@ def _sum_up(way: Way) -> None:
 
 
 def record_path(config: paths.HarnessPaths, root: Path) -> Path:
-    """All worktrees of a repository have one."""
     return config.state / "ways" / f"{inbox.identity(content.common(root))}.json"
 
 
 def _lines(way: Way) -> dict[str, Any]:
-    """Each difference with what was said of it. What nobody had asked for goes first, so what is left out is the rest."""
     both = sorted(zip(way.differences, way.verdicts, strict=True), key=lambda x: x[1][0] in (MEANT, VERSION))  # fmt: skip
     rows = [one._asdict() | {"is": is_, "why": why} for one, (is_, why) in both[:LINES]]
     cut = [{k: v[: LONG - 1] + "…" if isinstance(v, str) and len(v) > LONG else v for k, v in row.items()} for row in rows]  # fmt: skip
@@ -660,7 +597,6 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
 
 
 def rows(root: Path) -> list[dict[str, Any]]:
-    """The runs of this project, the newest last."""
     config = paths.resolve()
     state = cast(dict[str, Any], files.read_state(record_path(config, root), base=config.state))  # fmt: skip
     return state.get("runs", [])
@@ -671,8 +607,6 @@ def difference(kept: Mapping[str, Any]) -> Difference:
 
 
 def last(root: Path, new: str = "") -> dict[str, Any]:
-    """The last run, or the last one that had this version as the new one: with several at work, the last one is soon another's.
-    A way of an older run has no `differences`, and that isn't the same as none."""
     new = commit_of(root, new) or new
     if found := next((row for row in reversed(rows(root)) if row["new"].startswith(new)), None):  # fmt: skip
         return found
@@ -680,6 +614,5 @@ def last(root: Path, new: str = "") -> dict[str, Any]:
 
 
 def shown(result: Result) -> dict[str, Any]:
-    """As JSON. A tuple with names would lose them."""
     ways = [{**asdict(way), "differences": [one._asdict() for one in way.differences]} for way in result.ways]  # fmt: skip
     return {**asdict(result), "ways": ways, "good": result.good}

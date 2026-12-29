@@ -1,5 +1,3 @@
-"""Workspace settings for path-scoped verification."""
-
 import math
 import tomllib
 from collections.abc import Mapping
@@ -136,8 +134,6 @@ def validate_verify(raw: Mapping[str, Any]) -> VerifyPolicy:
 
 
 def for_workspace(policy: VerifyPolicy, workspace: Path, owner: Path) -> VerifyPolicy:
-    """Give every selector paths relative to its caller, including a linked member. The committed policy of a member also counts
-    for paths that come from a plain folder around it without settings of its own."""
     from harness_core import radar
 
     local = radar.canonical_workspace(workspace)

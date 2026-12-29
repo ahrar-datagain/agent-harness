@@ -1,5 +1,3 @@
-"""`harness work place`."""
-
 import argparse
 import json
 import time

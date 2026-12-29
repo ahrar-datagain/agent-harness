@@ -1,8 +1,3 @@
-"""After compaction, the thread and its own files. For Claude Code also a checkpoint and boundary advice.
-
-Never ends a turn, never blocks a compaction and sends nothing anywhere, but for the numbers that a new ticket's command has
-printed: Colophon is asked which of them is new. The checkpoint keeps no paths or conversation."""
-
 import hashlib
 import json
 import os
@@ -21,7 +16,6 @@ from harness_core.errors import HarnessError
 from harness_core.guard import shell
 
 EVENTS = ("PreCompact", "PostCompact", "SessionStart")
-"""The listener asks for all of it, and for `after_step`."""
 TOOLS = (
     "Bash",
     "TodoWrite",
@@ -43,10 +37,7 @@ SUMMARY = re.compile(r"^\[[^\]\n]+ ([0-9a-f]{7,40})\]", re.M)
 LOGGED = re.compile(
     r"([0-9a-f]{40,64}) HEAD@\{(\d+)\} commit(?: \((?:amend|initial|merge)\))?: (.*)"
 )
-"""The id, the second and the subject. What a rebase or cherry-pick replays is no boundary."""
 LATE_S = 5
-"""So late a hook may start on a busy machine."""
-# With these `git commit` only shows something.
 SHOWS = frozenset(("--dry-run", "-h", "--help", "--short", "--long", "--porcelain"))
 KEEP = (
     "When summarizing, keep: the goal and plan, finished items, the item in progress and the next item, "
@@ -54,8 +45,6 @@ KEEP = (
     "For each file that is still in work: its path, its line numbers, and word for word the lines and signatures that "
     "the next steps need. Drop tool output that was already acted on, superseded drafts and what only finished items needed."
 )
-"""Read by whoever writes the summary. In its first 15 steps after one an agent read about 55,000 tokens more than usual, three
-quarters of its reading in files that it had read before (26 Dec 2026). What stands in the summary need not be read again."""
 DONE = {"task": "finished a task", "commit": "made a commit"}
 
 
@@ -78,8 +67,6 @@ def _time(value: object) -> float | None:
 
 
 def commit(command: object, response: object) -> str | None:
-    """The short id of one certain, foreground `git commit`. Anything ambiguous is None. Only direct Git steps and a leading
-    `cd` show who printed the summary: a nested shell can print an old one without running its commit at all."""
     out = _dict(response)
     if not isinstance(command, str) or out.get("interrupted") is not False:
         return None
@@ -122,8 +109,6 @@ def commit(command: object, response: object) -> str | None:
 
 
 def _begins(argv: list[str]) -> str | None:
-    """The first line of the message of this `git commit`, if it stands there as it is. None if the shell puts it together or
-    it comes from somewhere else."""
     for n, word in enumerate(argv):
         if not (
             said := re.fullmatch(r"(?s)-[A-Za-z]*?m(.*)|--message(?:=(.*))?", word)
@@ -135,15 +120,6 @@ def _begins(argv: list[str]) -> str | None:
 
 
 def logged(data: dict[str, Any], now: float) -> str | None:
-    """The short id of the commit that this call made, by Git's own log of the folder. None when unsure.
-
-    With `-q` Git prints no summary, and in a longer chain nobody can tell whose line one is. The log has the
-    second of each commit, the call says how long it took, and the subject stands in the command. So the commit
-    that somebody else made in a shared folder meanwhile is not taken for this one.
-    Between quotes a shell drops backslashes, so the subject is compared without them, and only as a whole line or from quote to
-    quote: `test` doesn't stand in `pytest`. The session may have followed a relative `cd` already, and then its own folder is
-    the right one. A folder that has nothing to do with it was named, and is the only one.
-    """
     command = _dict(data.get("tool_input")).get("command")
     response, folder = _dict(data.get("tool_response")), data.get("cwd")
     spent = _count(data.get("duration_ms"))
@@ -206,7 +182,6 @@ def logged(data: dict[str, Any], now: float) -> str | None:
 
 
 def _todos(value: object) -> dict[str, str] | None:
-    """Only unambiguous lists can establish that the same item changed state."""
     if not isinstance(value, list):
         return None
     result: dict[str, str] = {}
@@ -225,7 +200,6 @@ def _todos(value: object) -> dict[str, str] | None:
 
 
 def task_result(tool: object, response: object) -> tuple[bool, dict[str, int] | None]:
-    """Verify a completion and derive counts from the same validated snapshot."""
     out = _dict(response)
     if tool == "TaskUpdate":
         change = _dict(out.get("statusChange"))
@@ -253,7 +227,6 @@ def task_result(tool: object, response: object) -> tuple[bool, dict[str, int] | 
 
 
 def transcript(data: dict[str, Any], roots: list[Path]) -> int | None:
-    """Open the session's own transcript (or its subagent's) without following links. None when unsure."""
     sid, agent, path = (
         data.get("session_id"),
         data.get("agent_id"),
@@ -292,7 +265,6 @@ def tail(fd: int) -> list[bytes]:
 
 
 def usage(lines: list[bytes]) -> tuple[int | None, float | None]:
-    """Context tokens and the time of the newest sample, counted as T3 counts them. Never crosses a compaction."""
     for raw in reversed(lines):
         try:
             row = _dict(json.loads(raw))
@@ -328,7 +300,6 @@ def usage(lines: list[bytes]) -> tuple[int | None, float | None]:
 
 
 def boundary_time(lines: list[bytes]) -> float | None:
-    """The newest compaction visible in the transcript tail, used when PostCompact never arrived."""
     for raw in reversed(lines):
         if b'"compact_boundary"' not in raw:
             continue
@@ -347,8 +318,6 @@ def key(state: Path, kind: str, *parts: str) -> Path:
 
 
 def slots(data: dict[str, Any], state: Path) -> tuple[Path, Path] | None:
-    """The checkpoint follows the T3 thread, so a prepared compaction copy finds it. Advice follows the native session. A native
-    agent with the name "main" is another one than a missing agent_id."""
     sid, agent = data.get("session_id"), data.get("agent_id")
     if not isinstance(sid, str) or not SESSION.fullmatch(sid):
         return None
@@ -402,7 +371,6 @@ def _identity(state: Path, here: str, thread: str) -> str:
 
 
 def _committed(repo: Path, since: int) -> list[str]:
-    """Direct commits in this checkout since the thread began. Its HEAD log excludes work on other branches elsewhere."""
     from harness_core import calm_git, seams
 
     if not since:
@@ -426,13 +394,9 @@ def _committed(repo: Path, since: int) -> list[str]:
 
 
 type _Paths = dict[Path | None, dict[str, None]]
-"""Distinct paths by checkout in the order they should be shown."""
 
 
 def _paths(thread: str, full: bool) -> list[str]:
-    """In a worktree of one's own Git sees shell writes too. Elsewhere only a recorded edit can name a file. What could not be found
-    out about T3 or this list says nothing to an agent that goes on. Whoever asks for the `full` list hears of it. Open files are asked
-    for first, in every checkout: a hook may have no time left for the history."""
     from harness_core import neighbours, parity, radar, threads, workspace_policy
 
     opened: _Paths = {}
@@ -498,7 +462,6 @@ def _paths(thread: str, full: bool) -> list[str]:
 
 
 def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> list[str]:
-    """Open files have first use of the room and their own allowance. The other two sections share one."""
     from harness_core import parity, waiting
 
     lines: list[str] = []
@@ -559,8 +522,6 @@ def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> li
 
 
 def own_work(state: Path, *, full: bool = False, agent: object = None) -> str:
-    """For SessionStart after a summary, and in `full` for the command that shows the rest. The listener looks up the thread of
-    a shared Codex process already, but a command runs outside it."""
     from harness_core import actor, neighbours, t3_runs, threads
     from harness_core.leak import repository
 
@@ -593,8 +554,6 @@ def handle(
     step: int,
     roots: list[Path],
 ) -> dict[str, Any] | str | None:
-    """What a hook gets back for one event. A retry that had nothing to commit finds the commit before it, and that is no new
-    one."""
     if data.get("hook_event_name") != event:
         return None
     slot = slots(data, state)
@@ -659,8 +618,6 @@ def _advise(
     step: int,
     roots: list[Path],
 ) -> dict[str, Any] | None:
-    """That this is a good moment to sum up, if the context is long. It is said once for each step of tokens. Not in T3: it sums
-    up by itself, and the agent can't do it there."""
     if os.environ.get("T3CODE_THREAD_ID"):
         return None
     fd = transcript(data, roots)
@@ -672,8 +629,6 @@ def _advise(
     advise = False
 
     def decide(old: files.JSON) -> files.JSON:
-        """A compaction that was newly seen is written down also if nothing is advised. As long as the transcript hasn't caught
-        up with one, nothing is."""
         nonlocal advise
         mark = _dict(old)
         compacted = mark.get("compacted")
@@ -724,13 +679,9 @@ def roots_from(installed: str) -> list[Path]:
 
 
 SOFT, STRIDE = 200_000, 50_000
-"""From how many tokens on it is said, and after how many more again, where nobody has set it."""
 
 
 def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] | None:
-    """What a whole step has finished, for the listener. Only a commit and a finished task count: how many edits there were, and
-    how the list of tasks stands, is what `git status` and the list itself say better after a summary. A retry that had nothing
-    to commit finds the commit before it, and that is no new one."""
     now, sha, kind = datetime.now(UTC).timestamp(), None, None
     data: dict[str, Any] = {}
     for call in calls:
@@ -759,7 +710,6 @@ def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] |
 
 
 def _opens(command: object) -> bool:
-    """Whether a command really runs `colophon issue create`, and asks Colophon for nothing else that could name a ticket."""
     if not isinstance(command, str) or not all(word in command for word in ("colophon", "issue", "create")):  # fmt: skip
         return False
     try:
@@ -774,10 +724,6 @@ def _opens(command: object) -> bool:
 
 
 def opened(data: dict[str, Any], now: float) -> str:
-    """What to do about a ticket that this step has just opened: now somebody still knows what it is about.
-
-    Which number that is, says Colophon: of those in the answer the ones that were opened during this call. When in doubt
-    nothing is said."""
     answer, spent = data.get("tool_response"), _count(data.get("duration_ms"))
     if data.get("tool_name") == "Bash" and _opens(_dict(data.get("tool_input")).get("command")):  # fmt: skip
         answer = _dict(answer).get("stdout")
@@ -799,7 +745,6 @@ def opened(data: dict[str, Any], now: float) -> str:
 
 
 def hook() -> None:
-    """argv: marker, event, state root, soft, step, installed projects root. Exit 0 always."""
     event = sys.argv[2]
     if event not in (*EVENTS, "PostToolUse"):
         return

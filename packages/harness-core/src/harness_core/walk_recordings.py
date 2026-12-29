@@ -1,14 +1,3 @@
-"""The recordings of a walk, in the owner's own bucket.
-
-A recording is a site of its own beside the walk, made by `colophon storage add` as the person who is signed
-in. The page never learns that: a `_redirects` file in the walk leads from the recording's place to it, so
-the page goes out and comes back as it lies in the folder, and every version keeps its own recordings.
-
-Two sites have two settings for who may open them. A recording is made with exactly the access of its walk,
-and nothing is finished while one of them differs (`prove`, `ends`). That part goes away once Colophon can
-attach a recording to the walk's own site. This module never changes an access and deletes nothing.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,8 +22,6 @@ _PRESS: Final = "https://app.colophon.here/storage"
 
 
 class Recordings:
-    """The recordings of one walk that go into the bucket, and which of them are there already."""
-
     def __init__(
         self,
         service: Service,
@@ -61,7 +48,6 @@ class Recordings:
             )
             for name, (_, digest) in self.sent.items()
         }
-        """The same for the same recording of the same walk. A recording has a single access, so that counts."""
         there = stored(service, set(self.numbers.values()))
         self.known = {
             name: there[number]
@@ -77,7 +63,6 @@ class Recordings:
         return [name for name in self.sent if name not in self.known]
 
     def _connection(self) -> str:
-        """The one bucket of the person signed in that takes uploads, or what has to be pressed first."""
         self._wait(
             "Asking Colophon for your bucket. It is slow to answer, that can take a minute or more."
         )
@@ -108,8 +93,6 @@ class Recordings:
         )
 
     def send(self) -> None:
-        """Add what is not there yet, one after the other, with the access of the walk from the start. What counts is what is
-        there, not what the program said."""
         for name in self.missing:
             number, size = self.numbers[name], self.sent[name][0]
             self._under_way = name
@@ -138,7 +121,6 @@ class Recordings:
 
     @contextmanager
     def open_alone(self, live: Mapping[str, str], said: list[str]) -> Generator[None]:
-        """Name every recording that is open and has no page yet, should this end before the page is out."""
         try:
             yield
         except BaseException:
@@ -153,7 +135,6 @@ class Recordings:
             raise
 
     def prove(self) -> None:
-        """Read every recording back and try its address signed out."""
         self.ends()
         for name, file in self.known.items():
             path = f"storage/files/{file['id']}/content?version_id={file['version_id']}"
@@ -165,7 +146,6 @@ class Recordings:
             )
 
     def ends(self) -> str | None:
-        """When the first of the recordings ends, if one does. Stops if one is not as its walk is."""
         ends: list[str] = []
         for name, file in self.known.items():
             path = f"storage/files/{file['id']}?version_id={file['version_id']}"
@@ -183,7 +163,6 @@ class Recordings:
         return min(ends, default=None)
 
     def write(self, copy: Path) -> tuple[int, str]:
-        """Put what leads from the place of each recording to where it is into the walk's copy."""
         lines = "".join(
             f"/{name} {file['url']} 302\n" for name, file in sorted(self.known.items())
         ).encode()
@@ -193,7 +172,6 @@ class Recordings:
     def against(
         self, live: Mapping[str, str]
     ) -> tuple[list[str], list[str], list[str]]:
-        """Which recordings are added, changed and removed against those of the live version."""
         urls = {name: file["url"] for name, file in self.known.items()}
         return (
             [name for name in self.sent if name not in live],
@@ -206,10 +184,6 @@ class Recordings:
         )
 
     def record(self, last: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
-        """What a later clean-up has to know. Deleting the walk's own site leaves its recordings where they are.
-
-        Those of earlier versions are carried on from the ``last`` record, so the newest one names them all.
-        """
         keep = ("id", "site_id", "version_id", "url", "etag", "size", "sha256")
         now: dict[str, Any] = {
             name: {key: self.known.get(name, {"id": number}).get(key) for key in keep}
@@ -224,7 +198,6 @@ class Recordings:
 
 
 def stored(service: Service, numbers: set[str]) -> dict[str, dict[str, Any]]:
-    """Those of these files that are in the storage of the workspace. The list has the newest first."""
     found: dict[str, dict[str, Any]] = {}
     cursor: str | None = ""
     while cursor is not None and found.keys() != numbers:
@@ -235,6 +208,5 @@ def stored(service: Service, numbers: set[str]) -> dict[str, dict[str, Any]]:
 
 
 def read_lines(text: str) -> dict[str, str]:
-    """The recordings a version of a walk leads to, by their place in it."""
     rows = [line.split() for line in text.splitlines()]
     return {row[0].lstrip("/"): row[1] for row in rows}

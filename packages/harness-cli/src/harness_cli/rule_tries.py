@@ -1,5 +1,3 @@
-"""A rule for code out of a repair: the question at the hand-in, and the try that decides."""
-
 import argparse
 import os
 import subprocess
@@ -69,7 +67,6 @@ def answer(args: argparse.Namespace, faults: Sequence[older.Open], past: Sequenc
 
 
 def asks(state: Path, mine: object, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
-    """Whoever hands in a repair is asked once whether a program could have seen the mistake."""
     if not line["tip"]:
         return {}, []
     try:

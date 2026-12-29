@@ -1,9 +1,3 @@
-"""Resolve model lines only from T3's per-instance, machine-level snapshots.
-
-One Catalog belongs to one command. Never retain T3 settings or cache payloads
-in the projected catalog, diagnostics, receipts or telemetry.
-"""
-
 import json
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -21,11 +15,9 @@ if TYPE_CHECKING:
     from harness_core.line_versions import Line, Record
 
 DEFAULT_MAX_AGE_HOURS: Final = 24
-# T3's unconfigured default instances. Other instances come from providerInstances.
 _IMPLICIT: Final = ("codex", "claudeAgent")
 _INSTANCE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}")
 _TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+-]*")
-# Model or namespace/model. The longest observed token was 28 characters.
 _MAX_IDENTIFIER = 96
 _MAX_TOKEN = 64
 _MAX_NAMESPACES = 1
@@ -96,8 +88,6 @@ def _timestamp(value: JSON) -> datetime:
 
 
 def _snapshot(leaf: str) -> tuple[str, str]:
-    """MM-DD without a year is a snapshot only after a variant and an earlier version. A bare pair such as 10-12 is an ordinary
-    version."""
     suffix = _SNAPSHOT.search(leaf)
     if not suffix or not suffix.start():
         return leaf, ""
@@ -117,8 +107,6 @@ def _snapshot(leaf: str) -> tuple[str, str]:
 
 
 def _line(slug: str) -> tuple[str, tuple[int, ...], str]:
-    """Only compare one contiguous numeric run. Preserve namespaces and variants. Numbers in two places can mean different
-    things, so such a name stays as it is."""
     prefix, _, leaf = slug.lower().rpartition("/")
     leaf, stamp = _snapshot(leaf)
     parts = leaf.split("-")
@@ -145,33 +133,23 @@ def _line(slug: str) -> tuple[str, tuple[int, ...], str]:
 
 
 def version_key(name: str) -> str:
-    """What makes two names one version. T3's own spelling is needed for a launch only."""
     return name.lower()
 
 
 def model_line(slug: str) -> str:
-    """Group an observed model ID by line without looking up today's catalog."""
     return _line(slug)[0]
 
 
 def _order(key: str) -> tuple[Any, ...]:
-    """The one order of the versions of a line: by number, and the one without a date before
-    its dated builds, because T3 moves that one along. A date without a year orders nothing."""
     _, number, stamp = _line(key)
     return number, not stamp, stamp if len(stamp) == 8 else "", key
 
 
 def newest_of(keys: Iterable[str]) -> str | None:
-    """The last one of these versions of one line, whether T3 lists them or not."""
     return max(keys, key=_order, default=None)
 
 
 def _as_asked(name: str, asked: str) -> str:
-    """The name of a model that answered, without the effort that a provider added.
-
-    Antigravity appends the effort. T3 also lists models whose own name ends in
-    one, so only the name that was asked for settles which it is.
-    """
     base, _, tier = name.lower().rpartition("-")
     return asked if tier in _TIERS and base == asked.lower() else name
 
@@ -179,14 +157,6 @@ def _as_asked(name: str, asked: str) -> str:
 def credited(
     asked: str, last: str | None, answered: Sequence[str] | None = None
 ) -> tuple[str | None, str | None]:
-    """Name the model as T3 lists it, and the line a finished run counts for.
-
-    asked is the configured model, last the one that gave the final reply, and
-    answered every model that replied. The line is None unless one model did
-    the whole run, because evidence about two models is evidence about neither.
-    What stands behind the last dash can be an effort or part of another model's name, and nothing here can tell.
-    Without a list an earlier model stays unseen. A name with no version in it, such as "default", never promised a certain one.
-    """
     if last is None:
         return None, None
     last = _as_asked(last, asked)
@@ -205,11 +175,6 @@ def credited(
 
 
 def answers(last: str | None, listed: Sequence[str] | None, failed: bool) -> str | None:
-    """Every name that answered a run, as T3 gives them, in one text.
-
-    "[]" means that T3 itself holds a failure of this run (`failed`) and nothing that a
-    model did. None means that nobody can tell. No answer is not the same as no run.
-    """
     if listed is None:
         return None
     names = {name.lower() for name in (*listed, *([last] if last else []))}
@@ -274,7 +239,6 @@ def _model(value: JSON) -> _Model:
 
 
 def _usage(value: JSON, now: datetime) -> Report | None:
-    """Free labels, links, messages and what belongs to a sign-in are never passed on."""
     if value is None:
         return None
     usage = _object(value)
@@ -373,8 +337,6 @@ def reader_options(
 
 
 def nearest(effort: str, offered: Collection[str]) -> str:
-    """The effort for a model that doesn't have this one: the next higher that it offers, or else the next lower. Never the
-    highest of all for somebody who had less. A mode that only one provider has stands above all of them."""
     if effort.lower() not in _TIERS:
         return "max"
     at = _TIERS.index(effort.lower())
@@ -384,8 +346,6 @@ def nearest(effort: str, offered: Collection[str]) -> str:
 
 
 def _newest(models: list[_Model]) -> tuple[list[_Model], str]:
-    """The highest version of one line. More than one if T3's list cannot tell. Full dates are compared only within one version.
-    MM-DD alone can't order years."""
     if len(models) > 1 and (
         all(m.version for m in models) or not any(m.version for m in models)
     ):
@@ -403,15 +363,11 @@ def _newest(models: list[_Model]) -> tuple[list[_Model], str]:
 
 @dataclass(frozen=True)
 class Listed:
-    """What T3 lists of one line on one instance. Versions go in and out by their key."""
-
     models: tuple[_Model, ...]
 
 
 @dataclass(frozen=True)
 class _Pick:
-    """What a name stands for. `line` is the line's own name, also when nothing is left."""
-
     line: str
     models: list[_Model]
     method: str
@@ -509,12 +465,10 @@ class _Provider:
         return Listed(tuple(self.lines.get(line, [])))
 
     def _exact(self, name: str) -> _Model | None:
-        """The one model that is called this, by its own name or an alias of one version."""
         aliases = self.version_aliases.get(name, [])
         return self.by_slug.get(name) or (aliases[0] if len(aliases) == 1 else None)
 
     def line_of(self, name: str) -> str | None:
-        """The one line that a name stands for: its own, an alias, `default` or a version."""
         name = name.lower()
         if exact := self._exact(name):
             return exact.line
@@ -524,10 +478,6 @@ class _Provider:
         return name if name in self.lines else None
 
     def _pick(self, name: str) -> _Pick:
-        """The version in effect, by whatever name its line was asked for.
-
-        Without a recorded step the newest listed one answers, as it always did.
-        """
         matches, method = self._matches(name)
         lines = {m.line for m in matches} or {name}
         if len(lines) > 1:
@@ -543,7 +493,6 @@ class _Provider:
 
     @cached_property
     def selectors(self) -> tuple[str, ...]:
-        """Only offer canonical lines with an unambiguous current target."""
         names = {
             m.line for m in self.by_slug.values() if not m.legacy or self.state(m.line)
         }
@@ -635,8 +584,6 @@ class _Provider:
         }
 
     def inventory(self) -> Report:
-        """`default` follows only a provider's explicit flag. What a limit covers and how long it runs is for advice, not to be
-        shown."""
         rows: list[Report] = []
         if not self.problem:
             for line, members in sorted(self.lines.items()):
@@ -685,12 +632,10 @@ def _read(path: Path) -> dict[str, JSON]:
 
 
 class _LegacySettings(ValueError):
-    """Only T3 can migrate the previous per-driver provider table."""
+    pass
 
 
 def _settings(home: Path) -> dict[str, str | None]:
-    """T3 moves its old settings over with a provider's private history. To take the defaults here could bring back a driver
-    that somebody has switched off."""
     raw = _read(home / "userdata/settings.json")
     if _object(raw.get("providers", {})):
         raise _LegacySettings
@@ -741,8 +686,6 @@ def _provider(
 
 
 class Catalog:
-    """Load settings once and only read the distinct instances needed for this operation."""
-
     def __init__(
         self,
         *,
@@ -778,7 +721,6 @@ class Catalog:
         return tuple(sorted(key for key, driver in self.instances.items() if driver))
 
     def _get(self, instance: str) -> _Provider:
-        """The time is that of this call, because T3 may have looked again since this began, as during a sync."""
         if instance not in self.providers:
             driver = self.instances.get(instance)
             if driver:
@@ -809,18 +751,15 @@ class Catalog:
         return self.providers[instance]
 
     def known_lines(self, instance: str) -> frozenset[str] | None:
-        """Every line T3 lists here, retired ones included. None without a readable list."""
         return frozenset(self._get(instance).lines) or None
 
     @cached_property
     def record(self) -> Record:
-        """Which version of each line is in use here. Read once, when a line is asked for."""
         from harness_core import line_versions
 
         return line_versions.load()
 
     def models(self) -> list[tuple[str, str, str]]:
-        """Every version that T3 lists now, with its instance and its line."""
         return [
             (instance, line, model.key)
             for instance in self.enabled_instances
@@ -850,7 +789,6 @@ class Catalog:
         return found
 
     def ready(self) -> list[str]:
-        """The providers that T3 can start now: switched on, readable and signed in."""
         return [
             instance
             for instance in self.enabled_instances
@@ -858,12 +796,10 @@ class Catalog:
         ]
 
     def listed(self, instance: str, line: str) -> Listed | None:
-        """What T3 lists of a line, which can be nothing. None if its list cannot be read."""
         provider = self._get(instance)
         return None if provider.problem else provider.listed(line)
 
     def list_trouble(self, instance: str, line: str) -> Report | None:
-        """Why nothing can be concluded from T3's list of a line now, in one sentence."""
         provider = self._get(instance)
         if problem := provider.problem:
             what = f"T3's list for {instance} cannot be used ({problem['code']})."
@@ -879,15 +815,10 @@ class Catalog:
         return None
 
     def line_of(self, instance: str, name: str) -> str:
-        """The line that a name stands for here, whichever way somebody asked for it."""
         return self._get(instance).line_of(name) or model_line(name)
 
     @cached_property
     def effort_adders(self) -> dict[str, list[str]]:
-        """The instances that answer under a name with the effort of the run at its end.
-
-        With the models of each whose own name ends in one. Nobody can tell those apart, and
-        without a list nobody knows whether there are any, so such an instance is left out."""
         known = {**self.instances, "antigravity": "antigravity"}
         adders = sorted(k for k, driver in known.items() if driver == "antigravity")
         return {
@@ -897,7 +828,6 @@ class Catalog:
         }
 
     def usage_limits(self, instance: str) -> Report | None:
-        """Return the projected windows for this same command's snapshot."""
         return self._get(instance).usage
 
     def resolve(
@@ -906,7 +836,6 @@ class Catalog:
         line: str,
         effort: str | None = None,
     ) -> Report:
-        """The choices are sorted once, for all lookups of this snapshot that fail."""
         if not valid_selector(instance, line, effort):
             return _error(
                 "selector_invalid", "Use INSTANCE/LINE and an optional effort tier."

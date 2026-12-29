@@ -1,8 +1,3 @@
-"""Ask a model one closed question and get JSON back: no tools, no rules, no hooks, no saved session, and nothing goes on after it.
-
-The provider's own program is asked, with the sign-in of this user. It gets nothing of whoever asks: with their environment it
-would count as part of their session. Its answer is only handed on as JSON, so no text of a model ever stands in a reason."""
-
 import json
 import math
 import os
@@ -21,8 +16,6 @@ from harness_core import everywhere, paths, processes
 _USUAL: Final = tomllib.loads(Path(__file__).with_suffix(".toml").read_text())
 MODEL: Final[str] = _USUAL["model"]
 EFFORT: Final[str] = _USUAL["effort"]
-"""What is asked if nobody names another one. The file says why this one. It is read once, because a new release writes over it while
-the listener still runs."""
 LIMIT_S: Final = 20.0
 
 NO_PROGRAM, LATE, NO_ROOM, SIGNED_OUT = "no program", "no answer in time", "no room", "signed out"  # fmt: skip
@@ -45,26 +38,18 @@ _WHY: Final = (
     ),  # fmt: skip
 )
 _ONLY_THEIRS: Final = re.compile(r"CLAUDE(?!_CONFIG_DIR$|_CODE_OAUTH_TOKEN$)|T3|MCP_")
-"""What an agent's own environment says of its session."""
 _ENDS_ITSELF: Final = "import os,signal,sys; signal.alarm(int(sys.argv[1])); os.execv(sys.argv[2],sys.argv[2:])"
-"""If whoever asks is ended, nobody is left to end the program. An alarm outlives the change into another program."""
 
 
 class Reply(NamedTuple):
     answer: dict[str, Any] | None
     why: str
-    """Why there is no answer, in words of ours. Empty if there is one."""
     tokens_in: int
-    """With what came from the provider's store."""
     tokens_out: int
     seconds: float
 
 
 def ask(system: str, text: str, *, model: str = MODEL, effort: str = EFFORT, limit_s: float = LIMIT_S) -> Reply:  # fmt: skip
-    """One answer, or why there is none. It never raises for what the other side does. Several threads may ask at once.
-
-    What somebody has said belongs into `text`: everybody on this machine can see `system` in the list of processes. It runs in
-    an empty folder, so no project says anything to it."""
     config, began = paths.resolve(), time.monotonic()
 
     def none(why: str, tokens: tuple[int, int] = (0, 0)) -> Reply:
@@ -116,7 +101,6 @@ def ask(system: str, text: str, *, model: str = MODEL, effort: str = EFFORT, lim
 
 
 def _result(out: bytes) -> dict[str, Any]:
-    """The last thing that the program says. With some settings it says all that came before as well."""
     with suppress(ValueError):
         said: object = json.loads(out)
         rows = cast(list[object], said) if isinstance(said, list) else [said]
@@ -133,7 +117,6 @@ def _tokens(said: dict[str, Any]) -> tuple[int, int]:
 
 
 def _object(body: str) -> dict[str, Any] | None:
-    """The first object in it, and only that: inside a broken one a whole one can stand that means something else."""
     with suppress(ValueError):
         said: object = json.JSONDecoder(strict=False).raw_decode(body, body.index("{"))[0]  # fmt: skip
         return cast(dict[str, Any], said) if isinstance(said, dict) else None
@@ -141,7 +124,6 @@ def _object(body: str) -> dict[str, Any] | None:
 
 
 def _forget(pid: int, env: dict[str, str]) -> None:
-    """One that was ended can't take itself off the provider's list of open sessions."""
     home = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     for file in (home / "sessions").glob(f"{pid}.*"):
         file.unlink(missing_ok=True)

@@ -1,6 +1,3 @@
-"""The part of `harness desk` that brings a finished piece to its reader: the plan of the lead, the stop, and what
-"ready" leaves there for the reader. And `harness readings`: how long the hand-ins of all machines waited for somebody to look, and why."""
-
 import argparse
 import json
 import os
@@ -47,7 +44,6 @@ type Said = tuple[Row, list[str]]
 
 NAMES: Final = 30
 ANYBODY: Final = ("stop", "go-on", "who-read")
-"""These also work in a shell without a thread, so that a person can say them. A stop then counts for all."""
 
 
 def add(sub: Any) -> Mapping[str, Any]:
@@ -145,7 +141,6 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
 
 def _waiting(its: readings.Known, lead: Address, units: Collection[str]) -> list[str]:  # fmt: skip
-    """What was ready before somebody was named to read it. Its reader begins by itself, whether its writer works or rests."""
     ready = [x for x in its.world.of(lead)[0] if x.ready and x.tip and not its.of(x.tip)]  # fmt: skip
     ready = [x for x in ready if not units or x.unit in units]
     return [f"{x.unit} is ready already. Its reader begins by itself within a minute or two." for x in ready if (plan := its.plan(lead, x.unit)) and plan.target]  # fmt: skip
@@ -161,7 +156,6 @@ def _who(target: Row) -> str:
 
 
 def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
-    """What a stop by name has done, for each of these names. Only what is in nobody's hands any more is called dropped."""
     about = [one for one in (*world.newest.values(), *world.asks) if one.unit in units]
     left = {one.unit: one for one in about if (world.open(one) if isinstance(one, desk.Ask) else not world.dealt(one))}  # fmt: skip
     known = {one.unit for one in about}
@@ -222,7 +216,6 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
 
 
 def _answered(state: Path, its: readings.Known, lead: Address, units: Collection[str], now: float) -> list[str]:  # fmt: skip
-    """Whoever lets a piece go on has answered that it got no further. Its writer hears that like every answer."""
     said, out = "Go on, with new rounds", list[str]()
     for ask in its.world.of(lead)[1] if lead[1] else ():
         about = ask.kind == desk.STUCK and ask.text.startswith(readings.STOOD)
@@ -251,9 +244,6 @@ def _changed(repo: Path, start: str, tip: str) -> list[str]:
 
 
 def looked(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
-    """What was seen is from before the last change. It stops nothing, and what can't be read here says `answer`. The time of
-    the file counts and not that of the commit, because most people try first and then commit. What was seen has only a minute,
-    so nothing within that one is later."""
     zone = words.zone()
     at = promised.seen_at(line["seen"], now, zone) if line["tip"] else None
     with suppress(*readings.broken()):
@@ -271,13 +261,6 @@ def looked(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
 
 
 def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list[list[object]]]:  # fmt: skip
-    """The same piece with what the reader should look at besides, and who may read it. Before that it is made sure that nothing secret
-    goes out. `last` is the last verdict on it, after which only what is new is read. Whoever takes over gets all of it, so who may read
-    and what may go out is asked of the whole piece.
-
-    The brief of `harness consult` shows the change, because its reader may not have it. This one has the commit and asks Git
-    for it. So only what lies around the files goes along. That goes by the rules of this repository, as the command in the
-    answer says: fonts and pictures are no secret in a product."""
     new = last and last.base == piece.base and last.tip in piece.older and not readings.anew(last)  # fmt: skip
     start = last.tip if new and last else piece.base
     names = _changed(repo, start, piece.tip)
@@ -319,7 +302,6 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
 
 
 def _ways(repo: Path, start: str, tip: str) -> list[str]:
-    """What people go through here that the change lies on, for a reader who knows nothing of the program. Nobody's reading waits for it."""
     try:
         places = [f"{one.path}:{one.name}" for one in reach.changed(repo, start, tip).places.values()]  # fmt: skip
     except HarnessError:
@@ -328,13 +310,11 @@ def _ways(repo: Path, start: str, tip: str) -> list[str]:
 
 
 def _few(names: Sequence[str]) -> tuple[str, ...]:
-    """As many names as help. A name can hold anything, so each is one line without quotes."""
     clean = [threads.one_line(name, 200) for name in names[:NAMES] if name]
     return (*clean, *([f"and {len(names) - NAMES} more"] if len(names) > NAMES else []))
 
 
 def _alone(thread: str, repo: Path) -> bool:
-    """Whether T3 has this folder as the own one of this thread, and of no other that is open."""
     try:
         own = threads.own_worktree(thread)
     except neighbours.broken():
@@ -345,7 +325,6 @@ def _alone(thread: str, repo: Path) -> bool:
 def ready(
     state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float
 ) -> Said:
-    """What comes next for a commit that is ready: that its reader begins, or why none does. Whoever hands in waits for nothing."""
     readings.look(state, mine, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
     mine_ = [one for one in its.world.lines if one.sender == mine and one.unit == unit]
@@ -406,7 +385,6 @@ def ready(
 
 
 def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
-    """The same, and if it can't be said, why. The line lies on the desk whatever happens here."""
     try:
         found, out = ready(state, mine, unit, line, now)
     except desk.No as exc:
@@ -450,8 +428,6 @@ def run(argv: Sequence[str]) -> int:
 
 
 def _everywhere(config: paths.HarnessPaths, since: float, now: float) -> tuple[list[fresh_readers.Wait], list[str]]:  # fmt: skip
-    """The hand-ins of all machines, asked at the same time, and what is missing. Whoever hasn't been heard for so long doesn't
-    answer now either, and would hold up all others."""
     ask: Row = {"do": "reader-waits", "since": since}
     with neighbours.opened(config.state) as db:
         heard = dict(db.execute("SELECT id, heard FROM machines")) if db else {}

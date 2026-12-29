@@ -1,5 +1,3 @@
-"""To whom a matter of the owner was given, and whether they have begun: with a turn of their own after it, not with a message."""
-
 import json
 import re
 import sqlite3
@@ -14,9 +12,7 @@ from harness_core.threads import Address
 
 LATE_S: Final = 900
 BUSY: Final = -1.0
-"""Already at work when it was given. A real start can have the same timestamp as the note."""
 _BEFORE_S: Final = 600
-"""A note comes a little after the message, and the turn can have begun in between."""
 BY: Final = desk.NOTICED + "given:"
 _LINK: Final = re.compile("t3-thread:" + r"//v2/([^/\s)]+)/([^\s)]+)")
 _READ: Final = """
@@ -33,13 +29,11 @@ class Given(NamedTuple):
     at: float
     who: str
     began: float
-    """`BUSY`, or when a turn really began. Zero if none has begun."""
     title: str
     why: str = ""
     unsure: bool = False
 
     def reminder(self, world: desk.World) -> tuple[Address, str, float]:
-        """The same note follows the giver. Giving the matter again sets a different deadline."""
         unit = f"given to {self.called}, matter {self.matter}"
         return world.now((world.here, self.who)), unit, self.at + LATE_S
 
@@ -55,7 +49,6 @@ def _before(world: desk.World) -> dict[tuple[Address, str, float], str]:
 
 
 def works(world: desk.World, who: Address) -> bool:
-    """Whether it is in a turn. Whoever waits for a person reads nothing before the answer."""
     return world.states.get(who, world.rested.get(who)) in desk.WORKS - {threads.WAITS}
 
 
@@ -65,7 +58,6 @@ def _why(world: desk.World, who: Address, clock: Clock) -> str:
 
 
 def _others(world: desk.World, name: str, clock: Clock, but: Address | None = None, candidates: Collection[Address] | None = None) -> tuple[list[Address], str]:  # fmt: skip
-    """Who of this name can take it, and a sentence that names them."""
     name = name.casefold()
     if candidates is None:
         candidates = [who for who, (title, _) in world.titles.items() if name in (title.casefold(), desk.unit_of(title).casefold())]  # fmt: skip
@@ -75,8 +67,6 @@ def _others(world: desk.World, name: str, clock: Clock, but: Address | None = No
 
 
 def _address(world: desk.World, name: str) -> Address | None:
-    """Resolve moves before looking locally. T3 IDs can themselves contain percent escapes. `rested` has the threads that T3
-    closed by itself, without their titles."""
     if hit := _LINK.search(name):
         raw = hit[2]
         who = hit[1], raw if ":" in raw else unquote(raw)
@@ -91,8 +81,6 @@ def _address(world: desk.World, name: str) -> Address | None:
 
 
 def find(world: desk.World, name: str, closed: Callable[[str], str], clock: Clock, *, now: float | None = None) -> tuple[Address, str]:  # fmt: skip
-    """The thread with this name, ID or link. `closed` says what one of this machine was called that is closed by now. A name is
-    looked up in the same threads that T3 closed lately as in the shared list, also in new ones with that name."""
     if now is not None:
         target = _address(world, name)
         local = [name] if not target else [target[1]] if target[0] == world.here else []
@@ -115,11 +103,6 @@ def find(world: desk.World, name: str, closed: Callable[[str], str], clock: Cloc
 
 
 def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tuple[list[Given], list[tuple[int, float, float, float]]]:  # fmt: skip
-    """Where a thread is now is asked twice. A writer that came here may be at rest before the first list, and a fresh look can
-    show one more move. A thread of this machine can have begun and closed between two looks, so its turns are read by
-    themselves. One that was at work when the matter was given can have read it between two steps, and nobody can see that from
-    here. A beginning that was seen counts, even if T3 can't say who closed the thread. And the list can be older than the end
-    of that turn."""
     raw = db.execute(_READ).fetchall()
     local: set[str] = set()
     for _, machine, thread, _, _, _, started, _ in raw:
@@ -185,9 +168,6 @@ def said(one: Given, clock: Clock) -> str:
 
 
 def tell(state: Path, world: desk.World, its: Sequence[Given], now: float, clock: Clock) -> float:  # fmt: skip
-    """One line on the desk of whoever gave it, until they have begun. When somebody has to look again. A machine that is well
-    can leave out the beginning or the whole thread, and only a new list can say more. One that is silent or has trouble is
-    asked again."""
     from harness_core import stopped
 
     lines = defaultdict[Address, dict[str, tuple[str, float]]](dict)

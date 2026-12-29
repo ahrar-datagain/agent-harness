@@ -1,9 +1,3 @@
-"""Which version of the harness each machine and each account has, since when, and which of them stays behind.
-
-`release.json` says what is installed, so nothing new is written down for that. Each machine says it to the others on the way of
-`neighbours`. The one that keeps the commits of all also says when each version came onto its `main`. An account that doesn't take
-part there leaves a note where all accounts of its machine can read it, and one that does passes it on. So nobody has a list."""
-
 import json
 import os
 import pwd
@@ -32,9 +26,7 @@ type Row = dict[str, Any]
 BEHIND: Final = "late.behind."
 SHORT: Final = 12
 _LATE_S: Final = 1800
-"""A version goes to one machine after the other, and that takes some minutes."""
 _STOOD_S: Final = 300
-"""An installation that fails puts the old one back within these. What had stood for longer was taken back by somebody."""
 _LOOK_S: Final = 50 * 60
 _MOST: Final = 60
 _NOTES: Final = Path("/var/tmp")
@@ -45,7 +37,6 @@ home = os.path.expanduser("~/.local/")
 read = lambda file: json.load(open(file))
 for one in glob.glob(home + "share/agent-harness/runtime/*/release.json"):
     print(json.dumps([read(one), os.stat(one).st_mtime, [read(file) for file in glob.glob(home + "state/agent-harness/{_REFUSED}")]]))"""
-"""For an account that nobody hears otherwise. It holds for every version that is there, also a very old one."""
 
 
 class One(NamedTuple):
@@ -55,16 +46,11 @@ class One(NamedTuple):
     since: float
     why: str
     heard: float
-    """When it was heard last."""
     awake: float
-    """Since when it is heard without a gap."""
     back: float
-    """When somebody has put this version back there."""
 
 
 def row(release: object, since: float, refused: Iterable[object]) -> Row:
-    """What an installation says: its version, since when, and why the one after it was refused, in the words of whoever did
-    that. Empty if its record names no version. An updater can also have written down there what it did on another machine."""
     has = cast(Row, release).get("installed_revision") if isinstance(release, dict) else ""  # fmt: skip
     if not isinstance(has, str) or not installation.REVISION.fullmatch(has):
         return {}
@@ -76,7 +62,6 @@ def row(release: object, since: float, refused: Iterable[object]) -> Row:
 
 
 def _here(config: paths.HarnessPaths) -> Row:
-    """What is installed here. The notes of what was refused belong to an updater, which may just be writing one."""
     found = installation.installed(config)
     if not found.prefix or not found.revision:
         return {}
@@ -89,8 +74,6 @@ def _here(config: paths.HarnessPaths) -> Row:
 
 
 def leave_note(config: paths.HarnessPaths) -> None:
-    """For the other accounts of this machine. Of a home folder that is none of this account, such as one for a trial, nobody
-    has to know."""
     if not os.path.samefile(config.home, pwd.getpwuid(os.getuid()).pw_dir):
         return
     if one := _here(config):
@@ -99,7 +82,6 @@ def leave_note(config: paths.HarnessPaths) -> None:
 
 
 def _notes() -> dict[str, Row]:
-    """By the name of each other account here. Everybody can write in that folder, so only a file of the account itself counts."""
     found: dict[str, Row] = {}
     for file in _NOTES.glob(f"{_NOTE}*"):
         with suppress(OSError, ValueError, KeyError):
@@ -112,7 +94,6 @@ def _notes() -> dict[str, Row]:
 
 
 def seen(last: Row, one: Row, now: float) -> Row:
-    """What is said of a version from one look to the next. One whose record is older than the last one's was put back."""
     if last.get("has") == one["has"]:
         return {**last, "why": one["why"]}
     back = one["since"] < last.get("since", 0) and now - last["seen"] > _STOOD_S
@@ -120,9 +101,6 @@ def seen(last: Row, one: Row, now: float) -> Row:
 
 
 def look(config: paths.HarnessPaths, last: Row, now: float) -> Row:
-    """What this machine says: of each account here which version it has, and as the place for the commits of all which are out.
-    While the installation is exchanged there is none for a moment, so the last one holds. A note in another form costs only
-    itself. The place itself need not stand in its own settings."""
     before = last.get("of", {})
     of = {"": seen(before.get("", {}), one, now)} if (one := _here(config)) else {"": before[""]} if "" in before else {}  # fmt: skip
     for name, note in _notes().items():
@@ -137,9 +115,6 @@ def look(config: paths.HarnessPaths, last: Row, now: float) -> Row:
 
 
 def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[list[Any]]:  # fmt: skip
-    """The versions that came onto `main`, each with its time and whether it was taken back, the newest last. Without that
-    branch nobody knows what is out, so what was there before still holds. If `main` went back to a version, all that came after
-    it was taken back."""
     kept = cast(Row, files.read_state(config.state / "checkout.json", default={}))
     if not (at := kept.get("path")):
         return []
@@ -165,8 +140,6 @@ def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[li
 
 
 def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[Any]], str]:  # fmt: skip
-    """Every account of which something is known here, the versions that are out, and the machine that says so. A harness from
-    before this says nothing of its version. Another account that takes part itself says its own."""
     here, all_, awake = threads.machine(), said(config), dict[str, float]()
     with neighbours.opened(config.state) as db:
         rows = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall() if db else []  # fmt: skip
@@ -193,30 +166,20 @@ def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[
 
 
 def helpers(config: paths.HarnessPaths) -> dict[str, Row]:
-    """The servers that only do runs, as the hourly look has found them (`late`). Until 26 December 2026 only those stood there
-    that were silent, each with a time."""
     kept = files.read_state(config.state / "helpers.json", default={})
     return {name: one if isinstance(one, dict) else {"silent": one} for name, one in cast(Row, kept).items()}  # fmt: skip
 
 
 class Lack(NamedTuple):
     first: float
-    """Since when the first version is out that it lacks."""
     behind: bool
-    """Whether it had enough time for that one."""
 
 
 def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float) -> dict[str, Lack]:  # fmt: skip
-    """What each account lacks that is awake.
-
-    A version counts once the place for the commits has it, or half of those that are awake: before that it is still on its way,
-    or was taken back. What counts isn't how many came since, but for how long there was one that an account could have had.
-    Some are only asked once an hour, and what has come out since then says nothing about them."""
     order, times = {one: at for at, (one, *_) in enumerate(out)}, [at for _, at, _ in out]  # fmt: skip
     awake = [one for one in all_ if now - one.heard <= neighbours.SILENT_S]
 
     def at(one: One) -> int:
-        """What never was on `main` is as new as the version that was out when it was installed."""
         return order.get(one.has, bisect_right(times, one.since) - 1) if one.has else -1
 
     if not awake or not times:
@@ -233,10 +196,6 @@ def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float)
 
 
 def late(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """One line for each that stays behind. It stays as it is until that one has caught up, also while it sleeps. If this one
-    can't leave its note, its installation says so (`harness_cli.always`), and all others count here nevertheless. Whoever wakes
-    gets time before there is a line. One that is there stays, or it would be news after each night. A harness from before this
-    can't say which version it has. It may just be getting its first one that can, so that takes two looks."""
     with suppress(OSError, HarnessError):
         leave_note(config)
     all_, out, place = known(config, now)
@@ -271,7 +230,6 @@ def _text(one: One, first: float, place: str) -> str:
 
 
 def view(config: paths.HarnessPaths, now: float) -> list[Row]:
-    """For `harness machines`: every machine and account, also one that sleeps, as it was known last."""
     all_, out, place = known(config, now)
     lack = lacks(all_, out, place, now)
     keys = ("name", "has", "since", "why", "heard")

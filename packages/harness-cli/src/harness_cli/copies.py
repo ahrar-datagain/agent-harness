@@ -34,8 +34,6 @@ _HELD = "Somebody holds this machine, for example for a release. The nightly run
 
 
 def run(argv: Sequence[str]) -> int:
-    """At night it's no failure that a copy has something to look at. Nearly every one has, and the timer would tell a
-    person."""
     parser = argparse.ArgumentParser(
         prog="harness copies",
         description="`harness copies`: this machine's unfinished work as text that anyone can open, and what of it is missing there.",

@@ -1,5 +1,3 @@
-"""The time a lead has given the owner in a desk note, and when to ask whether it holds. And when something was seen."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ _MONTHS: Final[tuple[str, ...]] = tuple(
 _WEEK: Final[tuple[str, ...]] = tuple(
     "monday tuesday wednesday thursday friday saturday sunday".split()
 )
-# Whole names, or "decided 2 by 18:00" would be the second of December.
 _MONTH: Final = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
     r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
@@ -39,7 +36,6 @@ _LEFT: Final = re.compile(
 )
 _RIGHT: Final = re.compile(rf",? (?:on )?({_DATE})\b")
 _TIME: Final = re.compile(r"(?<![\w:])(\d{1,2}):([0-5]\d)(?: ?([ap]m))?(?!\w|:\d)")
-# A lower bound, an appointment or either end of a window.
 _NOT_DUE: Final = re.compile(
     r"\b(?:after|since|from|until|not before|instead of)(?: about| the)? $"
     r"|\b(?:meeting|appointment|call)(?: with [^,.;:]*)?(?: at)? $"
@@ -54,8 +50,6 @@ _PLAIN: Final = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)[.:]?", re.ASCII)
 
 
 def seen_at(said: str, now: float, zone: tzinfo | None) -> float | None:
-    """The latest time of day in this sentence, each as it last came by. None if one of them isn't plain, such as one with am,
-    another zone or a date beside it: a hint that is missing does no harm, and a wrong one does."""
     here, times = datetime.fromtimestamp(now, UTC).astimezone(zone), list[float]()
     text = " ".join(said.split()).replace(f" {here:%Z}", "")
     for match in _CLOCK.finditer(text):
@@ -69,8 +63,6 @@ def seen_at(said: str, now: float, zone: tzinfo | None) -> float | None:
 
 
 def when(said: str, at: float, zone: tzinfo | None) -> float | None:
-    """The earliest promise in this sentence, by the owner's clock at the time of writing. A lead's report of what has just
-    happened can be a few minutes ahead of this clock, and is none."""
     text = " ".join(said.lower().split())
     wrote = datetime.fromtimestamp(at, zone)
     times: list[float] = []
@@ -144,9 +136,6 @@ def read(
     of: Collection[str] | None = None,
     project: str = "",
 ) -> dict[int, Promise]:
-    """Only notes after the last close or wait. A note adding one more word can repeat the last sentence verbatim.
-    The first note and title go along on a move, while thread and matter numbers change. A copy keeps the original day until the
-    time passes. After that, the same words can promise another day."""
     only = (
         ""
         if of is None
@@ -193,7 +182,6 @@ def _question(one: Promise, now: float, clock: Callable[[float], str]) -> str:
 
 
 def _batch(pending: Collection[Promise], now: float) -> list[Promise]:
-    """At the first warning, bring the next ten minutes together. Never ask a short notice question before its time."""
     if not any(one.ask <= now for one in pending):
         return []
     return sorted(
@@ -209,7 +197,6 @@ def _batch(pending: Collection[Promise], now: float) -> list[Promise]:
 def _pending(
     state: Path, world: desk.World, all_: Iterable[Promise], now: float
 ) -> list[Promise]:
-    """A missed alarm comes back after sleep. A deadline long past when this first ran must not wake anybody."""
     start = desk.key("first promises", world.here)
     since = world.mark(start).first
     if not since:
@@ -229,7 +216,6 @@ def _lines(
     clock: Callable[[float], str],
     room: int | None = None,
 ) -> dict[str, str]:
-    """Reserve the same questions for a step and a wake. If the step is full, the rest keep their turn."""
     from harness_core import who_hears
 
     lines: dict[str, str] = {}
@@ -263,8 +249,6 @@ def between(
     room: int,
     clock: Callable[[float], str],
 ) -> str:
-    """The next look may be the first one after everybody has gone to rest. The lines are marked as read by then, so a timeout
-    while they are announced must not take the question with it."""
     from harness_core import stopped
 
     if not mine:
@@ -290,8 +274,6 @@ def addressed(
     promises: Collection[Promise],
     places: Callable[[set[str]], Mapping[str, Place]],
 ) -> dict[str, list[Promise]]:
-    """Ask whoever made the promise, then the lead of the matter, then a lead who inherited it at a turn start.
-    Each may have handed over their desk. The note stays in its project and on the machine that holds its list."""
     owners = {one.thread for one in promises}
     heirs: dict[str, list[str]] = defaultdict(list)
     ask = "SELECT old, thread FROM heirs WHERE old IN (SELECT value FROM json_each(?)) ORDER BY thread"
@@ -337,7 +319,6 @@ def wake(
     by_lead: Mapping[str, list[Promise]],
     clock: Callable[[float], str],
 ) -> float:
-    """One message per resting lead. Return when the next alarm is needed, including a retry if a wake failed."""
     from harness_core import stopped, who_hears
 
     began = time.monotonic()

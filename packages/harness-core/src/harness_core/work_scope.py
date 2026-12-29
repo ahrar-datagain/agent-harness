@@ -1,5 +1,3 @@
-"""Which checkouts and files an old work item names, for whoever still reads it."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ type Scope = dict[str, list[dict[str, str]]]
 
 
 def decode(raw: str) -> Scope:
-    """An old row with no column has no saved binding. Corrupt bindings are never empty scope."""
     try:
         data: object = json.loads(raw)
     except ValueError:
@@ -42,5 +39,4 @@ def decode(raw: str) -> Scope:
     return cast(Scope, data)
 
 
-# About a rebase, which makes all that lies above the commit it names.
 REBASED = re.compile(r"^(?:rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")

@@ -5,7 +5,6 @@ from invented import HOME, git, harness
 ABOUT = "Somebody begins in a project of a kind that the harness has no settings for, changes one file and looks at it before the commit."
 
 TESTED = '{"scripts": {"test": "vitest", "lint": "eslint ."}}'
-# What lies there, and the file that is changed.
 KINDS = {
     "go": ({"go.mod": "module shop\n", "main.go": "package main\n"}, "main.go"),
     "parts": ({f"packages/{one}/package.json": TESTED for one in ("cart", "list", "mail", "tax")} | {"packages/tax/src/tax.ts": "export const tax = 1;\n"}, "packages/tax/src/tax.ts"),
@@ -19,7 +18,6 @@ STEPS = ("brief", "where the price of an order", "verify-changed FILE", "land-ch
 
 
 def go(kind: str) -> None:
-    """Each has a folder of its own: side by side they would be one project of several repositories."""
     files, changed = KINDS[kind]
     at = HOME / "code" / kind / "shop"
     for name, text in files.items():

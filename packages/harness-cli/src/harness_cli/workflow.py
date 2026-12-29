@@ -1,5 +1,3 @@
-"""The commands `work`, `lock`, `migration`, `consult` and `ui`."""
-
 from __future__ import annotations
 
 import argparse
@@ -181,7 +179,6 @@ def run_lock(argv: Sequence[str]) -> int:
 
 
 def run_migration(argv: Sequence[str]) -> int:
-    """If one repository can't be read, that is a failure only for whoever has asked for that one alone."""
     if [*argv] == ["answer"]:
         return migration_giver.serve()
     sub_common = argparse.ArgumentParser(add_help=False)
@@ -369,7 +366,6 @@ def run_migration(argv: Sequence[str]) -> int:
 def _ticket_answer(
     exc: colophon_tickets.TicketCallError, ruleset: leak.Ruleset | None
 ) -> str:
-    """Colophon's own reason for a refused call, screened with the workspace's rules. Empty when it gave none."""
     if not exc.uncut:
         return ""
     if ruleset is None:
@@ -380,13 +376,6 @@ def _ticket_answer(
 def _ticket_call[T](
     action: str, as_json: bool, ruleset: leak.Ruleset | None, call: Callable[[], T]
 ) -> T:
-    """Run a work action; when Colophon refuses a call in it, print Colophon's reason before the error leaves.
-
-    The reason is screened here with the workspace's rules, all of the answer and before its cut: the call
-    that failed may have held no rules. ``ruleset`` has no default, so every use says what it holds. An
-    action that loaded none gets the reason withheld; it is never shown under weaker rules.
-    The error still propagates, so the value-free line on stderr and the exit status stay as they were.
-    """
     try:
         return call()
     except colophon_tickets.TicketCallError as exc:
@@ -413,7 +402,6 @@ def _ticket_call[T](
 
 
 def _print_ticket_warnings(res: dict[str, Any]) -> None:
-    """One line per ticket read that failed without stopping the command, with Colophon's reason."""
     for warn in cast(list[dict[str, str]], res.get("ticket_warnings") or []):
         scope = " ".join(
             f"{name}={value}"
@@ -427,7 +415,6 @@ def _print_ticket_warnings(res: dict[str, Any]) -> None:
 
 
 def _kept_around(ws: Path | None) -> str:
-    """That open items about this workspace are kept for the folder around it, and how to see them."""
     config = paths.resolve()
     folder, items = work.items_around(config, ws) if ws else (ws, [])
     if not folder or not items:
@@ -772,7 +759,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 
 
 def run_ui(argv: Sequence[str]) -> int:
-    """Which pages a change touches, pictures handed in for a reader, and finished walks on Colophon."""
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--workspace",

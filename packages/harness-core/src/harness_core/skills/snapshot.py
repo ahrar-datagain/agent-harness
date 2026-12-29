@@ -1,5 +1,3 @@
-"""Per-volume timestamp calibration and per-file verification for read-only checks."""
-
 import os
 import tempfile
 from pathlib import Path
@@ -19,20 +17,11 @@ class Verified(NamedTuple):
 
 
 class Snapshot:
-    """Caller-owned warm cache. Unknown volumes always take the full read path."""
-
     def __init__(self) -> None:
         self._verified: dict[Path, Verified] = {}
         self._margins: dict[int, int] = {}
 
     def calibrate(self, scratch: Path) -> int | None:
-        """Explicit setup in private scratch on the volume, never inside check.
-
-        Sample a series of ctime transitions on same-size buffered writes. Use the
-        smallest observed step to avoid counting preemption as a filesystem tick.
-        Unknown or coarse clocks disable reuse. Return the observed step in ns.
-        A clock that stands still ends it after 200 ms. The margin was measured as five ticks of 2 ms.
-        """
         dev = scratch.stat().st_dev
         self._margins.pop(dev, None)
         with tempfile.TemporaryFile(dir=scratch, buffering=0) as probe:
@@ -71,8 +60,6 @@ class Snapshot:
 
 
 class Visit:
-    """Hash count belongs to a check, never to the shared cache."""
-
     def __init__(
         self,
         snapshot: Snapshot | None = None,
@@ -94,12 +81,6 @@ class Visit:
         bounded: bool = False,
         at: int | None = None,
     ) -> str | None:
-        """``bounded`` stops reading a tree once it holds more than ``expected`` allows.
-
-        With ``at`` the tree is the folder that is already open there. It is
-        listed and every file is read below that folder, so what the caller
-        made sure of is what is compared, and ``path`` only names it.
-        """
         try:
             limit = tree.allowance(row.path for row in expected) if bounded else None
             actual = (

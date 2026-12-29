@@ -1,14 +1,3 @@
-"""Where else a change may have to hold: the places most like those that a piece of work has changed.
-
-A rule is written at the doors that somebody thought of. The one that was forgotten is mostly a relative of a changed one:
-it handles the same rare things. So this looks for relatives, by the names in the code.
-
-A place is a function, a method, a class without its methods, or a value at the top of a file. Everything is read from
-commits and nothing from the checkout. Git is asked the same few questions, whatever the size of the change.
-
-How good it is, was measured on repairs that had to be made after somebody read a piece (docs/reach.md). It is a search
-for likeness and proves nothing. So whoever shows a list says as well what it cannot see (`UNSEEN`)."""
-
 import math
 import os
 import posixpath
@@ -22,16 +11,11 @@ from harness_core import calm_git, screen
 from harness_core.errors import HarnessError
 
 type Key = tuple[str, str]
-"""A place: its file and its name."""
 type Lines = tuple[int, int]
-"""A first and a last line, counted from 1."""
 
 SHOWN: Final = 20
-"""So many places are shown first. The measured figures are for this number."""
 ASKED: Final = 3
-"""So many of the names that are new in several places are shown."""
 MANY: Final = 100
-"""A piece that has changed more places than this is hardly one piece."""
 UNSEEN: Final = (
     "what is in a text of its own (SQL, templates, settings), in another repository or in other languages",
     "a place that has no rare name in common with the changed ones, such as a table that nobody thought of",
@@ -48,7 +32,6 @@ HINTS: Final = {
     "reach_no_start": "Nobody knows here where this work began. Say it: harness reach BASE..HEAD",
     "leak_git_failed": "Git gave no answer. If this checkout was fetched without all files (a partial clone), fetch them first.",
 }
-"""What a person can do, for each refusal."""
 
 _CODE: Final = tuple("py pyi ts tsx mts cts js jsx mjs cjs".split())
 _TEST: Final = re.compile(
@@ -56,15 +39,11 @@ _TEST: Final = re.compile(
     r"|(?:^|/)(?:test_[^/]*|conftest)\.pyi?$|_test\.py$|\.(?:test|spec|stories|d|min|generated)\.[cm]?[jt]sx?$"
 )
 LARGEST: Final = 2_000_000
-"""A larger file is data or was made by a program."""
 
-# What stands only in a text is marked with this, so that nobody is shown it: it can be a password.
 _TOLD: Final = "\x01"
-# A longer one is data and no name. Each pattern here takes a sign once, however long the line is.
 _NAME: Final = re.compile(r"(?<![\w$])\x01?[A-Za-z_$][\w$]{3,63}+(?![\w$])")
 _WORD: Final = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]{3,63}+(?![\w$])")
 _CAMEL: Final = re.compile(r"[a-z][A-Z]")
-# `ask(`, `ask<Bill>(`, `@ask` and what FastAPI is given to ask: `Depends(ask)`.
 _CALL: Final = re.compile(
     r"\b(?:Depends|Security)\(\s*+([A-Za-z_]\w{3,63}+)|@([A-Za-z_]\w{3,63}+)"
     r"|(?<![\w$])([A-Za-z_$][\w$]{3,63}+)(?:<[^<>()\n]{1,80}>)?\("
@@ -90,8 +69,6 @@ _PLAIN_PYTHON: Final = re.compile(
     |'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+(?:'|(?=\n)|\Z)""",
     re.S | re.X,
 )
-"""Remarks and texts, so that a quote or `#` in one is no start. Left open, it ends with line or file."""
-# A template can hold others in `${…}`. `/` begins a pattern only where nothing can be divided.
 _PLAIN_SCRIPT: Final = re.compile(
     r"""//[^\n]*+
     |/\*[^*]*+(?:\*(?!/)[^*]*+)*+(?:\*/|\Z)
@@ -101,17 +78,13 @@ _PLAIN_SCRIPT: Final = re.compile(
     |(?P<before>(?:=>|[(,=:\[!&|?{;]|\breturn\b)\s*+)/(?![*/])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.){0,99}+\]){1,499}+/""",
     re.S | re.X,
 )
-"""Each number is a limit, so that a long line without an end is not read again from every sign in it."""
-# The lines of the files themselves have a sign before them, so none of them begins like this.
 _HUNK: Final = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
-# A name in more places than this says nothing about what a place is for.
 _RARE: Final = 40
 _USUAL: Final = 150
 _CALLED: Final = 60
 _RELATIVES: Final = 25
 _WEIGHTS: Final = {"relative": 1.0, "rare": 1.0, "lines": 1.0, "calls": 0.5}
-"""Chosen like the numbers above on half of the measured repairs (docs/reach.md). Measure each change."""
 _SAME_FILE: Final = 0.3
 
 
@@ -121,13 +94,9 @@ class Place(NamedTuple):
     line: int
     names: frozenset[str]
     told: frozenset[str]
-    """Those of the names that stand only in texts here."""
 
 
 class Found(NamedTuple):
-    """A place that was not changed. `like` is the changed one that it is most like, and `shares` are the rarest names that
-    both have. Whether it calls what is new in the others is not said: that made no difference (docs/reach.md)."""
-
     path: str
     name: str
     line: int
@@ -144,18 +113,14 @@ class Reach(NamedTuple):
     places: int
     files: int
     new: list[tuple[str, int]]
-    """Names that the change brings into places, with the number of places. The rule is perhaps one of them."""
     found: list[Found]
-    """All that have something rare in common, the likeliest first."""
 
 
 def is_program(path: str) -> bool:
-    """Tests as well, and what a program has made."""
     return path.rpartition(".")[2].lower() in _CODE
 
 
 def is_beside(path: str) -> bool:
-    """A test, something from elsewhere, or what a program has made."""
     return bool(_TEST.search(path))
 
 
@@ -168,10 +133,6 @@ def _is_python(path: str) -> bool:
 
 
 def _words(found: re.Match[str]) -> str:
-    """Nothing of a remark. Of a sentence only what looks like a name in the code, such as a table in a query. What follows
-    a text on its last line never comes to stand at the start of that line, where the next place would begin. Of a pattern
-    nothing stays, only what stands before it. Each line of a text still has something on it: it belongs to the place around
-    it."""
     if found.lastgroup:
         return found[found.lastgroup] + '""'
     said = found[0]
@@ -185,14 +146,12 @@ def _words(found: re.Match[str]) -> str:
 
 
 def _plain(path: str, text: str) -> str:
-    """The text without remarks and sentences, each line where it was."""
     text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", " ")
     rule = _PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT
     return rule.sub(_words, text)
 
 
 def apart(path: str, text: str) -> Iterator[re.Match[str]]:
-    """Each remark and each text in it, in this order. A pattern in a script has a group of its own, and that is no text."""
     return (_PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT).finditer(text)
 
 
@@ -201,8 +160,6 @@ _ASKS_SCRIPT: Final = re.compile(r"\$\{([^{}\n]+)\}")
 
 
 def bare(path: str, text: str) -> str:
-    """The text with blanks for its remarks and sentences, so that each sign of the program stands where it was. What a sentence asks
-    the program for stays as well: `f"{total(bill)}"`."""
 
     def blank(some: str) -> str:
         return re.sub(r"[^\n]", " ", some)
@@ -225,17 +182,10 @@ def bare(path: str, text: str) -> str:
 
 
 def _brackets(line: str) -> int:
-    """How many more are opened than closed."""
     return sum(line.count(one) for one in "([{") - sum(map(line.count, ")]}"))
 
 
 def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
-    """The first line of each place and its name. Decorators belong to what stands below them. What belongs to no place,
-    such as imports, has no name. `inside` is the class around a method, or nothing for a block such as `if` or `try` at the
-    top. How far its lines are indented (`body`) is known from the first one, and before that the brackets of `class Desk(` or
-    `if (` have to be closed again. `above` is the first decorator of what comes next. A line inside a text (`_words`) and the
-    rest of a value or of a call that goes over several lines are passed over. What stands below a method belongs to the class
-    again."""
     found: list[tuple[int, str]] = []
     inside: str | None = None
     body, above, depth, brackets = 0, 0, 0, 0
@@ -282,7 +232,6 @@ def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
 
 
 def _script(lines: Sequence[str], raw: Sequence[str]) -> list[tuple[int, str]]:
-    """A line that goes on with the one above begins nothing, such as `> = {` or `| "other"`."""
     found: list[tuple[int, str]] = []
     above = 0
     for n, line in enumerate(lines, 1):
@@ -305,14 +254,10 @@ def _script(lines: Sequence[str], raw: Sequence[str]) -> list[tuple[int, str]]:
 
 class File(NamedTuple):
     lines: list[str]
-    """Without remarks and sentences."""
     places: list[tuple[Place, list[Lines]]]
-    """With the lines of each. Those with one name are one place: a property and its setter, or a function for two systems."""
 
 
 def read(path: str, text: str) -> File:
-    """Every place of a file. Empty lines and remarks between two places belong to none of them. A table of test files is left
-    out like the files themselves."""
     lines = _plain(path, text).split("\n")
     raw = () if _is_python(path) else text.removeprefix("\ufeff").split("\n")
     starts = _python(lines) if _is_python(path) else _script(lines, raw)
@@ -338,7 +283,6 @@ def read(path: str, text: str) -> File:
     return File(lines, places)
 
 
-# What a file brings in from others. A list in brackets can go over many lines.
 _BRINGS_PYTHON: Final = re.compile(
     r"^[ \t]*(?:from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]{0,20000}+\)|[^\n]*)|import[ \t]+([^\n]+))", re.M
 )  # fmt: skip
@@ -348,16 +292,12 @@ _BRINGS_SCRIPT: Final = re.compile(
 
 
 def module(path: str) -> str:
-    """What others call this file when they bring something in from it. One that stands for its folder has the folder's name."""
     *_, folder, file = ("", *path.split("/"))
     stem = file.partition(".")[0]
     return folder if stem in ("__init__", "index") else stem
 
 
 def brings(path: str, text: str) -> frozenset[tuple[str, str]]:
-    """The names that a file brings in from others, each with the file it comes from (`module`), or the name that it had before
-    `as`. That file stands there too, with nothing behind it. Each dot after the first is one folder up. What gets another name
-    here stands for the first one."""
     found: set[tuple[str, str]] = set()
     if _is_python(path):
         for at, some, whole in _BRINGS_PYTHON.findall(text):
@@ -388,7 +328,6 @@ def _commit(repo: Path, said: str) -> str:
 
 
 def texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, str]]:
-    """The text of each of these files, one after the other. One question to Git for all of them."""
     asked = "".join(f"{blob}\n" for _, blob in blobs).encode()
     raw = calm_git.look(repo, "cat-file", "--batch", data=asked) if blobs else b""
     at = 0
@@ -405,7 +344,6 @@ def texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, s
 def programs(
     repo: Path, tip: str, counts: Callable[[str], bool] = is_code
 ) -> list[tuple[str, str]]:
-    """Each program file of this commit with its blob."""
     found: list[tuple[str, str]] = []
     for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", tip).split(b"\0"):
         said, _, name = row.partition(b"\t")
@@ -419,22 +357,15 @@ def programs(
 
 class _Change(NamedTuple):
     path: str
-    """After the change."""
     was: str
-    """And before it. A file that got another name is still the same."""
     old: str
     new: str
-    """The blobs before and after it."""
     hunks: list[tuple[Lines, Lines]]
-    """The lines before and after it. Where one side has none, its last line is before its first."""
 
 
 def _changes(
     repo: Path, base: str, tip: str, counts: Callable[[str], bool]
 ) -> list[_Change]:
-    """Only programs, so that nobody waits for the difference of a large file of data. First comes the list with exact names,
-    then the patch in the same order. A renamed file is still the same, but what was a test, or no program, is new as a whole.
-    What is a link or another repository has no lines, and a file that became one is there twice in the patch."""
     plain = ("-r", "-z", "--raw", "--no-abbrev", "-p", "-U0", "-M", "--no-color")
     only = [f":(icase)*.{ending}" for ending in _CODE]
     raw = calm_git.look(repo, "diff-tree", *plain, base, tip, "--", *only)
@@ -471,24 +402,16 @@ def _changes(
 
 
 class Sides(NamedTuple):
-    """What was changed in a file: its name before that, and the lines before and after that belong to each other (`_Change`)."""
-
     was: str
     hunks: list[tuple[Lines, Lines]]
 
 
 class Changed(NamedTuple):
-    """What the lines between two commits belong to."""
-
     places: dict[Key, Place]
     before: dict[Key, Place]
-    """All places of the changed files as they were."""
     names: set[str]
-    """All that stands in the changed lines, before and after."""
     calls: set[str]
-    """What is called in the new lines."""
     files: dict[str, Sides] = {}
-    """Each changed file."""
 
 
 def _meet(some: Iterable[Lines], others: Iterable[Lines]) -> bool:
@@ -499,8 +422,6 @@ def _meet(some: Iterable[Lines], others: Iterable[Lines]) -> bool:
 def changed(
     repo: Path, base: str, tip: str, counts: Callable[[str], bool] = is_code
 ) -> Changed:
-    """The places in which one of the changed lines lies. Of lines that are only gone it is the place that had them.
-    `counts` says which files are looked at."""
     changes = _changes(repo, base, tip, counts)
     sides = [
         dict(texts(repo, [one for one in some if one[1]]))
@@ -538,10 +459,7 @@ def changed(
 
 
 class _Names:
-    """How rare each name is, and in which places it stands."""
-
     def __init__(self, places: Mapping[Key, Place]) -> None:
-        """In a small project a name that stands in 40 places is not rare."""
         self.places = places
         self.count = Counter(name for one in places.values() for name in one.names)
         self.most = min(max(len(places) // 10, 8), len(places) - 1)
@@ -559,8 +477,6 @@ class _Names:
         return {name for name in names if 1 < self.count[name] <= most}
 
     def shared(self, names: Iterable[str], power: int = 1) -> dict[Key, float]:
-        """How much of these names each place has. Always in the same order, so that the same question has the same answer to
-        the last digit."""
         found = defaultdict[Key, float](float)
         for name in sorted(names):
             for key in self.at[name]:
@@ -571,7 +487,6 @@ class _Names:
 def _ordered(
     names: _Names, changed: Sequence[Place], lines: Iterable[str]
 ) -> tuple[list[Key], dict[Key, Place]]:
-    """The places that were not changed, the likeliest first, and to which changed one each is most like."""
     own = {(one.path, one.name) for one in changed}
     files = {one.path for one in changed}
     signs: dict[str, dict[Key, float]] = {
@@ -610,14 +525,10 @@ def _ordered(
 
 
 def _code(one: Place) -> frozenset[str]:
-    """What the place names itself. In a text it can also say that it does NOT ask something."""
     return one.names - one.told
 
 
 def _brought(names: _Names, work: Changed) -> list[tuple[str, int]]:
-    """What several changed places call now and did not name before, with the number of places. Only what the project itself
-    defines and what is not in use everywhere: that is where a new rule is asked. Of those in as many places the rarest comes
-    first."""
     defined = {key[1].rpartition(".")[2] for key in names.places}
     calls = names.rare(work.calls, _USUAL) & defined
     places = Counter[str]()
@@ -631,9 +542,6 @@ def _brought(names: _Names, work: Changed) -> list[tuple[str, int]]:
 def compare(
     places: Mapping[Key, Place], work: Changed
 ) -> tuple[list[tuple[str, int]], list[Found]]:
-    """What is new in several of the changed places, and all others that have something rare in common with them. A name that
-    stands only in texts can be a password, and is shown to nobody. What the piece asks now is no place that forgot to ask
-    it."""
     names = _Names(places)
     new = _brought(names, work)
     order, like = _ordered(names, list(work.places.values()), work.names)
@@ -656,7 +564,6 @@ def compare(
 
 
 def why(one: Found) -> str:
-    """In what it is like a changed place, for people. The names come from the project."""
     if not one.like:
         return "has a name in common with the changed lines."
     said = f"like {screen.name(one.like)}"
@@ -668,7 +575,6 @@ def why(one: Found) -> str:
 
 
 def between(repo: Path, base: str, tip: str) -> tuple[str, str, int]:
-    """The two commits and how many lie between them. Only what lies above their common one counts."""
     tip = _commit(repo, tip)
     asked = calm_git.look(repo, "merge-base", _commit(repo, base), tip, missing=True)
     if not asked:
@@ -680,7 +586,6 @@ def between(repo: Path, base: str, tip: str) -> tuple[str, str, int]:
 
 
 def look(repo: Path, base: str, tip: str) -> Reach:
-    """The places that are most like those changed between two commits."""
     base, tip, count = between(repo, base, tip)
     work = changed(repo, base, tip)
     if not work.places:

@@ -1,32 +1,3 @@
-"""The local deny-list (S10), its salt, and its sealed form for CI.
-
-Plaintext, ``~/.config/agent-harness/leak-denylist.txt`` (never committed)::
-
-    # one entry per line: a literal word or phrase, or re:<regex>. Case-insensitive.
-    # In product, one leading or trailing star opens that edge of a literal.
-    # A line whose first non-blank character is '#' is a comment; anywhere else '#' is part of the entry.
-
-Sealed, ``leak-denylist.sealed`` (S10, with its header line)::
-
-    # agent-harness leak-denylist.sealed v3 salt-id=<16 hex> q=<n> entries=<n> regex-local-only=<n>
-    hmac-sha256:<64 hex>:<token count>:<char length>:<8 hex prefix fingerprint>:<join tags>
-
-- Each entry line is ``HMAC-SHA256(salt, utf8(normal form))``, the normal form being ``fold(entry)`` (`text`).
-- Join tags are sorted, dot-separated HMACs of the entry MAC and each punctuation join at its folded offset,
-  or a permitted open edge, keyed separately from entry and prefix matching. A dash means no joins. Neither punctuation nor offsets appear.
-  Different spellings of the same folded text can have different sets of tags.
-- Lines are sorted by HMAC, so the file shows no order. CI names entry n (1-based, in file order) ``denylist:S<n>``.
-- ``salt-id`` lets CI refuse a list sealed with another salt, which would otherwise silently match nothing.
-- ``regex-local-only`` is how many ``re:`` entries the plaintext list has (they cannot be sealed).
-- ``q`` and the prefix fingerprint are CI's prefilter: ``q`` is the shorter of the shortest normal form and one worst-case UTF-8 block; the fingerprint is
-  ``BLAKE2b(first q characters, key=prefix key, digest_size=4)``, the prefix key being
-  ``HMAC-SHA256(salt, "agent-harness/leak/prefix/v1")``. CI computes one keyed fingerprint per distinct q-gram of the
-  text and an entry HMAC only where a fingerprint matches, instead of one HMAC per window length per byte (measured:
-  about 85 s per MB of changed text without the prefilter at 30 entry lengths, a few seconds with it). Keyed BLAKE2b is
-  a MAC and costs about a third of an HMAC-SHA256 here. Without the salt a fingerprint reveals nothing; with the salt
-  the full HMAC can already be dictionary-checked, so it adds no exposure.
-"""
-
 import hashlib
 import hmac
 import re
@@ -43,10 +14,8 @@ WORD_HINT: Final = (
 )
 
 SALT_MIN_BYTES: Final = 16
-"""A shorter salt could be brute-forced, and then every sealed name dictionary-checked. 16 bytes is 128 bits."""
 
 OPEN_LEFT: Final = "edge:left"
-"""No tag of a join looks like this one, because those begin with a number."""
 OPEN_RIGHT: Final = "edge:right"
 
 _JOIN_LABEL: Final = b"agent-harness/leak/join/v3"
@@ -66,14 +35,10 @@ PREFIX_CHARS: Final = hashlib.blake2b().block_size // 4
 
 
 def _prefix_length(lengths: Iterable[int]) -> int:
-    """Each different window is kept, so 64 KiB for each place could cost over 60 GiB for one segment. This fits into one block
-    of BLAKE2b: 128 bytes, at four for each sign. The last digest covers every sign all the same."""
     return min(PREFIX_CHARS, min(lengths, default=0))
 
 
 def _read_text(path: Path, missing: str) -> str:
-    """Counts lines as `parse` does. The sign in place of the bad byte makes its own line count, also if it is the first
-    there."""
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -93,8 +58,6 @@ def _read_text(path: Path, missing: str) -> str:
 
 @final
 class Salt:
-    """The team CI salt. Its ``id`` (a domain-separated hash prefix) is safe to print; the key never is."""
-
     __slots__ = ("_key", "_prefix_key", "_join_key", "id")
 
     def __init__(self, key: bytes) -> None:
@@ -125,7 +88,6 @@ class Salt:
         return hmac.digest(self._join_key, data, "sha256").hex()
 
     def entry_hasher(self) -> hmac.HMAC:
-        """A keyed HMAC object to `copy` per message (cheaper than keying each time)."""
         return hmac.new(self._key, digestmod="sha256")
 
     def prefix_fp(self, qgram: str) -> str:
@@ -133,7 +95,6 @@ class Salt:
         return hashlib.blake2b(data, key=self._prefix_key, digest_size=4).hexdigest()
 
     def prefix_hasher(self) -> hashlib.blake2b:
-        """A keyed fingerprint object to `copy` per q-gram."""
         return hashlib.blake2b(key=self._prefix_key, digest_size=4)
 
     def __repr__(self) -> str:
@@ -142,8 +103,6 @@ class Salt:
 
 @final
 class Denylist:
-    """The plaintext deny-list. Its ``repr`` shows only counts; its entries are never printed or raised."""
-
     __slots__ = ("_literals", "_regexes")
 
     def __init__(
@@ -160,9 +119,6 @@ class Denylist:
 
     @classmethod
     def parse(cls, text: str) -> Self:
-        """Parse S10 text. A bad line is refused loudly with its line number only. A star with a gap beside it is refused,
-        because a list in Markdown begins like that and would widen the name. An entry has to fit into what two windows of a
-        long line share, counted in bytes with all signs and gaps."""
         literals: list[tuple[int, str, int, Profile]] = []
         regexes: list[tuple[int, re.Pattern[str]]] = []
         seen: set[tuple[str, Profile]] = set()
@@ -229,12 +185,10 @@ class Denylist:
 
     @classmethod
     def load(cls, path: Path) -> Self:
-        """Load the plaintext list. A missing file is ``leak_denylist_missing``: the caller decides (the hooks fail closed)."""
         return cls.parse(_read_text(path, "leak_denylist_missing"))
 
     @classmethod
     def load_optional(cls, path: Path) -> Self | None:
-        """Only an absent, unconfigured machine list is optional."""
         try:
             return cls.load(path)
         except LeakError as exc:
@@ -251,7 +205,6 @@ class Denylist:
         return len(self._regexes)
 
     def literals(self) -> tuple[tuple[int, str], ...]:
-        """(line, normal form) per literal entry, for the matcher. Never print the result."""
         return tuple((line, normal) for line, normal, _, _ in self._literals)
 
     def profiles(self) -> tuple[Profile, ...]:
@@ -261,7 +214,6 @@ class Denylist:
         return self._regexes
 
     def seal(self, salt: Salt) -> str:
-        """The v3 sealed form uses the same join profiles as local matching."""
         q = _prefix_length(len(normal) for _, normal, _, _ in self._literals)
         lines: list[str] = []
         for _, normal, tokens, profile in self._literals:
@@ -283,8 +235,6 @@ class Denylist:
 
 @final
 class SealedDenylist:
-    """The sealed deny-list. Holds only HMACs; ``repr`` shows counts and the salt id."""
-
     __slots__ = ("_entries", "_profiles", "lines", "q", "regex_local_only", "salt_id")
 
     def __init__(
@@ -376,7 +326,6 @@ class SealedDenylist:
         return self._profiles
 
     def entries(self) -> tuple[tuple[str, int, str], ...]:
-        """(HMAC hex, normal-form length, prefix fingerprint) per entry, in file order (entry n is ``denylist:S<n>``)."""
         return self._entries
 
     def __repr__(self) -> str:

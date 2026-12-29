@@ -1,18 +1,3 @@
-"""Threads that have stopped although somebody waits for them, and unread work that wakes a resting lead.
-
-T3 tells a lead how a task ended that it has delegated. Of a thread that was launched it tells how the first turn ended, and
-nothing after that. So ten threads stood still for a night, and nobody heard of it.
-
-T3 itself notes why a turn has failed. `read` takes that along to the other machines, and it lies on the desk of the lead,
-who reads it between two steps. `tells` is for a lead that takes no step: it is woken once. If the lead has stopped too, the
-owner hears of it. No model is asked for any of it, so it also works while no account has room left.
-
-Looks come from the hooks of agents that work. When everybody rests there are none, and that is when it matters. So as long as
-something is still to come, one process sleeps on this machine until then (`sleeps`), and starts the next look.
-
-Nothing here touches an account. Whoever looks after the accounts does that. `goes_on` lets a thread go on whose account is
-empty, and only that."""
-
 import json
 import os
 import re
@@ -49,13 +34,9 @@ from harness_core.who_hears import Hears
 
 STEP_S: Final = 5
 LONG_S: Final = 20
-"""If T3 is slow, no more are told in one go after so long. The others come at the next look."""
 PHONE_S: Final = 180
-"""The owner's phone asks every 90 seconds, and the command gives it 150."""
 TOGETHER_S: Final = 300
-"""So long the owner's phone waits for more of the same moment, so that it rings once for all of it."""
 NIGHT_S: Final = 900
-"""The same between 23:00 and 7:00, as long as `account-helper` waits then with its own."""
 
 _RUNS: Final = "orchestration_v2_projection_runs"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
@@ -72,7 +53,6 @@ _WHY_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         "ordinal": "INTEGER",
     }
 }
-"""Apart from the others: that a thread has stopped is said also if the reason can't be read."""
 _WHY_INDEXES: Final = {_ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}
 _FUNCTIONS: Final = (
     *("coalesce", "json_array", "json_extract", "json_group_array", "json_valid"),
@@ -93,7 +73,6 @@ _ROW: Final = f"""
               ORDER BY y.ordinal DESC LIMIT 1), -1)
        ORDER BY x.ordinal DESC) f
 """
-"""Failed turns since the last good one, the newest first. Each message to a stopped thread adds one."""
 _LAST: Final = f"""
     SELECT r.thread_id, ({_ROW}), {_json("r", "providerInstanceId")}
       FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value
@@ -120,8 +99,6 @@ def _seconds(said: object) -> float:
 
 
 def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
-    """The kind, a sentence, and when there is room again. An address in a provider's words helps nobody here, and what looks
-    like a secret goes nowhere."""
     class_, message, again = json.loads(failure or "[null, null, null]")
     if class_ == "usage_limit":
         whose = goes_on.NAMES.get(str(by)) or threads.one_line(by, 40) or "The provider"
@@ -133,11 +110,6 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
 
 
 def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row]:
-    """The open threads of this machine whose last turn ended with an error, for the desks of their leads. A reader that `fresh_readers` has
-    begun is none of them: another one begins in its place, and whoever wakes the first one gets two. T3 brings the end of its
-    own children to whoever delegated them, so they count only if that one can't hear it. A stop keeps its number as long as the
-    thread stands still for the same reason, so its lead is woken once. A turn that did work begins a new wait if the account
-    ran out in it. Why it waits is no news. That there is a way for a reader is, the first time."""
     found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
     failed = {
@@ -223,22 +195,15 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
 
 
 def _giver(world: World, thread: str) -> str:
-    """Whoever wrote to a thread last. Empty if nobody did for a day. Whether they hear it beside its lead is decided where they
-    are."""
     its = [(when, sender) for (to, sender), when in world.heard.items() if to == thread != sender[1]]  # fmt: skip
     return "\t".join(max(its)[1]) if its else ""
 
 
 def _phone() -> Path:
-    """The way of whoever looks after the accounts to the owner's phone. Never by `PATH`: a trial with a home of its own must
-    not ring a real phone."""
     return Path.home() / ".local/bin/account-helper"
 
 
 def tell_owner(state: str, text: str, *ids: str) -> None:
-    """In a process of its own: the command waits until a phone has shown it. If none has, the next one that looks tries it
-    again with the same key, and nobody is told twice. What comes from now on belongs to the next moment, which may have begun
-    already."""
     why, began = "account-helper can't be started", time.time()
     try:
         done = subprocess.run(
@@ -261,20 +226,15 @@ def tell_owner(state: str, text: str, *ids: str) -> None:
 
 
 OWNER: Final = ""
-"""Under this name it is noted what the owner has been told."""
 
 
 def _due(ask: Ask) -> float:
-    """When it has waited long enough. A message may still be on its way, which whoever asks sends as well. A piece that comes back from the
-    main line has none."""
     if ask.sender[1].startswith(desk.LANDS):
         return ask.when
     return ask.when + (desk.UNREAD_S if ask.kind in desk.KINDS else desk.STOOD_S)
 
 
 def _unheard(world: World) -> list[tuple[Ask, Hears]]:
-    """What is open and has not been read by whoever hears of it now, the oldest first. That a thread has gone on wakes
-    nobody."""
     found: list[tuple[Ask, Hears]] = []
     for ask in sorted(world.asks, key=lambda ask: ask.when):
         if (
@@ -289,7 +249,6 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
 
 
 def _ready(state: Path, world: World) -> list[tuple[desk.Line, Address]]:
-    """Only the lead's own machine can wake them. Check the newest state even if an older one was ready."""
     found: list[tuple[desk.Line, Address]] = []
     ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.said < who_hears.OLD_S]  # fmt: skip
     for line in landing.later(state, world, ready):
@@ -305,12 +264,10 @@ def _ready(state: Path, world: World) -> list[tuple[desk.Line, Address]]:
 
 
 def _acts(world: World, ask: Ask, hears: Hears) -> bool:
-    """Whether this machine has to do something about it."""
     return _acts_for(world, ask.sender, hears)
 
 
 def _acts_for(world: World, sender: Address, hears: Hears) -> bool:
-    """A lead is woken by its own machine, and all else is up to that of the thread."""
     if hears.how in (who_hears.STEP, who_hears.LATER):
         return False
     by = hears.whom if hears.how == who_hears.WAKE and hears.whom else sender
@@ -318,8 +275,6 @@ def _acts_for(world: World, sender: Address, hears: Hears) -> bool:
 
 
 def tells(state: Path, now: float) -> None:
-    """Wake a lead of this machine that rests, and tell the owner what nobody else can hear. Each of it once. Then see to it
-    that somebody looks again when the next thing is due."""
     if stays.touched() or not (here := threads.machine()):
         return
     cannot = ""
@@ -358,8 +313,6 @@ def tells(state: Path, now: float) -> None:
 
 
 def _goes_on(state: Path, world: World, now: float) -> float:
-    """Let those go on whose account is empty. Whatever goes wrong there takes nothing from the others. It also closes readers
-    that would cost an account later and that nobody waits for."""
     try:
         at, cannot = goes_on.look(state, world, now), ""
     except goes_on.ODD as exc:
@@ -371,14 +324,12 @@ def _goes_on(state: Path, world: World, now: float) -> float:
 
 
 def _told(state: Path) -> dict[tuple[str, str], float]:
-    """What was told to whom, and when. Also since when somebody is deaf, and what went wrong."""
     with migration_view.opened(desk.store(state)) as db:
         ask = "SELECT thread, what, at FROM desk_told WHERE thread = '' OR what IN ('deaf', 'tried:woke')"
         return {(row[0], row[1]): row[2] for row in db.execute(ask)} if db else {}
 
 
 def _blind(state: Path, slot: str, cannot: str, now: float) -> None:
-    """What the desk says of this machine as long as it is so. The look and the phone each say their own."""
     begin = f"blind:{slot}:"
     last = {what for who, what in _told(state) if not who and what.startswith(begin)}
     if last != (new := {f"{begin}{cannot}"} if cannot else set[str]()):
@@ -388,7 +339,6 @@ def _blind(state: Path, slot: str, cannot: str, now: float) -> None:
 
 
 def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: float) -> dict[str, float]:  # fmt: skip
-    """Since when these can't be reached. Whoever can is no longer among them, and nobody is before it was tried."""
     since = {who: at for (who, what), at in _told(state).items() if what == "deaf"}
     gone, new = since.keys() - {*names}, {*tried} - since.keys()
     if gone or new:
@@ -399,7 +349,6 @@ def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: floa
 
 
 def _wakes(unheard: Collection[tuple[Ask, Hears]]) -> dict[Address, list[Ask]]:
-    """What each lead hears that has to be woken for it."""
     of: dict[Address, list[Ask]] = defaultdict(list)
     for ask, hears in unheard:
         if hears.whom and hears.how == who_hears.WAKE:
@@ -408,10 +357,6 @@ def _wakes(unheard: Collection[tuple[Ask, Hears]]) -> dict[Address, list[Ask]]:
 
 
 def _tells(state: Path, world: World, now: float) -> str:
-    """Returns what could not be done, and nothing if all is well. A reader gets time to start, and an urgent message with the
-    same line time to arrive. What a message has brought counts as known, also if the hooks of that lead don't run. All of it
-    goes in one message, or there would be a second one for the rest. Only what can't wait makes somebody deaf, and a hand-in
-    never rings the phone."""
     began = time.monotonic()
     unheard = [one for one in _unheard(world) if _acts(world, *one)]
     due = [one for one in unheard if _due(one[0]) <= world.at]
@@ -482,9 +427,6 @@ def _tells(state: Path, world: World, now: float) -> str:
 
 
 def _owner(state: Path, world: World, rings: Collection[tuple[Ask, Hears]], now: float) -> str:  # fmt: skip
-    """What nobody else can hear, all of one moment in one line. A stop goes one step up, to whoever gave the thread its work,
-    and that is the owner if they began it. So one lead that stops is one message, however many wait for it. It leaves our
-    machines, so it names no thread and quotes nobody. Returns why it can't be told."""
     told = _told(state)
     new = {ask.id: (ask, hears) for ask, hears in rings if (OWNER, f"owner:{ask.id}") not in told}  # fmt: skip
     if not new:
@@ -514,7 +456,6 @@ def _together(now: float) -> int:
 
 
 def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
-    """For a phone. The machine stands above it already. Each thread counts once, and only if it waits now."""
 
     def many(n: int, one: str, more: str) -> list[str]:
         return [] if not n else [one if n == 1 else f"{n} {more}"]
@@ -540,14 +481,10 @@ def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
 
 
 EACH_S: Final = 300
-"""So often somebody looks as long as a thread works here. One that ends with an error starts no hook."""
 OFF: Final = "HARNESS_DESK_ALARM"
-"""Set to `off`, nobody sleeps on this machine. For tests, which would leave them behind."""
 
 
 def look_again(state: Path, key: str, at: float, wait: float = 5) -> None:
-    """See to it that somebody on this machine looks again then, for whoever needs it. A new time takes the place of the last
-    one under the same key, and 0 takes it away."""
     with desk.writing(state, wait) as db:
         db.execute("DELETE FROM desk_due WHERE key = ?", (key,))
         if at:
@@ -557,7 +494,6 @@ def look_again(state: Path, key: str, at: float, wait: float = 5) -> None:
 
 
 def _asked_for(state: Path, now: float) -> list[float]:
-    """The times that somebody has asked for. What is due is over with this look."""
     with migration_view.opened(desk.store(state)) as db:
         there = "SELECT 1 FROM sqlite_master WHERE name = 'desk_due'"
         if db is None or not db.execute(there).fetchone():
@@ -570,11 +506,6 @@ def _asked_for(state: Path, now: float) -> list[float]:
 
 
 def _next(state: Path, world: World, now: float) -> float:
-    """When the next thing is due that no hook tells of. 0 if there is none. What is due already and still not done is tried
-    again after `EACH_S`, so nobody ever sleeps for good over something. If T3 can't be read here, or who has stopped, nobody
-    knows what is due. After an hour whoever is above hears it, on whichever machine. Another machine may be switched off before
-    it has read something, so a look asks it again before anybody calls it silent. Whoever rests can owe
-    their lead an answer after `REST_S`."""
     at, told = _asked_for(state, now), _told(state)
     here = [how for who, how in world.states.items() if who[0] == world.here]
     if (
@@ -619,7 +550,6 @@ def _next(state: Path, world: World, now: float) -> float:
 
 
 def alarm(state: Path) -> Path:
-    """A file whose time says when somebody looks again. Without it nobody waits for anything."""
     return desk.store(state).parent / "alarm"
 
 
@@ -636,7 +566,6 @@ def nobody_sleeps(state: Path) -> bool:
 
 
 def wakes_at(state: Path, at: float) -> None:
-    """See to it that somebody on this machine looks again then, or sooner if somebody else needs it."""
     note, now = alarm(state), time.time()
     files.ensure_private_dir(note.parent, base=state)
     with suppress(FileNotFoundError):
@@ -650,10 +579,6 @@ def wakes_at(state: Path, at: float) -> None:
 
 
 def sleeps(folder: str) -> None:
-    """Until the alarm, in a process of its own, and then start a look. There is one on each machine, for some minutes: the look
-    sets the next alarm. It ends at once when the alarm is gone. The place is free before the look begins, because that sets the
-    next alarm and starts whoever sleeps until then. Somebody may have set the alarm while this one was still there, and started
-    nobody for that reason."""
     state = Path(folder)
     with suppress(HarnessError, OSError):
         with files.exclusive_lock(_bed(state), timeout_s=0):

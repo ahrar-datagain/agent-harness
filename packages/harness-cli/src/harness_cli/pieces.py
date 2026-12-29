@@ -1,5 +1,3 @@
-"""`harness work add`: what was found goes into the list of the ticket where it belongs."""
-
 import argparse
 import json
 import shlex
@@ -15,7 +13,6 @@ from harness_core.errors import HarnessError, render
 
 type Said = tuple[pieces.Row, list[str]]
 
-# The last three are mistakes in the harness itself.
 FAILS = (HarnessError, OSError, UnicodeError, LookupError, TypeError, AttributeError)
 
 
@@ -41,7 +38,6 @@ def run(opts: argparse.Namespace, ws: Path, project: str, rules: leak.Ruleset | 
 
 
 def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
-    """Where the harness itself broke, only the place is said. What the error says can have a name in it."""
     code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     if isinstance(exc, pieces.No):
         why = exc.said
@@ -65,7 +61,6 @@ def ticket_key(given: str) -> str:
 
 
 def project_for(ws: Path, given: str, keys: Sequence[str]) -> str:
-    """As it is given, as the tickets say, as this folder says, or by its name. Each is only asked if the ones before don't know."""
     find = colophon_tickets.discover_project
     found = (
         find(ws, explicit=given or (keys[0].rpartition("-")[0] if keys else ""))[0]
@@ -78,7 +73,6 @@ def project_for(ws: Path, given: str, keys: Sequence[str]) -> str:
 
 
 def _targets(given: Sequence[str], count: int) -> dict[int, str]:
-    """The ticket for each finding, by its place."""
     found: dict[int, str] = {}
     for one in given:
         number, _, key = one.rpartition("=")
@@ -95,7 +89,6 @@ def _asked(query: str) -> list[pieces.Row]:
 
 
 def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
-    """Refuse what can't become a line, and what can't take one, before anything is written."""
     from_ = [row["key"] for row in rows]
     keys = [*dict.fromkeys([*from_, *targets])]
     there = {row["key"]: row for row in _asked(f"key in ({', '.join(keys)})")}
@@ -113,7 +106,6 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
 
 
 def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | None) -> Said:  # fmt: skip
-    """After a break some tickets are closed already. The others keep their number."""
     tickets = [*dict.fromkeys(map(ticket_key, opts.tickets))]
     screen = rules or leak.Ruleset.local()
 

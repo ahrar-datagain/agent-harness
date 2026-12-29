@@ -1,7 +1,3 @@
-"""What one agent sees of everybody's migrations, from the map that `migration_map` has kept.
-
-A turn reads this. So it imports little, asks Git nothing and waits for nobody."""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,25 +36,19 @@ CREATE TABLE IF NOT EXISTS facts(
     + ", WITHOUT ROWID;"
 )
 READER: Final = f"4-{sys.version_info.major}.{sys.version_info.minor}"
-"""What a file says depends on the rules in `migration_map.facts` and on the Python that takes it apart. Raise it with
-the rules."""
 FOLDERS: Final = ("alembic/versions", "migrations/versions")
-"""Where a repository that nobody has read yet can have migrations. The same as in `sensors`, which a turn need not load."""
 FRESH_S: Final = 180
 LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
 _ORDER: Final = "held ring clash alike numbers function far out parent older again table unseen".split()
-"""First what goes wrong when branches are joined, then old copies, then what is only good to know."""
 MOVED: Final = "_moved"
-"""As `radar.MOVED`, which a turn loads only where it is needed."""
 
 
 class Late(BaseException):
-    """The time is up. No `except` for ordinary errors may catch this and go on."""
+    pass
 
 
 def store(state: Path, git: Path) -> Path:
-    """Where the map of a repository is kept. All its checkouts share the Git folder, so they share the map."""
     name = hashlib.sha256(os.fsencode(git)).hexdigest()[:24]
     return state / "migrations" / f"{name}.sqlite3"
 
@@ -67,9 +57,6 @@ def store(state: Path, git: Path) -> Path:
 def writing(
     state: Path, at: Path, wait: float = 5, also: str = ""
 ) -> Generator[sqlite3.Connection]:
-    """`also` are the tables of another list that is kept in the same way. Whoever reads finds all of them or none. Mostly all
-    tables are there. One that an update adds is made under the lock that every writer takes here, by whoever gets it first, and
-    nobody waits twice."""
     files.ensure_private_dir(at.parent, base=state)
     with files.connection(at, wait, write=True) as db:
         files.share_sqlite(db)
@@ -90,7 +77,6 @@ def writing(
 
 @contextmanager
 def opened(at: Path, wait: float = 1) -> Generator[sqlite3.Connection | None]:
-    """What is kept, or nothing: also where whoever made the file was ended before anything was in it."""
     if not at.is_file():
         yield None
         return
@@ -106,11 +92,6 @@ def kept(db: sqlite3.Connection, *names: str) -> Row:
 
 
 def replace_map(db: sqlite3.Connection, names: Collection[str] = ()) -> None:
-    """Remove only the parts that are no longer in the map, inside its writer's transaction.
-
-    A WITHOUT ROWID lookup of 'reserved' can read the entire adjacent 'look' value just to compare keys.
-    Give migration maps a separate name index when refreshed. Keep the receipts and issuer data in place.
-    """
     db.execute(
         """DELETE FROM kept WHERE (name GLOB 'at:*' OR name IN ('look','ledger','reserved','history','logs','trees','read'))
            AND name NOT IN (SELECT value FROM json_each(?))""",
@@ -130,11 +111,6 @@ def replace_map(db: sqlite3.Connection, names: Collection[str] = ()) -> None:
 def headers(
     state: Path, folder: Path, oids: Collection[str]
 ) -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Number and parents of the migrations with these blobs, as far as the map has read them.
-
-    It keeps only what its last look needed. So one that is missing here can be a migration all the same, and whoever asks
-    reads it. The same goes for one of which the map could not read everything.
-    """
     import sqlite3
 
     found: dict[str, tuple[str, tuple[str, ...]]] = {}
@@ -151,7 +127,6 @@ def headers(
 
 
 def listed(names: Sequence[str], most: int = 3) -> str:
-    """Names in one breath: the first few, and how many more there are."""
     more = f" and {len(names) - most} more" if len(names) > most else ""
     return ", ".join(names[:most]) + more
 
@@ -168,7 +143,6 @@ def is_placeholder(rules: Row, number: str) -> bool:
 
 
 def placeholder(rules: Row, numbers: Collection[str]) -> str:
-    """Continue above the last placeholder here, then use a gap if the last range is full."""
     prefix = rules["placeholder"]
     if not prefix:
         return ""
@@ -187,7 +161,6 @@ def placeholder(rules: Row, numbers: Collection[str]) -> str:
 
 
 def suggestion(m: Row, numbers: Collection[str], proposed: str = "") -> str:
-    """The next step for a writer. Only a request for a real number uses the allocator in a placeholder project."""
     if m["rules"]["placeholder"] and not m["unsure"]:
         if number := placeholder(m["rules"], numbers):
             return f"use placeholder {number} (free here)"
@@ -196,7 +169,6 @@ def suggestion(m: Row, numbers: Collection[str], proposed: str = "") -> str:
 
 
 def _next(m: Row) -> str:
-    """A machine that keeps the list is not the person who gives numbers. A thread ID is no name either."""
     if not m["rules"]["placeholder"] or m["unsure"]:
         return f"next free {m['next']}"
     if not m["next"].startswith("use placeholder "):
@@ -211,13 +183,10 @@ def _next(m: Row) -> str:
 
 
 def reach(high: int) -> int:
-    """Far above a number is what is more than twice as high and a thousand on top. There begins another group of numbers,
-    or somebody has made a slip. Where all are dates, the line itself is as high, and none of them is far above it."""
     return 2 * high + 999
 
 
 def highest(rules: Row, top: int, numbers: Iterable[str]) -> int:
-    """The highest number that counts, from the line on: none that is far above the next lower one, and no placeholder."""
     ever = sorted({0, *(int(n) for n in numbers if not is_placeholder(rules, n))})
     if not rules["set"] or not top:
         return ever[-1]
@@ -229,10 +198,6 @@ def highest(rules: Row, top: int, numbers: Iterable[str]) -> int:
 
 
 def free(m: Row, numbers: Collection[str]) -> str:
-    """The first number above all that were ever seen, or words that say why nobody can tell.
-
-    A placeholder does not count, and is never given out either. What is far above the line does not count either. That far
-    above begins another group: placeholders that no setting names."""
     if m["unsure"]:
         return f"not clear, {m['unsure'][0]}"
     if there := m.get("giver"):
@@ -250,9 +215,6 @@ def free(m: Row, numbers: Collection[str]) -> str:
 
 
 def numbers(ledger: Path, wait: float = 0.1) -> dict[str, list[str]]:
-    """Every number that was ever seen, by folder. `locks` writes them, and they are never fewer.
-
-    A turn waits no longer than this. Whoever asks for a number has time."""
     found: dict[str, list[str]] = {}
     with closing(files.open_sqlite(ledger, timeout=wait)) as db:
         if not files.has_schema(db):
@@ -263,14 +225,12 @@ def numbers(ledger: Path, wait: float = 0.1) -> dict[str, list[str]]:
 
 
 def place_of(m: Row, folder: str) -> str:
-    """The branch or worktree that a folder lies in."""
     at = {name: p["checkout"] for name, p in m["places"].items() if p["checkout"]}
     inside = [name for name in at if Path(folder).is_relative_to(at[name])]
     return max(inside, key=lambda name: len(at[name]), default="")
 
 
 def part(m: Row, place: str) -> Row:
-    """What of the map one branch or worktree is told. The rest a turn need not read."""
     here = [r for r in m["migrations"] if place in r["places"]]
     mine = {r["number"] for r in here}
     near = mine | {parent for r in here for parent in r["parents"]}
@@ -293,8 +253,6 @@ def part(m: Row, place: str) -> Row:
 
 
 def for_turn(m: Row, place: str) -> Row:
-    """Only the branch in question needs its name here. A popular migration can stand on hundreds of other branches.
-    Keep their display name and the answer to the one question about them: which of ours they follow."""
     own = part(m, place)
     rows: list[Row] = own["migrations"]
     compact = rows.copy()
@@ -332,35 +290,29 @@ def holder(slot: Row) -> str:
 
 
 def far(slot: Row) -> str:
-    """On which other machine it was asked for. Only such a wish has an ID. A folder can be called `work on it` too."""
     _, on, machine = slot.get("checkout", "").rpartition(" on ")
     return on + machine if on and slot.get("asked") else ""
 
 
 def whose(r: Row) -> str:
-    """Where a migration is, and of which thread."""
     of = listed(r.get("threads", []), 1)
     name = f"{r['number']} {r['name']}".rstrip()
     return f"{name} is on {at(r)}" + (f", of {of}" if of else "")
 
 
 def foreign(whom: str, r: Row, before: bool = False) -> bool:
-    """Whether a migration is clearly of another thread. If nothing says so or not, it is as it was `before`."""
     if (threads := r.get("threads")) and re.fullmatch(r"\S+:\S+", whom):
         return whom not in threads
     return before
 
 
 def ends(rows: Iterable[Row]) -> list[str]:
-    """The numbers that none of these follows."""
     rows = [*rows]
     above = {parent for r in rows for parent in r["parents"]}
     return sorted({r["number"] for r in rows} - above, key=order)
 
 
 def ring(rows: Iterable[Row]) -> list[str]:
-    """Numbers that follow each other round and round, so that none of them can run. Whoever follows nobody here is in no ring,
-    and neither is whoever nobody follows."""
     up: dict[str, set[str]] = defaultdict(set)
     for row in rows:
         up[row["number"]] |= {*row["parents"]}
@@ -386,21 +338,17 @@ def ring(rows: Iterable[Row]) -> list[str]:
 
 
 def own_ends(m: Row, place: str) -> list[str]:
-    """What a new migration on this branch has to follow. More than one means that nobody can tell. An older map lacks the full
-    count, and the open migrations alone can't prove a split."""
     if place in m["places"]:
         return list(m["places"][place].get("heads", ()))
     return ends(r for r in m["migrations"] if not r["places"])
 
 
 def riddle(m: Row, place: str) -> str:
-    """A file on this branch that does not say everything, so that nobody can tell what follows what."""
     rows = [r for r in m["migrations"] if place in r["places"] and r["problem"]]
     return f"{rows[0]['file']}, {rows[0]['problem']}" if rows else ""
 
 
 def _chain(rows: Iterable[Row]) -> str:
-    """Who follows whom, as `1158 > 1160, 1159`. Only a real parent stands before a `>`."""
     up: dict[str, set[str]] = defaultdict(set)
     for row in rows:
         up[row["number"]] |= {*row["parents"]}
@@ -446,7 +394,6 @@ def _follows(near: list[Row], rows: list[Row]) -> Callable[[Row], bool]:
     unique = {r["number"] for r in near} - shared.keys()
 
     def follows(row: Row) -> bool:
-        """Two can have one number. Then only a branch that has mine as well follows mine."""
         if "after" in row:
             return not indices.isdisjoint(row["after"])
         return any(
@@ -458,7 +405,6 @@ def _follows(near: list[Row], rows: list[Row]) -> Callable[[Row], bool]:
 
 
 def _mine(m: Row, me: Collection[str] | None) -> list[Row]:
-    """The map assigns new files in a worktree too. A copy of somebody else's file is still theirs."""
     place = next(iter(m["places"]), "")
     branch = place and "/" + (m["places"][place]["branch"] or "?")
     shared = place and any(f"/{line['ref']}".endswith(branch) for line in m["lines"])
@@ -479,7 +425,6 @@ def _mine(m: Row, me: Collection[str] | None) -> list[Row]:
 
 
 def _involved(w: Row, mine: set[str]) -> bool:
-    """Any side can be ours. Older maps name all sides only in their display text."""
     if w["number"] in mine:
         return True
     if "numbers" in w or "ring" in w:
@@ -492,8 +437,6 @@ def _involved(w: Row, mine: set[str]) -> bool:
 
 
 def _hints(m: Row, me: Collection[str] | None = None) -> Row:
-    """Filter before sorting or taking two, even on the first turn with an older map. Status keeps the whole part. The giver and
-    the holder still hear of their reservation, even where the file belongs to somebody else."""
     place = next(iter(m["places"]), "")
     mine = {r["number"] for r in _mine(m, me)}
     inherited = m.get("inherited", 0)
@@ -515,7 +458,6 @@ def _mark(value: object) -> str:
 
 
 def _action(w: Row, place: str) -> str:
-    """The short instruction for a turn. Status gives all sides and names."""
     number = w["number"]
     if w["kind"] == "older" and "version" in w:
         return f"{number} is newer on {w['by']}: take that one"
@@ -535,7 +477,6 @@ def _action(w: Row, place: str) -> str:
 
 
 def four(m: Row, me: Collection[str]) -> Row:
-    """Before mine, mine, after mine, next free, and what does not fit together with others. From one part of the map."""
     place = next(iter(m["places"]), "")
     rows = [r for r in m["migrations"] if r["places"]]
     here = [r for r in rows if place in r["places"]]
@@ -611,7 +552,6 @@ def four(m: Row, me: Collection[str]) -> Row:
 
 
 def at(row: Row) -> str:
-    """Where a migration is, in a word: with its owner if that one has it, otherwise the places."""
     return (
         row.get("display")
         or row.get("owner")
@@ -627,7 +567,6 @@ def _sorted(m: Row) -> list[Row]:
 
 
 def say(w: Row, place: str = "") -> str:
-    """One sentence about what does not fit. With a place it speaks to whoever works there."""
     number, name = w["number"], f"{w['number']} {w['name']}".strip()
     here = place in w["places"]
     on = "your branch" if here else listed([p for p in w["places"] if p != place])
@@ -687,7 +626,6 @@ def say_dropped(d: Row) -> str:
 
 
 def in_line(mine: Row, m: Row) -> str:
-    """The four things in one line."""
     parts = [("none of yours, last", _ends(m)), ("being written", listed(m["writing"]))]
     if mine["mine"] or mine["others"] or mine["reserved"]:
         parts = [
@@ -707,7 +645,6 @@ def _ends(m: Row) -> str:
 
 
 def on_line(m: Row) -> list[str]:
-    """Clashes in the published files themselves, independent of which branches are open."""
     return [
         f"{line['ref']} · {issue}"
         for line in m["lines"]
@@ -716,7 +653,6 @@ def on_line(m: Row) -> list[str]:
 
 
 def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
-    """The map as text. For an agent what concerns it, and with `whole` everything."""
     own = part(m, place) | {"reserved": m["reserved"]}
     mine = four(own, me)
     rows = [r for r in m["migrations"] if r["places"]]
@@ -776,8 +712,6 @@ def _open(r: Row) -> str:
 
 
 def _is_for_arrivals(git: Path) -> bool:
-    """Whether this is the Git folder of the empty repository into whose folders the threads of a project come from other
-    machines."""
     main = git.parent
     if git.name != ".git" or not main.name.endswith(MOVED):
         return False
@@ -787,8 +721,6 @@ def _is_for_arrivals(git: Path) -> bool:
 
 
 def checkouts(folder: Path) -> list[tuple[Path, Path]]:
-    """The checkouts that a folder lies in or holds, each with its Git folder. Read from files, without Git. The folder of
-    a thread that has arrived is one itself, of an empty repository, and what the thread works in lies in it."""
 
     def found(at: Path) -> list[tuple[Path, Path]]:
         dot = at / ".git"
@@ -821,7 +753,6 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
 
 
 def away(code: str, *args: str, idle: bool = False) -> subprocess.Popen[bytes]:
-    """Run this with the harness of whoever asks, in a process of its own (`processes.apart`). Nobody has to wait for it."""
     from harness_core import processes
 
     load = f"import sys; sys.path.append(sys.argv[1]); {code}"
@@ -830,7 +761,6 @@ def away(code: str, *args: str, idle: bool = False) -> subprocess.Popen[bytes]:
 
 
 def _begin(folder: Path, state: Path, git: Path) -> None:
-    """One start per machine. A second repository joins the next reading, even if its turn has ended."""
     note = store(state, git).with_suffix(".pending")
     files.ensure_private_dir(note.parent, base=state)
     files.atomic_write(note, os.fsencode(folder), durable=False)
@@ -849,10 +779,6 @@ def _begin(folder: Path, state: Path, git: Path) -> None:
 def _note(
     state: Path, file: Path, who: str, seen: Row, news: Row, now: float, gap: float
 ) -> tuple[bool, bool]:
-    """Whether this turn can show the new warnings and whether it should start the reader.
-
-    Two hooks can read the same old mark. Check it again under the write lock before claiming the warnings. A busy store leaves
-    the warning for the next turn. A broken one needs a new map."""
     import sqlite3
 
     keep = "INSERT INTO kept(name, at, said) VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3"
@@ -870,7 +796,6 @@ def _note(
 
 
 def _changed_since(m: Row) -> bool:
-    """Whether files came or went in one's own folder after the map was read."""
     at = next((p["checkout"] for p in m["places"].values()), "")
     folder = Path(at or "/nowhere", m["folder"])
     return folder.is_dir() and folder.stat().st_mtime > m["at"]
@@ -879,8 +804,6 @@ def _changed_since(m: Row) -> bool:
 def _told(
     state: Path, at: Path, git: Path, who: str = ""
 ) -> tuple[list[Row] | None, Row]:
-    """What is kept for one checkout, and what this agent has read of it. None where nobody has read a map. If the store is
-    broken or busy, the next reading brings it."""
     import sqlite3
 
     mine = f"at:{at.resolve()}"
@@ -901,12 +824,10 @@ def _told(
 
 
 def last(state: Path, at: Path, git: Path) -> list[Row]:
-    """The last hints for this checkout. Nothing if nobody has looked, or there is no folder of migrations."""
     return [_hints(m) for m in _told(state, at, git)[0] or ()]
 
 
 def copied(there: Row | None, now: float) -> str:
-    """How old the reservations of the machine are that gives the numbers, if that is not this one."""
     if not there or now - there["at"] < 60:
         return ""
     old = f"{int(now - there['at']) // 60} min ago" if there["at"] else "not read yet"
@@ -921,8 +842,6 @@ def turn(
     thread: str = "",
     touched: bool = False,
 ) -> str:
-    """What an agent reads of its migrations, and nothing where there are none. At the start of a turn that is only what has just
-    become red for this thread. Whoever has one in hand (`touched`) gets all numbers, in a few lines."""
     who = "seen:" + (thread or min(me, default=""))
     return "\n".join(_lines(state, folder, me, now, who, touched) or ())
 
@@ -935,8 +854,6 @@ def _lines(
     who: str = "",
     touched: bool = True,
 ) -> list[str] | None:
-    """Give a new clash room even when the workspace has several repositories. Only an agent at work starts a reading. What was
-    not shown is new the next time as well."""
     known = False
     notes: list[tuple[Path, Path, Row, Row, bool]] = []
     told: list[tuple[tuple[bool, bool], Row, list[str], Row, Row, Path]] = []
@@ -993,10 +910,6 @@ def _lines(
 def _tell(
     m: Row, me: Collection[str], seen: Row | str | None, now: float, touched: bool
 ) -> tuple[Row, list[str], bool]:
-    """What to remember, the lines and whether a clash needs room. Old readers remembered one string for the whole folder. An
-    old copy would call everything new that was published since then, and `harness migration status` still shows it. A new
-    neighbour or a changed count is no new clash, and only the ones that fit this time are remembered. What is new here is said,
-    also if the same was red before and wasn't for a while."""
     prior: Row = seen if isinstance(seen, dict) else {}
     if m.get("old_copy"):
         return prior, [], False
@@ -1030,7 +943,6 @@ def _tell(
 
 
 def brief(state: Path, folder: Path, me: Collection[str]) -> list[str] | None:
-    """The same lines for whoever asks for them, from what is kept. None if nobody has read a map here."""
     said = _lines(state, folder, me, time.time())
     return said and [said_once.plain(line) for line in said]
 
@@ -1038,7 +950,6 @@ def brief(state: Path, folder: Path, me: Collection[str]) -> list[str] | None:
 _FILE: Final = re.compile(
     r"(?:^|[\s\"'=:(])((?:[^\s\"'=:()]*/)?(?:alembic|migrations?)/(?:[^\s\"'()]*/)?[^\s\"'()/]+\.(?:py|sql))\b"
 )
-"""A file of a migration, alone or in a command."""
 _RUNS: Final = re.compile(
     r"\balembic\s(?:[^|;&\n]*\s)?(?:upgrade|downgrade|revision|merge|stamp)\b"
     r"|\bflask\s+db\s+(?:upgrade|downgrade|revision|migrate|merge|stamp)\b|\bmanage\.py\s+(?:make)?migrat"
@@ -1046,8 +957,6 @@ _RUNS: Final = re.compile(
 
 
 def touched(call: Mapping[str, Any], folder: str) -> str:
-    """The folder of the migration that a call has opened, written or run, and nothing for any other call. It is asked after
-    every step, so it only reads what the call says. Whether there are migrations at all is known by whoever has the map."""
     whole: object = call.get("toolCall")
     said: object = call.get("tool_input") or (cast(Row, whole).get("args") if isinstance(whole, dict) else None)  # fmt: skip
     if not isinstance(said, dict):
@@ -1066,9 +975,6 @@ def _note_of(state: Path, conversation: object) -> Path:
 
 
 def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
-    """For a hook. Whatever goes wrong or takes long here, the turn goes on without this text. Of several calls the last one
-    counts: mostly all are in one folder. Gemini takes no text after a tool, so what it has touched is said at its next step. A
-    helper has the address of its parent, and must not read its warnings for it."""
     folder = payload.get("cwd")
     if not isinstance(folder, str) or not folder:
         return ""
@@ -1104,7 +1010,6 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
         return ""
 
     def said() -> str:
-        """A provider that starts anew can give the same thread another session ID."""
         session = conversation or payload.get("session_id")
         actor = current_actor(session_id=session)
         return turn(state, Path(has or folder), actor_ids(actor), time.time(), actor.thread_id, bool(has))  # fmt: skip
@@ -1113,9 +1018,6 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
 
 
 def in_time(ask: Callable[[], str], what: str, limit_s: float = LIMIT_S) -> str:
-    """The answer, or nothing where it goes wrong or takes too long for a hook. The time can be up in the very moment of the
-    answer, and that counts all the same. Once `over` is set, a signal that arrives late does nothing, so the old handler always
-    comes back."""
     import signal
     import sys
 

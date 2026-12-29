@@ -1,14 +1,3 @@
-"""What each branch has changed itself, and in which place. The one definition of both.
-
-A branch holds much that others have made: what it began from, what it took over, what was joined. It has made what its
-own log says it committed, amended or picked. If several branches say so of one commit, it belongs to the one that did it
-first. A copy of a commit has the same author, time and subject, so it is the same one. A rebase only copies.
-
-A place is the function around a change, as Git names it in the head of each hunk. Where Git names none, as at the top
-of a file or in one without functions, the whole file is the place.
-
-The number of commands does not depend on how many branches, commits or files there are."""
-
 import hashlib
 import os
 import re
@@ -24,26 +13,16 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines
 
 type Places = dict[str, dict[str, str]]
-"""The places in each file, each with a mark of what was changed there. A place without a name is the whole file."""
 
 type Dated = dict[str, list[Any]]
-"""The places in a file, each with the time of its last change and that mark."""
 
 type Diffs = dict[Path, tuple[list[Any], dict[str, tuple[Any, dict[str, str]]]]]
-"""What Git has said of the open files of each checkout, for whoever asks again: for which commit and which rules, and by
-file for which `sign`."""
 
 READER: Final = "4"
-"""What a commit says depends on these rules. Raise it with them."""
 COPIES_S: Final = 90 * 86_400
-"""How far back a commit on a published line is recognised as a copy."""
 YOUNG_NS: Final = 2_000_000_000
-"""A file that was written so shortly before it was read may be written again without a sign, because the clock of a disk
-goes in steps. So nothing is remembered of it."""
 FEW: Final = 100
-"""Of up to so many files Git is asked by name. Of more it is asked for all."""
 MANY: Final = 2_000
-"""Of more new files than this in one checkout only the folders are said."""
 
 _DRIVERS: Final = {
     **dict.fromkeys(("py", "pyi"), "python"),
@@ -53,7 +32,6 @@ _DRIVERS: Final = {
     **{"kt": "kotlin", "rb": "ruby", "sh": "bash", "php": "php", "cs": "csharp"},
     **dict.fromkeys(("ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"), ""),
 }
-"""Drivers of Git. With none it takes a line that begins with a letter, which is right for TypeScript."""
 _NAMED: Final = re.compile(
     r"\b(?:def|class|function\*?|const|let|var|interface|type|enum|func|fn|struct|trait|module|namespace)"
     r"\s+([A-Za-z_$][\w$]*)"
@@ -89,9 +67,6 @@ def ask(
     warned: list[str] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str:
-    """One question to Git about what is here. It locks nothing and writes nothing. `env` comes on top of ours.
-
-    Nobody waits for it, so it takes one processor: to share a few thousand files out costs up to as much again."""
     plain = ("--no-optional-locks", "-c", "core.fsmonitor=false")
     plain += ("-c", "core.preloadIndex=false")
     plain += ("-c", "core.quotePath=false")
@@ -105,8 +80,6 @@ def key_of(author: str, when: str, subject: str) -> str:
 
 
 def place_in(path: str, said: str) -> str:
-    """The name of the place in the head of a hunk. Nothing where it is no place of its own. It is written as other machines get
-    it, or the same place would have two names."""
     said = said.strip()
     if path.rpartition(".")[2].lower() not in _DRIVERS or _HEAD.match(said):
         return ""
@@ -116,8 +89,6 @@ def place_in(path: str, said: str) -> str:
 
 
 def path_in(line: str) -> str:
-    """The file that `diff --git` names. Nothing is renamed, so it is the same path twice, each after a letter and a
-    slash. Git puts one in quotes that has some special character."""
     both = line[len("diff --git ") :]
     one = both[: len(both) // 2]
     if not one.startswith('"'):
@@ -131,8 +102,6 @@ def path_in(line: str) -> str:
 
 
 def _hunks(text: str) -> Places:
-    """The places of each file in a patch without context. Lines of the content begin with a sign, so none is taken for
-    a head. What was changed at the top of a file as well says nothing more than the functions do, so it is left out then."""
     found: dict[str, dict[str, Any]] = {}
     lines: dict[str, list[str]] = defaultdict(list)
     at: dict[str, Any] = {}
@@ -162,7 +131,6 @@ def _hunks(text: str) -> Places:
 
 
 def ranges(places: Mapping[str, Any]) -> list[tuple[int, int]]:
-    """Only for a file without a named place. The mark keeps the lines of the existing diff."""
     if "" not in places:
         return []
     return [
@@ -171,7 +139,6 @@ def ranges(places: Mapping[str, Any]) -> list[tuple[int, int]]:
 
 
 def attributes(folder: Path) -> str:
-    """The option that tells Git which file has which language."""
     at = folder / "languages"
     said = "".join(f"*.{end} diff={how}\n" for end, how in _DRIVERS.items() if how)
     if not at.is_file() or at.read_text() != said:
@@ -186,12 +153,9 @@ _PATCH: Final = (
     *("--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules"),
 )
 _LARGE: Final = ("-c", "core.bigFileThreshold=2m")
-"""Larger files are only called changed. A pattern for what is code makes Git five times slower."""
 
 
 def sign(path: Path, now: int) -> tuple[int, ...] | None:
-    """What is another one as soon as somebody has written the file, also with the same size and time. Nothing for one that
-    is too young to say so."""
     try:
         at = path.lstat()
     except FileNotFoundError, NotADirectoryError:
@@ -209,9 +173,6 @@ def _open(
     head: str,
     rows: Mapping[str, str],
 ) -> Places:
-    """The places of the open files that Git knows, each with what `status` calls it. Git is asked only for those that have
-    changed since the last time: what it says follows from the commit, the rules, the file, and whether it is in the
-    index."""
     now = time.time_ns()
     rules = checkout / ".gitattributes", store / "info/attributes", store / "config"
     about = [head, languages, *(sign(at, now) for at in rules)]
@@ -233,19 +194,12 @@ def _open(
     return at
 
 
-# How many words `status` says before the path, by the kind of the line.
 _BEFORE: Final = {"1": 8, "u": 10, "?": 1}
 
 
 def loose(
     checkout: Path, languages: str, store: Path, known: Diffs
 ) -> dict[str, tuple[float, dict[str, str]]]:
-    """What is in no commit yet: when each file was changed, and its places, each with the mark of its content.
-
-    `store` is where Git keeps what belongs to all checkouts of the repository. If a `.gitattributes` is open, nothing that is
-    known holds, because its rules can lie in any folder. Those that were committed go with the commit. Before the first commit
-    there is nothing to compare with. Many new files are something that was unpacked, and no work on so many files. Of a file
-    that Git doesn't know yet only the time says whether it is still the same."""
     from harness_core import parity
 
     raw = ask(
@@ -283,7 +237,6 @@ def loose(
 
 
 def dated(when: float, places: Mapping[str, str], before: Mapping[str, Any]) -> Dated:
-    """The places of a file that was changed at this time. One that has the same content as before keeps its time."""
     return {
         name: [min(when, last[0]), mark]
         if (last := before.get(name)) and last[1] == mark
@@ -293,7 +246,6 @@ def dated(when: float, places: Mapping[str, str], before: Mapping[str, Any]) -> 
 
 
 def _changed(path: Path) -> float:
-    """When a file was last changed. Of one that is deleted the folder says it, as long as nothing else happens there."""
     for one in (path, *path.parents):
         with suppress(OSError):
             return one.lstat().st_mtime
@@ -322,11 +274,6 @@ def commits(
     before: Collection[str] = (),
     known: Mapping[str, Commit] | None = None,
 ) -> dict[str, Commit]:
-    """What is on these branches and on no published line, each commit before its parents.
-
-    If somebody knows what it was `before` for other branches, with the same published lines, Git says only what is new. After a
-    clock that was behind Git names what is published or known all the same, so that is taken out. No new one is the parent of
-    one that was known, so each still stands before its parents."""
     from harness_core import parity
 
     if not tips:
@@ -351,14 +298,11 @@ def commits(
 
 
 def left(repo: Path, oids: Collection[str]) -> dict[str, Commit]:
-    """Commits that are on no branch any more, because each was made anew by a rebase or an amend. Without them the new
-    one would look as if it had just been made."""
     found = here(repo, oids)
     return _read(repo, "--no-walk=unsorted", data=lines(found)) if found else {}
 
 
 def copies(repo: Path, published: Collection[str], now: float) -> dict[str, str]:
-    """What the published lines have and as which commit, so that a copy of it on a branch is no open change any more."""
     if not published:
         return {}
     raw = ask(
@@ -373,8 +317,6 @@ def copies(repo: Path, published: Collection[str], now: float) -> dict[str, str]
 
 
 class Log(NamedTuple):
-    """What one log of Git says: when each commit was made there, and when each came there first, however it did."""
-
     made: dict[str, int]
     came: dict[str, int]
 
@@ -391,7 +333,6 @@ def read_log(log: Iterable[tuple[str, str, int, str]]) -> Log:
 
 
 def together(one: Log, other: Log) -> Log:
-    """The log of a branch and that of the folder it is in."""
 
     def first(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
         return {**a, **b, **{oid: min(a[oid], b[oid]) for oid in a.keys() & b.keys()}}
@@ -400,8 +341,6 @@ def together(one: Log, other: Log) -> Log:
 
 
 class Mine(NamedTuple):
-    """A commit of one's own: when it was made first, which one it is now, and since when it is that one."""
-
     first: float
     oid: str
     since: float
@@ -410,7 +349,6 @@ class Mine(NamedTuple):
 def _holders(
     found: Mapping[str, Commit], checkouts: Sequence[Checkout]
 ) -> dict[str, int]:
-    """Which checkouts have each commit in their history, one bit for each. Children come before their parents."""
     has: dict[str, int] = defaultdict(int)
     for bit, checkout in enumerate(checkouts):
         if checkout.head in found:
@@ -429,13 +367,6 @@ def own(
     logs: Mapping[str, Log],
     old: Mapping[str, Commit],
 ) -> list[dict[str, Mine]]:
-    """For each checkout its own open commits by their key.
-
-    `logs` has the log of every branch, by the folder of the checkout or by the name of a branch that is in none.
-    `old` are the commits in them that no branch has any more.
-    Whoever made one and has thrown it away since doesn't have it any more. Of two copies it is the one that came last. If one
-    is below the other, that one is named later.
-    """
     bit = {checkout.folder: n for n, checkout in enumerate(checkouts)}
     first: dict[str, tuple[int, str]] = {}
     for where, log in logs.items():
@@ -459,8 +390,6 @@ def own(
 
 
 def facts(repo: Path, wanted: Collection[str], languages: str) -> dict[str, Places]:
-    """What each of these commits changed. It never changes, so whoever asks keeps it. Without a commit Git would answer for the
-    one that is checked out, so then it isn't asked. A line of a file has a sign before it, so none begins like a commit."""
     if not wanted:
         return {}
     asked = ("--stdin", "--no-walk=unsorted", "--no-show-signature", "--format=%x00%H")
@@ -480,7 +409,6 @@ def facts(repo: Path, wanted: Collection[str], languages: str) -> dict[str, Plac
 
 
 def here(repo: Path, tips: Collection[str]) -> list[str]:
-    """Those of these commits that this repository has. Git refuses a question about one that it lacks."""
     if not tips:
         return []
     raw = ask(
@@ -495,10 +423,6 @@ def here(repo: Path, tips: Collection[str]) -> list[str]:
 def checkouts(
     folder: Path, *, exclude: Callable[[Path], bool] | None = None
 ) -> list[tuple[Path, Path]]:
-    """The repositories that a folder lies in or holds, each with its Git folder: the same ones that are landed in and
-    cleaned up. So a worktree beside its repository is no other one, and a submodule belongs to what it lies in.
-
-    One that is broken has its own `.git` as its Git folder. Whoever reads that fails for this one alone, and names it."""
     from harness_core import parity, radar
 
     if not (radar.is_there(folder) and folder.is_dir()):
@@ -511,7 +435,6 @@ def checkouts(
 
 
 def linked(folder: Path) -> list[str]:
-    """The repositories that a folder has only a link to, where they really lie."""
     if not folder.is_dir():
         return []
     with os.scandir(folder) as inside:
@@ -522,13 +445,11 @@ def linked(folder: Path) -> list[str]:
 
 
 def around(folder: Path) -> list[tuple[Path, Path]]:
-    """All repositories that somebody in this folder can change: `checkouts`, and those that it links to."""
     links = [one for at in linked(folder) for one in checkouts(Path(at))]
     return [*dict.fromkeys([*checkouts(folder), *links])]
 
 
 def lines_of(repo: Path) -> list[str]:
-    """What the lines are called at the server on which the work of all comes together. A project can name its own ones."""
     names = {"origin/main", "origin/master", "origin/qa"}
     with suppress(HarnessError, OSError):
         from harness_core import migration_map
@@ -539,7 +460,6 @@ def lines_of(repo: Path) -> list[str]:
 
 
 def _servers_own(repo: Path, names: Iterable[str]) -> list[str]:
-    """What the server itself calls its main line, if it has none of these."""
     from harness_core import parity
 
     known = [f"{parity.REMOTE}{name}" for name in names]
@@ -552,13 +472,6 @@ def _servers_own(repo: Path, names: Iterable[str]) -> list[str]:
 def published(
     repo: Path, wanted: Sequence[str], told: Collection[str]
 ) -> tuple[list[str], list[str]]:
-    """Where the published lines stand, and which of these this repository knows itself.
-
-    A machine that is no copy of the server knows none. It takes what another one has told, and else its own main. One that
-    Git cannot read counts from where it stood last: nothing else takes its place, and what was published stays so. The `main`
-    and `master` of every server count, because a fork follows the line of somebody else. Without a line of a server its own
-    main takes the place, or nothing does, so that has to be sure. Git also speaks of other names that it has passed on its way
-    to these. Another machine may have fetched later: what it knows to be published is so here too, if the commits are here."""
     from harness_core import damaged_names, parity
 
     warned: list[str] = []
@@ -599,11 +512,9 @@ _PUT: Final = re.compile(
     r"(?:rebase|pull)\b.*\(finish\): .* onto (?P<onto>[0-9a-f]{40,64})$"
     r"|(?:rebase|pull)\b.*\(start\): |reset: moving to |branch: (?:Created from|Reset to) |checkout: moving from "
 )
-"""A branch or folder was put on another commit. `onto` is which, if it stands elsewhere afterwards."""
 
 
 def _under(graph: Mapping[str, Commit], tip: str, seen: set[str]) -> set[str]:
-    """`seen` with this commit and all that lies below it, as far down as the first ones that are published."""
     todo = [tip]
     while todo:
         if (at := todo.pop()) not in seen:
@@ -615,13 +526,6 @@ def _under(graph: Mapping[str, Commit], tip: str, seen: set[str]) -> set[str]:
 def put_on(
     moves: Sequence[tuple[str, str, int, str]], graph: Mapping[str, Commit]
 ) -> str | None:
-    """On which commit a branch was put last from outside, by its own log. Empty if its first commit was made on it, and None if
-    the log doesn't say it, also because something is missing in it. `graph` is what is open in all its states.
-
-    Whoever tidies up puts it on a commit that it has had before: `rebase -i HEAD~2`, `reset HEAD~1`, or back to what was
-    there before that. This is no new beginning, or their own commits would be missing. What is published was somebody's
-    beginning, but never counts as one. A commit lies above what was there, so it changes nothing. If the branch went to below
-    its beginning, it begins there. If it went elsewhere and nothing says where to, that is None."""
     found: str | None = None
     had, last = set[str](), "0"
     for before, after, _, why in moves:
@@ -642,23 +546,12 @@ def put_on(
 
 
 class Since(NamedTuple):
-    """From where on the change of a branch is shown."""
-
     commit: str
-    """Empty if it is all that is there, from the very first commit."""
     published: bool
-    """Whether that is the newest published commit in it. Otherwise somebody has begun there."""
     below: int
-    """How many commits lie below it that are not published either."""
 
 
 def since(repo: Path, branch: str, tip: str) -> Since | None:
-    """From where on a branch has changed something. None if nobody can say it.
-
-    That is what isn't published. If it was put on something that isn't published either, it begins there, as long as nothing
-    published has come in since: with that nobody could tell the two apart, and too much is better than too little. Without a
-    branch it is the folder. `began` answers another question: what has to be read before it goes out. Nobody begins on a commit
-    that they have made themselves. Whatever the log looks like, none of those stays out."""
     from harness_core import parity
 
     lines_, _ = published(repo, lines_of(repo), ())
@@ -686,13 +579,6 @@ def since(repo: Path, branch: str, tip: str) -> Since | None:
 
 
 def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
-    """After which commit everything has to be read, and all commits of the branch that are not published yet. If there are
-    some but no commit before them, nothing here is published. And in which second this branch has first made the last one
-    itself, or 0: in a folder of several it can be anybody's. Who has made it, it doesn't say.
-
-    What the branch has made itself is always in it. What it took over in between is too, because nobody can tell for sure
-    that somebody else has read it. If it builds on what is published, or nobody knows what is its own, it is all that isn't
-    published."""
     from harness_core import parity
 
     lines_, _ = published(repo, lines_of(repo), ())
@@ -721,8 +607,6 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
 
 
 def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -> dict[str, list[str] | None]:  # fmt: skip
-    """By the tip of each of these earlier ranges: which commits between `base` and `tip` it didn't have, the oldest first. One that was
-    only made anew by a rebase or an amend it had. None if this repository doesn't have the earlier one."""
     if not read:
         return {}
     there = {*here(repo, {oid for one in read for oid in one})}
@@ -738,8 +622,6 @@ def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -
 
 
 def identity(repo: Path, commit: str = "HEAD") -> str:
-    """What a repository is called on every machine: its first commit. Empty as long as nobody has made one. One that lost its
-    branch has nothing to show either, but its log says that there was one, and that is an error."""
     from harness_core import parity
 
     try:

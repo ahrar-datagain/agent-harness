@@ -1,23 +1,3 @@
-"""Sign in with a name of the vault, and hand the session over. The password is typed by us and seen by nobody.
-
-`sign_in` asks the vault each time, also when it only hands out a session that is kept. Then it looks whether that session
-still works, and signs in anew only if not. What it gives back is an `Answer`: a session that has been proven, or what is
-missing. `say` puts it into words.
-
-**One try.** Once a password was sent and nobody can tell what the site thought of it, it isn't typed again until somebody
-has looked (`settle`) or a day is over. So no account is locked by agents that try it one after the other.
-
-The browser itself is driven by `_sign_in.cjs`. It gets the password over a pipe. No picture, video or trace is made.
-It says what came of it in a `kind` of its own, and never the text of an error: Playwright's errors repeat what was typed. If
-a person is needed, the browser stays, and whoever comes next asks at its socket.
-
-A name can have several addresses, and a person has given each of them. The password is typed on one of those or nowhere.
-
-A session is a secret too: whoever has the file is signed in. It lies in the harness's state, for its own user only and for
-this one name. It goes when the name is taken out of the vault or has a new value, when an address is taken away on which
-the password was typed, and when the person no longer wants the site to remember this browser.
-"""
-
 import contextlib
 import hashlib
 import json
@@ -44,17 +24,12 @@ __all__ = ["ERRORS", "Answer", "Settings", "forget", "say", "settings", "settle"
 type Doc = dict[str, Any]
 
 RUN_S: Final = 140
-"""One run of the browser, from its start to an answer."""
 WAIT_S: Final = 1800
-"""How long a browser stays for a person."""
 QUEUE_S: Final = 180
 CLOSE_S: Final = 14
-"""For a browser to close and to take its files along. It gives up at ten itself."""
 DAY_S: Final = 86_400
 SOON_S: Final = 900
-"""After a site was down, or said that there were too many tries."""
 OFTEN: Final = (3, 600)
-"""So many sign-ins in so many seconds, and something throws the session out again and again."""
 _FORM: Final = 1
 _FOLDER: Final = "harness-sign-in-"
 _RUNNER: Final = Path(__file__).with_name("_sign_in.cjs")
@@ -77,42 +52,27 @@ _ENV: Final = (
     "https_proxy",
     "no_proxy",
 )
-"""Nothing else goes along: one variable can make Playwright, Node or Chrome write down what is typed."""
 
 
 @dataclass(frozen=True)
 class Answer:
     name: str
     kind: str
-    """One of the keys of `_SAYS`."""
     state: Path | None = None
-    """The session, as Playwright's `storageState` file."""
     tab: Path | None = None
-    """A script for sites that keep a part of it in one tab only. Goes into `add_init_script` of the new context."""
     at: str = ""
-    """The page where the proof was seen, or where it ended. Without what stands behind the `?`."""
     to: str = ""
-    """The other address, where one was in the way."""
     words: tuple[str, ...] = ()
-    """What the page said, without the values."""
     typed_on: tuple[str, ...] = ()
-    """On which of the addresses of this name the password was typed just now."""
     trusted: bool = False
-    """The site was told to remember this browser, because the person has said yes to that."""
     ticked: bool = False
-    """The person hasn't said yes, but the page's box for it could not be cleared."""
     offers: bool = False
-    """The site has asked for a code before, and would ask less often if the person allowed it to remember this browser."""
     sent_to: tuple[str, ...] = ()
-    """Other addresses to which the page's own script sent the password."""
     kept_back: tuple[str, ...] = ()
-    """Other addresses that would have got it and did not."""
     unused: tuple[str, ...] = ()
-    """Fields of the entry for which the page has no place."""
     until: float = 0
     since: float = 0
     seen_at: str = ""
-    """Where a person can see the browser from elsewhere."""
     wrong: bool = False
 
     @property
@@ -121,19 +81,15 @@ class Answer:
 
     @property
     def waits(self) -> bool:
-        """A browser is open and goes on as soon as a person has done their part."""
         return self.kind in ("code", "approval", "captcha", "new_password") and self.until > 0  # fmt: skip
 
 
 class Settings(NamedTuple):
     screen: str = ""
-    """An X display of this machine on which every sign-in may be seen, such as ``:99``."""
     seen_at: str = ""
-    """The address where a person sees that screen from elsewhere."""
 
 
 def settings(conf: paths.HarnessPaths) -> Settings:
-    """A file of its own, because an older harness refuses the whole `host.toml` for one part that it does not know."""
     try:
         said = tomllib.loads((host.read(conf.sign_in_toml) or b"").decode())
     except HarnessError, ValueError:
@@ -144,7 +100,6 @@ def settings(conf: paths.HarnessPaths) -> Settings:
 
 
 def _has_screen(chosen: Settings) -> bool:
-    """Over ssh a window would open for nobody."""
     if chosen.screen:
         return True
     if paths.current_platform() == "darwin":
@@ -153,8 +108,6 @@ def _has_screen(chosen: Settings) -> bool:
 
 
 class _Place:
-    """The folder of one name. Whoever changes it holds its lock."""
-
     def __init__(self, conf: paths.HarnessPaths, name: str) -> None:
         self.name = name
         key = hashlib.sha256(name.encode()).hexdigest()[:24]
@@ -174,7 +127,6 @@ class _Place:
             raise HarnessError("sign_in_busy") from None
 
     def read(self) -> Doc:
-        """Nothing if another version of the harness wrote it: that isn't ours to read, and a new sign-in is no harm."""
         found = files.read_state(self.path / "kept.json")
         if not isinstance(found, dict) or found.get("form") != _FORM:
             return {}
@@ -195,7 +147,6 @@ class _Place:
         self._remove(self.state, self.tab)
 
     def empty(self) -> bool:
-        """Everything but the lock, which others may be waiting for. Says whether there was a session."""
         had = self.state.exists()
         waits = self.read().get("waits")
         if waits:
@@ -211,7 +162,6 @@ class _Place:
                     folder.remove_file(one.name, info)
 
     def drop_all_but_marks(self, kept: Doc) -> Doc:
-        """What came of a sign-in goes. What is known about the password itself still holds."""
         self.empty()
         kept = {key: kept[key] for key in ("version", "typed", "ins", "codes") if key in kept}  # fmt: skip
         self.write(kept)
@@ -219,8 +169,6 @@ class _Place:
 
 
 def forget(conf: paths.HarnessPaths, name: str, *, wait_s: float = 0) -> bool:
-    """The name is out of the vault, or means another account now. Says whether a session was here. ``wait_s`` is for whoever
-    can't wait as long as a sign-in may take."""
     place = _Place(conf, name)
     if not place.path.exists():
         return False
@@ -229,10 +177,6 @@ def forget(conf: paths.HarnessPaths, name: str, *, wait_s: float = 0) -> bool:
 
 
 def look_again(conf: paths.HarnessPaths, name: str, *, wait_s: float = 0) -> bool:
-    """An address or the yes was perhaps taken back. If so, its session goes and a browser that waits is closed. A sign-in
-    that is running looks by itself at its end. Says whether something went. What another version wrote goes as well, because no
-    sign-in would hand it out. And if nobody can say what holds now, the session goes too: the next sign-in brings another
-    one."""
     place = _Place(conf, name)
     if not place.path.exists():
         return False
@@ -248,7 +192,6 @@ def look_again(conf: paths.HarnessPaths, name: str, *, wait_s: float = 0) -> boo
 
 
 def _remove_folder(folder: Path) -> None:
-    """One that `_start` has made. A browser that has just ended can still be writing its last files."""
     for _ in range(5):
         with contextlib.suppress(OSError, HarnessError):
             with fs.SafeDir.open(folder.parent, root=folder.parent) as above:
@@ -260,14 +203,11 @@ def _remove_folder(folder: Path) -> None:
 
 
 def _temporary() -> Path:
-    """Chrome puts a socket below it, and a Mac takes no more than 103 signs for the name of one. Its own temporary folder
-    is too long for that already."""
     usual, short = Path(tempfile.gettempdir()), Path("/tmp")
     return short if len(str(usual)) > 32 and os.access(short, os.W_OK) else usual
 
 
 def _sweep() -> None:
-    """Of a machine that went off in the middle of a sign-in. The browser's files in there can hold a session."""
     for folder in _temporary().glob(f"{_FOLDER}*"):
         with contextlib.suppress(OSError):
             info = folder.lstat()
@@ -278,7 +218,6 @@ def _sweep() -> None:
 
 
 def _line(process: subprocess.Popen[bytes], seconds: float) -> Doc | None:
-    """The first line it says. None if it ended or took too long without one."""
     assert process.stdout is not None
     out, text, over = process.stdout.fileno(), bytearray(), time.monotonic() + seconds
     with selectors.DefaultSelector() as ready:
@@ -304,10 +243,6 @@ def _environment(chosen: Settings, folder: Path) -> dict[str, str]:
 
 
 def _start(chosen: Settings, what: Doc, *, window: bool) -> Doc:
-    """One run. If its answer says that a person is needed, the browser is left open, and `folder` says where to find it. The
-    shell starts it and is gone, so a browser that waits for a person is nobody's child here. If it breaks, none of its
-    memory is written to a disk. A program in the background gets no input by itself, so it's handed over. If it ends without a
-    word, nobody knows whether the password was on its way, so it counts as tried."""
     found = ui_proof.probe_browser_runtime()
     if not found["ready"]:
         lacks = [
@@ -366,7 +301,6 @@ def _start(chosen: Settings, what: Doc, *, window: bool) -> Doc:
 
 
 def _until_it_ends(process: subprocess.Popen[bytes], seconds: float) -> None:
-    """It closes its browser first, which is why it isn't stopped at once."""
     assert process.stdout is not None
     over = time.monotonic() + seconds
     with selectors.DefaultSelector() as ready:
@@ -377,7 +311,6 @@ def _until_it_ends(process: subprocess.Popen[bytes], seconds: float) -> None:
 
 
 def _ask(waits: Doc, message: Doc, seconds: float) -> Doc | None:
-    """The browser that waits for a person. None if it is gone."""
     with socket.socket(socket.AF_UNIX) as line:
         line.settimeout(seconds)
         try:
@@ -401,7 +334,6 @@ def _close(waits: Doc) -> None:
 
 
 def _values(entry: vault.Entry) -> Doc:
-    """What goes into which field. Of the hidden ones only the password is typed."""
     fields, hidden = entry.fields, entry.hidden
     secret = "password" if "password" in fields else "".join(hidden[:1])
     if not secret or (secret != "password" and len(hidden) != 1):
@@ -428,12 +360,6 @@ def sign_in(
     code: str = "",
     window: bool = False,
 ) -> Answer:
-    """A signed-in session for ``name``.
-
-    ``start`` is where to begin, if the site sends one on to its sign-in page from there. ``proof`` is a text that only
-    somebody sees who is signed in. Without it a way to sign out has to be there. ``code`` is for a browser that waits
-    for one. ``window`` opens a window, for a person who sits at this machine. The vault is asked only when it's our turn.
-    Whoever waited could otherwise go on with a password that was refused in the meantime, or an address that was taken back."""
     if start:
         start = ui_proof.validate_http_url(start, field="start")
     place, code = _Place(conf, name), code.strip()
@@ -461,8 +387,6 @@ def sign_in(
 
 
 def _taken_back_since(conf: paths.HarnessPaths, place: _Place) -> bool:
-    """Whoever takes something back waits only a moment for a sign-in that is running. So it is looked at once more while the
-    folder is still ours, and after that they find it free."""
     try:
         return _taken_back(place.read(), vault.site(conf, place.name))
     except HarnessError as exc:
@@ -472,8 +396,6 @@ def _taken_back_since(conf: paths.HarnessPaths, place: _Place) -> bool:
 
 
 def _taken_back(kept: Doc, entry: vault.Entry | vault.Site) -> bool:
-    """Whether a session is there, or a browser waits, that the person would not allow any more. Any address counts, because the
-    name, a code or a form can have gone to one where the password was not typed."""
     gone = {*map(_origin, kept.get("pages", []))} - {*map(_origin, entry.pages)}
     trusts = kept.get("trusted", False) or kept.get("waits", {}).get("trusts", False)
     return bool(gone) or (trusts and not entry.trusts)
@@ -494,8 +416,6 @@ class _Work:
     hide: list[str] = field(repr=False)
 
     def answer(self, told: Doc, *, code: str) -> Answer:
-        """Doesn't start where it would only end in the same place: each time the site could send the person a new code. With a
-        captcha in the way the site has most likely not looked at the password. So a person with a window gets one more try."""
         chosen = settings(self.conf)
         if self.window and not _has_screen(chosen):
             raise HarnessError("sign_in_no_screen")
@@ -539,8 +459,6 @@ class _Work:
         return self.kept.get("typed", {}).get("until", 0) > time.time()
 
     def _remember_device(self) -> None:
-        """The session is dead, but a site that was told to remember this browser doesn't ask for a code again. Only then,
-        because what is left of an old session can also be in the way of a new one."""
         if self.kept.get("trusted"):
             state = json.loads(files.read_bytes(self.place.state) or b"{}")
             now, cookies = time.time(), state.get("cookies", [])
@@ -548,9 +466,6 @@ class _Work:
             self.place.write(self.kept)
 
     def _kept_one(self, told: Doc, chosen: Settings) -> Answer | None:
-        """The session that is there, if it works. None if a new one is needed. A text that also stands there without a session
-        proves nothing. If the site or the browser is in trouble, that says nothing about the session. If perhaps only the new
-        text is wrong, it is asked again with the one that has worked before."""
         kept, proven = self.kept, self.kept.get("proven", False)
         if not proven and not told["proof"]:
             return self._as(kept["unclear"], "unclear") if self._held() else None
@@ -582,7 +497,6 @@ class _Work:
         return None
 
     def _worked(self) -> None:
-        """Written down here first. The machine with the vault can be gone by now, and the session is there all the same."""
         self.kept.pop("typed", None)
         self.kept.pop("unclear", None)
         self.kept["proven"] = True
@@ -592,7 +506,6 @@ class _Work:
             self.entry.worked(True)
 
     def _sent(self, got: Doc, kind: str) -> None:
-        """The password was typed, and what the site thought of it is open."""
         now, before = time.time(), self.kept.get("typed", {})
         again = before.get("again", 0) if now - before.get("at", 0) < DAY_S else 0
         self.kept["typed"] = {
@@ -605,10 +518,6 @@ class _Work:
         }
 
     def _done(self, got: Doc, chosen: Settings, *, first: bool = True) -> Answer:
-        """Writes down what came of a sign-in, for the vault and for whoever comes next. The second code offers to have the
-        browser remembered, and no later one does: the person may not want it. An account can also be locked by a wrong code,
-        long after the password was taken. If no form shows, the site perhaps takes what it still knows for a session, so that
-        goes. What is written down here holds also if the vault can't be told."""
         kind, kept, now = str(got["kind"]), self.kept, time.time()
         kept["trusted"] = bool(got.get("trusted")) or kept.get("trusted", False)
         if got.get("waits"):
@@ -646,8 +555,6 @@ class _Work:
         return self._as(got, kind)
 
     def _plain(self, got: Doc) -> Doc:
-        """Without the values, because a page can say back what was typed into it. And without signs that nobody sees: they
-        could steer a terminal, or stand in the middle of a value."""
 
         def one(text: object) -> str:
             seen = "".join(sign for sign in str(text) if sign.isprintable())
@@ -659,7 +566,6 @@ class _Work:
         return plain
 
     def _as(self, got: Mapping[str, Any], kind: str) -> Answer:
-        """The person may have added the address since, so it's looked up once more."""
         said = self._plain(dict(got))
         there = kind in ("signed_in", "kept", "unclear") and self.place.state.exists()
         added = _origin(said["to"]) in map(_origin, self.entry.pages)
@@ -685,10 +591,6 @@ class _Work:
 def settle(
     conf: paths.HarnessPaths, name: str, verdict: Literal["refused", "not_judged"]
 ) -> None:
-    """Somebody has read what the page said after a sign-in whose end we couldn't tell.
-
-    ``refused``: the site said that it's wrong. Nobody gets it again until the person gives a new one.
-    ``not_judged``: the site never looked at it, so it may be typed once more. That counts once a day."""
     place = _Place(conf, name)
     with place.held(conf):
         with vault.using(conf, name, what=f"{vault_list.SIGN_IN}, said what the page answered") as entry:  # fmt: skip
@@ -718,7 +620,6 @@ ERRORS: Final[dict[str, str]] = {
     "sign_in_said_before": "That was said once today already, and the site still gave no clear answer. The person who gave the password has to look.",
     "sign_in_settings": "The file sign-in.toml with the harness's settings is not right. It takes `screen` and `seen_at`, both as text.",
 }  # fmt: skip
-"""What the errors of this module mean, for whoever prints them."""
 
 _UNTYPED: Final = "The password was not typed."
 _ASK: Final = (
@@ -779,8 +680,6 @@ def _can_be_added(to: str) -> bool:
 
 
 def say(answer: Answer) -> str:
-    """For the agent: what it has, or what is missing and who can do it. The page has chosen the name of its address, and a name
-    can hold signs that a shell would run. So that is quoted."""
     lines = [_SAYS[answer.kind].format(name=answer.name, at=answer.at, to=answer.to)]
     if answer.kind == "unclear" and answer.to:
         lines.append(f"It ended at {answer.to}, which is no address of this name and wants more there. Perhaps the password was wrong.")  # fmt: skip

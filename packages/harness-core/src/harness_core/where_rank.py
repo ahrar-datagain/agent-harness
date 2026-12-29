@@ -1,13 +1,3 @@
-"""Which places of a program a wish is about, the likeliest first. No model and no file is asked, only the map (`where_map`).
-
-Eight signs are added up. Four say how well the words fit: the text of a place, its name, its path, and how many of the telling words
-it has at all. Two come from the past: files that earlier commits with like words have changed, and files that were changed just now.
-Then what the places around it say, along the links (`_spread`), and how long a place is, because long ones are changed more often.
-
-The weights were found by a program on 300 real changes of six projects, each project judged by weights that had never seen it
-(docs/where.md). Of 26 signs these eight were as good as all, and trees instead of a sum were no better. Whoever changes one of
-them measures again."""
-
 import math
 import re
 import sqlite3
@@ -24,31 +14,21 @@ WEIGHTS: Final = {
     **{"past": 0.2, "fresh": 3.0, "near": 1.9, "long": 0.5},
     "exact": 3.0,
 }
-"""exact: what the wish names letter by letter. Set and not found, because hardly a wish did that."""
 _LOOKED: Final = 400
-"""So many places are looked at for each sign of the words."""
 _BEGIN: Final = 60
-"""And from so many the weight goes on along the links."""
 _ROUNDS, _ON, _KEPT = 4, 0.45, 300
 _LINKS: Final = 30
 OWNERS: Final = 4
-"""A name that more places than this define says nothing about which of them is meant."""
 _NAMESAKES: Final = 40
-"""Unless the file says which one it brings in (`where_map.SURE`). But a name of so many is hardly ever a call."""
 _PERHAPS: Final = 0.2
 _USERS: Final = 400
 _COMMITS: Final = 40
 _MOST_WORDS: Final = 48
-"""Of a long order only the most telling words."""
 _FILES: Final = 8
 _EACH: Final = 40
-"""So many files of each wording count."""
 _HIGH: Final = 10
-"""How much the first ones of a wording weigh more than those behind them. The smaller, the more."""
 _SECOND: Final = 0.5
-"""So much the second place of a file adds to its best one."""
 _NEXT: Final = 0.6
-"""And so much of the place before it each further place of a file is worth, or the first ones would often all lie in one file."""
 
 _NO_WORD: Final = frozenset(
     "the a an and or of to in on for with is are be was were it its that this these those as at by from not no nothing if when then"
@@ -62,7 +42,6 @@ _EXACT: Final = re.compile(r"[\w$./@\[\]()-]*[A-Za-z_$][\w$./@\[\]()-]*")
 
 class Hit(NamedTuple):
     map: int
-    """Which of the maps it is in."""
     place: int
     file: int
     worth: float
@@ -74,7 +53,6 @@ def words(wish: str) -> list[str]:
 
 
 def named(wish: str) -> set[str]:
-    """What can only be a name in the code or a file: `paid_bills`, `paidBills`, `app/bills.py`, or a word in backticks."""
     quoted = {one for text in re.findall(r"`([^`\n]+)`", wish) for one in _EXACT.findall(text)}  # fmt: skip
     plain = {one.strip("./()-") for one in _EXACT.findall(wish)}
     looks = {one for one in plain if re.search(r"_|/|[a-z][A-Z]|\w\.[a-z]{2,4}$", one)}
@@ -82,8 +60,6 @@ def named(wish: str) -> set[str]:
 
 
 class _Map:
-    """The signs of one map, not weighed yet. What belongs to a file stands at its number, all else at the place's."""
-
     def __init__(self, db: sqlite3.Connection, asked: Sequence[str], wish: str) -> None:
         self.db = db
         self.all: int = db.execute("SELECT count(*) FROM places").fetchone()[0]
@@ -97,10 +73,8 @@ class _Map:
         }
         self.exact = self._exact(named(wish))
         self.fresh = {f: 10 / (9 + n) for f, n in db.execute("SELECT f.id, min(t.commit_) FROM touched t JOIN files f USING(path) GROUP BY f.id")}  # fmt: skip
-        """How many commits ago a file was changed: 1 for the last one, a half after ten."""
 
     def _has(self, asked: Sequence[str]) -> tuple[dict[int, float], list[str]]:
-        """How much of what the wish says each place has: a rare word counts more. And the most telling words."""
         at: dict[str, list[int]] = {}
         for w in asked:
             # harness: allow-loop-io one question for each word of the wish, and an order has at most a few hundred
@@ -122,7 +96,6 @@ class _Map:
         return dict(rows)
 
     def _past(self) -> dict[int, float]:
-        """What the files were worth to earlier commits with like words. One that changed few files says more about each."""
         if not self.match:
             return {}
         rows = self.db.execute(
@@ -137,7 +110,6 @@ class _Map:
         return found
 
     def _exact(self, named: Iterable[str]) -> dict[int, float]:
-        """The places that the wish names itself, and those of the files that it names."""
         found: dict[int, float] = {}
         ask = "CREATE TEMP TABLE IF NOT EXISTS wanted(name TEXT PRIMARY KEY) WITHOUT ROWID"
         self.db.execute(ask)
@@ -154,7 +126,6 @@ class _Map:
         return found
 
     def begin(self, top: Mapping[str, float]) -> dict[int, float]:
-        """From where the weight goes on: the places whose words fit best, a little more in a file that the past names."""
         text, past = self.signs["text"], self.signs["past"]
         file = self._files(text)
         worth = {i: x / top["text"] + 0.3 * past.get(file[i], 0.0) / top["past"] for i, x in text.items()}  # fmt: skip
@@ -171,7 +142,6 @@ class _Map:
         return dict(self.db.execute("SELECT id, file FROM some JOIN places USING(id)"))
 
     def links(self, ids: Collection[int]) -> dict[int, list[tuple[int, float]]]:
-        """What each of these names and who names it, the most telling first."""
         self.ask(ids)
         found: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
         for i, j, used, owners, sure in self.db.execute(
@@ -188,8 +158,6 @@ class _Map:
         return {i: sorted(found[i].items(), key=lambda one: (-one[1], one[0]))[:_LINKS] for i in ids}  # fmt: skip
 
     def spread(self, begin: Mapping[int, float]) -> dict[int, float]:
-        """Part of each place's weight goes on to what it names and to who names it, again and again. So a place that many
-        fitting ones have to do with is found, although it says none of the words itself."""
         whole = sum(begin.values()) or 1.0
         first = {i: x / whole for i, x in begin.items()}
         rank, links = dict(first), dict[int, list[tuple[int, float]]]()
@@ -207,8 +175,6 @@ class _Map:
 def signs(
     maps: Sequence[sqlite3.Connection], wish: str
 ) -> Iterator[tuple[int, int, int, tuple[float, ...]]]:
-    """Each place that can be meant, of all these maps together: its map, its number, its file, and its signs in the order of
-    `WEIGHTS`. The best of all maps is the measure, so a repository with little that fits doesn't get as much as one with a lot."""
     asked = words(wish)
     some = [_Map(db, asked, wish) for db in maps]
     top = {name: max((x for one in some for x in one.signs[name].values()), default=0.0) or 1.0 for name in ("text", "name", "path", "past")}  # fmt: skip
@@ -238,10 +204,6 @@ def signs(
 
 
 def together(maps: Sequence[sqlite3.Connection], wishes: Sequence[str], most: int) -> list[Hit]:  # fmt: skip
-    """The places that fit one wish in several wordings, such as the title of an order and its first part. Each wording puts the files
-    in an order of its own, and what stands high in more than one of them comes first. In one long text the title would be lost. And
-    a file with two places that fit is more often the right one than a file with one (docs/where.md). `order` gives the best
-    place of each file first, and then the second one."""
     worth = defaultdict[tuple[int, int], float](float)
     places = defaultdict[tuple[int, int], dict[int, Hit]](dict)
     for wish in wishes:
@@ -262,7 +224,6 @@ def together(maps: Sequence[sqlite3.Connection], wishes: Sequence[str], most: in
 
 
 def order(maps: Sequence[sqlite3.Connection], wish: str, most: int) -> list[Hit]:
-    """The places that fit the wish. Nothing fits: an empty list."""
     worth = tuple(WEIGHTS.values())
     found = [Hit(n, i, file, sum(map(mul, worth, some))) for n, i, file, some in signs(maps, wish)]  # fmt: skip
     return sorted(found, key=lambda hit: (-hit.worth, hit.map, hit.place))[:most]

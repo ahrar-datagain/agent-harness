@@ -1,5 +1,3 @@
-"""Whether a test run can be believed: every test that was found has exactly one result."""
-
 import hashlib
 import json
 import math
@@ -21,8 +19,6 @@ _KNOWN = ("with", "found", "not collected", *ENDS, "took", "over")
 
 
 def read(text: str) -> list[list[str]]:
-    """What `harness_results` wrote: what is said of a test, and its name. A line that can't be read was ended in the middle, or
-    somebody else has written into it. Then it is not whole."""
     rows: list[list[str]] = []
     for line in text.splitlines():
         try:
@@ -38,15 +34,11 @@ def read(text: str) -> list[list[str]]:
 
 
 def whole(rows: Sequence[Sequence[str]]) -> bool:
-    """Whether pytest has come to its own end: said once, and nothing after it."""
     said = [row[0] for row in rows]
     return said[-1:] == ["over"] and said.count("over") == 1
 
 
 def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
-    """Whatever is in `wrong` means that the run proves nothing. Two tests of one name could stand in for each other. A program
-    has more than one version if the parts of a set have found different ones. They are said before anything else, so without
-    them somebody else has written this, or a part of it is gone."""
     named = Counter(name for said, name in rows if said == "found")
     found = set(named)
     ends = Counter(name for said, name in rows if said in ENDS)
@@ -83,7 +75,6 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
 
 
 def took(value: object) -> float:
-    """Seconds, or a ValueError."""
     if type(value) is int or type(value) is float or type(value) is str:
         with suppress(OverflowError):
             if 0 <= (seconds := float(value)) < math.inf:
@@ -92,12 +83,10 @@ def took(value: object) -> float:
 
 
 def timed(name: str) -> str:
-    """How a test is called where only its time counts. Its name can hold values, and those stay where it ran."""
     return hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def _seconds(rows: Sequence[Sequence[str]]) -> dict[str, float]:
-    """How long each test that passed took. A skipped one says nothing about the next time, and a failed one may have hung."""
     passed = {name for said, name in rows if said == "passed"}
     found: dict[str, float] = {}
     for said, text in rows:
@@ -109,7 +98,6 @@ def _seconds(rows: Sequence[Sequence[str]]) -> dict[str, float]:
 
 
 def _told(runtimes: dict[str, list[str]]) -> bool:
-    """Whether the version of python is there, and each other one, or a word why there is none."""
     known = tools.VERSION.fullmatch
     pythons, every = runtimes.get("python", []), [*runtimes.values()]
     return (
@@ -123,10 +111,6 @@ def _told(runtimes: dict[str, list[str]]) -> bool:
 
 
 def ready(rows: Any, done: Outcome) -> bool:
-    """Whether these can be the preparations of a run that ended like this.
-
-    The first that does not succeed is the last. And a command that has an exit code began, so all of them had gone well.
-    """
     if not exactly(rows, [PREPARED]):
         return False
     good = rows if done.exit_code is not None else rows[:-1]
@@ -146,12 +130,6 @@ _COUNTED: Final = {
 
 
 def read_report(path: Path) -> dict[str, Any]:
-    """What `harness run --report` wrote, if it is whole and nothing in it contradicts the rest.
-
-    It says how the run ended, and a bad end is a good report. Whether it is enough is for the caller: which commit it had
-    to be, which tests, and what one that was skipped is worth.
-    What isn't a plain file of this user `harness run` has not made.
-    """
     try:
         data = files.read_bytes(path)
     except HarnessError:
@@ -180,10 +158,6 @@ def _unreadable(reason: str) -> HarnessError:
 
 
 def _fits(row: dict[str, Any]) -> bool:
-    """Whether all fields are there that this ending has, and agree. One that is not known here is let through. Older reports
-    have no counters of the service. Results are counted only on a clean copy of a commit, on a machine that has a name. It
-    passes for tests that were counted, so the counts are looked at like those of the run itself. Each of the others stands
-    there once and was found, so what is left has passed. With a file of the commit changed it would be `incomplete`."""
     for key in ("started_at", "finished_at"):
         if datetime.fromisoformat(row[key]).utcoffset() != timedelta(0):
             return False

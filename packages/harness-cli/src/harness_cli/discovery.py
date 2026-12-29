@@ -1,5 +1,3 @@
-"""Find agent homes without reading agent settings."""
-
 import os
 import sys
 from pathlib import Path
@@ -38,7 +36,6 @@ class Agent(NamedTuple):
 
 
 def locations(home: Path) -> list[Agent]:
-    """Codex shares its skills directory, but instructions belong to its own home."""
     claude = agent_home(home, "CLAUDE_CONFIG_DIR")
     codex = agent_home(home, "CODEX_HOME")
     gemini = home / ".gemini"
@@ -63,8 +60,6 @@ def locations(home: Path) -> list[Agent]:
 
 
 def _default_skill_mode(provider: str) -> Literal["link", "copy"]:
-    """Antigravity's `read_file` refuses a link that leads out of `config/skills/`. So it gets a copy on Linux, where a copy can
-    be told from an equal one."""
     if sys.platform == "linux" and (
         provider == "Antigravity" or provider.startswith("T3 Antigravity ")
     ):
@@ -73,7 +68,6 @@ def _default_skill_mode(provider: str) -> Literal["link", "copy"]:
 
 
 def skill_homes(agents: list[Agent], *, absent: bool = False) -> list[skills.Home]:
-    """Homes of the agents that are set up. ``absent`` also returns the others, for a listing."""
     return [
         skills.Home(a.provider, a.skills_dir, _default_skill_mode(a.provider))
         for a in agents

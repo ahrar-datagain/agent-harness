@@ -1,9 +1,3 @@
-"""The steps of a program: every place where somebody or something comes in, what it does with data, and who hands on to whom.
-
-A page, a route, a command, a job, an event or a call from outside is a step. What it does is gathered along the sure links of the map
-(`where_map.SURE`), and ends where another step begins. What nearly every step goes through, such as the look at who has signed in, says
-nothing about any of them and weighs little. Nothing is guessed: a link that isn't sure is none."""
-
 import json
 import math
 import re
@@ -20,36 +14,25 @@ from harness_core.where_facts import CHANGES, MAKES, READS, REMOVES
 
 PAGE, ROUTE, COMMAND, JOB, EVENT, CALL = "page", "route", "command", "job", "event", "call"  # fmt: skip
 DEEP: Final = 14
-"""So many calls behind each other are followed."""
 LEAST: Final = 0.12
-"""What weighs less than this isn't named: nearly every step does it."""
 _ROWS: Final = 4
-"""A table with so many names and functions gives out commands or events."""
 _SETTINGS: Final = re.compile(r"(?:^|/)(?:pyproject\.toml|package\.json)$")
 _WORKS: Final = re.compile(r"(?:^|[/_.-])(?:workers?|jobs?|cron|tasks?|scheduler?|sweep\w*|daemon)(?:[/_.-]|$)", re.I)  # fmt: skip
 _HELPS: Final = re.compile(r"(?:^|/)(?:scripts?|tools?|docs?|examples?|bench\w*|demos?|migrations?|alembic|deploy|probes?|design|ways|\.\w+|e2e|qa|testing)/|(?:^|[/_.-])(?:tests?|seed|fixtures?|mocks?|bench)[_.-][^/]*$|[_.-](?:tests?|seed|fixtures?|mocks?|bench)\.\w+$", re.I)  # fmt: skip
-"""What is there for those who build the program."""
 _BY_HAND: Final = re.compile(r"(?:^|/)(?:scripts?|tools?)/[^/]+$", re.I)
-"""A program that somebody starts by hand. It counts if it makes something in more than one place of the data."""
 _LIBRARY: Final = 3
-"""With fewer doors than this it is a library, and what it gives to others are its doors."""
 
 
 class Step(NamedTuple):
     key: str
-    """The same from commit to commit: how somebody comes in, and by which name."""
     kind: str
     label: str
-    """What the code calls it: `POST /bills`, `harness desk`."""
     path: str
     name: str
     does: dict[str, dict[str, float]]
-    """What it reads, makes, changes and removes, and how much that says about it."""
     by: dict[tuple[str, str], tuple[str, int]]
-    """The repository prefix and place where each of these is done."""
     outside: tuple[str, ...]
     reached: dict[str, float]
-    """All places that it goes through, as `file:name`, and how much each says about it."""
     says: str
 
 
@@ -57,17 +40,14 @@ class Link(NamedTuple):
     a: str
     b: str
     by: str
-    """The data that is handed on, `call`, or `INSIDE`."""
 
 
 INSIDE: Final = "inside"
-"""One command uses the code of another one. That doesn't say which of them comes first."""
 
 
 class Program(NamedTuple):
     db: sqlite3.Connection
     places: dict[int, tuple[str, str, int, int, str]]
-    """File, name, first and last line, and what it says about itself."""
     to: dict[int, list[int]]
     users: Counter[int]
     facts: dict[int, list[tuple[str, str, str]]]
@@ -75,11 +55,6 @@ class Program(NamedTuple):
 
 
 def load(db: sqlite3.Connection) -> Program:
-    """All that is needed of a map, in a few questions. What lies in a hidden folder is none of the program here either (`where.COPIED`): a
-    copy of it would have the same doors once more. `can("publish")` calls nothing, though the file brings in a function of that
-    name, and a list of what a file gives to others does nothing itself. A name of very many places is sure as well if the code
-    says whose it is: `improve.look()`. So is one that is too short to be looked for anywhere else, or that stands in a text:
-    `creds.put()`, `getattr(queue, "send_again")`."""
     files = {-i: (path, lines, says) for i, path, lines, says in db.execute("SELECT id, path, lines, says FROM files") if not where.COPIED.search(path)}  # fmt: skip
     places = {i: (files[-file][0], name, a, b, doc) for i, file, name, a, b, doc in db.execute("SELECT id, file, name, a, b, doc FROM places") if -file in files}  # fmt: skip
     to: dict[int, list[int]] = defaultdict(list)
@@ -111,8 +86,6 @@ def load(db: sqlite3.Connection) -> Program:
 
 
 def _started(db: sqlite3.Connection, files: Mapping[int, tuple[str, int, str]], places: dict[int, tuple[str, str, int, int, str]], to: dict[int, list[int]], facts: Mapping[int, list[tuple[str, str, str]]], named: Mapping[str, list[int]]) -> None:  # fmt: skip
-    """The code of a file outside its functions is a place here too, with the number of the file and a minus. What it calls stands in the
-    same file, or in the one that it brings the name in from."""
     mine = [i for i in facts if i < 0]
     brings: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for file, name, of in db.execute("SELECT b.file, n.name, m.name FROM brings b JOIN names n ON n.id = b.name JOIN names m ON m.id = b.of"):  # fmt: skip
@@ -127,7 +100,6 @@ def _started(db: sqlite3.Connection, files: Mapping[int, tuple[str, int, str]], 
 
 
 def _data(program: Program) -> dict[int, list[tuple[str, str]]]:
-    """What each place itself does with data: a class goes by its table, and a file by the name that its place gives it."""
     table: dict[str, str] = {}
     for i, some in program.facts.items():
         for what, name, _ in some:
@@ -154,7 +126,6 @@ _NO_FILE: Final = re.compile(r"^[^\w.]|[^\w./ -]|^(?:\.git|\.local|\.config|\.ca
 
 
 def _files(program: Program, found: dict[int, list[tuple[str, str]]]) -> None:
-    """One place often knows where a file lies, and those that use it write or read it."""
     puts, gets, of = set[int](), set[int](), dict[int, list[str]]()
     for i, some in program.facts.items():
         names = [name.split("/")[0] if "/" in name else name for what, name, _ in some if what == where_facts.PATH]  # fmt: skip
@@ -188,7 +159,6 @@ def _at(program: Program) -> dict[str, list[int]]:
 
 
 def _goes(program: Program, i: int, said: str) -> int | None:
-    """The function that a name in place `i` stands for."""
     module, _, word = said.rpartition(".")
     here = program.places[i][0]
     some = [j for j in program.named.get(word, ()) if program.places[j][1] == word or not module]  # fmt: skip
@@ -202,7 +172,6 @@ def _goes(program: Program, i: int, said: str) -> int | None:
 
 
 def _web(program: Program, repo: Path, commit: str) -> list[_Door]:
-    """Routes and pages, as `routes` finds them."""
     around = _at(program)
     doors: list[_Door] = []
     for one in routes.scan_routes(repo, ref=commit)["routes"]:
@@ -218,7 +187,6 @@ def _web(program: Program, repo: Path, commit: str) -> list[_Door]:
 
 
 def _programs(program: Program, repo: Path, commit: str) -> list[tuple[str, int]]:
-    """What is installed as a command, by the settings of the packages."""
     found: list[tuple[str, int]] = []
     around = _at(program)
     for path, text in reach.texts(repo, reach.programs(repo, commit, lambda path: bool(_SETTINGS.search(path)))):  # fmt: skip
@@ -241,7 +209,6 @@ def _programs(program: Program, repo: Path, commit: str) -> list[tuple[str, int]
 
 
 def _given(program: Program, i: int) -> list[tuple[int, str]]:
-    """What another file uses of the file whose loose code is `i`. What begins with a capital there is a type."""
     path = program.places[i][0]
     mine = {j: name for j, (at, name, *_) in program.places.items() if at == path and j > 0}  # fmt: skip
     others = {j for k, some in program.to.items() if program.places[k][0] != path for j in some if j in mine}  # fmt: skip
@@ -249,9 +216,6 @@ def _given(program: Program, i: int) -> list[tuple[int, str]]:
 
 
 def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
-    """Whoever starts a process of its own doesn't wait for it, so that is a door too. The name by which somebody calls a
-    command goes before one that it asks for itself. Small constant tables of handlers count alongside a command table
-    used by the same code in the same file. The first table supplies the name."""
     doors = _web(program, repo, commit)
     installed = _programs(program, repo, commit)
     rows: list[_Door] = []
@@ -307,8 +271,6 @@ def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
 
 
 def _left(program: Program, doors: list[_Door], behind: set[int]) -> list[_Door]:
-    """What nobody in the program calls, and what still does something with data: a worker that a service starts, or a library.
-    In a program that people come into by other doors it is mostly a leftover that only its tests call."""
     data = _data(program)
     library = len(doors) < _LIBRARY
     for i, (path, name, *_) in program.places.items():
@@ -332,7 +294,6 @@ def _left(program: Program, doors: list[_Door], behind: set[int]) -> list[_Door]
 
 
 def _reached(program: Program, start: int, ends: Iterable[int], deep: int) -> dict[int, int]:  # fmt: skip
-    """All places behind this one, and how far away each is. It goes up to the next step, and not through it."""
     ends = ends if isinstance(ends, set | frozenset) else set(ends)
     found = {start: 0}
     edge = [start]
@@ -359,12 +320,9 @@ class Repo(NamedTuple):
     at: Path
     commit: str
     prefix: str = ""
-    """What stands before its files if there are several."""
 
 
 def _keys(program: Program, doors: Mapping[int, _Door], prefix: str) -> dict[int, str]:
-    """Only a name used in different files needs its file in the key. When several match a call, prefer the one
-    in the caller's folder. The map keeps the module name of a relative import, so './actions' can match them all."""
     keys = {i: f"{door.kind} {prefix}{door.label}" for i, door in doors.items()}
     files = defaultdict[str, set[str]](set)
     for i, key in keys.items():
@@ -382,9 +340,6 @@ def _keys(program: Program, doors: Mapping[int, _Door], prefix: str) -> dict[int
 
 
 def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
-    """Every step with what it does, and the links that a call makes between two of them. A screen in one repository may ask a server in
-    another one. Whoever waits for a message or is started by a name, as in `send_task("workers.pay")`, is found by that
-    name."""
     some: list[tuple[Repo, Program, dict[int, _Door]]] = []
     keys: dict[Repo, dict[int, str]] = {}
     for repo in repos:
@@ -414,7 +369,6 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
 
 
 def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], prefix: str) -> tuple[list[Step], list[Link]]:  # fmt: skip
-    """Collect data and calls behind each door. A route may just return a URL, so a request from it needs an HTTP method."""
     data = _data(program)
     ends = frozenset(doors)
     reached = {i: _reached(program, i, ends, DEEP) for i in doors}
@@ -422,7 +376,6 @@ def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str],
     whole = math.log(max(len(doors), 3))
 
     def much(j: int) -> float:
-        """How much it says about a step that it goes through this place."""
         return math.log(max(len(doors), 3) / through[j]) / whole
 
     found: list[Step] = []

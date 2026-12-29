@@ -1,8 +1,3 @@
-"""What a way has left behind, as something that can be compared place by place: text, JSON, tables, spreadsheets, documents, PDF.
-
-Everything here needs only Python, and for a PDF `pdftotext` where the machine has it. What nobody can read as text becomes a `Blob`:
-whether two of them are the same is known all the same, only not what is different."""
-
 import csv
 import gzip
 import hashlib
@@ -19,35 +14,28 @@ from typing import Any, Final, NamedTuple
 from xml.etree import ElementTree
 
 type Plain = Callable[[str], str]
-"""Takes out what the harness itself has made different in each run, such as the folder and the port."""
 
 LARGEST: Final = 30_000_000
-"""Of a file that is larger only whether it is the same is looked at."""
 _PDF_S: Final = 30
 
 
 class Num(str):
-    """A number as it was written: 1 and 1.0 are two answers."""
-
     __slots__ = ()
 
 
 class Lines(list[str]):
-    """The lines of a text. Another list has members."""
+    pass
 
 
 NO_PROGRAM: Final = "a PDF, and this machine has no pdftotext to read it"
 
 
 class Blob(NamedTuple):
-    """What can't be read as text. `why` says so to a person, `mark` tells one from another."""
-
     why: str
     mark: str
 
 
 def read(data: bytes | Blob, name: str, plain: Plain) -> Any:
-    """A tree of dicts, lists, `Lines`, strings, `Num`, bools and None, or a `Blob`."""
     if isinstance(data, Blob):
         return data
     try:
@@ -113,7 +101,6 @@ def _text(data: bytes) -> str | None:
 
 
 def _of_text(text: str, name: str) -> Any:
-    """A page of HTML is often one line, so it is broken between its tags."""
     start = text.lstrip()[:1]
     if start in ("{", "["):
         try:
@@ -189,13 +176,11 @@ def _local(tag: str) -> str:
 
 
 def _paragraphs(xml: bytes) -> list[str]:
-    """The text of a document, a line for each paragraph and heading."""
     every = ElementTree.fromstring(xml).iter()
     return ["".join(one.itertext()) for one in every if _local(one.tag) in ("p", "h")]
 
 
 def _sheets(packed: zipfile.ZipFile, plain: Plain) -> dict[str, Any]:
-    """Each sheet with its rows, each row with its cells by the letter of the column. Values and formulas, no looks."""
     names = set(packed.namelist())
     shared: list[str] = []
     if "xl/sharedStrings.xml" in names:
@@ -245,8 +230,6 @@ def _cell(cell: ElementTree.Element, shared: list[str]) -> str:
 
 
 def _pdf(data: bytes, plain: Plain) -> Any:
-    """Without the program that reads it: is what stands on the pages the same? The date and the number that each file gets
-    don't count."""
     program = shutil.which("pdftotext")
     if program:
         done = subprocess.run(

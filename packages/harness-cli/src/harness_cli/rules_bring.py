@@ -1,13 +1,3 @@
-"""The general rules on every machine: what each provider reads there is written from the one source, and nobody has to bring it.
-
-The machine that has the source sends it to all machines of host.toml as soon as it has changed (the listener looks every two
-seconds). There the same program writes the files, so each machine knows its own accounts and its own part. What else has to be the
-same everywhere goes along: the list of `everywhere`, and each file that a row of it calls `same = true`. A machine that didn't get
-it is asked again by itself, and `harness doctor` names it.
-
-A file that somebody has changed by hand is written over, because its rules hold on one machine only. What was in it is kept first
-and named, also what stood there before the first time. docs/shared-rules.md has the whole."""
-
 import hashlib
 import json
 import os
@@ -48,7 +38,6 @@ type Row = dict[str, Any]
 
 LIMIT_S: Final = 60
 YOUNG_S: Final = 600
-"""A program that was changed so lately waits: somebody may still be at it."""
 TRIES_S: Final = 3600
 AWAY: Final = shared.ended(255)
 TOLD_S: Final = 3 * 86_400
@@ -67,8 +56,6 @@ def _note(config: paths.HarnessPaths, name: str, said: Row) -> None:
 
 
 def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
-    """The rules for this machine, and what it is called in them. From the source itself or from the last copy that came. Where
-    the source once was and is no more, a copy that nobody has sent counts for nothing: somebody has ended it."""
     if one := rules_source.load(config):
         return one, rules_source.me(config)
     here = rules_source.said(config, "here")
@@ -83,12 +70,10 @@ def leads_shown(config: paths.HarnessPaths) -> Path:
 
 
 def comes_from(config: paths.HarnessPaths) -> str:
-    """The machine that has the source, where it isn't this one."""
     return rules_source.said(config, "here").get("from", "")
 
 
 def own(config: paths.HarnessPaths) -> bool:
-    """Whether the machine with the source has said that the rules here are the person's own."""
     return bool(rules_source.said(config, "here").get("own"))
 
 
@@ -106,7 +91,6 @@ def targets(config: paths.HarnessPaths, one: Source, name: str) -> dict[Path, st
 
 
 def write(config: paths.HarnessPaths) -> list[str]:
-    """Write what differs, and say which files. Once an hour each machine does it by itself, also for an account that is new."""
     if not (
         rules_source.place(config).exists()
         or (_folder(config) / rules_source.NAME).exists()
@@ -122,7 +106,6 @@ def write(config: paths.HarnessPaths) -> list[str]:
 
 
 def _taken(config: paths.HarnessPaths, one: Source) -> None:
-    """Whatever somebody took out of the source by hand since the last time lies in the archive too."""
     copy = _folder(config) / rules_source.NAME
     if raw := host.read(copy):
         with suppress(Wrong):
@@ -174,17 +157,13 @@ def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[So
 
 
 class _Seen:
-    """What we wrote here, and whatever of somebody's own had to make room for it. By its place, and it is kept before that."""
-
     def __init__(self, config: paths.HarnessPaths, here: Row) -> None:
         self.config = config
         self.wrote: Row = {**here.get("wrote", {})}
         self.kept: Row = {**here.get("kept", {})}
         self.first: Row = {**here.get("first", {})}
-        """What stood there before the first writing, for whoever wants it back. Empty: nothing."""
 
     def replaces(self, place: Path, is_: str) -> None:
-        """Right before it is written over. `is_` is what is there now, as in `wrote`, and empty if that is nothing."""
         at, copy = str(place), ""
         if is_ and self.wrote.get(at) != is_:
             copy = str(_keeps(self.config, place))
@@ -200,7 +179,6 @@ class _Seen:
 
 
 def _unread(want: Mapping[Path, str]) -> dict[str, str]:
-    """Written as it should be, and all the same not read as a whole."""
     out = dict[str, str]()
     for file, text in want.items():
         over = file.with_name("AGENTS.override.md")
@@ -212,7 +190,6 @@ def _unread(want: Mapping[Path, str]) -> dict[str, str]:
 
 
 def _keeps(config: paths.HarnessPaths, place: Path) -> Path:
-    """The content is a part of the name, so that two of one second don't write over each other."""
     folder = config.ensure_state_dir(_folder(config) / "kept")
     data = _mark(_tree(place)).encode() if place.is_dir() else place.read_bytes()
     of = hashlib.sha256(str(place).encode() + data).hexdigest()[:8]
@@ -225,8 +202,6 @@ def _keeps(config: paths.HarnessPaths, place: Path) -> Path:
 
 
 def _skills(config: paths.HarnessPaths) -> list[str]:
-    """Antigravity reads no skill through a link, so a person's own skills lie there as copies. Those of the harness have their
-    own way (`harness skills`)."""
     shelf, ours = config.home / ".agents/skills", config.data
     out, here = list[str](), rules_source.said(config, "here")
     seen = _Seen(config, here)
@@ -275,13 +250,10 @@ def _copies(real: Path, copy: Path) -> None:
 class Goal(NamedTuple):
     there: Machine
     empty: bool
-    """No agent works there."""
     own: bool
-    """It keeps the person's own rules."""
 
 
 def goals(config: paths.HarnessPaths) -> dict[str, Goal]:
-    """Every other machine of host.toml, each once. One that only takes runs has no agents, so of the list nothing holds there."""
     known, me = machines.load(config), rules_source.me(config)
     out = {name: Goal(machines.reach(row), bool(row.get(machines.NO_AGENTS)), bool(row.get(machines.OWN_RULES))) for name, row in known.items() if name != me}  # fmt: skip
     there = {_address(row) for row in known.values()}
@@ -297,21 +269,12 @@ def _address(row: Mapping[str, Any]) -> str:
 
 
 class Along(NamedTuple):
-    """What has to be the same on every machine beside the rules."""
-
     files: dict[str, tuple[str, everywhere.Row]]
-    """By the place below the home folder: the text, and the row that names it."""
     trouble: str
-    """Why some of it doesn't go."""
     stamps: dict[str, float]
-    """When each was changed last, the rules and the settings too. The listener compares only this."""
 
 
 def _along(config: paths.HarnessPaths) -> Along:
-    """A program that can't be read, or that somebody may still be at, holds up only itself: the others have the one from before.
-
-    The times come first. What is changed while this reads is newer than its time then, and goes the next time.
-    One that is still too young gets the time 0, so the listener comes again."""
     of_ours = [rules_source.place(config), config.config / everywhere.NAME, config.host_toml]  # fmt: skip
     stamps = {str(one): one.stat().st_mtime for one in of_ours if one.exists()}
     out, wrong = dict[str, tuple[str, everywhere.Row]](), list[str]()
@@ -341,8 +304,6 @@ def _along(config: paths.HarnessPaths) -> Along:
 
 
 def _broken(config: paths.HarnessPaths, name: str, text: str) -> str:
-    """Why the program that would run it on this machine can't read it. Without a version that is the Python of the system, because
-    the hooks are registered with it, whatever other one comes first in somebody's path."""
     if not text.startswith("#!"):
         return ""
     words = [one for one in text.split("\n", 1)[0][2:].split() if one[:1] != "-"]
@@ -365,7 +326,6 @@ def _broken(config: paths.HarnessPaths, name: str, text: str) -> str:
 
 
 def _load(config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along: Mapping[str, tuple[str, everywhere.Row]]) -> Row:  # fmt: skip
-    """All that goes to one machine."""
     given = {path: text for path, (text, row) in along.items() if everywhere.here(row, name)}  # fmt: skip
     if raw := host.read(config.config / everywhere.NAME):
         given[f"list:{everywhere.NAME}"] = _NOBODY if goal.empty else raw.decode()
@@ -374,8 +334,6 @@ def _load(config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along:
 
 
 def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: bool = False) -> dict[str, str]:  # fmt: skip
-    """To every machine that doesn't have the rules of now. Empty for one that has them, otherwise why not.
-    An hour counts from when a machine has answered again, not from when it fell asleep."""
     along, trouble, stamps = _along(config)
     one = rules_source.load(config)
     if one is None:
@@ -406,14 +364,12 @@ def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: boo
 
 
 def _is_due(row: Row, has: str, now: float) -> bool:
-    """What didn't get there comes again after a while, and at once if there is something new."""
     if row.get("why"):
         return row.get("tried") != has or rules_source.again(row, now)
     return row.get("has") != has
 
 
 def ask(there: Machine, said: Row) -> tuple[Row, str]:
-    """One question to the harness of another machine, and why there was no answer."""
     line = shared.begin(there, "", of="rules-there")
     late = Timer(LIMIT_S, line.kill)
     late.start()
@@ -429,7 +385,6 @@ def ask(there: Machine, said: Row) -> tuple[Row, str]:
 
 
 def serve(argv: object = ()) -> int:
-    """The other end, started over ssh: what comes is written here. Also a word of the person that somebody heard elsewhere."""
     config = paths.resolve()
     try:
         said = shared.hear(0)
@@ -448,7 +403,6 @@ def _hears(config: paths.HarnessPaths, said: Row) -> Row:
 
 
 def _takes(config: paths.HarnessPaths, said: Row) -> Row:
-    """Read before anything is written, so rules that this version can't read change nothing. The same for a program in a newer language than this machine has."""
     raw = said.get("rules")
     found = (rules_source.read(raw), said["you"]) if raw else None
     want, wrong = dict[Path, str](), dict[str, str]()
@@ -474,8 +428,6 @@ def _takes(config: paths.HarnessPaths, said: Row) -> Row:
 
 
 def _leaves(config: paths.HarnessPaths) -> None:
-    """From now on the rules here are the person's own. Without our copy nobody writes them any more. Where our text still stands as
-    we wrote it, theirs from before comes back, and what they have written since stays."""
     here = rules_source.said(config, "here")
     leads = rules_source.leads_file(config)
     for at in here.get("rules", []):
@@ -496,7 +448,6 @@ def _leaves(config: paths.HarnessPaths) -> None:
 
 
 def due(*, local: bool = False) -> None:
-    """Write locally before waiting for an earlier delivery to another machine."""
     config = paths.resolve()
     config.ensure_state_dir(_folder(config))
     try:
@@ -512,7 +463,6 @@ def due(*, local: bool = False) -> None:
 
 
 def _since(copy: str) -> float:
-    """When it was put there. A folder keeps the time of its last change, also as a copy."""
     with suppress(OSError):
         return Path(copy).stat().st_ctime
     return 0
@@ -523,14 +473,11 @@ def _shown(config: paths.HarnessPaths, at: str) -> str:
 
 
 def put_right(config: paths.HarnessPaths) -> None:
-    """Once an hour, on every machine: a file that was changed by hand, an account that is new, a skill that is older."""
     with suppress(*_PROBLEMS):
         write(config)
 
 
 def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
-    """How the rules stand here, and where the source is also on all other machines. Nothing where nobody uses them. `ever`: also
-    what made room for them longer ago than three days."""
 
     def one(code: str, message: str, step: str, *, note: bool = False) -> Check:
         return Check("rules", f"rules.{code}", "you", message, step, note)

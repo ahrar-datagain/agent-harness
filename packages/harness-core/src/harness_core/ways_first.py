@@ -1,6 +1,3 @@
-"""Where somebody begins who has to name the main ways of a project: what its agents ran most often, and which of the ways found in its code
-no run goes."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +15,6 @@ from harness_core import calm_git, files
 
 _SCRIPT: Final = re.compile(r"\.(?:sh|py|m?js|ts|rb|pl)$")
 _TARGET: Final = re.compile(r"^([\w-]+)\s*:(?!=)", re.M)
-# What is called at the beginning of a command, behind settings and a time limit.
 _CALL: Final = re.compile(
     r"(?:^|[;&|(]\s*|\b(?:then|do)\s+)(?:(?:timeout|nice|nohup|time|exec|env)\s+(?:-\S+\s+|\d+\w?\s+)*|\w+=\S*\s+)*"
     r"(?:(?:uv|poetry|pdm|hatch) run\s+(?:-\S+\s+)*)?"
@@ -29,7 +25,6 @@ _CALL: Final = re.compile(
 
 
 def _own(root: Path) -> tuple[set[str], set[str], set[str], set[str]]:
-    """What can be called here: installed programs, scripts of packages, targets and files."""
     tracked = calm_git.look(root, "ls-files", "-z").decode(errors="replace").split("\0")
     programs, scripts, targets = set[str](), set[str](), set[str]()
     for name in tracked:
@@ -65,12 +60,10 @@ def _called(command: str, own: tuple[set[str], set[str], set[str], set[str]]) ->
 
 
 _BY_ITSELF: Final = ("job", "event", "call")
-"""Nobody starts these on purpose, so no script can name them."""
 _PARAMETER: Final = re.compile(r"\\?\{[^/]*?\}|\\?\[[^/]*?\]|:[^/\\]+")
 
 
 def _texts(root: Path, command: str) -> str:
-    """The command, the scripts that it starts, and what lies beside them and is named there."""
     said = [command]
     for name in re.findall(r"[\w./@-]+\.\w+", command):
         at = root / name
@@ -83,7 +76,6 @@ def _texts(root: Path, command: str) -> str:
 
 
 def _named(step: Mapping[str, Any]) -> re.Pattern[str]:
-    """How a script says this door: the address with anything for its parameters, or the word behind the name of the program."""
     label = str(step["label"])
     if step["kind"] == "command":
         program, _, word = label.partition(" ")
@@ -95,7 +87,6 @@ def _named(step: Mapping[str, Any]) -> re.Pattern[str]:
 
 
 def not_gone(root: Path, named: Iterable[str], found: Sequence[Mapping[str, Any]]) -> list[str]:  # fmt: skip
-    """Those of the found ways of which no run (`named`: the commands) goes at least half of the doors."""
     texts = [_texts(root, command) for command in named]
     left: list[str] = []
     for way in found:
@@ -106,9 +97,6 @@ def not_gone(root: Path, named: Iterable[str], found: Sequence[Mapping[str, Any]
 
 
 def often(root: Path, state: Path, most: int = 6) -> list[tuple[str, int]]:
-    """Each with how many pieces of work it occurs in, out of what the bench has recorded. Nothing if it has recorded nothing
-    here. A worktree has a name of its own, and a project can be a folder of repositories, so it goes by the main checkout and
-    the folder around."""
     store = state / "bench" / "bench.sqlite3"
     if not store.is_file():
         return []

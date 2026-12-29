@@ -1,14 +1,3 @@
-"""What a project has, by the names of its files, and what each part of the harness needs of it. Here and nowhere else.
-
-`HAS` says by which names of files a project is known to have something. `NEEDS` has one line for each part that works in projects:
-without what stands there the part does nothing, says nothing and costs nothing. The listener starts no part that has no line here
-(docs/needs.md).
-
-`ways` finds how a project is tested, checked and built: from what the project itself calls so, else from what its tools are always
-started with, else from what its server runs. Nothing of that is started here.
-
-What nobody has looked at is never taken for a no: a part then does what it does where nobody can say what a project has."""
-
 import functools
 import itertools
 import json
@@ -27,9 +16,7 @@ from harness_core import screen
 from harness_core.errors import HarnessError
 
 type Files = Mapping[Path, tuple[str, ...]]
-"""Each repository of a project, or the folder itself if it is in none, with the names of all its files."""
 UNSEEN: Final = "…"
-"""It stands among the names where that list isn't whole."""
 
 
 OTHERS: Final = {
@@ -46,8 +33,6 @@ OTHERS: Final = {
     }.items()
     for ending in endings.split()
 }  # fmt: skip
-"""Languages that nobody reads here, by the ending of their files. One that is missing counts as no program at all, and then the few
-scripts beside it would be taken for the whole."""
 _READ: Final = r"\.(?:pyi?|[mc]?[jt]sx?)$"
 
 HAS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
@@ -69,7 +54,6 @@ HAS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
         ),  # fmt: skip
     ),
 }
-"""What a person calls it, and the names of files that show it. The number or date of a migration stands in the name of its file or folder."""
 
 NOTHING: Final[tuple[str, ...]] = ()
 NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
@@ -97,23 +81,16 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     "eslint": ("uses eslint",),
     "oxlint": ("uses oxlint",),
 }
-"""One line for each part: what a project has to have for it, one of these is enough. `NOTHING` if it asks for nothing of the project,
-and `uses NAME` if the project has to name that program itself, with a file at its top where one is named here: without its file `pyright` would
-look at everything there is, for minutes. What has `NOTHING` looks at one file that was just changed, at what somebody has written down about
-it, or at T3, this machine or the conversation. Where there is no map, `picture` says in one line where to look."""
 _USES: Final = re.compile(r"uses (\S+)(?: with (\S+))?")
 
 _WORDS: Final = re.compile(r"[\s\"'`=:();|&\\]+")
 _KEPT_S: Final = 600
 ONE_PROJECT: Final = 12
-"""More repositories than this in one folder are no single project."""
 _WALKED: Final = 4_000
-"""So many files are looked at where no Git has a list of them."""
 _kept: Final[dict[Path, tuple[float, frozenset[str]]]] = {}
 
 
 def _walk(root: Path) -> Iterator[str]:
-    """The files of a folder that is in no repository. What hides or was brought by a program doesn't count."""
     seen = 0
     for at, dirs, names in os.walk(root):
         dirs[:] = [one for one in dirs if one[0] != "." and one not in ("node_modules", "venv", "target", "vendor", "dist", "build")]  # fmt: skip
@@ -125,7 +102,6 @@ def _walk(root: Path) -> Iterator[str]:
 
 
 def _of_git(repo: Path) -> tuple[str, ...]:
-    """What Git has, and what is new and not ignored."""
     from harness_core import calm_git
 
     with suppress(HarnessError):
@@ -136,7 +112,6 @@ def _of_git(repo: Path) -> tuple[str, ...]:
 
 @functools.lru_cache(maxsize=8)
 def files(root: Path) -> Files:
-    """The names of all files of a project. Nothing for a folder that holds many projects: what one of them has says nothing of it."""
     from harness_core import own_changes
 
     found = own_changes.checkouts(root)
@@ -146,7 +121,6 @@ def files(root: Path) -> Files:
 
 
 def _shown(root: Path) -> frozenset[str]:
-    """What this project has, kept for ten minutes. If nobody can say it, it may have everything."""
     now = time.monotonic()
     if (had := _kept.get(root)) and now - had[0] < _KEPT_S:
         return had[1]
@@ -157,8 +131,6 @@ def _shown(root: Path) -> frozenset[str]:
 
 
 def fits(part: str, root: Path, step: str = "") -> bool:
-    """Whether a part has anything to do in this project. `step` is what an agent is just doing: a file or a program that it names
-    counts as well, also one that is new or of another project."""
     if not (asks := NEEDS[part]):
         return True
     try:
@@ -174,11 +146,9 @@ def fits(part: str, root: Path, step: str = "") -> bool:
 
 
 _LIKE: Final[Mapping[str, str]] = {"alembic": "other migrations"}
-"""What is taken for the same by a person."""
 
 
 def lacks(part: str, root: Path) -> str:
-    """What is said to whoever calls such a part all the same."""
     asks = NEEDS[part]
     said = f"This is only for {' or '.join(HAS[one][0] for one in asks)}"
     like = [_LIKE[one] for one in asks if one in _LIKE]
@@ -194,19 +164,16 @@ _CALLED: Final[Mapping[str, tuple[str, ...]]] = {
     CHECKED: ("lint", "check", "typecheck", "type-check", "types", "check-types"),
     BUILT: ("build", "compile", "dist"),
 }
-"""What people call such a command in their own files, the most usual first."""
 
 
 class Way(NamedTuple):
     command: str
     by: str
-    """The file that says so."""
 
 
 _LOCKS: Final = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))  # fmt: skip
 _PYTHONS: Final = (("uv.lock", "uv run "), ("poetry.lock", "poetry run "), ("pdm.lock", "pdm run "), ("Pipfile.lock", "pipenv run "))  # fmt: skip
 _TARGET: Final = re.compile(r"^([\w.-]+(?: +[\w.-]+)*) *:(?!=)", re.M)
-"""One line can begin several."""
 _TASK: Final = re.compile(r"^  ([\w:-]+):", re.M)
 _ALWAYS: Final[Sequence[tuple[str, str, Mapping[str, str]]]] = (
     ("go.mod", "", {TESTED: "go test ./...", CHECKED: "go vet ./...", BUILT: "go build ./..."}),
@@ -241,7 +208,6 @@ _ALWAYS: Final[Sequence[tuple[str, str, Mapping[str, str]]]] = (
     ("CMakeLists.txt", "enable_testing|include.CTest", {TESTED: "ctest --test-dir build", BUILT: "cmake --build build"}),
     ("CMakeLists.txt", "", {BUILT: "cmake --build build"}),
 )  # fmt: skip
-"""The file at a package's top, what stands in it, and how its tools start. The first that fits counts."""
 _SERVER: Final = re.compile(r"^(?:\.(?:github|gitea|forgejo)/workflows/[^/]+|\.gitlab-ci|\.circleci/config|azure-pipelines|bitbucket-pipelines|\.travis)\.ya?ml$")  # fmt: skip
 _RUNS: Final = re.compile(
     r"^(\s*)(?:- )?(?:run|script|command): *(?:[|>][-+]?)? *(.*)$"
@@ -253,17 +219,12 @@ _TESTS: Final = re.compile(
     rf"(?:(?:\S*/)?(?:{_RUNNERS})(?!\S)|(?:\S*/)?(?:{_TOOLS_OF})(?= )(?!.* (?:publish|install|add|deploy|login)(?!\S)).* [\w@:+-]*(?<![a-z])(?:tests?|spec)(?![a-z])[\w:-]*(?!\S)"
     r"|(?!tests?(?!\S))(?:(?:bash|sh|python[\d.]*|node|ruby|perl) +)?\S*(?<![a-z])tests?(?![a-z])[\w-]*(?:\.(?:sh|py|[cm]?js|rb|pl))?(?!\S))"
 )
-"""A line that starts the tests. The word alone says nothing: whoever looks for faults looks into `tests/` as well.
-It is a program that does nothing but test, a tool with a task of that name, or such a script."""
 _LARGEST: Final = 400_000
 _LONGEST: Final = 80
 _FEW: Final = 50
-"""So many of the files that are called alike are enough to see what they hold."""
 
 
 def _read(at: Path) -> str | None:
-    """An ordinary file, also behind a link. In a project of somebody else a name can lead to something that never ends. None if there
-    is something that isn't read, and nothing at all if it is gone."""
     try:
         with open(os.open(at, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
             if stat.S_ISREG(os.fstat(file.fileno()).st_mode) and len(raw := file.read(_LARGEST + 1)) <= _LARGEST:  # fmt: skip
@@ -280,8 +241,6 @@ def _text(at: Path) -> str:
 
 
 def _named(folder: Path, names: Iterable[str], above: Iterable[str]) -> Iterator[tuple[str, str, list[str]]]:  # fmt: skip
-    """Each file at the top of a package in which people name their own commands: how one is started, and what there is. The packages of
-    one repository often share a lock above them. What npm writes into a new project says only that there is no test."""
     names, above = {*names}, {*above}
     if "package.json" in names:
         scripts: object = None
@@ -297,8 +256,6 @@ def _named(folder: Path, names: Iterable[str], above: Iterable[str]) -> Iterator
 
 
 def _own(folder: Path, names: Iterable[str], above: Iterable[str]) -> dict[str, Way]:  # fmt: skip
-    """What the project itself calls testing, checking and building. A program that isn't on this machine is no help here. Of
-    these commands only `npm test` goes without `run`."""
     out: dict[str, Way] = {}
     for file, starts, there in _named(folder, names, above):
         if not shutil.which(starts.split()[0]) and starts.split()[0] in ("task", "just"):  # fmt: skip
@@ -327,7 +284,6 @@ def _always(folder: Path, names: Sequence[str], above: Iterable[str]) -> dict[st
 
 
 def _commands(text: str) -> Iterator[str]:
-    """What a file of the server starts, line by line. The rest of it is names and remarks, also with the word "test" in them."""
     inside = -1
     for line in text.splitlines():
         if inside >= 0 and line.strip() and len(line) - len(line.lstrip()) <= inside:
@@ -348,14 +304,9 @@ _OUR_WORDS: Final = "|".join([_RUNNERS, _TOOLS_OF, *map(re.escape, (
     " --silent --stacktrace --verbose --workspace --workspaces"
 ).split()), "-n auto", r"tests?/", rf"tests?[:_-](?:{_SORTS})|(?:{_SORTS})[:_-]tests?", r"(?:\./)?(?:(?:bin|ci|scripts?|tests?|tools?)/)?(?:run[_-]?)?tests?(?:\.sh|\.py)?"])  # fmt: skip
 _OURS: Final = re.compile(rf"(?:{_OUR_WORDS})(?: (?:{_OUR_WORDS}))*")
-"""A line in which each word is one that stands here. What the server starts is written by somebody who didn't think of an agent, and what
-an agent reads goes to the company of its model. Whether a word gives something away can't be seen in it: a customer, a code or a
-password can look like any other. So no word of theirs is said, whatever it is and wherever it stands in the line."""
 
 
 def _on_server(repo: Path, names: Iterable[str]) -> dict[str, Way]:
-    """The test that the server starts for each change. A command that has no word of the project's own is said as it stands. Of any
-    other only the file is."""
     found = ""
     for file in sorted(filter(_SERVER.match, names), key=lambda one: (not re.search(r"test|\bci\b", one), one)):  # fmt: skip
         for line in _commands(_text(repo / file)):
@@ -368,25 +319,19 @@ def _on_server(repo: Path, names: Iterable[str]) -> dict[str, Way]:
 
 
 _BEGINS: Final = re.compile(r"(?:package\.json|pyproject\.toml|go\.mod|Cargo\.toml|Makefile|manage\.py|pytest\.ini|Gemfile|pom\.xml|mix\.exs)")  # fmt: skip
-"""By these the top of a package is known where the top of the repository isn't one."""
 _ASIDE: Final = re.compile(r"(?:^|/)(?:tests?|fixtures?|testdata|examples?|samples?|templates?|node_modules|vendor|third_party|\.[^/]+)/", re.I)  # fmt: skip
 _TELLS: Final = re.compile(
     rf"(?:^|/)(?:{'|'.join([*(at for at, _, _ in _ALWAYS), *(re.escape(lock) for lock, _ in (*_LOCKS, *_PYTHONS)), 'package(?:-lock)?.json', '(?:GNUm|M)akefile', 'justfile', 'Taskfile.ya?ml', 'Gemfile'])})$"
 )  # fmt: skip
-"""Everything that `_always` and `_named` ask for. All other names of a project are looked at once, and not for each of its packages."""
 PLACES: Final = 3
-"""So many parts are said. More are only counted."""
 
 
 class Found(NamedTuple):
     by: dict[str, dict[str, Way]]
-    """How each part is tested, checked and built, by its folder."""
     more: int = 0
-    """Further parts that nobody has looked at."""
 
 
 def _package(repo: Path, folder: str, names: Sequence[str]) -> dict[str, Way]:
-    """`names` are in order, so that those of one folder stand together."""
     there = itertools.takewhile(lambda one: one.startswith(folder), itertools.islice(names, bisect_left(names, folder), None))  # fmt: skip
     its = [name.removeprefix(folder) for name in there]
     above = [name for name in names if "/" not in name] if folder else its
@@ -394,8 +339,6 @@ def _package(repo: Path, folder: str, names: Sequence[str]) -> dict[str, Way]:
 
 
 def _parts(repo: Path, names: Sequence[str]) -> Found:
-    """The first parts of a repository whose top only holds them together. Each says it for itself. Those near the top come first, and
-    what lies in an example or a test is a part only where nothing else is."""
     tops = {f"{at}/" for at, _, name in (one.rpartition("/") for one in names) if at and _BEGINS.fullmatch(name)}  # fmt: skip
 
     def kind(top: str) -> tuple[bool, bool]:
@@ -416,8 +359,6 @@ def _names(names: Iterable[str]) -> list[str]:
 
 
 def ways(root: Path, below: bool = False) -> Found:
-    """How each part of a project is tested, checked and built. Empty where nothing says it. In a folder without Git, such as somebody's
-    home, anything can lie, so only whoever wants it sees what lies `below` its top."""
     out: dict[str, dict[str, Way]] = {}
     more = 0
     for repo, names in files(root).items():
@@ -441,11 +382,9 @@ _SAYS: Final[Mapping[str, tuple[str, ...]]] = {
     "codex": ("AGENTS.md",),
     "antigravity": ("GEMINI.md", "AGENTS.md"),
 }
-"""What an agent of each provider reads by itself before it begins."""
 
 
 def _reads(folder: Path, provider: str) -> str:
-    """The project's own words to this agent, with the file that they bring in."""
     said = "\n".join(_text(folder / one) for one in _SAYS.get(provider, ()))
     return said + (_text(folder / "AGENTS.md") if "@AGENTS.md" in said else "")
 
@@ -458,10 +397,6 @@ def _how(way: Way) -> str:
 
 
 def told(root: Path, provider: str = "", asked: bool = False) -> str:
-    """How this project is tested, checked and built, in one line for whoever begins there. Nothing if the project's own words to
-    this agent say it already, or if there is no program. If a program is there and nothing says it, that is said. Whoever has
-    `asked` gets an answer in each case. From a folder inside a repository the agent reads what stands at its top as well. Of
-    several parts only the first thing each is said: whoever works in one finds the rest beside it."""
     found, more = ways(root, below=asked)
     tops = dict.fromkeys([root, *(repo for repo in files(root) if root.is_relative_to(repo))])  # fmt: skip
     said = "\n".join(_reads(top, provider) for top in tops) if provider else ""
@@ -498,8 +433,6 @@ def _and(names: Sequence[str]) -> str:
 
 
 def tests_of(root: Path, changed: Iterable[str]) -> str:
-    """What somebody starts themselves who has changed these files: the test of the nearest part around each. Nothing if no program was
-    changed."""
     folders = {f"{name.rpartition('/')[0]}/" for name in changed if HAS["a program"][1].search(name)}  # fmt: skip
     found: dict[str, Way] = {}
     unknown = False
@@ -530,7 +463,6 @@ def tests_of(root: Path, changed: Iterable[str]) -> str:
 
 
 def _around(repo: Path, names: Sequence[str], folders: Iterable[str]) -> dict[str, Way | None]:  # fmt: skip
-    """The nearest part around each of these folders that says how it is tested. None under no name if one lies in none."""
     begins = {at for at, _, name in (one.rpartition("/") for one in names) if _BEGINS.fullmatch(name)}  # fmt: skip
     its: dict[str, Way | None] = {}
     nearest = set[str]()
@@ -546,7 +478,6 @@ def _around(repo: Path, names: Sequence[str], folders: Iterable[str]) -> dict[st
 
 
 def _in(command: str, words: str) -> bool:
-    """Whether somebody has written this command down, in whichever of the usual ways."""
     short = re.sub(r"\b(?:run|exec|python|uv|poetry|bundle) ", "", command)
     return command in words or short in re.sub(r"\b(?:run|exec|python|uv|poetry|bundle) ", "", words)  # fmt: skip
 
@@ -561,12 +492,9 @@ _LISTS: Final = re.compile(
     r"|requirements/[^/]+|Pipfile|(?:GNU)?[Mm]akefile|[Jj]ustfile|Rakefile|Taskfile\.ya?ml|(?:setup|noxfile|tasks|dodo)\.py|environment\.ya?ml"
     r"|\.tool-versions|\.?(?:pre-commit|lefthook|lint-?staged)[^/]*|\.husky/[^/]+|[^/]*Dockerfile[^/]*|(?:bin|scripts?|tools?|ci)/[^/.]+)$"
 )
-"""Where a project says what it needs and what it starts."""
 
 
 def _beside(root: Path) -> Iterator[tuple[Path, str]]:
-    """What lies in a project's folder and in those around it, up to somebody's home: settings there hold in the project as well, such
-    as those beside several repositories."""
     for folder in itertools.takewhile(lambda at: at != Path.home(), (root, *root.parents)):  # fmt: skip
         with suppress(OSError):
             yield from ((folder, name) for name in os.listdir(folder) if _ITS_FILE.search(name) or name in ("pyproject.toml", "package.json"))  # fmt: skip
@@ -574,8 +502,6 @@ def _beside(root: Path) -> Iterator[tuple[Path, str]]:
 
 @functools.lru_cache(maxsize=8)
 def _used(root: Path) -> frozenset[str]:
-    """Which of the programs that a part starts a project uses itself: there is a file for it, or its name stands where the project says
-    what it needs and starts. Each of those files is read once. Without one of them nobody knows, so then it may be all."""
     if not (its := files(root)) or any(UNSEEN in names for names in its.values()):
         return frozenset(_TOOLS)
     all_ = [*_beside(root), *((repo, name) for repo, names in its.items() for name in names)]  # fmt: skip

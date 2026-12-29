@@ -1,15 +1,3 @@
-"""Ask the harness for notes, record one, and say that one no longer holds: ``harness memory find``, ``add``, ``retire`` and
-``status``.
-
-An answer is a few pointers, never the notes themselves: where each note is, when it last changed, its type, why it is given
-and whether the files it names are still there. Every caller gets project notes unless the workspace narrows it
-(``[memory] project_readers``). A caller outside that list is told so in one line and still gets machine-wide notes.
-
-`harness_core.memory.ask` looks at the notes and says which of them still hold. This module says it in words and leaves
-nothing out: what could not be read, what is withheld and what no longer holds is counted beside every answer. Everything it
-prints about a note goes through `sharing.line` or `sharing.values` last.
-"""
-
 import argparse
 import contextlib
 import dataclasses
@@ -45,10 +33,8 @@ if TYPE_CHECKING:
 
 LIMIT_MAX: Final = 50
 _LAST: Final = 3
-"""So many of the notes that were retired last does `status` name."""
 _ARRIVES: Final = "The other machines get it within 5 minutes where an agent works, else when the next one starts there."
 MANY: Final = 3_000
-"""Notes in one workspace from which on `status` says that every question takes seconds."""
 _TO_OPEN: Final = (
     " Only the owner or the lead opens them, never the agent that asks, with these two lines in the project's "
     ".harness.toml: [memory] and project_readers = {names}"
@@ -145,21 +131,15 @@ _ADVICE: Final = (
     "before relying on it."
 )
 _CHANGING: Final = "the notes were being changed all the while, so nobody can say for certain. Ask again in a few seconds"
-"""What each command says that cannot vouch for its answer. It ends with 75."""
 
 
 @dataclasses.dataclass(frozen=True)
 class Reach:
-    """What this caller gets to in this workspace."""
-
     config: paths.HarnessPaths
     workspace: Path
     rules: policy.MemoryPolicy
-    """The workspace's own rules. A store has its own (`stores.Store.rules`)."""
     provider: str
     found: list[stores.Store]
-    """In the order in which they were found. Where something is written is chosen from these, whoever asks, and only
-    then is it a question whether the caller may."""
 
     @property
     def given(self) -> list[stores.Store]:
@@ -167,7 +147,6 @@ class Reach:
 
     @property
     def withheld(self) -> list[stores.Store]:
-        """The refused stores worth a word. Beside notes that are given, one that has no notes yet is not."""
         refused = [s for s in self.found if not stores.may_read(s, self.provider)]
         if len(refused) == len(self.found):
             return refused
@@ -182,7 +161,6 @@ class Reach:
         return stores.copy_store(self.config, self.rules)
 
     def reasons(self) -> list[tuple[str, str, str]]:
-        """What is not given, why, and what would open it."""
         kinds: dict[str, list[stores.Store]] = {}
         for store in self.withheld:
             kinds.setdefault(store.why, []).append(store)
@@ -211,7 +189,6 @@ class Reach:
             )
 
     def project(self) -> dict[str, Any]:
-        """The same for a program."""
         said = self.withheld or self.given
         about: dict[str, Any] = {
             "available": not self.withheld,
@@ -225,8 +202,6 @@ class Reach:
 
 
 def _reach(*, project: bool = True) -> Reach:
-    """The stores of this workspace. Without ``project`` none is looked for: what is only about machine-wide notes does not
-    depend on them. The settings only have limits for machine-wide notes, so if they can't be read those are still open."""
     config = paths.resolve()
     workspace = radar.resolve_workspace()
     provider = stores.caller()
@@ -252,7 +227,6 @@ def _reach(*, project: bool = True) -> Reach:
 
 @contextlib.contextmanager
 def _hinted(config: paths.HarnessPaths) -> Generator[None]:
-    """Say what to do about a failure, before its code is printed."""
     try:
         yield
     except HarnessError as exc:
@@ -278,8 +252,6 @@ def _day(ns: int) -> str:
 def _files(
     seen: ask.Seen, roots: Sequence[Path], home: Path
 ) -> tuple[dict[str, Any], str]:
-    """Whether each file a note names is still there. It says where a file is, not that the note is still right. A bare file
-    name has no folder to look in."""
     cited, total = notes.cites(seen.note.body)
     exist = unchecked = 0
     missing: list[str] = []
@@ -317,7 +289,6 @@ def _files(
 
 
 def _why(hit: ask.Hit, question: ask.Question) -> tuple[list[str], list[str], str]:
-    """In which parts of which note the words stand, which words, and all that as a sentence."""
     source = hit.via or hit.seen
     parts, has = ask.where(source, question)
     said = f"matched in {', '.join(parts)} (asked: {', '.join(has)})" if parts else ""
@@ -337,7 +308,6 @@ def _gone(seen: ask.Seen) -> str:
 
 
 def _standing(seen: ask.Seen) -> tuple[str, str]:
-    """Whether a note still holds, in one word and as a sentence."""
     if seen.replaced_by:
         names = ", ".join(str(one.path) for one in seen.replaced_by)
         return "replaced", f"replaced by {names}"
@@ -353,7 +323,6 @@ def _standing(seen: ask.Seen) -> tuple[str, str]:
 
 
 def _asks_back(seen: ask.Seen) -> list[str]:
-    """How to reach whoever has retired a note."""
     if not seen.record.thread:
         return []
     from harness_core import neighbours
@@ -363,7 +332,6 @@ def _asks_back(seen: ask.Seen) -> list[str]:
 
 
 def _remarks(seen: ask.Seen) -> list[str]:
-    """What a reader of this one note has to know about others."""
     out = _asks_back(seen)
     old = seen.replaces
     if old and len(old.replaced_by) > 1:
@@ -386,8 +354,6 @@ def _remarks(seen: ask.Seen) -> list[str]:
 def _item(
     hit: ask.Hit, question: ask.Question, roots: Sequence[Path], home: Path
 ) -> tuple[dict[str, Any], list[str]]:
-    """One pointer, for a program and for a reader. Of a note with a line left out there is no `number`: it would tell whether
-    somebody has guessed that line. Of one that is too long not all was looked through."""
     seen = hit.seen
     parts, has, reason = _why(hit, question)
     standing, said = _standing(seen)
@@ -438,7 +404,6 @@ def _item(
 
 
 def _looked(reach: Reach, args: argparse.Namespace) -> list[ask.Folder]:
-    """One look at every folder that the question is about. What is back in its folder with every byte is given from there."""
     screen = sharing.Screen(reach.config)
     out: list[ask.Folder] = []
     for store in reach.given if args.scope != "machine" else ():
@@ -476,8 +441,6 @@ def _said_about(
     looked: Sequence[ask.Folder],
     answer: ask.Answer,
 ) -> list[str]:
-    """What stands below the pointers: how many more there are, and what is not in the answer. The daily text is named only
-    where that search answers: it is set up here and is for whoever asks."""
     out: list[str] = []
     shown, old = len(answer.hits), len(answer.old)
     if answer.matching > shown or answer.matching_old > old:
@@ -526,7 +489,6 @@ def _said_about(
 
 
 def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
-    """Without a first answer nobody knows how many notes of the other machine are missing here."""
     question = ask.Question(
         words=tuple(notes.tokens(" ".join(args.words))),
         topic=tuple(notes.tokens(args.topic)),
@@ -592,8 +554,6 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
 
 
 def _describe(folder: ask.Folder) -> dict[str, Any]:
-    """The last ones that were retired are listed, so that whoever misses a note sees at once who has retired it, without words
-    to ask for."""
     store, seen = folder.store, folder.notes
     file = notice.index_file(store) if store.present else None
     past = [one for one in seen if not one.current]
@@ -730,7 +690,6 @@ def _store_lines(info: dict[str, Any]) -> list[str]:
 
 
 def _place(config: paths.HarnessPaths) -> shared.Place | None:
-    """The machine that keeps the notes of all. It is loaded only for whoever needs it."""
     from harness_core import shared
 
     return shared.place(config)
@@ -739,7 +698,6 @@ def _place(config: paths.HarnessPaths) -> shared.Place | None:
 def _reached(
     config: paths.HarnessPaths, looked: ask.Folder, screen: sharing.Screen
 ) -> tuple[list[tuple[str, str]], int]:
-    """On the machine that keeps the notes of all: which others have them. Nothing anywhere else."""
     place = _place(config)
     if not place or not place.here:
         return [], 0
@@ -810,8 +768,6 @@ def _status(args: argparse.Namespace) -> int:
 
 
 def _admit(reach: Reach, handle: BinaryIO, source: Path) -> None:
-    """Refuse a body file that is one of somebody's notes, under whatever name, unless this caller gets those notes. A note
-    that is copied is a note that is given. A pipe is no note, and neither is a file that has no name any more."""
     info = os.fstat(handle.fileno())
     if not stat.S_ISREG(info.st_mode) or not info.st_nlink:
         return
@@ -828,7 +784,6 @@ def _admit(reach: Reach, handle: BinaryIO, source: Path) -> None:
 
 
 def _body(reach: Reach, source: str, limit: int) -> str:
-    """The note's text from a file, or from standard input for ``-``. Never more than the size limit is read."""
     if not source:
         return ""
     if source == "-":
@@ -922,15 +877,12 @@ def _add(args: argparse.Namespace) -> int:
 
 
 def _with(sha: str) -> str:
-    """The copy can have another text by the time somebody repeats a command. Nobody has read that one."""
     return f", with --seen {sha[:12]}" if sha else ""
 
 
 def _send(
     args: argparse.Namespace, reach: Reach, place: shared.Place, draft: write.Draft
 ) -> int:
-    """Record a machine-wide note on the machine that keeps them for all. Only that one can screen it. The place looks first
-    whether it has this very note already, so one that was changed since is for it to refuse."""
     from harness_core import shared, shared_notes
 
     write.ready(draft, reach.rules)
@@ -982,7 +934,6 @@ def _send(
 
 
 def _named(reach: Reach, given: str, scope: str) -> tuple[stores.Store, str]:
-    """The one note that somebody named, of those that the caller gets."""
     here: list[tuple[stores.Store, str]] = []
     why = "no_such_note"
     wide = () if scope == "project" else (reach.machine, reach.copy)
@@ -1003,8 +954,6 @@ def _named(reach: Reach, given: str, scope: str) -> tuple[stores.Store, str]:
 def _record(
     args: argparse.Namespace, reach: Reach, store: stores.Store
 ) -> retire.Record:
-    """Who retires a note, from where and why. What may not be said as a reason goes nowhere. If it doesn't fit, environment and
-    thread are left out, and never the note."""
     from harness_core import neighbours, shared_notes, threads
 
     if args.back:
@@ -1025,7 +974,6 @@ def _record(
 
 @contextlib.contextmanager
 def _answers(place: shared.Place, back: bool, sha: str) -> Generator[None]:
-    """Say what is known if the machine that keeps the notes of all does not answer. That is never a success."""
     from harness_core import shared, shared_notes
 
     what = "taken back" if back else "retired"
@@ -1045,8 +993,6 @@ def _answers(place: shared.Place, back: bool, sha: str) -> Generator[None]:
 
 
 def _stirred(seen: ask.Seen, back: bool) -> tuple[list[str], list[str]]:
-    """The note that holds again because this one was retired, or no longer does because that was taken back. It can only be
-    the one from which this one took over. What happens to any other note is somebody else's work."""
     old = seen.names
     if not old:
         return [], []
@@ -1058,9 +1004,6 @@ def _stirred(seen: ask.Seen, back: bool) -> tuple[list[str], list[str]]:
 
 
 def _retire(args: argparse.Namespace) -> int:
-    """One that isn't found may be one of those that this caller does not get. A machine-wide one is for everybody. Nothing else
-    is ever touched, and nothing is taken back: a mark is about one text of one note. What is said is what holds afterwards,
-    with whatever others did in the meantime. The copy is another folder after every change."""
     reach, back = _reach(project=args.scope != "machine"), args.back
     with _hinted(reach.config):
         try:
@@ -1140,7 +1083,6 @@ def _retire(args: argparse.Namespace) -> int:
 
 
 def run(argv: Sequence[str]) -> int:
-    """One reading of each policy file and one listing of each folder, however many repositories the workspace has."""
     cli = argparse.ArgumentParser(
         prog="harness memory",
         description="What we know or have decided, as dated notes. Nobody keeps the list of notes by hand. For what was "

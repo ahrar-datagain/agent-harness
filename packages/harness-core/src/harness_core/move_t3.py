@@ -1,15 +1,3 @@
-"""What the harness asks of T3's inner interface: move this thread, clear the notice of a move that failed, press Stop on a
-thread that rests, let go of the messages that a Stop holds back, and take a message out of a queue without calling its task
-cancelled. T3's own command has none of the five. It has the sixth, a message with which a thread begins anew, but needs 4 to 6
-seconds for it. This way takes 2, and T3 waits only so long for a hook.
-
-T3 promises nothing about this interface, so each use first asks the same of a thread that does not exist. Only the
-answer we know shows that the request is still understood as we mean it. Anything else is `Changed`, and then a person
-does it in T3. A card is never answered here, and no other request is ever sent.
-
-The sign-in is T3's own for programs without a screen: two rights, ten minutes, and it is ended after each use.
-"""
-
 import base64
 import hashlib
 import json
@@ -49,46 +37,37 @@ type Give = Callable[[str, Mapping[str, object]], object]
 
 
 class Changed(Exception):
-    """T3 does not understand us as it did, or cannot be asked. Nothing has been moved. `why` is T3's own reason, if it gave one."""
-
     def __init__(self, said: str, why: str = "") -> None:
         super().__init__(said)
         self.why = why
 
 
 class Busy(Changed):
-    """T3 leaves a thread as it is, because something that it has started still runs in the background, as far as T3 knows."""
+    pass
 
 
 class Refused(Exception):
-    """T3 understood and said no, in its own words."""
+    pass
 
 
 class Lost(Exception):
-    """The line ended without an answer. Whether the thread goes, only T3's own state says."""
+    pass
 
 
 _COLOURS: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _HEAD: Final = re.compile(
     r"(?:\[[\d:.]+\]\s*)?(?:ERRORS?|FATAL)\b\s*(?:\(#\d+\))?:?\s*"
 )
-"""How T3 begins an error. If it doesn't know a word, this stands on a line of its own, and the reason on the next one."""
 _PLACE: Final = re.compile(r"at (?:.*:\d+:\d+\)?$|file://)")
-"""A line that says where in T3's code something went wrong."""
 _LONG: Final = re.compile(
     r"""(?<=[?&])[\w-]+=[^\s&]+
     | (?<![^\s/()"'`,;])(?!(?:t3@|v)?\d+\.\d+\.\d+-)(?=[^\s/]*\d)(?=[^\s/]*[A-Za-z])[^\s/()"'`,;]{32,}
     | (?<![\w+/=.~-])(?:(?!/)|(?=[\w/-]*[+=]))[\w+/=-]{32,}""",
     re.X,
 )
-"""What could be a sign-in, or the number of one: whatever an address hands over, and each long word. A version of T3 stays. A path
-stays too, unless it has a letter that only a key has."""
 
 
 def reason(said: str) -> str:
-    """Why T3 said no, from its error output, for a line of ours. That goes to other machines and into threads, so whatever could be a
-    sign-in stays here. A warning can stand before the reason. The text is searched as a whole, before it is cut: half a key
-    wouldn't look like one."""
     from harness_core import credential_text, threads
 
     text = _COLOURS.sub("", said)
@@ -103,7 +82,6 @@ def reason(said: str) -> str:
 
 
 def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
-    """One of T3's own commands. Its output can hold a sign-in, so a failure shows only T3's reason, and none for a sign-in."""
     try:
         done = subprocess.run(
             [t3_program(), *args],
@@ -126,7 +104,6 @@ def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
 
 
 def _origin() -> tuple[str, int]:
-    """Our sign-in goes to this machine only, so any other address is refused."""
     place = paths.t3_home() / "userdata/server-runtime.json"
     try:
         origin = urlsplit(str(json.loads(place.read_text())["origin"]))
@@ -139,8 +116,6 @@ def _origin() -> tuple[str, int]:
 
 
 class _Line:
-    """Messages of text over one WebSocket (RFC 6455), as much of it as we need."""
-
     def __init__(self, host: str, port: int, path: str) -> None:
         self.socket = socket.create_connection((host, port), timeout=_ANSWER_S)
         self.rest, self.until = b"", time.monotonic() + _ANSWER_S
@@ -162,7 +137,6 @@ class _Line:
             raise Changed("T3 does not open the line")
 
     def _more(self) -> None:
-        """Whatever else T3 sends in the meantime, the wait for our answer ends."""
         if (left := self.until - time.monotonic()) <= 0:
             raise Lost("no answer in time")
         self.socket.settimeout(left)
@@ -256,7 +230,6 @@ def _value(end: Mapping[str, Any]) -> Any:
 
 @contextmanager
 def _signed_in() -> Generator[_Session]:
-    """A line that T3 has shown to understand us on."""
     host, port = _origin()
     rights = ("--scope", "orchestration:read", "--scope", "orchestration:operate")
     said = t3(
@@ -305,8 +278,6 @@ def _understood(asked: _Session) -> None:
 
 
 def start(thread: str, environment: str, project: str) -> dict[str, Any]:
-    """Move a thread that rests. Returns T3's own state of the move. `Lost` means that the request is out, and that only T3's
-    state can say what became of it."""
     about = {"threadId": thread, "environmentId": environment, "projectId": project}
     with _signed_in() as asked:
         try:
@@ -317,16 +288,12 @@ def start(thread: str, environment: str, project: str) -> dict[str, Any]:
 
 
 def clear(thread: str, move: str) -> None:
-    """Take the notice of a move that failed off the thread. T3 refuses if it is another move, or none."""
     with _signed_in() as asked, suppress(Refused, Lost):
         about = {"threadId": thread, "handoffId": move}
         asked.ask("threadHandoff.cancel", about, _ANSWER_S)
 
 
 def read_limits(instances: Iterable[str]) -> None:
-    """Let T3 read again how much of these accounts is used. It is the order that its own window gives. If one can't be read
-    now, the others can. It is asked for `fresh`, because T3 may otherwise use its result of the last five minutes across a
-    reset."""
     with _signed_in() as asked:
         for one in instances:
             with suppress(Changed, Lost):
@@ -334,27 +301,22 @@ def read_limits(instances: Iterable[str]) -> None:
 
 
 def order(thread: str, what: Order) -> None:
-    """Press Stop, which ends what a thread still runs in the background and holds back the messages that wait for it, or let
-    go of those messages. What it has delegated goes on in threads of its own."""
     with _orders(what, {"stopDelegatedTasks": False} if what == "thread.stop" else {}) as give:  # fmt: skip
         give(thread, {})
 
 
 def stop(thread: str, why: str) -> None:
-    """Press Stop on a thread for a person, with everything that it has begun, and leave the reason there."""
     with _orders("thread.stop", {"reason": why}) as give:
         give(thread, {})
 
 
 @contextmanager
 def _orders(what: Order, more: Mapping[str, object]) -> Generator[Give]:
-    """Give T3 orders of one kind."""
     with _signed_in() as asked:
         yield _known(asked, what, more)
 
 
 def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
-    """How to give an order of this kind, after T3 has shown with a thread that nobody has that it still knows it."""
 
     def give(whom: str, its: Mapping[str, object]) -> object:
         about = {"type": what, "threadId": whom, "commandId": f"harness:{secrets.token_hex(12)}"}  # fmt: skip
@@ -369,12 +331,6 @@ def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
 
 
 def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["go", "hush"]], bool]) -> None:  # fmt: skip
-    """Take a message out of the queue of a thread that has read it, and have T3 say nothing of that to the `parent` that waits for
-    this `task`, if there is one. T3 calls the task cancelled, and whoever reads that takes the helper for stopped.
-
-    First the message goes. T3 tells the parent of it only after a moment: 90 ms at the least, 1.4 s on a busy machine. What it is to
-    keep quiet about it never tells again, whatever becomes of the task. So if anything fails between the two, the parent hears too
-    much and not too little. Right before each of them `may` looks whether it still holds. What came of it stands in T3's store."""
     with _signed_in() as asked:
         cancel = _known(asked, "queued-run.cancel", {"runId": _NOBODY})
         its = {"parentThreadId": _NOBODY, "taskId": _NOBODY}
@@ -394,38 +350,24 @@ _MESSAGE: Final[Mapping[str, object]] = {
 def says(
     thread: str, what: str, text: str, model: Mapping[str, object], anew: str = ""
 ) -> None:
-    """Give a thread its next turn, with this model. It comes once, however often it is asked for: T3 keeps a receipt for each order, and
-    `what` is the number of this one. So whoever gets `Lost` asks again. With `anew`, which goes along, its conversation begins anew."""
     text, fresh = (f"{text}\n\n{anew}", {"freshContext": True}) if anew else (text, {})
     with _orders("message.dispatch", {**_MESSAGE, **fresh}) as give:
         give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})  # fmt: skip
 
 
 class New(NamedTuple):
-    """A thread to begin, with a worktree of its own. Without a `base` it has none and begins in the folder of its project, for whoever
-    only reads."""
-
     order: str
-    """This and `thread` are ours and the same each time: by them T3 knows an order that it has had."""
     thread: str
     project: str
     title: str
     text: str
     model: Mapping[str, object]
-    """In T3's own form."""
     base: str
     fetch: bool
-    """Whether T3 has to fetch the base first."""
     branch: str
 
 
 def launch(new: New) -> bool:
-    """Begin this thread. False if T3 had begun it already.
-
-    It is begun once, however often it is asked for: T3 keeps a receipt for each order and answers a second one with the same thread. So
-    whoever gets `Lost` asks again. If T3 itself was ended before the worktree was there, the thread lies still with a turn that never
-    began, and T3 leaves it so. Then its worktree is made now, unless somebody has pressed Stop. T3 writes a person's name on what comes
-    this way, so the source says that it came from a program (`words.TYPED`)."""
     about: dict[str, object] = {
         **{"commandId": new.order, "threadId": new.thread, "projectId": new.project, "title": new.title},
         **{"creationSource": "mcp", "modelSelection": new.model, "runtimeMode": "full-access", "interactionMode": "default"},
@@ -452,7 +394,6 @@ def launch(new: New) -> bool:
 
 
 def _stuck(page: Mapping[str, Any]) -> str:
-    """The only turn of a thread, if it was interrupted before it began and nobody has pressed Stop."""
     runs: list[dict[str, Any]] = page["runs"]
     items: list[dict[str, Any]] = page["turnItems"]
     if len(runs) != 1 or runs[0]["status"] != "interrupted" or runs[0].get("startedAt"):  # fmt: skip
@@ -463,8 +404,6 @@ def _stuck(page: Mapping[str, Any]) -> str:
 
 
 class Queued(NamedTuple):
-    """A message that waits for a thread, and what it is to run with, in T3's own form."""
-
     thread: str
     run: str
     text: str
@@ -472,11 +411,6 @@ class Queued(NamedTuple):
 
 
 def take_along(waiting: Collection[Queued], same: Callable[[Queued], bool]) -> None:
-    """Let messages run with another provider than the one they came for. T3 does the same when somebody edits one. Its words, who
-    sent it and what is attached to it stay. One that has begun or gone meanwhile is left as it is.
-
-    T3 takes the words with it, and to sign in takes seconds. So `same` says right before each order whether they still stand there,
-    or what somebody has changed in between would be written over."""
     with _orders("queued-run.edit", {"runId": _NOBODY, "text": "-"}) as give:
         for one in waiting:
             if not same(one):
@@ -486,7 +420,6 @@ def take_along(waiting: Collection[Queued], same: Callable[[Queued], bool]) -> N
 
 
 def environments() -> list[dict[str, Any]]:
-    """The machines that T3 is linked with, and whether each answers now."""
     try:
         found = json.loads(t3("environment", "list", "--json"))
     except ValueError:
@@ -495,7 +428,6 @@ def environments() -> list[dict[str, Any]]:
 
 
 def here() -> str:
-    """The number of this machine with T3."""
     place: Path = paths.t3_home() / "userdata/environment-id"
     try:
         return place.read_text().strip()
@@ -504,6 +436,4 @@ def here() -> str:
 
 
 def link(environment: str, thread: str) -> str:
-    """The address that T3's own "Copy link" gives. In a message of T3 it is a thread to press, on a computer and on a
-    phone. Anywhere else it still opens the app, which `t3-thread:` links do not."""
     return f"https://app.t3.codes/threads/{environment}/{quote(thread, safe='')}"

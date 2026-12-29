@@ -1,12 +1,3 @@
-"""Who keeps T3 from clearing its write log, and the end of a reader for whom nobody waits any more.
-
-T3 writes into a log beside its store and clears that whenever nobody reads. On 26 December 2026 three readers whose connection was
-gone went on for 18 minutes. The log grew to 1.4 GB, and T3 answered up to 4.6 seconds late for everybody there.
-
-Neither the store nor the log is ever opened for this. Each look asks for the size of the log and no more. Only if that is large, a
-process of its own reads in `/proc/locks` who is reading right now: SQLite holds a lock for as long as a read lasts. Whoever only has
-the store open, as our own listener has all day, holds up nobody."""
-
 import json
 import os
 import select
@@ -31,12 +22,9 @@ from harness_core.errors import HarnessError
 
 LARGE: Final = 300 << 20
 HUGE: Final = 500 << 20
-"""Above it there is a line also if nobody reads. Then the cause is another one."""
 LONG_S: Final = 120
-"""Whoever has read for so long, at each look in between, is named."""
 MINUTE_S: Final = 55
 STAYS_S: Final = 600
-"""So long a line stays at least."""
 POLITE_S: Final = 10
 SAMPLES: Final = 4
 _PROC: Final = Path("/proc")
@@ -49,15 +37,10 @@ class Reader(NamedTuple):
     start: int
     parent: int
     name: str
-    """Its program."""
     ssh: str
-    """The address that it came from, if that was over ssh."""
     writes: bool
-    """It can write into the store."""
     login: bool
-    """It runs in a login session, and not as a service."""
     session: int
-    """The same for all that one command over ssh has started."""
 
     @property
     def key(self) -> str:
@@ -84,7 +67,6 @@ def _note(state: Path) -> Path:
 
 
 def sample(state: Path) -> None:
-    """A passive observation. The existing alarm and its actions retain their own thresholds."""
     old = listener_cost.t3_sample(state)
     current = listener_cost.measured(old)
     if current and _size(_store()) > listener_cost.WAL_MB << 20:
@@ -111,7 +93,6 @@ def sample(state: Path) -> None:
 
 
 def look(state: Path) -> None:
-    """At each look. It costs the question for the size of one file, and whether there is something to say of it still."""
     note, last = _note(state), 0.0
     with suppress(OSError):
         last = note.stat().st_mtime
@@ -120,7 +101,6 @@ def look(state: Path) -> None:
 
 
 def looks() -> None:
-    """Once a minute as long as the log is large, in a process of its own: an end can take ten seconds."""
     config = paths.resolve()
     config.ensure_state_dir(config.state)
     with suppress(HarnessError):
@@ -129,7 +109,6 @@ def looks() -> None:
 
 
 def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
-    """Whoever waited for it a minute ago can be gone now. So the reason is looked at again as long as it reads."""
     note, size = _note(config.state), _size(store)
     kept = cast(dict[str, Any], files.read_state(note, default={"seen": {}, "said": {}, "at": 0}))  # fmt: skip
     seen, said = cast(dict[str, float], kept["seen"]), cast(dict[str, str], kept["said"])  # fmt: skip
@@ -167,8 +146,6 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
 
 
 def readers(store: Path) -> list[Reader]:
-    """All programs of this user that read this store without a break, but T3 itself and what it has started itself. Most reads
-    take milliseconds, so only one that is seen each time counts."""
     own = 0
     with suppress(OSError, ValueError, LookupError, TypeError):
         own = int(json.loads((store.parent / "server-runtime.json").read_text())["pid"])
@@ -185,7 +162,6 @@ def readers(store: Path) -> list[Reader]:
 
 
 def _reader(pid: int, store: Path) -> Reader | None:
-    """What a process is now. None if it is gone, belongs to somebody else or doesn't have this store open."""
     at, modes = _PROC / str(pid), set[int]()
     try:
         if at.stat().st_uid != os.getuid():
@@ -210,8 +186,6 @@ def _reader(pid: int, store: Path) -> Reader | None:
 
 
 def named(pid: int) -> str:
-    """The program file of a process. Never what it was started with: a password can stand anywhere in that, and no rule knows all
-    of them."""
     return Path(os.readlink(_PROC / str(pid) / "exe").removesuffix(" (deleted)")).name
 
 
@@ -223,9 +197,6 @@ def began(start: int) -> float:
 
 
 def _keeps(one: Reader, store: Path) -> str:
-    """Why nobody but a person may end this one. Empty if nobody waits for it and it can't have changed anything. SQLite opens
-    `-wal` and `-shm` for writing even for somebody who only reads, so those two don't count. What it reads can go to another
-    program first, and that one writes the file."""
     if one.parent != 1:
         parent = _PROC / str(one.parent) / "comm"
         name = ""
@@ -246,7 +217,6 @@ def _keeps(one: Reader, store: Path) -> str:
 
 
 def _about(config: paths.HarnessPaths, store: Path, one: Reader) -> str:
-    """Why this one goes on. Empty if it was ended: that is written down, and nobody has to do anything any more."""
     came = neighbours.name_of(config.state, one.ssh)
     where = f", from {came}" if one.ssh else ""
     who = f"`{one.name}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
@@ -264,8 +234,6 @@ def _stays(why: str) -> str:
 
 
 def _ends(one: Reader, store: Path) -> str:
-    """End it politely, and after ten seconds for good. Empty if it is gone, otherwise why not. Its number can belong to
-    somebody else a moment later, and a handle can't. So it is looked at once more behind that."""
     try:
         handle = os.pidfd_open(one.pid)
     except ProcessLookupError:

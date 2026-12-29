@@ -1,9 +1,3 @@
-"""What is known of the work on each ticket, out of what all machines have told: who works on it, what they have said and handed in,
-what a reader found, and whether it is live.
-
-What a machine forgets, because a thread is closed or an agent has said something else since, is remembered here. So a hand-in stays
-known until it is live, whatever becomes of the one who wrote it."""
-
 import re
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -30,27 +24,16 @@ from harness_core.ticket_shows import ELSEWHERE, QUIET_S, Facts, Said, Who, plai
 _BRACKET: Final = re.compile(rf"\s*\((?:[^)]*|[^)]*{threads.TICKET.pattern}[^)]*\))$")
 _LINK: Final = re.compile(r"https?://[^\s<>()\"'`]+[^\s<>()\"'`.,;:!?]")
 PAUSES: Final = "\tpauses"
-"""The name under which the writer keeps what the tickets say of a pause of all agents."""
 RUNS: Final = "\truns"
-"""The same for what `running.asked` keeps of each hand-in. Without it Git compares all of them again after each start."""
 KEPT_S: Final = 60 * 86_400
 _EARLY_S: Final = 120
-"""Clocks differ, and an order arrives some seconds before anybody can note it."""
 MANY: Final = 5
 TOGETHER_S: Final = 900
-"""If so many threads of one project are stopped within so long, somebody has stopped all of them, and not each for a reason of its
-own. On 26 December 2026 the three times that it happened were 15 threads in 2 minutes, 11 in 1 and 16 in 1."""
 NEAR_S: Final = 3 * 3600
-"""Whoever ended a turn by itself so shortly before that, or after it, rests because of it as well. Of 14,136 rests between two turns
-99 of 100 were shorter. Who had stood still for longer had been forgotten before."""
 _LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch", "tip", "file", "at", "when", "asked", "seen", "different")  # fmt: skip
 
 
 def remembers(world: desk.World, of: Row) -> Row:
-    """Which thread worked on which ticket, and since when. `of` is what was known, and it is brought up to date. Whoever helps
-    or reads is no reason to say who builds it. One that is only called like a reader has handed in a commit, and no reader does
-    that. `EXPECTED DATES (ABC-7, second part) · …` is EXPECTED DATES, and one that is only called like its ticket has no name
-    of its own."""
     builds = {world.now(line.sender) for line in world.lines if line.tip}
     for machine, (shift, said) in world.tickets.items():
         for id_, one in said.get("threads", {}).items():
@@ -75,7 +58,6 @@ def remembers(world: desk.World, of: Row) -> Row:
 
 
 def _rest(world: desk.World, who: Address) -> threads.Rest:
-    """Why a thread rests, as its own machine says it, by the clock here."""
     shift, said = world.tickets.get(who[0], (0.0, {}))
     if not (its := said.get("rests", {}).get(who[1])):
         return threads.Rest(0, "", "", 0)
@@ -84,16 +66,12 @@ def _rest(world: desk.World, who: Address) -> threads.Rest:
 
 
 class _Pause(NamedTuple):
-    """All agents of a project were stopped: since when, and why, when they were stopped again after some had gone on, and which ones."""
-
     said: Said
     times: list[float]
     who: set[Address]
 
 
 def _pauses(world: desk.World, hide: Collection[str], before: Mapping[str, tuple[float, str]]) -> dict[str, _Pause]:  # fmt: skip
-    """The projects whose agents are all stopped. It is over once as many have worked again as still stand. `before` is what the tickets
-    say of it already. That stays while it lasts: who goes on first takes the first Stop along, and it would begin later each time."""
     stops: defaultdict[str, list[tuple[float, str, Address]]] = defaultdict(list)
     ends: defaultdict[str, list[float]] = defaultdict(list)
     for machine, (_, said) in world.tickets.items():
@@ -118,8 +96,6 @@ def _pauses(world: desk.World, hide: Collection[str], before: Mapping[str, tuple
 
 
 class _Leads:
-    """Whoever leads a thread, now or when it was begun, and whoever leads those. With it what each has said on the desk."""
-
     def __init__(self, world: desk.World) -> None:
         self.world = world
         self.said: defaultdict[Address, list[desk.Line | desk.Ask]] = defaultdict(list)
@@ -139,7 +115,6 @@ class _Leads:
 
 
 def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> dict[str, Facts]:  # fmt: skip
-    """The facts of each ticket on which somebody works or has worked. What a hand-in said is noted in `kept`."""
     on: defaultdict[str, list[tuple[Address, float, float, Row]]] = defaultdict(list)
     for name, its in of.items():
         turns: list[tuple[str, float]] = [(key, float(at)) for key, at in its["on"] if ticket_of.KEY.fullmatch(key)]  # fmt: skip
@@ -237,8 +212,6 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
 
 
 def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: Collection[str]) -> Said | None:  # fmt: skip
-    """What whoever leads this work has said last about it on the desk, to its agent or about its unit, or as an answer. It counts until
-    something is done here again. A last turn right after it only tidies up."""
     its = {one.address for one in who}
     names = {name + end for name in {key, *(one.name for one in who)} - {""} for end in ("", desk.NOTE)}  # fmt: skip
     above = {lead for one in its for lead in leads.of(one)} - its
@@ -260,7 +233,6 @@ def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: 
 
 
 def noted(line: desk.Line | None) -> Row | None:
-    """A hand-in in the form in which it is kept."""
     return {name: getattr(line, name) for name in _LINE} if line else None
 
 
@@ -274,10 +246,6 @@ def _line(said: Row | None) -> desk.Line | None:
 
 
 def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row, known: Row, asked: Row) -> tuple[float, str]:  # fmt: skip
-    """Since when a hand-in runs and as which version. `running` says so wherever that can be seen here. Where it can't, or was seen later
-    elsewhere, whoever has seen it has said it on the desk. What was known last only counts if nobody has said anything. Until
-    27 December 2026 a mark had the time of the hand-in, whoever had seen it. The commit can stand in a second repository as
-    well, and run there. What is worth keeping of the answers goes from `known` to `asked`."""
     last: Row = memory.get("handed") or {}
     before: tuple[float, str] = (*memory["live"],) if memory.get("live") and last.get("tip") == handed.tip else (0.0, "")  # fmt: skip
     mark = world.mark(handed.key)
@@ -299,5 +267,4 @@ def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row, 
 
 
 def places(world: desk.World, facts: Facts) -> Collection[str]:
-    """The repositories in which somebody works on this ticket."""
     return sorted({repo for one in facts.who for repo in world.repos.get(one.address, ())})  # fmt: skip

@@ -1,23 +1,3 @@
-"""Fast architectural AST/static sensors with actionable remediation hints.
-
-Turns recurring engineering prose rules into <100ms mechanical backpressure:
-- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O once for each row of a Python loop (`loops.py` says which loops have none).
-- arch.silent_except: bare or broad except blocks that swallow failures silently.
-- arch.raw_thread_equality: comparing one actor ID where an alias may own the work.
-- arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
-- arch.alembic_untracked_parent: migration chaining onto an untracked parent revision.
-- arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
-- arch.hardcoded_model_version: versioned model literals in harness packages.
-- arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
-- arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
-- arch.travels_without: a file that also runs on another machine without the rest, and an import that isn't with it (`travels.py`).
-- arch.comment: a touched comment without a link, a tool or the map that needs it (`comments.py`, only in a change).
-- arch.idle_mark: a touched `harness: allow-` where nothing would go off (only in a change).
-
-Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
-path ignore globs without code edits). Strictly advisory/pre-landing — never a PreToolUse block.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -52,7 +32,6 @@ ALL_RULES: Final[tuple[str, ...]] = (
 
 IDLE: Final = "arch.idle_mark"
 STUMBLED: Final = "arch.stumbled"
-"""No rule that anybody can switch off: a check of ours went wrong in this file."""
 _MARK: Final = re.compile(r"\bharness: allow-([\w-]+)")
 _ALLOWS: Final[Mapping[str, str]] = {
     "loop-io": "arch.n_plus_one_loop",
@@ -160,7 +139,6 @@ class SensorFinding:
     message: str
     fix: str
     severity: str = "error"
-    """error or warn."""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -197,7 +175,6 @@ def clash_finding(path: str, line: int) -> SensorFinding:
 
 
 def load_config(workspace: Path) -> SensorConfig:
-    """Load optional per-workspace `.harness-sensors.json` config. Without one that counts, all rules hold."""
     said = workspace_policy.beside(workspace.resolve(), CONFIG)
     if said is None:
         return SensorConfig()
@@ -360,7 +337,6 @@ def _scan_python(
             self.reported_model_lines: set[int] = set()
 
         def visit_Expr(self, node: ast.Expr) -> None:
-            """A constant that stands alone is a description or does nothing. No code takes it in."""
             if not isinstance(node.value, ast.Constant):
                 self.generic_visit(node)
 
@@ -383,7 +359,6 @@ def _scan_python(
                 )
 
         def _visit_loop(self, node: ast.For | ast.AsyncFor | ast.While) -> None:
-            """What it goes over is worked out once, before the loop, and its `else` runs once, after it."""
             if not isinstance(node, ast.While):
                 self.visit(node.iter)
                 self.visit(node.target)
@@ -427,7 +402,6 @@ def _scan_python(
             self._visit_comp(node.generators, (node.elt,))
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            """A function that is defined in a loop doesn't run there, unless it is called."""
             prev, self.loops, self.scope = (self.loops, self.scope), [], node
             self.generic_visit(node)
             self.loops, self.scope = prev
@@ -600,7 +574,6 @@ def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
 
 
 def _scan(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
-    """What the checks find in one file. One that goes wrong in it says so, and the other files are looked at as ever."""
     ending = Path(rel).suffix.lower()
     if ending not in (".py", ".sh", ".bash"):
         return []
@@ -624,7 +597,6 @@ def _scan(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
 def idle_marks(
     rel: str, text: str, comments: Iterable[tuple[int, str]], cfg: SensorConfig
 ) -> list[SensorFinding]:
-    """The marks in these comments, given with their lines, that allow nothing: without them no check would go off there."""
     marks = [
         (first + said.count("\n", 0, one.start()), one[1])
         for first, said in comments
@@ -655,7 +627,6 @@ MIGRATION_FOLDERS: Final = (("alembic", "versions"), ("migrations", "versions"))
 
 
 def migration_folder(path: str) -> str:
-    """The folder of an Alembic migration by its path, or nothing if it is no migration."""
     folder, _, name = path.rpartition("/")
     if not name.endswith(".py") or name == "__init__.py":
         return ""
@@ -666,7 +637,6 @@ ALEMBIC_NAMES: Final = ("revision", "down_revision")
 
 
 def alembic_name(node: ast.stmt) -> str:
-    """What a statement gives a value to, where that is one plain name."""
     targets = node.targets if isinstance(node, ast.Assign) else []
     targets = [node.target] if isinstance(node, ast.AnnAssign) else targets
     only = targets[0] if len(targets) == 1 else None
@@ -674,10 +644,6 @@ def alembic_name(node: ast.stmt) -> str:
 
 
 def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
-    """Revision and parents as an Alembic migration names them, and what of it cannot be read.
-
-    A parent that is computed looks like no parent otherwise, and that is another thing.
-    """
     rev: str | None = None
     downs: tuple[str, ...] = ()
     unread = dict.fromkeys(ALEMBIC_NAMES, "")
@@ -706,7 +672,6 @@ def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
 def parse_alembic_source(
     text: str, filename: str = "<migration>"
 ) -> tuple[str | None, tuple[str, ...]]:
-    """Extract (revision, down_revisions) from an Alembic migration file using Python AST."""
     try:
         tree = ast.parse(text, filename=filename)
     except SyntaxError:
@@ -715,19 +680,12 @@ def parse_alembic_source(
 
 
 type Headers = Mapping[str, tuple[str, tuple[str, ...]]]
-"""Revision and parents of migrations, by the blob that Git has of them."""
 type KnownHeaders = Callable[[Path, Collection[str]], Headers]
-"""What somebody has read of these blobs in this folder. One that is not in the answer is read here."""
 
 
 def _git_names(
     folder: Path,
 ) -> tuple[frozenset[str], frozenset[str], str, dict[str, str]]:
-    """Return (untracked_basenames, origin_basenames, origin_ref, blobs) for an Alembic folder.
-
-    `blobs` has the files in it that are on disk as they are in the index.
-    Hooks load this module alone, so it takes nothing else along at the top.
-    """
     from harness_core.leak.repository import offline
 
     try:
@@ -841,10 +799,6 @@ def _git_names(
 
 
 def parse_alembic_dir(folder: Path, known: KnownHeaders | None = None) -> AlembicGraph:
-    """Parse an entire Alembic versions directory via Python AST (accurate multi-line & typed headers).
-
-    There can be hundreds of files, and mostly one of them is new. `known` may answer for the others.
-    """
     revs: dict[str, AlembicRevision] = {}
     referenced: set[str] = set()
     if not folder.is_dir():
@@ -891,10 +845,6 @@ def scan_alembic_dirs(
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Scan Alembic directories for multi-head forks and untracked parent chaining. A session can touch several repositories
-    with files of the same name. A check that names its files keeps its usual targets. A session hears about a split only if one
-    of its edits is at an end, and a verification still checks the whole graph. A parent that lands together with its child, or
-    that the server's line has already, is no coupling."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     check_multi = "arch.alembic_multi_head" not in cfg.disabled_rules
@@ -981,8 +931,6 @@ def scan_paths(
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Run all enabled architectural sensors on the specified workspace-relative paths. A file that can't be read is passed
-    over."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     findings: list[SensorFinding] = []

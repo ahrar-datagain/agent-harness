@@ -1,11 +1,3 @@
-"""Where the daily text lies, and the one small file that says how it stands: `state.json`.
-
-It holds what was read and in which revision, what belongs together, what a person forgot, how the last run went, and which
-sources have entries that could not be read. It is replaced in one step, so nobody sees one part of it from another moment.
-
-A seal covers all of it. What something else changed is refused and stops everything. Nothing in it is guessed or repaired:
-it says what must never be written again."""
-
 import hashlib
 import json
 import os
@@ -30,10 +22,8 @@ from harness_core.memory.policy import KEEPERS, READERS
 __all__ = ["GONE", "Settings", "State", "answer", "at_work", "look", "settings"]
 
 _FORM: Final = 7
-"""Another form is refused, never changed. The folder's name changes too, or an older version reads it."""
 _FOLDER: Final = "history-text"
 _STATE: Final = "state.json"
-# In the place of a revision: this source is no more, and its files say so.
 GONE: Final = "gone"
 
 
@@ -42,25 +32,18 @@ class Settings:
     root: Path
     zone: ZoneInfo
     nightly: time = time(6)
-    """The hour of the nightly run in the owner's zone."""
     readers: tuple[str, ...] = KEEPERS
-    """Who may search the text, by the names of the notes. It holds what was said for every client."""
 
     def may_read(self) -> bool:
-        """Whether whoever runs this may be shown the text. The notes tell callers apart in the same way."""
         return "any" in self.readers or stores.caller() in self.readers
 
     @property
     def secrets(self) -> Path:
-        """The known secrets lie by themselves, outside the text."""
         state = Path(os.path.realpath(paths.resolve().state))
         return state / "history-secrets" / f"{key_of(str(self.root))}.json"
 
 
 def settings() -> Settings:
-    """`history.toml` in the harness's configuration folder. `time_zone` is required, because it decides where a day
-    ends and cannot change once text exists. `dir`, `nightly` and `readers` are optional. A link may lead to the folder. Inside
-    it none is followed."""
     where = paths.resolve()
     file = where.history_toml
     try:
@@ -99,7 +82,6 @@ def settings() -> Settings:
 
 
 def at_work(config: Settings) -> bool:
-    """Whether a run holds the folder at this moment. A session that may only read can ask too."""
     try:
         return lock_is_held(config.root / LOCK)
     except HarnessError:
@@ -108,33 +90,21 @@ def at_work(config: Settings) -> bool:
 
 @dataclass(slots=True)
 class State:
-    """Sources go by their keys here (`history_text.key_of`)."""
-
     path: Path
     zone: str
     secrets: Which
-    """The values and the rule by which each file is clean. The list is as far as this or further."""
     rule: str = ""
     read: dict[str, str] = field(default_factory=dict[str, str])
-    """The revision in which each source was read, how many of its files are lost, and the days of those."""
     links: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    """The threads of a session, also if T3 no longer says so or a file is gone."""
     helpers: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    """Whom a helper worked for, also if T3 no longer says so."""
     forks: dict[str, str] = field(default_factory=dict[str, str])
-    """What a session was forked from. It begins with all that one had, and goes on by itself."""
     forgotten: dict[str, str] = field(default_factory=dict[str, str])
-    """What a person forgot, with the day."""
     unread: dict[str, tuple[str, int]] = field(
         default_factory=dict[str, tuple[str, int]]
     )
-    """Sources with something that couldn't be read: the name as it stands in the text, and how much."""
     alone: list[str] = field(default_factory=list[str])
-    """The sessions that T3 ran and has no thread for. Nothing of them is written."""
     damaged: list[str] = field(default_factory=list[str])
-    """Files of the text that something else changed."""
     run: dict[str, Any] = field(default_factory=dict[str, Any])
-    """The last run: `began`, `ended`, `error`, `where`, its counts, and the last `whole` and `good` one."""
 
     def save(self) -> None:
         said = {k: v for k, v in asdict(self).items() if k != "path"}
@@ -147,8 +117,6 @@ def _whole(zone: str, said: object) -> dict[str, object]:
 
 
 def look(config: Settings) -> State | None:
-    """How the text stands, or ``None`` if there is none yet. A folder with anything else in it is not ours. Another version may
-    seal in another way, so the form is looked at first. The rest is compared as text, because 6 and 6.0 are the same number."""
     path = config.root / _STATE
     code = "history_state_damaged"
     try:
@@ -178,12 +146,6 @@ def look(config: Settings) -> State | None:
 def answer[T](
     config: Settings, look_for: Callable[[State, Known], T]
 ) -> tuple[T, bool] | None:
-    """What ``look_for`` finds of words that somebody said, and whether a run was writing meanwhile. ``None`` if there is no
-    text yet. Nothing with such words is shown in another way.
-
-    Nothing is shown without the list of known secrets. If that list or what is forgotten changed while this looked, it looks
-    again, once. And nothing is shown before one run has gone through every source: until then what stands in the text can
-    be a secret that a later source names."""
     if not config.may_read():
         raise HarnessError("history_not_for_caller")
     writing, before = at_work(config), _standing(config)
@@ -207,5 +169,4 @@ def _standing(config: Settings) -> tuple[State, Known] | None:
 
 
 def _decides(state: State, known: Known) -> tuple[object, ...]:
-    """What decides whether something may be shown."""
     return known.which(), state.forgotten.keys()

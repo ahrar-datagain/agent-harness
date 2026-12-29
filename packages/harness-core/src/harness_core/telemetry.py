@@ -1,11 +1,3 @@
-"""Lightweight local telemetry & scoreboard for Agent Harness autonomy loops.
-
-Records O(1) indexed SQLite events with bounded retention (30 days / 50k rows) so
-engineering decisions are driven by measured outcomes:
-- verify-changed first-pass rate and median latency.
-- land-check pass rate, top blockers, and cold review packet usage.
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +15,6 @@ RETENTION_DAYS: Final = 30
 MAX_ROWS: Final = 50_000
 _PRUNE_STRIDE: Final = 250
 TOOK: Final = "took"
-"""How long something took (`usual`). They have a limit of their own, so neither kind takes room from the other."""
 MAX_TOOK: Final = 5_000
 
 _DDL: Final = """
@@ -56,7 +47,6 @@ def db_path(config: paths.HarnessPaths) -> Path:
 def open_db(
     config: paths.HarnessPaths, *, write: bool = False, timeout: float = 2.0
 ) -> Any:
-    """The listener uses the connection again, but each answer ends its transaction."""
     path = db_path(config)
     if not write and not path.is_file():
         yield None
@@ -91,7 +81,6 @@ def open_db(
 
 
 def _only(conn: sqlite3.Connection, those: str, there: int, most: int) -> int:
-    """Take the oldest of `those` away until there are only so many."""
     if there <= most:
         return 0
     ask = f"DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind {those} ? ORDER BY ts, id LIMIT ?)"
@@ -132,7 +121,6 @@ def record(
     count: int = 0,
     meta: dict[str, Any] | None = None,
 ) -> None:
-    """Best effort: an event that can't be written is lost and never holds up the work it tells of."""
     ws, ts = workspace.resolve(), int(time.time())
     row = (
         *(ts, radar.workspace_id(ws), ws.name, actor.thread_id, actor.provider),

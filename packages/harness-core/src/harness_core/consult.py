@@ -192,7 +192,6 @@ def _parse_model_spec(raw: object, source: str, key: str) -> ModelSpec:
 
 
 def load_policy(workspace: Path) -> ReviewPolicy:
-    """Resolve and validate the roster, including legacy review policy files."""
     merged, path = workspace_policy.section_with_source(workspace, "review")
     source = path.name if path else "default"
 
@@ -242,7 +241,6 @@ def match_high_risk_paths(
     paths_list: Sequence[str],
     policy: ReviewPolicy | None = None,
 ) -> list[str]:
-    """Return paths matching any configured high-risk segment or substring."""
     patterns = policy.high_risk_paths if policy is not None else DEFAULT_HIGH_RISK_PATHS
     matched: list[str] = []
     for rel in sorted(set(paths_list)):
@@ -263,8 +261,6 @@ def match_high_risk_paths(
 
 
 class ReviewerUnavailable(HarnessError):
-    """Keep projected catalog guidance separate from the value-free error."""
-
     def __init__(
         self, code: str, hint: str, *, exclusions: Mapping[str, str] | None = None
     ):
@@ -297,8 +293,6 @@ def _resolve_line(
 def paths_allowed(
     workspace: Path, policy: ReviewPolicy, target_paths: Sequence[str]
 ) -> Callable[[ModelSpec], bool]:
-    """Whether the policy lets a model read these paths. The paths count as the caller writes them and as the folder that owns
-    them does. A folder also covers files below it that are excluded."""
     covered: set[str] = set()
     selected: set[str] = set()
     if any(m.exclude_paths for m in policy.allowed_models):
@@ -430,7 +424,6 @@ def pick_reviewer_target(
 def reviewer_suggestion(
     workspace: Path, actor: radar.Actor, targets: Sequence[str]
 ) -> tuple[dict[str, Any] | None, str]:
-    """A missing suggestion must not block a landing. Policy errors still do."""
     try:
         pick = pick_reviewer_target(workspace, actor, targets)
         return pick, pick["warning"]
@@ -474,8 +467,6 @@ _GENERIC_STEMS: Final[frozenset[str]] = frozenset(
 
 
 def _discover_architecture_docs(workspace: Path) -> tuple[list[str], str, Path | None]:
-    """Return (relative doc paths, primary map relpath, primary map full Path). The map of the workspace's root goes before the
-    one of a touched repository."""
     ws = workspace.resolve()
     roots: list[Path] = [ws]
     for repo in radar.discover_repos(ws)[:4]:
@@ -522,7 +513,6 @@ def _discover_architecture_docs(workspace: Path) -> tuple[list[str], str, Path |
 
 
 def _recent_repo_info(workspace: Path, targets: Sequence[str]) -> list[dict[str, Any]]:
-    """Collect lightweight git branch/HEAD + last 5 commits for touched/discovered repos."""
     ws = workspace.resolve()
     repos = radar.discover_repos(ws)
     if targets:
@@ -580,7 +570,6 @@ def _recent_repo_info(workspace: Path, targets: Sequence[str]) -> list[dict[str,
 def _discover_callers_and_tests(
     workspace: Path, targets: Sequence[str]
 ) -> tuple[list[str], list[str]]:
-    """Find downstream caller files (via batched git grep) and mapped unit tests for touched targets."""
     if not targets:
         return [], []
     ws = workspace.resolve()
@@ -643,7 +632,6 @@ def gather_review_context(
     ruleset: leak.Ruleset | None = None,
     max_doc_chars: int = 3_500,
 ) -> dict[str, Any]:
-    """Gather codebase, architecture docs, callers, and tests for grounded reviews."""
     ws = workspace.resolve()
     docs_index, primary_rel, primary_path = _discover_architecture_docs(ws)
     arch_excerpt = ""

@@ -1,5 +1,3 @@
-"""`harness vault`: what a person has given once, used by its name."""
-
 import argparse
 import json
 import sqlite3
@@ -241,7 +239,6 @@ def _state(row: Mapping[str, Any], now: float) -> str:
 
 
 def show(rows: Sequence[Mapping[str, Any]], now: float) -> list[str]:
-    """What is broken comes first, because somebody has to do something about it."""
     lines: list[str] = []
     for row in sorted(rows, key=lambda one: (not one["broken"], one["name"])):
         lines.append(f"{row['name']}: {one_line(row['what'], 200)}")
@@ -280,14 +277,11 @@ def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
 
 
 def _signed_in(conf: paths.HarnessPaths, name: str) -> None:
-    """Whoever takes something back hears where a session can still lie. Only that machine itself can end it."""
     if there := vault.signed_in(conf, name):
         print(f"Signed in with it lately: {', '.join(there)}. The last five minutes can be missing. A session there ends at the next `harness vault sign-in {name}`, or when the site ends it.")  # fmt: skip
 
 
 def _site(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
-    """One more address, or that the site may remember the browser. A person sees what they allow in the very letters that
-    are kept, and an agent gets the card on which it can ask them."""
     now, change = vault.site(conf, args.name), dict[str, Any]()
     if args.do == "trust":
         at, change["trusts"] = "", args.ok == "yes"
@@ -316,7 +310,6 @@ def _site(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
 
 
 def _as_kept(page: str | None) -> None:
-    """If an address is not kept in the letters in which it was given."""
     if page and (kept := vault_list.checked_page(page)) != page:
         print(f"Its page is {kept}, as a browser names it.")
 
@@ -339,7 +332,6 @@ def _sign_in(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
 
 
 def _do(args: argparse.Namespace, command: list[str]) -> int:
-    """The store of before is still looked for: a thread from then can run the older hook, and that one knows no server."""
     conf, now = paths.resolve(), time.time()
     if args.do in (None, "list"):
         rows, others, odd = vault.listing(conf)

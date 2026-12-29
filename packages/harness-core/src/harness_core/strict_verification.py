@@ -1,7 +1,3 @@
-"""Strict checks run the test files that belong to the targets, without observing calls to the changed code.
-
-A target to which no test file belongs asks for none. Nobody has to write one for a change."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +23,6 @@ from harness_core.errors import HarnessError
 
 
 def _history_removals(repo: Path, unknown: set[str]) -> set[str]:
-    """Match literal names in one walk, even after a removal reaches the line."""
     deleted = parity.read(
         repo,
         "log",
@@ -50,10 +45,6 @@ def _history_removals(repo: Path, unknown: set[str]) -> set[str]:
 def classify_missing(
     ws: Path, missing: list[str], repos: list[radar.RepoStatus]
 ) -> tuple[dict[Path, set[str]], list[dict[str, Any]]]:
-    """One membership listing per checkout, including committed deletions. The commit where the branch began is part of it, so a
-    mapped test that is missing and that nobody named stays required, even if the index has lost it too. The status also shows
-    that a file was deleted that this branch had added first. It is only trusted after the tests that are left were listed. One
-    that is missing and wasn't named may still be in the commit, so the choice is the one of `verify`."""
     statuses = {repo.path: repo for repo in repos}
     policy = verify_policy.load(ws)
     removed: dict[Path, set[str]] = {}
@@ -156,13 +147,10 @@ def classify_missing(
 
 
 def can_name(test: str) -> bool:
-    """Only conventional test names select themselves as explicit CLI targets."""
     return verify.is_test_file(Path(test))
 
 
 def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
-    """Decode only this plan's final attempt. Missing legacy evidence needs a refresh. A plan that only has `selected` was
-    looked at before: no test had run. Evidence that isn't complete can't claim all of them."""
     data = step.get("execution")
     count = len(plan.tests)
     if not isinstance(data, dict) or not count:
@@ -208,14 +196,6 @@ def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
 
 
 def _compared(plan: dict[str, Any], beside: list[str]) -> bool | None:
-    """Whether what the tests read is what the tree has. None: nothing here says that it was compared.
-
-    Only what a plan shows counts. A folder without Git has no tree to compare with. A run
-    names its files there once the repositories are compared. An older build ended before that.
-    They have to be those that this check names itself, in `beside`. A repository whose `.git`
-    goes away during the run is none of them.
-    An older build did not say what the settings of the repositories ask for.
-    """
     if plan.get("scope") == "unbound":
         return False
     if plan.get("scope") == "plain":
@@ -277,7 +257,6 @@ class StrictCheck:
         self.satisfied = not self.required and not self.failures
 
     def _without_git(self) -> list[str]:
-        """The files of this check that are in a folder without Git now."""
         return sorted(
             (repo / name).relative_to(self.ws).as_posix()
             for repo, names in self.grouped.items()
@@ -286,11 +265,6 @@ class StrictCheck:
         )
 
     def _unseen(self) -> list[dict[str, Any]]:
-        """Refuse a file as one in a folder without Git if any `.git` stands between the two.
-
-        A workspace knows the repositories right below it, and those only by a `.git` that leads
-        somewhere. Nothing compares the files of any other.
-        """
         clear = cache(verify_inputs.without_git)
         inside: dict[Path, list[str]] = {}
         for name in self.beside:
@@ -330,7 +304,6 @@ class StrictCheck:
     def validate(
         self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None
     ) -> bool:
-        """Return False on an unusable cached step so the caller can refresh once."""
         recorded = cast(dict[str, Any], receipt.get("proof_plan") or {})
         if gaps is None and _compared(recorded, self.beside) is None:
             return False
@@ -368,7 +341,6 @@ class StrictCheck:
         return True
 
     def check_inputs(self, plan: dict[str, Any]) -> bool:
-        """Check the input binding after coverage and any missing requirement."""
         matched = _compared(plan, self.beside)
         if matched:
             return True

@@ -1,9 +1,3 @@
-"""Bring the published lines back from the shared place, even where nobody has made a commit.
-
-Only a name that still has its twin or that came with a copy of the repository belongs to us. A direct fetch that
-changes the name wins, even if it comes while the commits are on their way.
-"""
-
 import shutil
 import time
 from collections.abc import Mapping
@@ -51,7 +45,6 @@ def _twin(ref: str) -> str:
 
 
 def _ours(repo: Path, urls: list[tuple[str, str]] | None = None) -> _Here:
-    """Ask for the exact published names, however many other branches the remote has."""
     names = shared.line_names(repo)
     refs = shared.tracking(repo, *names, *map(_twin, names))
     twins = {name: refs[_twin(name)] for name in names if _twin(name) in refs}
@@ -68,7 +61,6 @@ def _ours(repo: Path, urls: list[tuple[str, str]] | None = None) -> _Here:
 
 
 def _choose(local: _Here, row: Row, stays: list[str]) -> dict[str, str]:
-    """Leave independently fetched names alone. Matching the commit alone would also take them over."""
     offered: dict[str, str] = row["tips"]
     tips = {
         name: oid
@@ -100,8 +92,6 @@ def _choose(local: _Here, row: Row, stays: list[str]) -> dict[str, str]:
 
 
 def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
-    """Each old name is checked against its own successor, because a different line can still contain what this one lost. That
-    is asked again once Git has brought the commits, and the last step checks both old values under its lock."""
     repo, old = local.repo, local.ours | local.existing
     moved = {name: oid for name, oid in tips.items() if old[name] and oid != old[name]}
     for name, (oid, ahead, _) in shared.distances(repo, moved).items():
@@ -145,8 +135,6 @@ def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
 def _visit(
     config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path], result: Row
 ) -> None:
-    """A repository without a first commit, or with only a part of its history, is left out, as when sending. All are asked for
-    in one question. Only one that lacks commits needs a line of its own, and the first of them takes this one."""
     why: list[str] = result["why"]
     ask: Row = {}
     here: dict[str, _Here] = {}
@@ -243,8 +231,6 @@ def _visit(
 
 
 def due(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path]) -> None:
-    """The reports of who works where have only projects with threads, and no names for the tips. A visit that was left out or
-    went wrong keeps the time of the last confirmation, never its good verdict."""
     previous = shared.kept(config, KEPT)
     if 0 <= time.time() - previous.get("at", 0) < EVERY_S:
         return

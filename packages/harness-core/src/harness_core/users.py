@@ -1,12 +1,3 @@
-"""Who uses what was changed: every place that calls or names it, for whoever reads a repair.
-
-Two language servers know it: ty for Python and TypeScript 7 for the screens. They say what a file defines and where, who uses it,
-and what a name means. Ours is only what they don't have: the two commits as files for them, which of the names the difference has
-changed, and an answer by places. What else was tried, and why it became these two, stands in docs/reach.md.
-
-Everything is read from commits and written into a folder that goes away afterwards. Nothing of the project is run. What nobody
-could look for is always said, so that an empty list means that nobody uses it."""
-
 import re
 import tempfile
 from bisect import bisect_right
@@ -21,9 +12,7 @@ from harness_core import paths, reach, routes, seams, typescript
 from harness_core.language_server import Server, Spot, Symbol, Where, is_python, lay_out
 
 SHOWN: Final = 20
-"""So many certain users of one changed thing are shown."""
 UNSURE: Final = 5
-"""And so many places of which nobody knows what the name means there."""
 UNSEEN: Final = (
     "what is called by a name that is put together only while the program runs, or that stands in a text, SQL, settings, templates or "
     "another repository",
@@ -44,26 +33,19 @@ NO_TYPESCRIPT: Final = (
     "installation of the harness brings it along. To try that again: ~/.local/bin/harness skills install"
 )
 TOO_MANY: Final = 200
-"""A name that stands at more places behind a dot is not asked at each of them."""
 
 
 class User(NamedTuple):
     path: str
     name: str
-    """The place, or `TOP`."""
     lines: tuple[int, ...]
     sure: bool
     how: str
-    """What else is to be said."""
     changed: bool
-    """It was changed in the same work, so whoever reads that sees it anyway."""
     addresses: tuple[str, ...]
 
 
 class Part(NamedTuple):
-    """Something that was changed, with its users. Those that were not changed themselves come first. Of what is gone these are the
-    ones that still name it."""
-
     path: str
     name: str
     line: int
@@ -71,9 +53,7 @@ class Part(NamedTuple):
     addresses: tuple[str, ...]
     users: list[User]
     unasked: int
-    """So many places have the name behind a dot, too many to ask at each what it means there."""
     looked: bool
-    """Without it nobody looked for users."""
 
 
 class Users(NamedTuple):
@@ -83,11 +63,8 @@ class Users(NamedTuple):
     files: int
     parts: list[Part]
     no_longer: list[str]
-    """Addresses of the server that were there before."""
     pattern: str
-    """For `git grep -E` in the repository of the screens: who asks the changed addresses."""
     not_looked: str
-    """Why nobody looked for the users of some."""
 
 
 class _Target(NamedTuple):
@@ -96,8 +73,6 @@ class _Target(NamedTuple):
 
 
 class _Sought(NamedTuple):
-    """How a target is called for people, what became of it, and where it is given its name."""
-
     name: str
     state: str
     spots: tuple[Spot, ...]
@@ -112,8 +87,6 @@ def _typescript() -> list[str]:
 
 
 def _innermost(some: Sequence[Symbol], line: int, bare: Sequence[str]) -> set[str]:
-    """Several can stand on one line, and then nobody knows which of them it was. Between the members of a class an empty line
-    or a remark is no change of the class."""
     around = [one.name for one in some if one.lines[0] <= line <= one.lines[1]]
     inner = {one for one in around if not any(other.startswith(one + ".") for other in around)}  # fmt: skip
     if not bare[line - 1].strip():
@@ -122,10 +95,6 @@ def _innermost(some: Sequence[Symbol], line: int, bare: Sequence[str]) -> set[st
 
 
 def _sought(path: str, sides: reach.Sides, old: Sequence[Symbol], new: Sequence[Symbol], was: str, text: str) -> dict[_Target, _Sought]:  # fmt: skip
-    """What was changed in a file. A changed line belongs to the innermost symbol around it. What is gone is sought under the name
-    that its file had. Where lines are only gone, it is the symbol that had them. What a new class has is new with it, and what
-    a class had that is gone went with it. If a value of a class comes or goes, whoever makes an object may have to give one
-    more or one less, so the class counts too."""
     now, before = defaultdict[str, list[Symbol]](list), defaultdict[str, list[Symbol]](list)  # fmt: skip
     for one in new:
         now[one.name].append(one)
@@ -139,7 +108,6 @@ def _sought(path: str, sides: reach.Sides, old: Sequence[Symbol], new: Sequence[
     found: dict[_Target, _Sought] = {}
 
     def add(name: str, state: str) -> None:
-        """Whoever makes an object calls its constructor, and nobody else does by this name."""
         holder, _, last = name.rpartition(".")
         there = state not in (GONE, MOVED)
         target, some = _Target(path if there else sides.was, name), (now if there else before)[name]  # fmt: skip
@@ -184,7 +152,6 @@ class _File:
         self.begins = [0, *(one.end() for one in re.finditer("\n", text))]
         rule = _IMPORTS if is_python(path) else _SCRIPT_IMPORTS
         self.imports = {n for one in rule.finditer(self.bare) for n in range(self.line(one.start()), self.line(one.end()) + 1)}  # fmt: skip
-        """The lines of each import, also of one inside a function."""
 
     def line(self, sign: int) -> int:
         return bisect_right(self.begins, sign)
@@ -199,14 +166,11 @@ class _File:
         return Spot(self.path, line, len(before.encode("utf-16-le", "replace")) // 2, self.text[begin:end])  # fmt: skip
 
     def spots(self, name: str, before: str = r"(?<![\w$])") -> list[Spot]:
-        """Where the program itself says this name, and no remark or sentence."""
         asked = re.compile(rf"{before}({re.escape(name)})(?![\w$])")
         return [self.spot(*one.span(1)) for one in asked.finditer(self.bare)]
 
 
 class _Files(dict[str, _File]):
-    """Each file is read once, and only if somebody asks for it."""
-
     def __init__(self, texts: Mapping[str, str]) -> None:
         self.texts = texts
 
@@ -216,7 +180,6 @@ class _Files(dict[str, _File]):
 
 
 def _items(files: _Files, names: Iterable[str]) -> dict[str, list[tuple[Spot, Spot | None]]]:  # fmt: skip
-    """Where one of these is imported in Python, and what it is called from there on."""
     found: dict[str, list[tuple[Spot, Spot | None]]] = {name: [] for name in names}
     asked = re.compile("|".join(map(re.escape, sorted(found))))
     for path, text in files.texts.items():
@@ -231,9 +194,6 @@ def _items(files: _Files, names: Iterable[str]) -> dict[str, list[tuple[Spot, Sp
 
 
 def _asked(server: Server, sought: Mapping[_Target, _Sought], files: _Files) -> _Uses:
-    """All users of each. ty doesn't say who only imports a name, nor who uses it under another one that the import gave it, as in
-    `from a import total as _total`. So that is asked as well. Where a file gets its name is no use of it, and neither is the
-    place that an `export … from` has it from."""
     each = [(one, spot) for one, said in sought.items() for spot in said.spots]
     found: _Uses = {one: set() for one in sought}
     for (one, _), some in zip(each, server.users([spot for _, spot in each], files.texts), strict=True):  # fmt: skip
@@ -261,8 +221,6 @@ def _asked(server: Server, sought: Mapping[_Target, _Sought], files: _Files) -> 
 
 
 def _nobody_knows(server: Server, files: _Files, spots: Sequence[Spot]) -> list[bool]:
-    """Whether the server has no meaning for what stands there. A name can lead to its own import, and then that one is asked. If
-    it leads to itself, there is nothing behind it. In `from desk import desk` the last one is what is taken."""
 
     def rest(spot: Spot, some: Iterable[Where]) -> list[Where]:
         return [one for one in some if one[0] != spot.path or one[1] not in files[spot.path].imports]  # fmt: skip
@@ -278,7 +236,6 @@ def _nobody_knows(server: Server, files: _Files, spots: Sequence[Spot]) -> list[
 
 
 def _still(server: Server, files: _Files, was: _Uses, old: _Files) -> _Uses:
-    """Of those that used something before it went, the ones that name it still and get nothing by it."""
     asked: list[tuple[_Target, Spot]] = []
     for one, some in was.items():
         places = {(path, old[path].place(n), n in old[path].imports) for path, n in some if path in files.texts}  # fmt: skip
@@ -293,8 +250,6 @@ def _still(server: Server, files: _Files, was: _Uses, old: _Files) -> _Uses:
 
 
 def _unknown(server: Server, files: _Files, sure: _Uses) -> tuple[_Uses, dict[_Target, int]]:  # fmt: skip
-    """Of what stands in a class: where its name stands behind something of which the server doesn't know what it is. And how many
-    places there are if they are too many to ask."""
     names = defaultdict[str, list[_Target]](list)
     for one in sure:
         if "." in one.name:
@@ -328,7 +283,6 @@ class _Found(NamedTuple):
 
 
 def _find(name: str, command: Sequence[str], changed: Mapping[str, reach.Sides], texts: Mapping[str, str], old: Mapping[str, str], most: int) -> _Found:  # fmt: skip
-    """All that one server knows. The texts are only those of its own language."""
     files, before = _Files(texts), _Files(old)
     with tempfile.TemporaryDirectory(prefix="harness-users-") as made:
         folder = Path(made).resolve()
@@ -365,7 +319,6 @@ def _said(row: Mapping[str, Any]) -> str:
 
 
 def _addresses(repo: Path, texts: Mapping[str, str]) -> list[dict[str, Any]]:
-    """Each address with its file and line."""
     code = {path: text for path, text in texts.items() if reach.is_code(path)}
     some = (
         {path: text for path, text in code.items() if is_python(path)},
@@ -376,8 +329,6 @@ def _addresses(repo: Path, texts: Mapping[str, str]) -> list[dict[str, Any]]:
 
 
 def _pattern(path: str) -> str:
-    """The address without what the screens mostly add in one place, and with anything where a value stands. Nothing for one that
-    has no word of its own. `/bills.service` is no address either, but a file."""
     parts = [one for one in path.split("/") if one]
     while len(parts) > 1 and re.fullmatch(r"api|v\d+", parts[0]):
         parts = parts[1:]
@@ -395,16 +346,11 @@ def _pattern(path: str) -> str:
 
 
 def _wanted(path: str) -> bool:
-    """Programs, and what TypeScript has to know of a project."""
     name = path.rpartition("/")[2]
     return seams.counts(path) or name == "package.json" or bool(re.fullmatch(r"[tj]sconfig[\w.-]*\.json", name))  # fmt: skip
 
 
 def look(repo: Path, base: str, tip: str, most: int = 0) -> Users:
-    """Everything that uses what was changed between two commits. Of more than `most` changed things only the names are given. A
-    server knows only its own language, and is never asked about another. A file that has another name now is only worth a line
-    if somebody still looks for the old one. An address can hang on a call that has no name, as in `router.post("/pay", …)`.
-    What is still named and no longer there comes first, because it is broken now."""
     repo = repo.resolve()
     base, tip, commits = reach.between(repo, base, tip)
     work = reach.changed(repo, base, tip, seams.counts)
@@ -448,8 +394,6 @@ def look(repo: Path, base: str, tip: str, most: int = 0) -> Users:
 
 
 def _users(one: _Target, state: str, some: _Found, files: _Files, work: reach.Changed, where: Mapping[reach.Key, Sequence[str]]) -> list[User]:  # fmt: skip
-    """What stands in the changed place itself is no user of it. An import at the top is none either if the file has another
-    one."""
     found: dict[reach.Key, tuple[bool, set[int]]] = {}
     for sure, lines in ((True, some.sure.get(one, ())), (False, some.unsure.get(one, ()))):  # fmt: skip
         for path, line in lines:

@@ -1,10 +1,3 @@
-"""How long each test of a repository took in earlier runs that were asked for here.
-
-It decides how a set is cut into parts, and nothing else. A time that is old, wrong or missing makes a part longer or
-shorter, and no verdict looks at it. No name of a test is kept, only what `results.timed` makes of it. For all of these
-times travel with each run, also those of a test that is not in its commit.
-"""
-
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -14,15 +7,12 @@ from harness_core import content, files, inbox, paths
 from harness_core.errors import HarnessError
 from harness_core.results import timed, took
 
-# A test that nobody has run for so long is most likely gone, or has another name.
 KEPT: Final = timedelta(days=30)
 
 type _Days = dict[date, dict[str, float]]
-"""By the day on which each was last measured. A test stands under one day only."""
 
 
 def _file(config: paths.HarnessPaths, repo: Path) -> Path:
-    """All worktrees of a repository have one."""
     return config.state / "durations" / f"{inbox.identity(content.common(repo))}.json"
 
 
@@ -48,7 +38,6 @@ def learn(
     measured: Mapping[str, float],
     today: date | None = None,
 ) -> None:
-    """Each time goes half the way to the new one. So one run on a busy machine does not turn everything over."""
     if not measured:
         return
     now, path = today or datetime.now(UTC).date(), _file(config, repo)

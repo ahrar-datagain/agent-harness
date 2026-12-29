@@ -1,15 +1,3 @@
-"""Whether the lines of two threads would clash, as far as this machine can know it: both work here.
-
-Git itself says it, by merging. It gets only the files that both have changed, for all pairs at once, in an empty repository
-of our own that borrows the objects. So it costs little, nothing is written where somebody works, and nothing is run that
-somebody has set up there.
-
-A branch also has lines that it took over from others. So of each side only counts what came after the last commit that it
-took over. Two that have taken over different ones are compared on both, and in doubt nothing is said.
-
-It runs beside the list and never while that is locked: `neighbours_list.compare` says what is to be known before a line is
-told, `find` answers, and `compare` then says it. No hook waits for it."""
-
 import os
 import re
 import stat
@@ -29,19 +17,12 @@ from harness_core.neighbours import APART, CLASH, Row
 from harness_core.neighbours_list import Ask, Asked, compare, files_beside, keep
 
 ASK_S: Final = 15
-"""How long Git may take for all that is asked in one go. Less than `ALIVE_S`, or another process would begin to look."""
 FILES: Final = 300
-"""So many files are merged in one go, which takes some seconds. The other pairs of folders come after a rest. One that
-has more by itself is asked for alone, so that it takes no answer from the others."""
 COMMITS: Final = 20_000
-"""So far back somebody's own work is told from that of others."""
 LARGE: Final = 2 << 20
-"""Of a larger file only is said that it was changed."""
 _ERRORS: Final = (HarnessError, OSError, ValueError, LookupError)
-# Git reads paths line by line, and takes one with this at its beginning for quoted.
 _ODD: Final = re.compile(r'"|.*[\r\n]', re.DOTALL)
 _ENDS: Final = re.compile(r"\.\w+$", re.ASCII)
-# Nothing that somebody has set up for all repositories holds in ours.
 _ALONE: Final = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -50,8 +31,6 @@ _ALONE: Final = {
 
 
 class Three(NamedTuple):
-    """What Git merges: the content of one file, and what two sides have made of it."""
-
     base: str
     one: str
     other: str
@@ -59,18 +38,13 @@ class Three(NamedTuple):
 
 
 class Merged(NamedTuple):
-    """What came out: the content, and the function before the first and before the last line of each clash."""
-
     content: str
     clean: bool
     clashes: list[tuple[str, str]]
     had: bool = False
-    """If the first side had some of what the other one has done already, so that it is no change any more."""
 
 
 class Merger:
-    """An empty repository in a temporary folder, with the objects of another one."""
-
     def __init__(self, folder: Path, objects: Path, languages: str) -> None:
         self.at, self.new, self.languages = folder / "git", folder / "new", languages
         for name in ("refs", "objects/info"):
@@ -88,7 +62,6 @@ class Merger:
         )
 
     def contents(self, wanted: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
-        """Which content each file has in each commit. One that is not there is left out."""
         some = sorted(set(wanted))
         raw = self.ask(
             *("cat-file", "--batch-check=%(objecttype) %(objectname)"),
@@ -98,7 +71,6 @@ class Merger:
         return {one: row[5:] for one, row in rows if row.startswith("blob ")}
 
     def lies(self, checkout: Path, paths: Sequence[str]) -> dict[str, str]:
-        """The same for what lies in a folder now. Only our own repository gets it."""
         there = [path for path in paths if _plain(checkout / path)]
         if not there:
             return {}
@@ -111,8 +83,6 @@ class Merger:
     def merge(
         self, asked: Sequence[Three], *more: str, had: bool = False
     ) -> list[Merged]:
-        """All at once: each file has the number of its question as its name. With `had` it is also asked for that. That is so
-        if the merge changes another number of lines in the first side than the other one has changed."""
         if not asked:
             return []
         names = [
@@ -147,12 +117,10 @@ class Merger:
         ]
 
     def _much(self, one: str, other: str) -> set[tuple[str, str]]:
-        """How many lines of each file differ between two trees."""
         rows = self.ask("diff-tree", "--numstat", one, other).splitlines()
         return {(name, much) for much, _, name in (r.rpartition("\t") for r in rows)}
 
     def _commits(self, trees: Sequence[str]) -> list[str]:
-        """An older Git merges only commits. And only in a commit it names the functions as the language of a file has them."""
         for tree in trees:
             who = "nobody <> 0 +0000"
             text = f"tree {tree}\nauthor {who}\ncommitter {who}\n\nto be merged\n"
@@ -165,8 +133,6 @@ class Merger:
     def _where(
         self, tree: str, one: str, other: str
     ) -> dict[str, list[tuple[str, str]]]:
-        """Git names the function as it does in the head of a hunk. A file that it cannot merge by lines has no marks. In a file
-        that is no text there is nothing to be found either."""
         begins, ends = f"<<<<<<< {one}", f">>>>>>> {other}"
         asked = ("grep", "-z", "-n", "-p", "-I", "-e", f"^{begins}", "-e", f"^{ends}")
         found: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -189,7 +155,6 @@ class Merger:
 
 
 def _env() -> dict[str, str]:
-    """Without what is meant for another repository."""
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
@@ -201,11 +166,7 @@ def _plain(path: Path) -> bool:
 
 
 class History:
-    """The commits of some branches with their parents, for as long as anybody works on one. Each has one bit, and with it
-    those of all that is below it."""
-
     def __init__(self, repo: Path, heads: Collection[str]) -> None:
-        """The parents come first. One that does not is one too many, and what is below it does not matter."""
         self.parents: dict[str, list[str]] = {}
         self.bit: dict[str, int] = {}
         self.has: dict[str, int] = {}
@@ -229,7 +190,6 @@ class History:
                 self.has[one] |= self.has[parent]
 
     def _own_and_joined(self, made: frozenset[str]) -> frozenset[str]:
-        """One that joins others to somebody's own work brings nothing of its own."""
         mine = {*made}
         for one, of in self.parents.items():
             if len(of) > 1 and not mine.isdisjoint(of):
@@ -237,9 +197,6 @@ class History:
         return frozenset(mine)
 
     def _taken(self, top: str, made: frozenset[str]) -> str:
-        """The last commit that was taken over from others, below or at this one. All that came after it is one's own.
-
-        Empty if there are several, none of them above the others: then nobody can tell one's own lines from those."""
         mine = self._mine(made)
         ends, seen, todo = set[str](), {top}, [top]
         while todo:
@@ -259,8 +216,6 @@ class History:
     def _steps(
         self, head: str, made: frozenset[str], there: frozenset[str]
     ) -> tuple[list[tuple[str, str]], bool]:
-        """From where a branch has changed a file itself, step by step: from the head down to the last commit that was taken
-        over, and then from its next own commit `there`, which has changed the file. And whether that is all of them."""
         found, top = list[tuple[str, str]](), head
         while last := self.taken(top, made):
             found.append((top, last))
@@ -274,9 +229,6 @@ class History:
 
 
 class Here(NamedTuple):
-    """What this machine has read: each folder with its checkouts and what lies open in them, what each repository is
-    called, and the commits that each checkout has made itself, with the files in them."""
-
     folders: Mapping[str, Row]
     ids: Mapping[str, str]
     own: Mapping[str, Mapping[str, Collection[str]]]
@@ -291,14 +243,11 @@ class Here(NamedTuple):
 
 
 type _File = tuple[str, str, str]
-"""Two checkouts and a path."""
 
 
 def find(
     asks: Iterable[Ask], here: Here, languages: str
 ) -> dict[tuple[str, str, str], str]:
-    """The answers: `apart` if Git would merge what the two have done to the file, and `clash` at the places where it would
-    not. Nothing where it cannot say it."""
     found: dict[tuple[str, str, str], str] = {}
     of: dict[str, dict[_File, list[Ask]]] = defaultdict(lambda: defaultdict(list))
     loose: dict[str, Collection[str]] = {}
@@ -331,7 +280,6 @@ def _merges(
     loose: Mapping[str, Collection[str]],
     own: Mapping[str, Mapping[str, Collection[str]]],
 ) -> Iterable[tuple[_File, set[str] | None]]:
-    """For each file that Git can merge by lines the places where it would not. None if it merges all of it."""
     main = repo.parent if repo.name == ".git" else repo
     heads = {
         os.path.realpath(tree["worktree"]): tree.get("HEAD", "").strip("0")
@@ -351,7 +299,6 @@ def _merges(
 
     @lru_cache(None)
     def made(at: str, other: str) -> frozenset[str]:
-        """What the other one has as well is taken over by both, whoever made it."""
         has = history.has[heads[other]]
         return frozenset(
             one
@@ -375,8 +322,6 @@ def _merges(
     )
 
     def began(at: str, file: _File) -> tuple[str, bool]:
-        """The content with which a side began, and whether all that it has done to the file came after it. If others have not
-        changed the file in between, its own work goes on below."""
         some, whole = steps.get((at, file), ([], False))
         if not some:
             return "", False
@@ -414,11 +359,6 @@ def _compared(
     files_: Mapping[_File, Sequence[Ask]],
     doubt: set[_File],
 ) -> Iterable[tuple[_File, set[str] | None]]:
-    """Where the two began with the same content, Git merges what each has made of it. Otherwise it first carries what the
-    one has done over to what the other one began with, and the other way round. What stands right beside a change that was
-    taken over is left out then: nobody can tell whose clash it would be. Where there is `doubt` Git is not said to merge. What
-    a side did can be there already, from others. If that is so of both, a clash between the two is seen in neither
-    direction."""
     questions = {(file, 0): a for file, (a, b) in began.items() if a.base == b.base}
     carried = {
         (file, n): (
@@ -463,8 +403,6 @@ def _compared(
 
 
 def _at(merged: Merged, path: str, places: Collection[str]) -> set[str]:
-    """Which of these places the clashes are at. The last function in a clash is named first: one whose own head is changed
-    begins in the one before."""
     named = (
         [own_changes.place_in(path, head) for head in (last, first)]
         for first, last in merged.clashes
@@ -475,8 +413,6 @@ def _at(merged: Merged, path: str, places: Collection[str]) -> set[str]:
 def _lies(
     merger: Merger, at: Path, paths: Sequence[str], loose: Collection[str]
 ) -> dict[str, str | None]:
-    """What lies in a checkout now: the content of each file, or None for one that is as in the last commit. Left out is what
-    cannot be read, and a file for which somebody has set up another way to merge, or a program that changes it."""
     asked = "check-attr", "--stdin", "-z", "merge", "filter"
     data = os.fsencode("".join(f"{path}\0" for path in paths))
     said = own_changes.ask(at, *asked, data=data).split("\0")
@@ -488,12 +424,6 @@ def _lies(
 
 
 def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
-    """Ask Git, and then compare again with the answers. What cannot be known is said as nothing, and then the line is as
-    it would be without Git. What was never answered comes first, and what is too much comes back.
-
-    Only the one process that looks here asks, so no answer comes after a later one. What came back has waited for its
-    turn, and an answer counts from `now`. Where many files have changed at once, nobody knows yet whether what lies there will
-    stay, so that is not asked."""
     here, compared, asks = asked
     now = compared if now is None else now
     if not asks:

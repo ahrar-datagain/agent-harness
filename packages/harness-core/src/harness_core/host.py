@@ -1,5 +1,3 @@
-"""host.toml: what one machine says about itself. Each part belongs to the module that reads it."""
-
 import math
 import os
 import stat
@@ -23,21 +21,17 @@ PARTS: Final = (
     "tools",
     "waiting",
 )
-"""Add a new part here: an unknown name is refused. `model_versions` is only in files from before."""
 
 
 ONLY_READERS_TO: Final = "only_readers_to"
-"""In `[moves]`: the providers whose accounts this machine keeps for readers. No other thread goes there by itself."""
 PROVIDERS: Final = ("claude", "codex", "gemini")
 
 
 def place(config: paths.HarnessPaths, text: str) -> Path:
-    """A folder or a file as the settings name it: absolute, or below the home folder with `~/`."""
     return config.home / text[2:] if text.startswith("~/") else Path(text)
 
 
 def settings(config: paths.HarnessPaths) -> dict[str, Any]:
-    """Every part of the file by its name. Empty without the file."""
     raw = read(config.host_toml)
     if raw is None:
         return {}
@@ -79,14 +73,12 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
 
 
 def machine_settings(config: paths.HarnessPaths) -> tuple[Path | None, dict[str, Any]]:
-    """Keep the local mount path separate from the limits that other machines see."""
     tables = settings(config)
     volume, pairs = machine_volume(tables)
     return volume, _cutoffs(tables.get("room", {}), pairs)
 
 
 def machine_volume(tables: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
-    """Validate the drive in the settings already read for this decision."""
     custom: object = tables.get("machine_table", {})
     if not isinstance(custom, dict):
         raise _invalid("machine_table_must_be_a_table")
@@ -98,7 +90,6 @@ def machine_volume(tables: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]
 
 
 def backing_volume(path: object) -> Path:
-    """Validate the local mount name without loading the table's thresholds."""
     if (
         not isinstance(path, str)
         or not path.isprintable()
@@ -109,8 +100,6 @@ def backing_volume(path: object) -> Path:
 
 
 def _cutoffs(room: object, custom: dict[str, Any]) -> dict[str, Any]:
-    """Partly, then full. CPU and waits rise, free GiB falls. Only a table reads these settings. The whole machine counts, and
-    not the cores that one pool of workers may use."""
     from harness_core import listener_cost
 
     try:
@@ -153,7 +142,6 @@ def _cutoffs(room: object, custom: dict[str, Any]) -> dict[str, Any]:
 
 
 def _check(entry: object) -> bool:
-    """At most one look at everything: here, by the tools that the harness knows, or on another machine."""
     if not isinstance(entry, dict):
         return False
     row = cast(dict[str, Any], entry)
@@ -188,8 +176,6 @@ def _check(entry: object) -> bool:
 
 
 def read(path: Path) -> bytes | None:
-    """The file itself, and nothing that a link leads to. What it is gets asked before it is wrapped: a folder can be opened,
-    and only that fails with it."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -213,8 +199,6 @@ def _invalid(reason: str, **more: str) -> HarnessError:
 
 
 def trouble(config: paths.HarnessPaths) -> str:
-    """Why nothing in the file holds, if it is there and can't be used. One slip in it must not end all that stands there
-    without a word."""
     try:
         settings(config)
     except HarnessError as exc:

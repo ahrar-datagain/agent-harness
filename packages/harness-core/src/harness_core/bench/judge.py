@@ -1,9 +1,3 @@
-"""The judge is judged: a model of another company answers the same 40 questions and doesn't know what the first one has said.
-
-It gets them in a file that a child in T3 can read, and writes its answers into another one. If the two agree in fewer than 8 of 10,
-the question for the judge is wrong, and not the part that was tried. An error of the judge can be another one with each part, so
-each part's own trial is what gets checked."""
-
 from __future__ import annotations
 
 import json
@@ -43,17 +37,14 @@ class Checked(NamedTuple):
     many: int
     same: int
     differ: Counter[tuple[str, str]]
-    """What the first one has said, and what the other one."""
     missing: int
 
 
 def _question(system: str) -> str:
-    """Without the form of the answer, which is another one here."""
     return system.partition("Answer with JSON only")[0].strip()
 
 
 def _of_a_trial(state: Path, name: str) -> tuple[str, list[tuple[str, str]], str]:
-    """What both sides have said alike is one case."""
     with store.writing(state) as db:
         rows = db.execute(
             "SELECT id FROM trials WHERE ? IN ('', id) ORDER BY at DESC LIMIT 1",
@@ -91,7 +82,6 @@ def _of_labels(state: Path) -> tuple[str, list[tuple[str, str]], str]:
 
 
 def give(state: Path, name: str) -> Given:
-    """Write the file for the other model, and beside it what the first one has said."""
     name, found, question = _of_labels(state) if name == LABELS else _of_a_trial(state, name)  # fmt: skip
     if not found:
         raise HarnessError("bench_no_answers")
@@ -112,7 +102,6 @@ def give(state: Path, name: str) -> Given:
 
 
 def compare(answers: Path) -> Checked:
-    """What came back, beside what the first one has said."""
     key = answers.with_name(answers.name.removesuffix(".answers.json") + ".key.json")
     try:
         first: Mapping[str, Any] = table_of(json.loads(key.read_bytes()))

@@ -1,16 +1,3 @@
-"""Default-Route UI Visual Proof, Colophon Design-Spec Comparison & Multimodal Review Gate.
-
-Prevents UI changes from passing code/unit checks while shipping a legacy default view,
-bolted-on top bar, or broken layout:
-- Zero-boot AST/reverse-import frontend route impact analyzer (working tree & `--ref`).
-- Default-view query-param trap detector (e.g. `searchParams.get("view") === ...` hiding
-  new UI behind a query string while bare `/route` still renders the old view).
-- Colophon design-spec discovery (`colophon list`, `colophon search`, `colophon context view`,
-  plus `.harness.toml` `[ui].route_specs`).
-- Deterministic Tree-SHA Visual Proof Receipts stored in SQLite (`receipts.py`) for
-  `harness consult --visual` and `harness land-check --require-visual`.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -117,7 +104,6 @@ class UiPolicy:
     ignore_routes: tuple[str, ...] = ()
     source: str = "default"
     unread: tuple[str, ...] = ()
-    """What the project has set and nothing reads any more."""
 
     def route_specs_map(self) -> dict[str, str]:
         return dict(self.route_specs)
@@ -306,11 +292,9 @@ _NOT_JSON: Final = re.compile(
     r"""("(?:\\.|[^"\\])*"?)|//[^\n]*|/\*.*?(?:\*/|\Z)|,(?=(?:\s|//[^\n]*|/\*(?>.*?\*/))*+[}\]])""",
     re.DOTALL,
 )
-"""Comments, and a comma before `}` or `]`. A text is matched whole, so nothing in it counts."""
 
 
 def _strip_jsonc_comments(text: str) -> str:
-    """A `tsconfig.json` as plain JSON."""
     return _NOT_JSON.sub(lambda found: found[1] or "", text)
 
 
@@ -335,8 +319,6 @@ def _read_tsconfig_text(repo: Path, rel_path: str, *, ref: str = "") -> str | No
 
 
 def _load_ts_path_aliases(repo: Path, *, ref: str = "") -> list[tuple[str, str, str]]:
-    """Return `(tsconfig_dir_rel, prefix, target_prefix)` mappings from tsconfig.json files. What Next.js projects usually mean
-    by `@/` comes last."""
     aliases: list[tuple[str, str, str]] = []
     candidates = (
         "tsconfig.json",
@@ -393,7 +375,6 @@ def _resolve_js_import(
     known_files: set[str],
     aliases: Sequence[tuple[str, str, str]],
 ) -> str | None:
-    """Resolve a relative or TS-alias import specifier to a known repo-relative JS/TS file."""
     candidates_base: list[str] = []
     if specifier.startswith("."):
         imp_dir = importer_rel.rsplit("/", 1)[0] if "/" in importer_rel else ""
@@ -432,7 +413,6 @@ def detect_default_view_traps(
     *,
     repo_label: str = "",
 ) -> list[dict[str, Any]]:
-    """Flag query-param default-view gates on modified UI files (advisory, zero blocking)."""
     traps: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
     for rel in sorted(set(target_files)):
@@ -480,7 +460,6 @@ def detect_default_view_traps(
 
 
 def _collect_js_sources_for_repo(repo: Path, *, ref: str = "") -> dict[str, str]:
-    """Load JS/TS source files for a repo from working tree or `--ref <git-sha>`."""
     if ref.strip():
         _, js_src = routes.load_repo_sources_at_ref(repo, ref.strip())
         return js_src
@@ -495,7 +474,6 @@ def analyze_ui_impact(
     repo_filter: str = "",
     ref: str = "",
 ) -> dict[str, Any]:
-    """Map changed frontend files to affected bare default UI routes and default-view traps."""
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     ignored = set(policy.ignore_routes)
@@ -679,15 +657,6 @@ def analyze_ui_impact(
 def attach_command(
     pages: Sequence[Mapping[str, Any]], sizes: Sequence[str], files: Sequence[str]
 ) -> str:
-    """The one command that hands in a picture of each of these pages, which are of one repository.
-
-    `pages` are `affected_routes` of `analyze_ui_impact`. A gate reads the newest receipt
-    only, so every page is named, however many there are, and so is the repository: a
-    receipt of another one is not looked at. Of a route with a part to fill in, such as
-    `/orders/[id]`, the person names a page. `sizes` are the screens the project asks a
-    picture of. `files` are the changed files: the receipt is for the tree they make, as
-    the gate's question is.
-    """
     pictures: list[str] = []
     for page in pages:
         said = f"<a page of {page['route']}>" if page["dynamic"] else str(page["route"])
@@ -703,7 +672,6 @@ def attach_command(
 
 
 def routes_said(routes: Sequence[str]) -> str:
-    """The first of these routes for a sentence, and how many more there are."""
     more = len(routes) - 6
     return ", ".join(routes[:6]) + (f" and {more} more" if more > 0 else "")
 
@@ -729,7 +697,6 @@ def discover_design_specs(
     include_remote: bool = True,
     binary: str | None = None,
 ) -> dict[str, Any]:
-    """Discover Colophon design prototypes/specs — resolving statically configured specs FIRST before remote CLI calls."""
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     configured = policy.route_specs_map()
@@ -898,8 +865,6 @@ def discover_design_specs(
 
 
 def probe_browser_runtime() -> dict[str, Any]:
-    """The Node, Playwright and Chrome or Chromium of this machine. Never a module out of a project. Homebrew puts what `npm
-    install -g` installs into `/opt/homebrew/lib`."""
     node_bin = shutil.which("node") or ""
     pw_module = ""
     env_pw = os.environ.get("HARNESS_PLAYWRIGHT_MODULE", "").strip()
@@ -980,13 +945,6 @@ def _resolve_repo_for_capture(
     *,
     among: Collection[str] = (),
 ) -> tuple[Path, str]:
-    """The repository a capture is recorded for, and its key.
-
-    It is the one that is named, or else the one the screens among `files` lie in: a
-    gate looks only at captures of the repository it judges. Screens in several are
-    refused, since a capture is recorded for one. Where no file says it, it is the first
-    repository with a frontend, of those in `among` where any are given.
-    """
     ws = workspace.resolve()
     screens = [f for f in files if f.endswith(_UI_EXTENSIONS) or (ws / f).is_dir()]
     if screens and not repo_filter:
@@ -1022,11 +980,9 @@ def _resolve_repo_for_capture(
 
 
 NOTHING: Final = "nothing"
-"""What stands for the old picture of a screen that didn't exist."""
 
 
 def _picture(given: Path) -> tuple[Path, int, int]:
-    """A PNG that is there, with its width and height."""
     source = given.expanduser()
     size = receipts.png_size(source.read_bytes()) if source.is_file() else None
     if size is None:
@@ -1051,11 +1007,6 @@ def attach_visual_proof(
     author_provider: str = "",
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Keep PNG screenshots of default routes, `(route, image)` each, as one receipt for this tree.
-
-    One receipt holds them all: a gate reads the newest one only. `before` has the old picture of
-    each, in the same order, and None for a screen that didn't exist. No gate asks for those.
-    """
     ws = workspace.resolve()
     if len(pictures) != 1 and (spec_image_path or compare_image_path or viewport):
         raise HarnessError("one_picture_only", detail={"pictures": len(pictures)})
@@ -1207,7 +1158,6 @@ def evaluate_visual_gate(
     require_visual: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Evaluate UI route impact & Tree-SHA visual proof compliance for `land-check`."""
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     eff_require_visual = require_visual or policy.require_visual_proof
@@ -1393,7 +1343,6 @@ def format_ui_routes_text(
 
 
 def _asked_with(**given: str) -> str:
-    """The options a question was asked with, for the command that answers it."""
     return "".join(
         f" --{name}={shlex.quote(value)}" for name, value in given.items() if value
     )

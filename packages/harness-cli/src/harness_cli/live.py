@@ -44,7 +44,6 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _root(at: Path) -> Path:
-    """The main checkout. Whoever asks may stand in a worktree."""
     try:
         store = calm_git.look(at, "rev-parse", "--path-format=absolute", "--git-common-dir")  # fmt: skip
     except HarnessError:

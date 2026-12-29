@@ -1,5 +1,3 @@
-"""Read-only, occurrence-based comparison for path checks, independent of release scans."""
-
 import ast
 import difflib
 import hashlib
@@ -51,13 +49,9 @@ class Comparison:
     errors: list[str] = field(default_factory=list[str])
     notes: list[str] = field(default_factory=list[str])
     leaks_now: list[Row] = field(default_factory=list[Row])
-    """What may not go out by the rules of its own repository, however old. Not what was accepted there."""
     unscanned: list[str] = field(default_factory=list[str])
-    """The repositories in which nobody could look for that."""
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
-        """The keys never go out. An earlier finding covers only one of now, even if a second one stands on the very same
-        line."""
         available = Counter(key for key, _ in before)
         for key, row in after:
             if row.get("severity") == "warn":
@@ -85,8 +79,6 @@ class Comparison:
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
-        """A pass that compares never counts as one of the whole tree, nor the other way round, also for readers that are older
-        than the comparison."""
         payload = json.dumps(
             [fp.policy_hash, self.bases, self.new, self.older], sort_keys=True
         )
@@ -96,8 +88,6 @@ class Comparison:
 
 
 class CutHistory(ValueError):
-    """The history here was fetched in part, and ends before the common commit."""
-
     def __str__(self) -> str:
         return (
             "its history is cut (a shallow clone), so the commit it shares with the"
@@ -107,8 +97,6 @@ class CutHistory(ValueError):
 
 
 class Unreadable(ValueError):
-    """A program of this machine gave no answer that can be read here."""
-
     def __init__(self, tool: Sequence[str], root: Path, code: int) -> None:
         said = "answered something that this check cannot read"
         if code not in (0, 1):
@@ -126,7 +114,6 @@ class Unreadable(ValueError):
 
 
 def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
-    """Somebody may force colors, for example in a pipeline. `NO_COLOR` goes first."""
     with subprocess.Popen(
         cmd,
         cwd=root,
@@ -144,9 +131,6 @@ def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
 
 
 def base_of(repo: Path) -> str:
-    """The commit that counts as before: where the branch began, or in the main checkout its newest. A branch without a commit
-    has none, but missing history is an error. Of several common ancestors the one counts that landing takes. Unrelated
-    histories have no old findings to subtract, and Git answers the same where a cut history ends before the common commit."""
     if not (repo / ".git").exists():
         return ""
     head = git(
@@ -172,8 +156,6 @@ def base_of(repo: Path) -> str:
 
 
 def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
-    """A private index shows renames that nobody has staged. A copy beside its original doesn't inherit what that one is
-    allowed."""
     if not base or not selected:
         return {}
     deleted = git(
@@ -258,7 +240,6 @@ def _sensor_rows(
     prefix: str,
     aliases: dict[str, str] | None = None,
 ) -> Iterable[Occurrence]:
-    """A file with the marks of a clash need not be Python, nor text that can be read."""
     sources: dict[str, list[str]] = {}
     nodes: dict[str, dict[int, list[str]]] = {}
     marked: dict[str, dict[int, bytes]] = {}
@@ -303,7 +284,6 @@ def _sensor_rows(
 
 
 def _bare(text: str) -> str:
-    """Without line ends and indentation, so that it doesn't hang on how the lines were compared."""
     return "\n".join(line.strip() for line in text.split("\n"))
 
 
@@ -400,7 +380,6 @@ def _rule_rows(
 
 
 REAL: Final = ("--select=E9,F63,F7,F82",)
-"""What of ruff's rules finds code that cannot run: no whole sentence, a name that is nowhere."""
 
 
 def _ruff[T](
@@ -410,11 +389,6 @@ def _ruff[T](
     ask: Sequence[str],
     read: Callable[[str], T],
 ) -> T:
-    """What `read` makes of the answer to one call for all files.
-
-    The program is the one of this machine, of any age. So nothing is asked for that it calls
-    unstable, and an answer that is not understood is never taken for a good one.
-    """
     code, answer = _run(root, [*tool, *ask, "--no-cache", "--", *files])
     try:
         if code not in (0, 1):
@@ -472,19 +446,12 @@ _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@\n")
 
 
 def _lines(text: str) -> list[str]:
-    """With their ends, and split only there. `splitlines` splits at a form feed too."""
     return list(io.StringIO(text, newline=""))
 
 
 def _formatted(
     root: Path, files: set[str], answer: str
 ) -> dict[str, tuple[list[str], list[str]]]:
-    """Each file that a diff of `ruff format --diff` changes: its lines now, and formatted.
-
-    What the diff says of the lines now has to be what they are, or it was misread.
-    A line that begins with a backslash says that the one before it has no line end. An empty line ends each file, and after a
-    bare carriage return it looks like a part of it.
-    """
     rows, at = _lines(answer), 0
     found: dict[str, tuple[list[str], list[str]]] = {}
     while at < len(rows):
@@ -545,8 +512,6 @@ def _format_rows(
     prefix: str,
     aliases: dict[str, str] | None = None,
 ) -> Iterable[Occurrence]:
-    """From a diff, because one replacement of `--output-format=json` may span many separate edits, and older versions answer
-    that unstable form in plain text."""
     if not files:
         return
 
@@ -576,7 +541,6 @@ def _format_rows(
 
 
 def _configure(parent: Path, repo: Path, files: list[str]) -> None:
-    """The prior side gets the settings files that hold for these files, each in its folder."""
     directories = {d for f in files for d in Path(f).parents}
     for directory in directories:
         for config in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
@@ -606,7 +570,6 @@ def _leaks(
     }
 
     def rows(matches: Sequence[Match], *, old: bool) -> Iterable[Occurrence]:
-        """A match without a value to compare is never taken for one that was there before."""
         for match in review.filter(matches):
             hit = match.hit
             if hit.pattern_id.startswith("scan."):

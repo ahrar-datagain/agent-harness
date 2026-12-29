@@ -1,5 +1,3 @@
-"""Portable evidence for proof decisions. Checkout reuse stays in verify_plan."""
-
 from __future__ import annotations
 
 import contextlib
@@ -36,7 +34,6 @@ type Row = dict[str, Any]
 type Key = tuple[str, bool]
 type Batch = tuple[str, list[str], str]
 type Object = tuple[str, str]
-"""Git's mode, and the ID of the blob."""
 
 UNBOUND = "proof_inputs_unbound"
 CHANGED = "test_plan_changed"
@@ -66,7 +63,6 @@ def _parse_settings(
 
 
 def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
-    """Limits for silence aren't part of it: they can't change which tests and command a finished run required."""
     policy = policy.original or policy
     return _SETTINGS_VERSION + _digest(
         (
@@ -81,8 +77,6 @@ def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
 def _committed_settings(
     repo: Path, path: str, revision: str, ref: str
 ) -> tuple[bytes, bytes] | None:
-    """Read the pinned blob and check that its line still names the same commit. `cat-file` can't tell an entry that isn't there
-    from an object that can't be read, so on a miss Git walks this one path."""
     name = revision.encode("ascii") + b":" + os.fsencode(path)
     response = parity.read(
         repo,
@@ -122,8 +116,6 @@ def _committed_settings(
 
 @dataclass(frozen=True)
 class ApprovedSettings:
-    """One observation of an owner's commit. No policy means unversioned or unavailable."""
-
     owner: Path | None = None
     revision: str = ""
     policy: verify_policy.VerifyPolicy | None = None
@@ -132,13 +124,6 @@ class ApprovedSettings:
 
 
 def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
-    """Only a fallback or remote default can name the policy's starting point.
-
-    A name that would, and that Git cannot read, approves nothing. What comes after it was never asked about. The same
-    where the branch that is checked out is damaged, because nobody knows what it follows. Where any name can be missing, it can
-    be the one that would count. If the server's own line is damaged, nobody knows whether that is the one this branch follows.
-    One that Git can't read isn't in `refs`, and then nobody knows which settings are approved. A new repository has neither a
-    line nor a commit. A HEAD on no branch still has a commit, and a failed read is no empty set."""
     warned: list[str] = []
     raw = parity.read(
         repo,
@@ -172,7 +157,6 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         raise parity.Damaged(broken[damaged_names.REST])
 
     def default(remote: str) -> str:
-        """What the server calls its line. Git says nothing of that where the line itself is damaged."""
         alias = remote + "/HEAD"
         if alias in broken:
             return alias
@@ -218,7 +202,6 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
 
 
 def _owner_settings(root: Path) -> ApprovedSettings:
-    """It follows one redirect, and only from the committed policy on the trusted line."""
     repo = next((p for p in (root, *root.parents) if os.path.lexists(p / ".git")), None)
     if repo is None:
         return ApprovedSettings(owner=root)
@@ -265,9 +248,6 @@ def _owner_settings(root: Path) -> ApprovedSettings:
 
 
 def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSettings]:
-    """First committed policy in rank order, once per owning folder, never a mirror. The file of a plain folder as it is now
-    comes before the one of its member. Without it the search for a committed policy goes on. A line without a settings file
-    still requires the default command, and an owner further down can still supply committed settings."""
     if not repos:
         return {}
     if workspace_policy.doubt(ws):
@@ -314,7 +294,6 @@ def _names(python: list[str], node: list[str]) -> set[str]:
 
 
 def _live_file(path: Path) -> os.stat_result | None:
-    """`hash-object` follows links, also one in place of a folder, so there may be none."""
     if path.resolve() != path:
         raise ValueError("linked proof input")
     try:
@@ -346,13 +325,11 @@ def _index_modes(repo: Path, names: set[str]) -> dict[str, str] | None:
 
 
 def _stdin_path(name: str) -> bytes:
-    """Git's `--stdin-paths` takes names in quotes as C has them, but has no mode with NUL."""
     raw = os.fsencode(name).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
     return b'"' + raw.replace(b"\n", b"\\n").replace(b"\r", b"\\r") + b'"\n'
 
 
 def _live_blobs(repo: Path, names: set[str]) -> dict[str, Object | None]:
-    """Apply Git's clean filters to the whole selection without writing objects."""
     files: dict[str, Object | None] = {}
     present: dict[str, os.stat_result] = {}
     for name in sorted(names):
@@ -439,7 +416,6 @@ def _plan(row: Row) -> Row:
 
 
 def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str], int]:
-    """The files of a plain folder have no Git, so none of them is what the settings of a repository beside them are about."""
     if reason == POLICY_DIRTY:
         return [".harness.toml"], 1
     plan = _plan(receipt)
@@ -461,8 +437,6 @@ def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str]
 
 
 class _PolicyDifference(str):
-    """Keep local advice beside a stable refusal code without changing a receipt."""
-
     gap: str
 
     def __new__(cls, gap: str) -> _PolicyDifference:
@@ -472,7 +446,6 @@ class _PolicyDifference(str):
 
 
 def requirement_advice(reason: str, receipt: Row) -> str:
-    """Return file names only for a local diagnostic, never a stored decision."""
     if isinstance(reason, _PolicyDifference):
         return reason.gap
     return str(_plan(receipt).get("settings_gap") or "")
@@ -484,7 +457,6 @@ def explain(
     *,
     targets: Sequence[str] = (),
 ) -> str:
-    """One local explanation for verification, landing and certification."""
     if not reason:
         return ""
     row = receipt or {}
@@ -596,7 +568,6 @@ def describe(
     *,
     targets: Sequence[str] = (),
 ) -> Row:
-    """Local only. Never include these paths in a ticket or a sync payload."""
     grade = None
     if receipt and receipt.get("run_tests"):
         grade = {"": "exact_tree", LOCAL: "surroundings", LEGACY: "legacy"}.get(reason)
@@ -611,7 +582,6 @@ def describe(
 
 
 def recorded(row: Row, targets: Sequence[str]) -> Row | None:
-    """Report the original run's grade without doing another proof lookup."""
     if not row.get("ok") or not row.get("run_tests"):
         return None
     reason = _precheck(row, True)
@@ -626,8 +596,6 @@ def observe(
     fingerprint: receipts.TreeFingerprint,
     ws: Path,
 ) -> Observation:
-    """Observe the explicit inputs independently of the wider status scan. The sources of the runner count too, if this
-    repository supplies the runner itself."""
     observations: Observation = {}
     for repo, targets in grouped.items():
         batch = plans.get(repo, [])
@@ -659,8 +627,6 @@ def _local_key(
     approvals: dict[Path, ApprovedSettings],
     inputs: Observation,
 ) -> str:
-    """Bind local steps to explicit files and the requirements checked at recording. A committed line without a settings file
-    still requires the default runner."""
     members: Row = {}
     for repo, approval in approvals.items():
         files = inputs[repo]
@@ -699,7 +665,6 @@ def local_steps_match(
 def _effective_digest(
     policy: verify_policy.VerifyPolicy, owner: str, targets: list[str]
 ) -> str:
-    """Compare only declarations for this member and these paths."""
     prefix = "" if owner == "." else owner + "/"
     mapping = {
         source: sorted(set(policy.mappings.get(prefix + source, ())))
@@ -716,7 +681,6 @@ def _requirement_gap(
     choices: dict[str, set[str]],
     batches: list[Batch],
 ) -> str:
-    """Extra checks are welcome. Each required file must cover its own source."""
     policy = approved.policy
     if not policy:
         if approved.revision and not approved.issue:
@@ -786,10 +750,6 @@ def record(
     *,
     check_deletions: bool,
 ) -> Row:
-    """Keep local diagnostics separate from the inputs compared at close. The files of a plain folder can't be compared with
-    anything, but the repositories inside still have a tree. Their paths also show that every repository of the run was compared
-    before this was written. Which tests were chosen for which source is kept, to prove that a branch ran additional ones. The
-    key of the plan binds both lists."""
     outside: set[str] = set()
     unbound: set[str] = set()
     without_tree: set[str] = set()
@@ -946,8 +906,6 @@ def _array(value: object) -> list[Any]:
 
 
 def _precheck(row: Row, need: bool) -> str | None:
-    """Only historical rows with no current execution or scope may close as legacy. Without members nothing was compared,
-    whatever the rest of the plan says."""
     raw: object = row.get("steps")
     if (
         not row.get("ok")
@@ -1050,7 +1008,6 @@ def _candidates(member: Row, policy: verify_policy.VerifyPolicy) -> set[str]:
 def _inventory(
     repo: Path, requests: dict[str, set[str]]
 ) -> dict[str, dict[str, Object]]:
-    """One NUL-framed request per object store, including all requested trees."""
     pairs = [
         (tree, name)
         for tree, paths in requests.items()
@@ -1093,7 +1050,6 @@ def _with_extras(
     choices: dict[str, set[str]],
     batches: list[Batch],
 ) -> tuple[dict[str, set[str]], list[Batch]]:
-    """Replay the recorded assignment only if it includes every live obligation."""
     stored: dict[str, list[str]] = member.get("selected", {})
     runners: dict[str, str] = member.get("runners", {})
     if (
@@ -1127,9 +1083,6 @@ def _check(
     policy: verify_policy.VerifyPolicy,
     approved: dict[Path, ApprovedSettings],
 ) -> str:
-    """A file that is gone was seen to be missing in the tree. It stays in the digest, but must not come back into the choice of
-    tests. Older receipts have no digest for each path. The same one for all settings is enough, and a missing one doesn't mean
-    that they are equal."""
     expected: list[Batch] = []
     for member in members:
         owner, tree = member["owner"], member["tree"]
@@ -1221,7 +1174,6 @@ def _check(
 
 
 def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
-    """What is missing or incomplete in Git's objects can't be replaced by the files at hand."""
     if not asks:
         return {}
     ws = ws.resolve()

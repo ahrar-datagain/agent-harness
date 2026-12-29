@@ -1,5 +1,3 @@
-"""`harness handed`: what somebody has handed out, and that its end comes back to them by itself."""
-
 import argparse
 import json
 import shlex
@@ -68,10 +66,6 @@ def _clean(text: str, what: str, most: int) -> str:
 
 
 def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
-    """Without a name it gets only those of the programs: what they are given can hold anything, and this goes to all machines.
-    The service starts elsewhere, so a folder on this machine is given in full, for the command, its result and the record. The
-    project is looked up while a worktree of it still exists, and by the folder here if the command goes to another machine,
-    because a path from there says nothing here. What usually takes longer than the limit is ended before it is late."""
     words: list[str] = opts.command[opts.command[:1] == ["--"] :]
     if not words:
         raise handed.No("handed_empty", "Say what is to run, after two dashes: harness handed run -- COMMAND")  # fmt: skip
@@ -117,7 +111,6 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
 
 
 def _begin(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
-    """A name that can't be pasted safely has an ID that can."""
     name = _clean(opts.name, "the name", _NAME_LENGTH)
     id_ = handed.begins(config.state, mine, name, now)
     end = screen.command("harness handed end {} --code $?", name) or screen.command("harness handed end {} --code $?", id_)  # fmt: skip
@@ -127,7 +120,6 @@ def _begin(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, 
 
 
 def _end(opts: argparse.Namespace, config: paths.HarnessPaths, _: Address, now: float) -> Said:  # fmt: skip
-    """A script passes on whatever it has printed last. If that were refused, nobody would ever hear of its end."""
     said, result = handed.line(opts.said), handed.line(opts.result)
     if result == handed.HIDDEN:
         result = f"The name of its file {result}"
@@ -162,7 +154,6 @@ def _recap(
     world: handed.World,
     state: Path,
 ) -> str:
-    """Times are compared only on the same machine. That two desks have one owner today doesn't join what they had before."""
     finished = (handed.FINISHED, handed.LEFT)
     targets = (
         handed.targets(state, [job.id for job in chain(earlier, unread)])
@@ -172,8 +163,6 @@ def _recap(
     )
 
     def group(job: handed.Job) -> _Group | None:
-        """Only `--name` says that two commands are the same job. A label made from the command, such as "uv run", says nothing,
-        and a name that was cut can stand for several."""
         if not job.name or (len(job.name) == _NAME_LENGTH and job.name.endswith("…")):
             return None
         sent = world.out.get(job.id)
@@ -197,8 +186,6 @@ def _recap(
     }
 
     def succeeded(job: handed.Job) -> bool:
-        """Both the times of handing out and those of handing over are by the giver's clock. They have to rise, even if a desk
-        comes back to whom it was."""
         if (key := group(job)) is None:
             return False
         giver = world.now(job.giver)
@@ -249,9 +236,6 @@ def _list(
     recent: bool = False,
     raw: bool = False,
 ) -> tuple[dict[str, Any], list[str], list[str]]:
-    """As in `handed._back`, what a substitute has read never takes the result from whoever handed it out, and whoever took over
-    has the earlier ones too. Only details count as read, because after a plain recap a successor may still be owed the
-    summary."""
     still, back, world = handed.listed(config.state, mine, now)
     out = [
         f"{one.name}{f' on {one.place}' if one.place else ''}: {how} [{one.id[:6]}]"
@@ -289,7 +273,6 @@ def _list(
 
 
 def _hooks(opts: argparse.Namespace) -> int:
-    """They run at the end of every turn. Without them everything works, ten minutes later."""
     from . import review_hooks
 
     def entry(event: str, root: Path, is_codex: bool, acp: bool = False) -> settings.Registration:  # fmt: skip
@@ -300,7 +283,6 @@ def _hooks(opts: argparse.Namespace) -> int:
 
 
 def run(argv: Sequence[str]) -> int:
-    """Whoever ends something need not be an agent. A script on the same machine does it."""
     cli = argparse.ArgumentParser(
         prog="harness handed",
         allow_abbrev=False,

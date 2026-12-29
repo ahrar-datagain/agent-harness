@@ -1,16 +1,3 @@
-"""What somebody has handed out, and that its end comes back to them by itself.
-
-A command that goes on elsewhere used to end in a file there, and whoever had started it went and looked: about 575 times in
-33 hours, and two times in three there was nothing yet. So each handing out is a line at the machine of whoever did it, and it
-stays open until its end has been read.
-
-The end is said by the work itself. A command is a service of the user's systemd, which runs one last line after it, however
-it ended. That line writes a file first and only then tells anybody, so an end is also known where nobody could be told. No
-process waits meanwhile, and T3 is not asked. The exchange of `neighbours` brings it to the other machine.
-
-Whoever works reads it between two steps. Whoever rests is woken once. Nothing here starts any other work, and what could
-not be told stays open and is tried again."""
-
 import json
 import math
 import os
@@ -66,31 +53,18 @@ HOW: Final = {
 }
 KEPT_S: Final = 14 * 86_400
 PRINTED_S: Final = 2 * 86_400
-"""So long it can be read what a command has printed. That is a folder with six files for each, and one thread can hand out 1,300
-in a day."""
 MOST: Final = 300
 SHOWN: Final = 6
-"""So many ends at one step. The others come at the next one."""
 LIMIT_S: Final = 2 * 3600
-"""How long a command may take if nobody says it. Nothing is left running without an end."""
 FRESH_S: Final = 60
-"""So long a service may take to begin before anybody asks where it is."""
 SILENT_S: Final = 15 * 60
-"""After so long without a word from a machine, nobody knows how things stand there. Two that meet do so every ten minutes."""
 LOST_S: Final = 30 * 60
-"""After so long whoever has something out on a machine hears that it can't be reached."""
 AGAIN_S: Final = 605
-"""So often whoever has something out asks for it, if nobody works at that machine. The exchange meets a machine that has
-nothing new after 600."""
 TOGETHER_S: Final = 120
-"""Whoever was woken is left alone for so long. What ends meanwhile comes with the next one."""
 OLD_S: Final = 86_400
-"""Nobody is woken for what is older. It is shown all the same."""
 STOP_S: Final = 30
 GIVES_WAY: Final = "app-handed.slice"
 WEIGHTS: Final = ("CPUWeight=5", "IOWeight=5")
-"""T3's slice has a CPU weight of 10. Five jobs with 5 each would get more than twice that, so they share one slice.
-IOWeight needs the io controller delegated to the user's manager and weights enabled on the disk. See docs/disk.md."""
 ANSWER_S: Final = 60
 TAIL: Final = 8192
 HIDDEN: Final = "looks like a password, so it stays there"
@@ -117,35 +91,22 @@ CREATE TABLE IF NOT EXISTS handed_read(
   id TEXT NOT NULL, thread TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(id, thread)
 ) STRICT, WITHOUT ROWID;
 """
-"""`handed_out` is at the machine of whoever handed it out. `sure` is when the other one has said that it runs, and `by` after
-how many seconds it should be through. For named work, `folder` is the local timing project and `target` the execution
-directory. An empty remote target means its default home. A null target means the destination was not recorded.
-`handed_jobs` is at the one where it runs. `handed_home` has what that one said when it was asked directly, and
-`handed_read` which ends which thread has read, and under no thread what this machine has noted for itself. `handed_unreached` has the
-machines that did not answer when they were asked directly, and `handed_clock` when somebody comes back by itself."""
 EVENTS: Final = ("Stop", "StopFailure")
-"""A turn has ended. Claude calls the second one instead of the first if it ended with an error."""
 OTHER_EVENTS: Final = ("Stop",)
-"""Codex and Antigravity."""
 TIDIED: Final = "tidied"
-"""When this machine last let go of what is old."""
 
 
 class No(HarnessError):
-    """A refusal with a sentence for whoever ran the command."""
-
     def __init__(self, code: str, said: str) -> None:
         super().__init__(code)
         self.said = said
 
 
 class Unknown(No):
-    """Nobody knows whether it happened."""
+    pass
 
 
 class Job(NamedTuple):
-    """Work as the machine tells it where it runs. `begun` and `ended` are by its clock, and `when` is its end by ours."""
-
     id: str
     machine: str
     giver: Address
@@ -158,15 +119,12 @@ class Job(NamedTuple):
     said: str
     result: str
     waited: float
-    """Seconds that it has waited for room so far. `waits`: since when it does now, by its clock, or 0."""
     waits: float
     why: str
     when: float
 
 
 class Out(NamedTuple):
-    """What a thread of this machine has handed out."""
-
     id: str
     thread: str
     kind: str
@@ -182,32 +140,23 @@ class Out(NamedTuple):
 
 @dataclass
 class World:
-    """What was handed out, and how it stands. Who hears of it now is up to `who_hears`, by what `board` knows."""
-
     board: desk.World
     jobs: dict[str, Job] = field(default_factory=dict[str, Job])
     out: dict[str, Out] = field(default_factory=dict[str, Out])
     read: dict[str, set[Address]] = field(
         default_factory=lambda: defaultdict[str, set[Address]](set)
     )
-    """Who has read it, at the address that they had then."""
     noted: dict[str, float] = field(default_factory=dict[str, float])
-    """What this machine has noted for itself."""
     names: dict[str, str] = field(default_factory=dict[str, str])
-    """What each machine is called. `heard`: when it last said how things stand there, by our clock."""
     heard: dict[str, float] = field(default_factory=dict[str, float])
     none: set[str] = field(default_factory=set[str])
-    """What the machine itself, when it was asked directly, has said it knows nothing of."""
     kept: set[str] = field(default_factory=set[str])
-    """Of what this machine has noted itself that it has ended elsewhere."""
     lost: dict[str, tuple[float, str]] = field(
         default_factory=dict[str, tuple[float, str]]
     )
-    """Which machines this one could not reach when it tried last, when that was, and why."""
     unreached: dict[str, tuple[float, str]] = field(
         default_factory=dict[str, tuple[float, str]]
     )
-    """The same of those that it has asked directly, by the name that they have here."""
 
     received: dict[tuple[str, Address], float] = field(
         default_factory=dict[tuple[str, Address], float]
@@ -221,22 +170,17 @@ class World:
         return bool((job := self.jobs.get(id_)) and job.ended)
 
     def told(self, id_: str) -> bool:
-        """Whether anybody has read how this command ended. Only whoever handed it out or leads in their place ever does. Then it
-        is over, whatever its machine says or doesn't say now."""
         return bool(self.read.get(id_))
 
     def now(self, address: Address) -> Address:
-        """The same thread, wherever it is now."""
         return threads.follow(self.board.moves, address)
 
     def owner(self, one: Job | Out) -> Address:
-        """Who handed it out, or who took over while it was out. By our clock, as `when`."""
         if isinstance(one, Out):
             return who_hears.whose(self.board, (self.here, one.thread), one.begun)
         return who_hears.whose(self.board, one.giver, one.begun + one.when - one.ended)
 
     def giver(self, one: Job | Out) -> Address:
-        """Only the end of a command can go up to a lead. Never transfer control of a running command."""
         who = self.owner(one)
         job = one if isinstance(one, Job) else self.jobs.get(one.id)
         if job and job.ended and not self.has_read(one.id, who):
@@ -247,11 +191,9 @@ class World:
         return [job for job in self.jobs.values() if self.giver(job) == mine]
 
     def has_read(self, what: str, mine: Address) -> bool:
-        """Whether this person has, also before they moved. Whoever took over from them is somebody else."""
         return any(who_hears.same(self.board, who, mine) for who in self.read.get(what, ()))  # fmt: skip
 
     def news(self, mine: Address) -> list[Job]:
-        """What has ended and this one has not read yet, the oldest first."""
         new = [job for job in self.of(mine) if job.ended and not self.has_read(job.id, mine)]  # fmt: skip
         return sorted(new, key=lambda job: job.when)
 
@@ -261,7 +203,6 @@ def store(state: Path) -> Path:
 
 
 def checked(id_: object) -> str:
-    """An ID becomes the name of a folder and of a service, so it is one or it is refused."""
     if not isinstance(id_, str) or not ID.fullmatch(id_):
         raise No("handed_no_id", "This is no ID of something handed out.")
     return id_
@@ -272,7 +213,6 @@ def _folder(state: Path, id_: str) -> Path:
 
 
 HOOK_S: Final = 0.1
-"""So long a hook waits for somebody else who writes. All of them together have `waiting.AFTER_S`."""
 
 
 @contextmanager
@@ -283,7 +223,6 @@ def writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
 
 @contextmanager
 def reading(state: Path) -> Generator[sqlite3.Connection | None]:
-    """As it is, or nothing where an older harness has made it and nobody has written since."""
     with migration_view.opened(store(state)) as db:
         ask = "SELECT 1 FROM sqlite_schema WHERE name = 'handed_clock'"
         yield db if db and db.execute(ask).fetchone() else None
@@ -293,7 +232,6 @@ _JOBS: Final = """SELECT * FROM handed_jobs AS its WHERE ended = 0 OR ended > ? 
     SELECT 1 FROM handed_read AS r WHERE r.id = its.id AND r.thread = substr(giver, instr(giver, char(9)) + 1))"""
 _OUT: Final = f"""SELECT {", ".join(Out._fields)} FROM handed_out AS its WHERE begun > ? OR NOT EXISTS (
     SELECT 1 FROM handed_read AS r WHERE r.id = its.id AND r.thread = its.thread)"""
-"""Without what whoever handed it out has read and what was over before a given time."""
 
 
 def _jobs(state: Path, since: float = 0, *, running: bool = False) -> list[Row]:
@@ -313,7 +251,6 @@ def _jobs(state: Path, since: float = 0, *, running: bool = False) -> list[Row]:
 
 
 type Read = list[tuple[str, str, float]]
-"""What was read, by which thread of this machine, and when."""
 
 
 def _own(state: Path, since: float = 0) -> tuple[list[Row], list[Out], list[Row], Read, dict[str, tuple[float, str]]]:  # fmt: skip
@@ -334,12 +271,9 @@ _SAID: Final = (
 
 
 PART: Final = "handed"
-"""The part of the list of `neighbours` that has all of this. It is one of its own: an older harness keeps the number of a part
-that it knows, leaves out what it doesn't know in it, and hands it on like that. One that it doesn't know it leaves alone."""
 
 
 def everywhere(state: Path, now: float) -> list[Row]:
-    """For the other machines: what runs here for anybody, however long it does, and what has ended lately."""
     settle(state, now)
     jobs = _jobs(state)
     rows = [{key: job[key] for key in _SAID} for job in jobs if not job["ended"] or job["ended"] > now - KEPT_S]  # fmt: skip
@@ -352,10 +286,6 @@ _parts: desk.Reports = {}
 
 
 def world(state: Path, here: str, now: float, board: desk.World | None = None, since: float = 0) -> World:  # fmt: skip
-    """What runs and what has ended, on all machines. What others have said went through the door of the list. `heard` is when a
-    machine was met last, not when it last had something new to say. A part that is damaged takes nothing from the others. Of
-    this machine the store itself is read. A beginning counts by our clock, as `when`, though the machine of one that still runs
-    says it by its own. With `since` it leaves out what was over before then and whoever handed it out has read."""
     global _parts
     current: desk.Reports = {}
     found = World(board or desk.world(state, here))
@@ -406,11 +336,8 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None, s
 
 
 def glimpse(state: Path, here: str, now: float) -> World:
-    """`world` for whoever only reads between two steps (`desk.kept`)."""
 
     def make() -> World:
-        """The picture of the desk is the one that the others of this look have. Only when somebody was last there is known better here. What
-        was over a day ago and has been read is no news, and that is nearly everything there is."""
         board = copy(desk.glimpse(state, here))
         board.alive = {**board.alive}
         return world(state, here, now, board, now - OLD_S)
@@ -435,17 +362,12 @@ def _reads(found: World, read: Read) -> None:
 
 
 def read_here(state: Path, here: str, now: float) -> list[list[str]]:
-    """What each thread of this machine has read of what is known here. The others need it as soon as one of them has moved there or
-    somebody there leads in its place, and that can be before this machine hears of it. So it is always said, and is no reason for an
-    exchange."""
     found = world(state, here, now)
     rows = [[id_, thread] for id_ in found.jobs for machine, thread in found.read.get(id_, ()) if machine == here]  # fmt: skip
     return sorted(rows, key=lambda row: (-found.jobs[row[0]].when, row))
 
 
 def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: float = 5, *, once: Collection[str] = ()) -> set[str]:  # fmt: skip
-    """This thread has read it. Without one, this machine has noted it for itself. Only one person stands in for the giver. The
-    giver's own step has a receipt of its own, even after the lead has heard the result."""
     if not ids:
         return set()
     packed = json.dumps([*ids])
@@ -465,7 +387,6 @@ def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: 
 
 
 def pending(state: Path) -> set[str]:
-    """A helper can disappear from the list before its command ends. Keep its lead in the exchange until then."""
     with reading(state) as db:
         if not db:
             return set()
@@ -476,26 +397,20 @@ def pending(state: Path) -> set[str]:
 
 
 def still_out(state: Path, now: float) -> set[str]:
-    """Which threads of this machine have a command out that still runs, here or on another one. Its end begins a turn by itself."""
     ask = "SELECT DISTINCT thread FROM handed_out WHERE over = 0 AND begun + longest > ? AND id NOT IN (SELECT id FROM handed_read)"
     with reading(state) as db:
         return {row[0] for row in db.execute(ask, (now,))} if db else set()
 
 
 def _remember(state: Path, giver: Address, now: float) -> None:
-    """A thread that is deleted before the next look takes its parent with it. If T3 isn't there, the usual look tries again for
-    all."""
     with suppress(OSError, sqlite3.Error, HarnessError):
         desk.remember(state, [giver[1]], now)
 
 
 CARRIES: Final = "HARNESS_HANDED"
-"""For whatever a command calls: the folder of the command that was handed out."""
 
 
 def room(why: str, over: bool = False) -> None:
-    """`harness run` says that it waits, and why, or with nothing that it runs, or that it is `over`. For whoever handed out
-    the command that it belongs to. A check that waits for its place neither runs nor is it late."""
     folder = Path(os.environ.get(CARRIES) or "/nonexistent")
     if not folder.is_dir():
         return
@@ -516,8 +431,6 @@ def room(why: str, over: bool = False) -> None:
 
 
 def _room(folder: Path) -> Row:
-    """How long a command has waited, and since when it does. If it has several runs at a time, it waits only if none of
-    them runs."""
     waited, now_ = 0.0, list[tuple[str, float, float, str]]()
     for at in folder.glob("room.*"):
         with suppress(OSError, ValueError):
@@ -552,7 +465,6 @@ def _systemd(*argv: str, seconds: float = 20) -> subprocess.CompletedProcess[str
 
 
 def _prefix(state: Path) -> str:
-    """Each state folder has services of its own. A test with a throwaway home never meets the real ones."""
     return f"harness-handed-{sha256(os.fsencode(state)).hexdigest()[:8]}-"
 
 
@@ -563,7 +475,6 @@ def _boot() -> str:
 
 
 def _surroundings() -> dict[str, str]:
-    """What decides where the harness keeps its files. A service begins with none of it."""
     names = "HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME T3CODE_HOME HARNESS_RADAR HARNESS_HANDED_CLOCK".split()
     return {name: os.environ[name] for name in names if os.environ.get(name)}
 
@@ -572,19 +483,14 @@ _LOAD: Final = "import sys; sys.path.append(sys.argv[1]); from harness_core.hand
 
 
 STAYS: Final = "--property=KillMode=process"
-"""For the service that tells an end. It ends with its look, and whoever that has started goes on: the one who sleeps until the
-next stopped thread is due (`stopped.sleeps`), or the way to the owner's phone. Else systemd would end them as well, and at
-night nobody would look again."""
 
 
 def _came() -> list[str]:
-    """The call that takes in what has ended here and tells it, by this very harness."""
     python = [sys.executable, "-I", "-S", "-B", "-c", _LOAD]
     return [*python, str(Path(__file__).parents[1])]
 
 
 def _stopping(folder: Path) -> str:
-    """ExecStop sees the cause *before* TimeoutStopSec can turn a slow shutdown into a second timeout."""
     return f"""cd {shlex.quote(str(folder))} || exit
 if [ "$SERVICE_RESULT" = success ] && [ -n "$MAINPID" ] && [ -n "$INVOCATION_ID" ] &&
    [ -f stopped ] && read -r requested < stopped && [ "$requested" = "$INVOCATION_ID" ]; then
@@ -594,7 +500,6 @@ fi
 
 
 def _last_line(folder: Path) -> str:
-    """The script that systemd runs after the command. First it writes the end down, which needs nothing but a shell."""
     given = [f"export {shlex.join([f'{k}={v}'])}" for k, v in _surroundings().items()]
     names = [f"--setenv={name}" for name in _surroundings()]
     unit = f"--unit={_prefix(folder.parents[2])}tells-{folder.name}"
@@ -614,7 +519,6 @@ def _last_line(folder: Path) -> str:
 
 
 def _escaped(path: Path) -> str:
-    """As one word of a line of a service. The manager puts variables into it before it runs."""
     said = str(path).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{said.replace("$", "$$")}"'
 
@@ -627,16 +531,9 @@ def _lingers() -> bool:
 
 _LEFT: Final = """at=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/cgroup.procs
 while read -r one; do [ "$one" = $$ ] || ps -o comm= -p "$one"; done < "$at" 2> /dev/null > {}"""
-"""What the command has started and not waited for. It is ended with the service, and nobody may take it for finished."""
 
 
 def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
-    """Start a command here as a service of its own. It goes on when whoever asked is gone, and says itself how it ended. Only
-    this machine knows from where a relative folder counts. The command and its result get the full path, because whoever looks
-    for that later is in another folder. Whoever got no answer asks again, and then it runs, or has run. The first ID of the
-    service is kept, even if the manager uses the unit again. The weights are set each time, because they are gone after a
-    restart, and where that fails the job begins all the same. Without an answer it may have begun, and the next look finds
-    out."""
     id_, giver, name = checked(ask["id"]), str(ask["giver"]), str(ask["name"])
     where, longest = Path(ask["folder"] or Path.home()).expanduser(), float(ask["longest"])  # fmt: skip
     if not where.is_absolute():
@@ -707,16 +604,12 @@ def _never(state: Path, id_: str) -> None:
 
 
 def _tidied(state: Path) -> float:
-    """Where there is no store nothing is old."""
     with reading(state) as db:
         ask = "SELECT max(at) FROM handed_read WHERE id = ? AND thread = ''"
         return (db.execute(ask, (TIDIED,)).fetchone()[0] or 0.0) if db else math.inf
 
 
 def _tidy(state: Path, now: float) -> None:
-    """Once a day: what ended long ago goes, and what it had printed long before that. The files first, and while nobody waits for
-    the store. The folders are listed before the store is read: whoever begins one writes it down first, and makes its folder
-    then. One that never began has a folder and nothing in the store."""
     if _tidied(state) > now - OLD_S:
         return
     import shutil
@@ -745,9 +638,6 @@ def _tidy(state: Path, now: float) -> None:
 def _how(
     result: str, code: str, status: str, stopped: bool, *, stopping: bool = False
 ) -> tuple[str, int | None]:
-    """What the service manager says of an end, in our words, and the exit code. A negative one is a signal. A cause that the
-    manager names goes before a stop at the same moment. 143 is what a shell says of a command that SIGTERM has ended. A success
-    without an exit code means that somebody has ended the service from outside, and it went without complaint."""
     if result == "timeout":
         if stopped and stopping:
             return STOPPED, None
@@ -766,16 +656,12 @@ def _how(
 
 
 def line(said: str) -> str:
-    """What it has said at its end, for a line of ours. It goes to other machines, so what looks like a password stays here. It
-    is looked at as a whole, before it is cut: half a key would not look like one."""
     from harness_core import credential_text
 
     return HIDDEN if credential_text.find(said) else threads.one_line(said, 200)
 
 
 def _printed(folder: Path) -> str:
-    """The last line that it printed. What it is may stand in the line before, as after a question for a password, so the last
-    line isn't judged alone."""
     try:
         with open(folder / "out.log", "rb") as log:
             log.seek(max(0, log.seek(0, os.SEEK_END) - TAIL))
@@ -793,7 +679,6 @@ def _printed(folder: Path) -> str:
 
 
 def _promised(path: str) -> str:
-    """Whether the file is there that was to come. That says nothing about what is in it."""
     if not path:
         return ""
     try:
@@ -804,7 +689,6 @@ def _promised(path: str) -> str:
 
 
 def _behind(folder: Path) -> str:
-    """What it had started and not waited for. `ps` and `sed` are what the shell itself looks with."""
     with suppress(OSError):
         names = (folder / "left").read_text().split()
         return ", ".join(sorted({threads.one_line(name, 30) for name in names} - {"ps", "sed"})[:3])  # fmt: skip
@@ -812,11 +696,6 @@ def _behind(folder: Path) -> str:
 
 
 def settle(state: Path, now: float, asks: bool = True) -> int:
-    """Take in what has ended here, and find what is gone without a word. Returns how many there were.
-
-    Without `asks` the service manager is left alone: a hook has half a second for everything. The end is read after the
-    services were asked, so that one that ends just now isn't taken for gone. What says its end itself has no service, so nobody
-    can find it gone."""
     still = _jobs(state, running=True)
     if not still:
         return 0
@@ -860,7 +739,6 @@ def settle(state: Path, now: float, asks: bool = True) -> int:
 
 
 def _alive(state: Path) -> set[str] | None:
-    """Of which jobs a service is still there, in one question however many there are. None if nobody can say."""
     prefix = _prefix(state)
     try:
         asked = _systemd("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "--full", f"{prefix}*.service")  # fmt: skip
@@ -873,9 +751,6 @@ def _alive(state: Path) -> set[str] | None:
 
 
 def stop(state: Path, id_: str) -> Row:
-    """End a command that runs here. It says so itself, as after every other end. An older one has no file with the ID of its
-    service, and a wish to stop alone never proves anything against a time limit. If it can't be stopped, it goes on or was
-    through just before, and its end is its own then."""
     folder = _folder(state, id_)
     with reading(state) as db:
         job = db.execute("SELECT boot FROM handed_jobs WHERE id = ? AND ended = 0", (id_,)).fetchone() if db else None  # fmt: skip
@@ -895,7 +770,6 @@ def stop(state: Path, id_: str) -> Row:
 
 
 def show(state: Path, id_: str, lines: int) -> Row:
-    """The end of what it has printed, for whoever wants more than the last line."""
     try:
         with open(_folder(state, id_) / "out.log", "rb") as log:
             log.seek(max(0, log.seek(0, os.SEEK_END) - 400 * lines))
@@ -906,8 +780,6 @@ def show(state: Path, id_: str, lines: int) -> Row:
 
 
 def begins(state: Path, giver: Address, name: str, now: float) -> str:
-    """For a script that is started in another way. It says its end itself, with `ends`. It has no `boot`, because no service
-    belongs to it and nobody can find it gone."""
     _remember(state, giver, now)
     id_ = token_hex(6)
     _tidy(state, now)
@@ -949,11 +821,9 @@ _NEVER: Final = re.compile(
     r"^ssh: (connect to|Could not resolve)|Permission denied \(|Host key verification failed",
     re.MULTILINE,
 )
-"""What SSH says if it never got as far as a command."""
 
 
 def tell(state: Path, ids: Collection[str]) -> Row:
-    """How these stand here. For whoever handed them out, if the exchange has not brought it."""
     now = time.time()
     settle(state, now)
     rows = [{key: job[key] for key in _SAID} for job in _jobs(state) if job["id"] in ids]  # fmt: skip
@@ -967,7 +837,6 @@ def _message(state: Path, ask: Row) -> Row:
 
 
 def _of(module: str, what: str) -> Callable[[Path, Row], Row]:
-    """What another part needs done on this machine for one that asks."""
 
     def does(state: Path, ask: Row) -> Row:
         return getattr(import_module(f"harness_core.{module}"), what)(state, ask)
@@ -993,7 +862,6 @@ DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
 
 
 def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
-    """Let a machine do one of `DOES`. Here if no place is named. Without an answer nobody knows whether it did."""
     if not place:
         return DOES[ask["do"]](config.state, ask)
     from harness_core import machines
@@ -1033,8 +901,6 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
 
 
 def fetch(config: paths.HarnessPaths, now: float) -> None:
-    """Ask each machine directly where something is out of which nobody has heard. It needs neither T3 nor the exchange. If one
-    doesn't answer, nobody knows what stands there now, and the list says since when."""
     from harness_core.neighbours_list import plain_jobs
 
     state = config.state
@@ -1062,8 +928,6 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
 
 
 def serve(argv: Sequence[str] = ()) -> int:
-    """The other end of `there`, started over ssh by a machine of the same owner. It doesn't read to the end: a version before keeps the way
-    open for an answer."""
     said: Row
     try:
         ask = cast(Row, json.loads(sys.stdin.readline()))
@@ -1086,7 +950,6 @@ def _has_target(db: sqlite3.Connection) -> bool:
 
 
 def targets(state: Path, ids: Collection[str]) -> dict[str, str]:
-    """Only the manual recap needs this evidence. Old stores stay readable and unchanged."""
     if not ids:
         return {}
     with reading(state) as db:
@@ -1112,8 +975,6 @@ def hand_out(
     counts: str = "",
     full_speed: bool = False,
 ) -> Row:
-    """Start a command, here or on another machine, and keep the line that stays open until its end has been read. Of two
-    writers at once one adds the column `target`. Older ones name their columns, and leave it unknown."""
     _remember(config.state, mine, now)
     id_ = token_hex(6)
     with writing(config.state) as db:
@@ -1162,7 +1023,6 @@ _ALL: Final = "Read the last day's job details with `harness handed --recent`."
 
 
 def ended(job: Job, world_: World) -> str:
-    """One end in one line. The machine is named as whoever handed it out calls it."""
     place = one.place if (one := world_.out.get(job.id)) else world_.names.get(job.machine, "another machine")  # fmt: skip
     where = f" on {place}" if place and job.machine != world_.here else ""
     code = ""
@@ -1181,18 +1041,14 @@ def ended(job: Job, world_: World) -> str:
 
 
 class News(NamedTuple):
-    """One line, and what counts as read once it is said."""
-
     ids: list[str]
     text: str
     waits: bool = False
-    """It is no reason to wake anybody."""
 
 
 def _back(
     found: World, mine: Address, now: float, *, at_step: bool = False
 ) -> tuple[list[News], float]:
-    """All that has come back to a thread and that it has not read. And in how many seconds there may be more."""
     lines: list[News] = []
     before: list[tuple[float, str, str]] = []
     for job in found.news(mine):
@@ -1223,12 +1079,6 @@ def _back(
 
 
 def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]], float]:  # fmt: skip
-    """What is still out and takes too long, or lies where nobody can look. Each is said once, for each time that the machine
-    is lost. And in how many seconds the next one should be through. Without an answer to the start it counts how long nobody
-    has heard anything since then. What waits for room is neither running nor late, by the clock of whoever handed it out. A
-    machine is lost only if this one has tried, so long after the last word: one that was asleep itself has heard nobody either,
-    and what went wrong before the last word says nothing. It is the same silence, however exactly the others know since
-    when."""
     lines: list[tuple[str, str]] = []
     waits: list[float] = []
     where: dict[str, list[str]] = defaultdict(list)
@@ -1266,7 +1116,6 @@ def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]
 
 
 def _away(found: World) -> dict[Address, list[Address]]:
-    """Whose threads are at work on another machine. If that one is lost, nobody knows how they stand either."""
     away: dict[Address, list[Address]] = defaultdict(list)
     for who, state in found.board.states.items():
         if who[0] != found.here and who[0] in found.names and state in desk.WORKS:
@@ -1292,7 +1141,6 @@ def _step(
 
 
 def between(state: Path, thread: str, now: float, room: int) -> str:
-    """What a thread reads between two steps: each end once, all that came meanwhile together."""
     if not (here := threads.machine()):
         return ""
     with suppress(sqlite3.Error):
@@ -1343,7 +1191,6 @@ WAKES: Final = f"{_BEGINS} has come back:"
 def _received(
     state: Path, found: World, now: float, only: Collection[str] | None = None
 ) -> None:
-    """Whether a message that nobody confirmed has come all the same: look into the inbox of whoever it was for."""
     from harness_core import kept_messages
 
     attempts: dict[str, dict[str, float]] = defaultdict(dict)
@@ -1368,11 +1215,6 @@ def _received(
 
 
 def tells(state: Path, now: float) -> float:
-    """Wake whoever rests on this machine and has something back. Returns after how many seconds somebody has to come again:
-    T3 did not take it, they were woken just now and the next ends come together, or a thread works on another machine.
-    0 if nobody waits. Of commands that are out `watch` knows itself. Only one tells at a time, because two would each wake
-    them. It reads all of it anew: the list can be a minute old, whoever has just come to rest hears nothing between two steps,
-    and a handover can have come meanwhile."""
     if not (here := threads.machine()):
         return 0
     found = world(state, here, now)
@@ -1393,9 +1235,6 @@ def tells(state: Path, now: float) -> float:
 
 
 def _keeps(state: Path, found: World) -> None:
-    """Note here how what was handed out has ended elsewhere. The other machine says it only of its newest ones, and after that
-    the last word that it was asked for would count again, and that was "it runs". It goes with the time of its end, because
-    nobody was asked now."""
     rows: list[tuple[str, str, float, float, str]] = []
     for one in found.out.values():
         job = found.jobs.get(one.id)
@@ -1413,9 +1252,6 @@ def _keeps(state: Path, found: World) -> None:
 
 
 def _counts(state: Path, found: World, now: float) -> None:
-    """Note once how long each command has taken that was given a name, so that it is known of the next one when it is late.
-    Waiting for room is no work. No hook comes here. Of two that come here at one moment one notes it. Rather one too few than
-    one twice."""
     new = {
         one.id: (one, job)
         for one in found.out.values()
@@ -1440,8 +1276,6 @@ def _counts(state: Path, found: World, now: float) -> None:
 
 
 def project(config: paths.HarnessPaths, folder: Path) -> Path:
-    """The same for each worktree of a project. This one can be gone when the command has ended. An export outside any project
-    can be new for every run, so there the folder of whoever asks counts."""
     from harness_core import radar
 
     try:
@@ -1454,8 +1288,6 @@ def project(config: paths.HarnessPaths, folder: Path) -> Path:
 
 
 def usually(config: paths.HarnessPaths, folder: Path, name: str) -> tuple[float, str]:
-    """After how many seconds a command of this name is late, and why. 0 if nobody knows it. One in ten takes longer than
-    nine of ten do, and that alone is no news."""
     from harness_core import usual
 
     if not (found := usual.usual(PART, name, workspace=folder, config=config)):
@@ -1464,7 +1296,6 @@ def usually(config: paths.HarnessPaths, folder: Path, name: str) -> tuple[float,
 
 
 def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
-    """Whoever is on this machine and may have something back, and after how many seconds there may be more."""
     leads = [found.giver(one) for one in found.out.values() if not one.over and not found.told(one.id) and one.begun + one.longest > now - OLD_S]  # fmt: skip
     waits: list[float] = []
     for job in found.jobs.values():
@@ -1542,9 +1373,6 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
 
 
 def at_look(state: Path) -> None:
-    """After every look and every visit of another machine. What goes wrong here is tried again at the next one. If another one
-    is just telling, what it has not seen yet is told soon. The clean-up comes last, so that nobody waits for it, and also where
-    no command ever runs, because such a machine has a store as well."""
     with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
         now = time.time()
         try:
@@ -1562,7 +1390,6 @@ def at_look(state: Path) -> None:
 
 
 def came() -> None:
-    """Something has ended here, or it is time to ask again. Whoever handed it out hears it now, also on another machine."""
     config = paths.resolve()
     state, now = config.state, time.time()
     settle(state, now)
@@ -1575,8 +1402,6 @@ def came() -> None:
 
 
 def _has_clock() -> bool:
-    """Only the real home of a user gets one. A test with a home of its own would leave it behind in the manager of the real
-    one, and it would go off when all that it belongs to is gone. A trial says that it wants one."""
     if os.environ.get("HARNESS_HANDED_CLOCK") == "1":
         return True
     with suppress(OSError, KeyError):
@@ -1585,8 +1410,6 @@ def _has_clock() -> bool:
 
 
 def _later(state: Path, seconds: float = 0) -> bool:
-    """Let the service manager call `came`, now or after some time. Nothing of ours runs until then. A Mac has no such manager.
-    There a shell sleeps until then. It costs nothing, and is gone after a restart."""
     names = [f"--setenv={name}={value}" for name, value in _surroundings().items()]
     when = [f"--on-active={round(seconds)}"] if seconds else []
     when.append(f"--unit={_prefix(state)}tells-{token_hex(4)}")
@@ -1607,18 +1430,11 @@ def _later(state: Path, seconds: float = 0) -> bool:
 
 
 def tell_soon(state: Path) -> None:
-    """Tell it in the background. As a service of its own, because a script that says its end may be one that ends now, and
-    would take along whatever it has started."""
     if not _later(state):
         migration_view.away("from harness_core.handed import came; came()")
 
 
 def watch(state: Path, now: float, soon: float = 0) -> None:
-    """As long as something is out, ask again after a while, or after `soon` seconds if somebody could not be told.
-
-    A machine that can't reach this one waits to be visited, and at night nobody works here who would do that. This lies with
-    whoever handed it out, so it also holds if the other machine is gone. Of several that come here at one moment one sets
-    it."""
     with reading(state) as db:
         if not db or not _has_clock():
             return
@@ -1643,8 +1459,6 @@ def _set_already(db: sqlite3.Connection, now: float, due: float) -> bool:
 
 
 def stands(one: Out, found: World, now: float) -> str:
-    """How something stands that has not come back. What nobody knows is never called running. Without a word on this very
-    command only its start is known, however often the machine was heard since."""
     job, name = found.jobs.get(one.id), one.place or "this machine"
     for_ = since(max(0.0, now - one.begun))
     if not job and one.id in found.none:
@@ -1662,8 +1476,6 @@ def stands(one: Out, found: World, now: float) -> str:
 
 
 def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, str]], list[Job], World]:  # fmt: skip
-    """What this thread has out, and what has come back to it, the newest first. A lead can still see a result that they have
-    read, after the helper has gone on."""
     settle(state, now)
     found = world(state, mine[0], now)
     back = [
@@ -1681,7 +1493,6 @@ def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, str]
 def pick(
     state: Path, mine: Address, name: str, now: float, *, showing: bool = False
 ) -> tuple[str, str]:
-    """The ID of something handed out and where it is, by its name or the beginning of its ID. The newest of a name."""
     _, back, found = listed(state, mine, now)
     fits = [
         one
@@ -1708,7 +1519,6 @@ def pick(
 
 
 def forget(state: Path, mine: Address, name: str, now: float) -> str:
-    """Whoever handed it out does not wait for it any more. Nothing is stopped by that."""
     id_, _ = pick(state, mine, name, now)
     with writing(state) as db:
         db.execute("UPDATE handed_out SET over = ? WHERE id = ?", (now, id_))
@@ -1717,14 +1527,11 @@ def forget(state: Path, mine: Address, name: str, now: float) -> str:
 
 
 def turn_over(state: Path, now: float) -> None:
-    """The other machines hear at once that a turn has ended here."""
     if neighbours.wants(state, str(Path.home()), now):
         neighbours.begin()
 
 
 def hook() -> None:
-    """At the end of a turn (`harness handed hooks`). It never says anything: a word from a hook at this place would let the turn
-    go on."""
     from harness_core import unsaid, waiting
 
     event, state = sys.argv[2], Path(sys.argv[3]).parent

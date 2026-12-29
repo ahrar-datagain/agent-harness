@@ -1,5 +1,3 @@
-"""Who works on this machine, measured command CPU, heavy runs and provider room for the lead."""
-
 import json
 import math
 import re
@@ -81,7 +79,6 @@ _ACTIVE: Final = f"""
        AND {threads.OPEN_THREAD} AND NOT ({threads.DEPARTED})
      GROUP BY 1, 2
 """
-"""Whoever may be at work, by the index, and then by the rule of the graph for turns and waiting."""
 _PRIVATE: Final = re.compile(
     r"@|://|\d\s*%|\b(?:mcp:|thread:|(?:login|account|user[_ -]?name)(?:\b|_)|user\s*[:=]"
     r"|[a-f0-9]{16,}\b|[a-f0-9]{8}-[a-f0-9]{4}-)",
@@ -101,7 +98,6 @@ _UNREADABLE: Final = (
 
 
 def _agents(db: sqlite3.Connection) -> Row:
-    """How many work and how many were asked for, by provider. One that hangs (`threads.stands`) is neither."""
     running, requested = Counter[str](), Counter[str]()
     since = datetime.fromtimestamp(time.time() - threads.HANGS_S, UTC).isoformat()[:19]
     for provider, state, count in db.execute(_ACTIVE, (since,)):
@@ -116,7 +112,6 @@ def _agents(db: sqlite3.Connection) -> Row:
 
 @lru_cache(1)
 def _rules(path: Path, _version: Signature) -> leak.Ruleset:
-    """Compile a private list once per revision in the minute publisher."""
     return leak.Ruleset.local(leak.Denylist.load(path))
 
 
@@ -124,7 +119,6 @@ _BUILTINS: Final = leak.Ruleset.local()
 
 
 def _name(value: object, rules: leak.Ruleset | None, fallback: str) -> str:
-    """Neither a missing title nor an unsafe one is ever replaced by its ID."""
     if not rules or not isinstance(value, str) or not value:
         return fallback
     text = threads.one_line(value, len(value))
@@ -144,7 +138,6 @@ def _names(config: HarnessPaths) -> leak.Ruleset | None:
 
 
 def observed(config: HarnessPaths, runs: list[Row]) -> list[Row]:
-    """Direct reports know the manager's start time, even for a run that has no group yet."""
     rules = _names(config)
     return [
         {
@@ -160,8 +153,6 @@ def observed(config: HarnessPaths, runs: list[Row]) -> list[Row]:
 
 
 def _t3(out: Row, ids: list[str]) -> dict[str, str]:
-    """One snapshot unless the two projections have different versions. After a change of T3's tables whichever of the two can
-    still be read counts. A busy store isn't asked twice."""
     functions = ("coalesce", "nullif", "json_valid", "json_extract", "count", "max")
     columns = dict(_COLUMNS)
     if ids:
@@ -187,7 +178,6 @@ def _t3(out: Row, ids: list[str]) -> dict[str, str]:
 
 
 def _who(state: Path, now: float, rules: leak.Ruleset | None) -> Row:
-    """CPU remains measurable without T3. Missing CPU readings never hide agent counts."""
     rows: list[tuple[str, float]] | None
     try:
         rows = listener_cpu.busiest(state, now, 3, wait=0)
@@ -226,8 +216,6 @@ def _runs(
 
 
 def _room(models: Row, checked: float, now: float) -> Row:
-    """Full only if every offered model is blocked. The first one to clear needs all its blocking windows to reset. By the same
-    limits, age and threshold as in `places`."""
     unknown = {"state": "unknown"}
     if (
         not models
@@ -268,7 +256,6 @@ def _room(models: Row, checked: float, now: float) -> Row:
 
 
 def providers(offer: Mapping[str, Any], now: float) -> Row:
-    """Use the shared offer at display time, so a reset never needs a second copy of the windows."""
     found = {name: {"state": "unknown"} for name in goes_on.NAMES.values()}
     for provider, name in goes_on.NAMES.items():
         try:
@@ -282,8 +269,6 @@ def providers(offer: Mapping[str, Any], now: float) -> Row:
 
 
 def summary(config: HarnessPaths, now: float) -> Row:
-    """One local reading. Missing sections are unknown, empty counts or lists were read successfully. Without the manager of
-    services that part is unknown."""
     rules = _names(config)
     result = _who(config.state, now, rules)
     try:
@@ -295,7 +280,6 @@ def summary(config: HarnessPaths, now: float) -> Row:
 
 
 def render(activity: Mapping[str, Any]) -> str:
-    """One line beside the machine, also for a machine that could read only part of it."""
 
     def section(key: str, text: str, empty: str = "none") -> str:
         return text or (empty if key in activity else "unknown")

@@ -1,11 +1,3 @@
-"""What a person types goes into the vault by itself: into a card of T3 (`card`), and into a message (`typed`).
-
-Whoever calls these two is a hook between two steps of an agent, so they start a program of their own and hand it the
-values through a pipe. That one asks the vault, which can be on another machine, and lives on when the hook has ended.
-Only there is loaded what the vault needs, because all hooks of a step share half a second.
-Nothing here ever turns a card back or stops a step, and a value stands in no argument, no file and no line that is said.
-"""
-
 import itertools
 import json
 import os
@@ -24,11 +16,8 @@ from harness_core.vault_rules import FIELD, as_typed
 type Row = dict[str, Any]
 
 WAIT_S: Final = 3.0
-"""How long a hook waits for the name. The provider ends it after five."""
 MOST: Final = 5
-"""Of one message. Whoever pastes more than that pastes a file."""
 _ROOM: Final = 15_000
-"""So much a pipe takes at once on every system, so nobody waits until the other end has started."""
 _START: Final = "import sys; sys.path.append(sys.argv[1]); from harness_core.vault_take import main; main()"
 _PASSES: Final = re.compile(
     r"\b(one[- ]time|single[- ]use|only once|(used|needed|for one use) once|not (be )?(kept|stored|saved)"
@@ -36,7 +25,6 @@ _PASSES: Final = re.compile(
     r"|(sign-?in|log-?in|verification|security|pairing|auth\w*|sms|confirmation|device) (code|pin))\b",
     re.IGNORECASE,
 )
-"""A code that is over in a minute, or a card that has told the person that nobody keeps it. Then nobody does."""
 _REF: Final = (
     "The vault does not have what was typed into this card: with `secretRef` only one tool of T3 gets it. Ask with"
     ' `delivery: "file"` for whatever is needed more than once, and it goes into the vault by itself.'
@@ -51,7 +39,6 @@ _SCHEME: Final = re.compile(r"(?:bearer|basic)\s+", re.IGNORECASE)
 _PEM: Final = re.compile(
     r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n(?:(?:[A-Za-z0-9-]+: [^\n]*|[A-Za-z0-9+/=]*)\r?\n)+-----END \1-----"
 )
-"""A key as its file has it. With an indentation, a quotation or line ends that are written out it is none any more."""
 _RUN: Final = re.compile(r"\S{1,2000}")
 _AROUND: Final = re.compile(
     r"[\\*_(\[{<" + "".join(_QUOTES) + "".join(_QUOTES.values()) + r"]*\Z"
@@ -59,15 +46,10 @@ _AROUND: Final = re.compile(
 _CLOSED: Final = re.compile(
     r"[,;.:!?|)\]}]*(?:\s|\Z)|[)\]}]*[,;|][\"'`]?[\w.$-]{1,60}[\"'`]?[ \t]*[:=|]"
 )
-"""What may follow a quote that ends a value: the end of a word, or the next name with its sign. With anything else the
-quote was none, or it belongs to the value."""
 _BEGINS: Final = " \t([{<,;:=|"
-"""What stands before a quote that begins something."""
 _SIGN: Final = re.compile(r"(?:(?<![:=>→|-])(?::=|=>|->|[:=→|])|(?<!\S))\Z")
 _SIGN_TWICE: Final = re.compile(r"(?:[:=>→]|\b(?:is|was|are|hai|ist|es|est|to))[ \t]+[:=>→-]+\Z", re.IGNORECASE)  # fmt: skip
-"""In "password: =x" the second sign can belong to the password."""
 _IN_A_CALL: Final = re.compile(r"[^\s\w.$:'\"`*-][^\s=:]*[=:]\Z")
-"""In an address, a form or a call the value can be written in another way than it is, and ends at a sign of its own."""
 _IN_A_CELL: Final = re.compile(r"\|[ \t*_`]*(?:password|passwort|passphrase|pwd|pw)[ \t*_`]*\|[ \t]*[\"'`]?\Z", re.IGNORECASE)  # fmt: skip
 _IN_A_SHELL: Final = re.compile(r"(?:(?:\A|\s)export\s[^\n]*|(?:\A|\s)--?[A-Za-z][\w-]*(?:[ =]|[ =][^\s:]+:))\Z")  # fmt: skip
 _OF_A_SHELL: Final = re.compile(r"[$!;&|<>()#~*?\[\]{}]")
@@ -77,20 +59,15 @@ _UNSURE: Final = re.compile(
     + "".join(_QUOTES.values())
     + r"]|</?[A-Za-z][^>]*>|&#?\w+;|[,;][\w.-]+="
 )
-"""A way to write a sign, a tag, or the next name: then a value without quotes does not simply go up to the next blank."""
 _NEXT: Final = re.compile(r"&[\w.-]+=")
-"""And so does this, but for an address, which can have several of them itself."""
 _FIRST: Final = "!@#$%^&+~-./?"
 _LAST: Final = "@#$%^&+=~-/"
-"""Which signs surely belong to a value without quotes, at its beginning and at its end. Others can belong to the sentence."""
 _GOES_ON: Final = re.compile(
     r"[(|/#–—-]|(?:and|or|but|for|to|on|in|at|is|as|with|from|of|if|when|so|then|also|user\w*|login|e-?mail|account|name|the"
     r"|this|that|please|here|use|host|server|url|it|which|i|you|we|port|db|database|hai|h|hain|tha|aur|ka|ki|und|f[uü]r|et|y)\b",
     re.IGNORECASE,
 )
-"""How a sentence goes on after a password. Any other word can be the next one of it."""
 _WORDS: Final = re.compile(r"[^\W\d_]+(?:[^\w\n]{1,3}[^\W\d_]+)*[!?.]*|[\d\s.,:/-]+")
-"""Only words, or only a number. A person can have such a password. Far more often something is said of one."""
 _SEVERAL: Final = re.compile(
     r"\b(?:pass(?:word|phrase|code)|pwd|pw)[\"'`*_]{0,3}[ \t]{0,3}[:=][*_ \t]{0,5}(?P<v>[^\W\d_]{3,}(?:[ \t][^\W\d_]{3,}){2,9})[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
@@ -100,7 +77,6 @@ _NAMED_ONE: Final = re.compile(
     re.IGNORECASE,
 )
 _LIKE_ONE: Final = re.compile(r"(?=\S{0,40}[0-9])(?=\S{0,40}[^\W\d_])\S{4}")
-"""Behind a name with a sign stands something with a letter and a digit in it, whatever is around it."""
 _SAID: Final = re.compile(
     r"\b(?:and|any|are|can|for|from|has|have|its|must|need\w*|not|only|should|that|the|this|was|what|will|with|you\w*)\b",
     re.IGNORECASE,
@@ -122,13 +98,8 @@ _ASKS_PAGE: Final = re.compile(
 _ASKS_TRUST: Final = re.compile(rf'For "([a-z0-9.-]{{1,60}})": {re.escape(TRUST)}')
 YES: Final = "Type yes to allow it"
 REMEMBER: Final = "May the site remember this browser? Type yes"
-"""What only a person may allow, they allow on a card. T3's cards have no box to tick, so it is a field with one of these two
-labels, and what it is about stands in a line of the reason in exactly our words. A phone shows of a label only how it begins,
-and of the reason all. So no agent can ask for one thing and take the yes for another."""
 KNOWS_WHOSE: Final = "agent-harness: the entry of a hook says whose it is"
-"""The doctor looks for this line in the version that a hook starts. One without it takes no file away from Codex."""
 _running: Final[list[subprocess.Popen[bytes]]] = []
-"""They go on without us. Python would complain about one that nobody holds any more."""
 
 
 def _begin(folder: str, *, answers: bool) -> subprocess.Popen[bytes]:
@@ -147,14 +118,12 @@ def _begin(folder: str, *, answers: bool) -> subprocess.Popen[bytes]:
 
 
 def question(name: str, address: str = "") -> str:
-    """What a person says yes to: one more address, or without one that the site may remember the browser."""
     if address:
         return f'The password of "{name}" may also be typed at {address}'
     return f'For "{name}": {TRUST}'
 
 
 def asks(name: str, address: str = "") -> Row:
-    """The card for it, as an agent hands it to T3."""
     field = {"name": "yes", "label": YES, "secret": False}
     reason = f"{question(name, address)}\nWHY IT IS NEEDED"
     return {"label": f"Sign-in of {name}", "reason": reason, "delivery": "file", "fields": [field]}  # fmt: skip
@@ -165,9 +134,6 @@ def _label(field: object) -> str:
 
 
 def _yes(said: Row, label: str) -> bool | None:
-    """Whether a person has typed yes under this label of ours, or None if the card does not have it. The field and its file
-    are out of ``said`` then. Whoever passes on a text has asked nobody. And of two fields with one name nobody knows which one
-    was answered."""
     fields = cast(list[Row], said["fields"])
     if not (mine := [one for one in fields if _label(one) == label]):
         return None
@@ -183,7 +149,6 @@ def _yes(said: Row, label: str) -> bool | None:
 
 
 def _allowed(line: str, yes: bool, agent: str) -> str:
-    """What came of a question. The person has read the address in the very letters that are kept, or it does not count."""
     from harness_core import vault, vault_list
 
     words = "the first line of its reason is not what `harness vault page` or `harness vault trust` prints. Take that card as it is."
@@ -212,14 +177,6 @@ def _allowed(line: str, yes: bool, agent: str) -> str:
 def card(
     args: Mapping[str, Any], got: Mapping[str, Any], folder: str, agent: str = ""
 ) -> str:
-    """After a card of T3: what the agent that opened it hears. Empty if there is nothing to keep, or nobody wants it.
-    ``agent`` is whose hook this is, as the entry of the hook says. Nothing else knows it: Codex tells its hooks nothing. An
-    entry from before says nothing either, and then the environment is asked.
-
-    One in `never` gets no value out of a card, whatever the card says of it and whatever comes of it. So T3's files are read
-    and gone before anything is asked or started that can fail or take long. A card with a `value` isn't from a person: the
-    agent has passed on what one had written in the conversation. If nobody listens any more, the name comes to the thread at a
-    later step (`main`). If the server doesn't answer at all, nothing is kept, and not everybody can be told that later."""
     files: object = got.get("files") or {"value": got.get("file")}
     found = cast(Row, files) if isinstance(files, dict) else {}
     if not any(found.values()) and not got.get("secretRef"):
@@ -270,8 +227,6 @@ def card(
 
 
 def _take_away(said: Row) -> None:
-    """Read T3's files into ``said`` and remove them. In ``gone`` stands what the agent hears if nothing else comes of it. What
-    can't be written over goes all the same."""
     from harness_core import creds
 
     said["typed"] = typed = dict[str, str]()
@@ -298,7 +253,6 @@ def _take_away(said: Row) -> None:
 
 
 def _text(said: Row, name: str) -> str | None:
-    """What a person has typed into this field. Nothing from any folder but T3's."""
     if "typed" in said:
         return said["typed"].get(name)
     file = _t3_file(said["files"].get(name))
@@ -306,8 +260,6 @@ def _text(said: Row, name: str) -> str | None:
 
 
 def _values(said: Row) -> tuple[dict[str, str], list[str]]:
-    """What a person has typed, by field, and which of it may be read. Two names of a card can come out as one here, and then
-    each still has a value of its own."""
     asked = [cast(Row, one) for one in said["fields"] if isinstance(one, dict)]
     open_ = {str(one.get("name")) for one in asked if one.get("secret") is False}
     values: dict[str, str] = {}
@@ -340,7 +292,6 @@ def _t3_file(path: object) -> Path | None:
 
 
 def _short(text: str, hide: list[str]) -> str:
-    """In a list for everybody: without the value, on one line, and not longer than it may be."""
     from harness_core import masked
 
     words = " ".join(masked.clean(text, hide).split())
@@ -349,9 +300,6 @@ def _short(text: str, hide: list[str]) -> str:
 
 
 def _from_card(said: Row, done: list[Row]) -> str:
-    """What the agent hears. In ``done`` comes what the vault has said to it. What was typed as an answer to us needs no word
-    about its file, but a file that is still there has to be named. The value is kept first, because the rest may wait for a
-    slow server."""
     yes, remember = _yes(said, YES), _yes(said, REMEMBER)
     if not any(said["files"].values()) and not said.get("stays"):
         said["gone"] = ""
@@ -375,8 +323,6 @@ def _from_card(said: Row, done: list[Row]) -> str:
 
 
 def _kept(said: Row, trusts: bool | None, done: list[Row]) -> str:
-    """``trusts`` is whether its site may remember the browser, and None if nobody was asked. Whoever asks that speaks of codes,
-    and means a password that stays."""
     from harness_core import vault
     from harness_core.memory import stores
 
@@ -425,17 +371,12 @@ def _told(done: Row, agent: str) -> str:
 
 
 def _rank(one: credential_text.Found) -> tuple[int, int]:
-    """Several rules can find one place. The best is the one that knows what it is, and the worst takes the label along."""
     generic, possible = one.kind == _GENERIC, one.kind.startswith("possible ")
     plain = one.kind == "password"
     return 3 * generic or 2 * possible or 1 * plain, one.start - one.end
 
 
 def _value(text: str, one: credential_text.Found) -> str | None:
-    """The value as whoever uses it needs it: empty if this is another field, and None if nobody can say where it begins
-    or ends. A wrong password is worse than none: the agent hears that there may be one, and can read it. Only the words around
-    it speak for a `possible password`, so that one is taken only out of a cell. Where the shape of a key says where it ends,
-    nothing may go on there."""
     value, start, dsn = text[one.start : one.end], one.start, one.kind == "dsn secret"
     if one.kind == "private key":
         return value if _PEM.fullmatch(value) else None
@@ -459,7 +400,6 @@ def _value(text: str, one: credential_text.Found) -> str | None:
 
 
 def _whole(text: str, start: int, *, dsn: bool) -> str | None:
-    """Everything that stands between two quotes, or else up to the next blank, if there is no other way to read it."""
     front = text[max(0, start - 200) : start]
     around = cast(re.Match[str], _AROUND.search(front))[0]
     front = front[: len(front) - len(around)]
@@ -492,8 +432,6 @@ def _whole(text: str, start: int, *, dsn: bool) -> str | None:
 
 
 def _again(text: str, at: int, quote: str) -> bool:
-    """Whether the next quotation sign of the line ends something, and does not begin it. Then the one before ``at`` can
-    stand inside of the value. The sign in "it's" is none."""
     begins = next(one for one, end in _QUOTES.items() if end == quote)
     line = text[at : at + 2000].split("\n", 1)[0]
     for sign in re.finditer(rf"(?<!\w)[{begins}{quote}]|[{begins}{quote}](?!\w)", line):
@@ -503,14 +441,10 @@ def _again(text: str, at: int, quote: str) -> bool:
 
 
 def _sentence(text: str, at: int) -> str:
-    """What stands before a place in the same sentence."""
     return re.split(r"[\n,;.]", text[max(0, at - 60) : at])[-1]
 
 
 def _sure(text: str) -> tuple[dict[str, str], bool]:
-    """What in a message is surely a secret, each once with its kind, and whether there may be another one. A guess is nearly
-    always an ordinary word, as in "the token is expired", so it counts only if it looks like a key. And whoever writes a
-    password twice has written it once so that it can be read."""
     sure: dict[str, str] = {}
     unread: list[str] = []
     maybe, end = False, 0
@@ -552,9 +486,6 @@ def _sure(text: str) -> tuple[dict[str, str], bool]:
 def typed(
     conf: paths.HarnessPaths, thread: str, at: object, text: str, folder: str = ""
 ) -> str:
-    """For whoever reads each new message of a person once. Back at once and without an error, whatever happens: one line
-    for the agent, or nothing. The name comes at its next step, and `vault.typed_names` has it. ``folder`` is where the
-    thread works, if this does not run there."""
     try:
         if not vault_rules.takes(conf, "chat"):
             return ""
@@ -610,7 +541,6 @@ def _from_message(said: Row, all_: list[Row]) -> str:
 
 
 def _failed(why: str, *, card: bool = False) -> str:
-    """T3 keeps the file of a card for a day, so the card can still be named."""
     text = f"What the person typed was not put into the vault ({why})."
     if why == "vault_silent":
         text = "The vault does not answer, so what the person typed is NOT in it, and nothing of it was kept."
@@ -619,8 +549,6 @@ def _failed(why: str, *, card: bool = False) -> str:
 
 
 def main() -> None:
-    """The program that `_begin` starts. What a card brings is said on its output, or to its thread if nobody listens there
-    any more. Whatever goes wrong is said too, without a word of what was typed."""
     text = thread = ""
     card = False
     said: Row = {}

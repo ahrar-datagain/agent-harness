@@ -1,5 +1,3 @@
-"""The nightly run for the four numbers: sort the day's answers, count the days that are over, and look whether something got worse."""
-
 from __future__ import annotations
 
 import time
@@ -18,8 +16,6 @@ _NIGHTLY: Final = Timer("numbers", "# Written by the harness. A change here is o
 
 
 def units() -> dict[str, str]:
-    """The timer and its service. They call the installed program, so an update needs no new files. A day is one of UTC on all
-    machines. The second time sees what the others have counted, and what had no room before."""
     harness = paths.resolve().home / ".local/bin/harness"
     service = (
         f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: count what each project got from the day\nAfter=harness-history.service\n"
@@ -43,8 +39,6 @@ def timer() -> Literal["none", "old", "elsewhere", "off", "ok"]:
 
 
 def apply() -> None:
-    """Write the timer and switch it on. Again changes nothing. If this version counts by another rule than the last night did, it counts anew
-    now, behind everybody else: until then nothing could be compared."""
     config = paths.resolve()
     if not runs_from_installed(config, Path(__file__)):
         raise HarnessError("numbers_not_installed")
@@ -54,8 +48,6 @@ def apply() -> None:
 
 
 def run(config: paths.HarnessPaths) -> tuple[list[str], list[str], bool]:
-    """What was done, what didn't work, and whether the days were counted. Without new answers, or without a model that sorts them, the
-    rest is counted all the same."""
     said, trouble, good = list[str](), list[str](), [False]
 
     def answers() -> None:

@@ -1,5 +1,3 @@
-"""The harness command-line tool. A command receives only its own arguments."""
-
 import json
 import sys
 import time
@@ -66,13 +64,11 @@ _COMPAT_COMMANDS = {
     "compact": ("harness_cli.compact", "run"),
 }
 
-# These work and stand in no list: `verify-changed` and `vault` are the names to learn.
 _SECOND_NAMES = {
     "verify": ("harness_cli.radar", "run_verify_changed"),
     "creds": ("harness_cli.creds", "run"),
 }
 
-# Nobody types these. Another machine of the same owner starts them over ssh.
 _BETWEEN_MACHINES = {
     "neighbours": ("harness_core.neighbours_meet", "serve"),
     "handed-there": ("harness_core.handed", "serve"),
@@ -143,7 +139,6 @@ def _usage() -> str:
 
 
 def _called(argv: Sequence[str]) -> None:
-    """Somebody needs this command. The time of its file is that of the last call, to the hour. `since` is when it began."""
     from harness_core import files, paths
 
     with suppress(HarnessError, OSError):
@@ -221,8 +216,6 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Without a home folder the command itself says so. The name of a file need not be UTF-8, and printing it must not end the
-    command. Status 2 is a command that doesn't exist like this, and `doctor` and `onboard` name an old Git themselves."""
     if argv is None:
         given = sys.argv[1:]
         with suppress(HarnessError):
@@ -242,7 +235,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _name_an_old_git() -> None:
-    """A call to Git can fail far below, where nobody asks which one it is."""
     from harness_core import git_version
 
     if old := git_version.too_old():

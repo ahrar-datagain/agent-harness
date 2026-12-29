@@ -1,12 +1,3 @@
-"""A run finds its machine by itself: the most idle one that has room now, or else the first one that gets room.
-
-Fresh readings from the listener save a round of questions. Otherwise all eligible machines are asked at once.
-The most idle one gets the first chance, and not the one with the most places: the same check took 7 seconds on a small
-machine that was idle and 120 on a big one with more free places, on which others worked. If none has room, the run stands
-in line at all of them. Only the first that really has room gets the content. The others are let go before anything has
-reached them.
-"""
-
 import hashlib
 import json
 import threading
@@ -23,16 +14,10 @@ from harness_core.run_service import Size, Stop, never_made, nothing
 from harness_core.trip import Arrival, Machine
 
 ANSWER_S: Final = 10.0
-"""One that is silent for longer is passed over."""
-# So much longer the others may take, once one that has room has answered.
 _SOON_S: Final = 0.5
 _ALONE_S: Final = 5.0
-"""So long the emptiest one is asked alone. If somebody was faster, the others are asked as well."""
 _LEAVE_S: Final = 5.0
-"""For the others to hang up, once one has it."""
 MOST_LOST: Final = 2
-"""A run that takes a machine down with it should not get them all."""
-# What is over by itself after a while. With anything else that machine is of no use for this run.
 _PASSES: Final = frozenset(
     {
         "in_line",
@@ -55,9 +40,6 @@ _PASSES: Final = frozenset(
 
 @dataclass(frozen=True)
 class Seen:
-    """What one machine said. `why` is what is in the way of a start now, `free` how many cores a run could get, and `idle` how
-    much of the whole machine is idle, from 0 to 1."""
-
     why: str
     free: float = 0
     observer: str = ""
@@ -70,13 +52,11 @@ class Seen:
 
 _MANAGER: Final = Path("/run/systemd/system")
 _POLL_S: Final = 2.0
-"""Only the listener keeps a line open. Its two files for each machine name no command or checkout."""
 _FRESH_S: Final = 3.0
 _ACTIVE_S: Final = trip.IDLE_S
 
 
 def _key(machine: Machine) -> str:
-    """Two names for the same machine share a probe. One with a new address has no old answers."""
     if machine.reach == ("sh", "-c"):
         return "here"
     fields = (*machine.reach, machine.python, machine.uv, machine.folder, machine.shell)
@@ -88,7 +68,6 @@ def _folder(config: paths.HarnessPaths) -> Path:
 
 
 def observed_host(config: paths.HarnessPaths, machine: Machine) -> object:
-    """The existing observer's latest host reading. Asking here never opens or prolongs a connection."""
     path = _folder(config) / _key(machine)
     try:
         _, report = json.loads(path.read_bytes())
@@ -103,7 +82,6 @@ def _recent(
     needs: Sequence[str],
     can: Sequence[str],
 ) -> dict[str, Seen] | None:
-    """Keep each fresh answer. Missing destinations get a turn only if the fresh choices cannot start."""
     if not _MANAGER.is_dir():
         return None
     try:
@@ -135,8 +113,6 @@ def _recent(
 def _estimate(
     hint: dict[str, Any], size: Size, needs: Sequence[str], can: Sequence[str]
 ) -> Seen:
-    """Only advertised names guide selection. The helper still finds the programs and checks their versions. An older one
-    doesn't say `disk_limit`, and then `_recent` asks directly."""
     reason = hint["obstacle"]
     if type(reason) is not str:
         raise ValueError
@@ -175,8 +151,6 @@ def _wanted(path: Path) -> bool:
 
 
 def _observe(path: Path, machine: Machine, stop: Stop) -> None:
-    """A single reader for this destination, including during listener replacement. Never hold the room gate. A connection that
-    fails is noted without an answer, so that it never counts as a fresh one."""
     try:
         with files.exclusive_lock(path.with_suffix(".lock"), timeout_s=0):
             spare, finish = None, Stop()
@@ -214,8 +188,6 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
 
 
 class Watch:
-    """Owned by the listener. Reload the configured destinations, never take an address from a request file."""
-
     def __init__(self, config: paths.HarnessPaths):
         self.config = config
         self.active: dict[Path, tuple[threading.Thread, Stop]] = {}
@@ -223,7 +195,6 @@ class Watch:
         self._closed = False
 
     def close(self) -> None:
-        """Stop every observer and unused connection together. A handed-off run owns its pipes."""
         until = time.monotonic() + 3
         with self._turn:
             self._closed = True
@@ -292,9 +263,6 @@ def look(
     needs: Sequence[str] = (),
     can: Sequence[str] = (),
 ) -> dict[str, Seen]:
-    """Who has room for this now, the emptiest first. Nobody waits for a slow one while another one has room. Those without a
-    fresh answer stay in line, in case the others refuse. How idle one is goes in fifths, because one look sees only a moment.
-    Then comes the one with more places."""
     said = _recent(machines, size, needs, can)
     if said is None:
         said = _direct(machines, size, needs, can)
@@ -326,9 +294,6 @@ def _direct(
     needs: Sequence[str],
     can: Sequence[str],
 ) -> dict[str, Seen]:
-    """Nobody waits long for a machine that is far away, because a command can take a second: once one has room, the others get
-    as long again, and at most `_SOON_S`. One that has not answered may have room all the same, and is asked later with the
-    others."""
     said = dict[str, Seen]()
 
     def ask(name: str) -> None:
@@ -356,12 +321,6 @@ def travel(
     stop: Stop,
     tell: Callable[[str, str], None],
 ) -> tuple[str, Arrival]:
-    """Run it once, on the first of these machines that has room, and say which one that was. Empty if none got it.
-
-    `go` is a trip with everything but the machine.
-    A refusal lets the next one begin at once. After those that are free, all others wait in line together. If none got it, one
-    that waited to the end says why, because a refusal or a silence says less.
-    """
     names = [name for name, one in seen.items() if one.possible]
     if not names:
         return "", Arrival(nothing("no_room", next((one.why for one in seen.values()), "")))  # fmt: skip
@@ -374,7 +333,6 @@ def travel(
     ready[0].set()
 
     def take(name: str) -> bool:
-        """The one moment in which it is decided. Before it nothing has left this machine."""
         with lock:
             if won or stop.is_set():
                 return False
@@ -433,7 +391,6 @@ def travel(
 
 
 def went_away(arrival: Arrival) -> bool:
-    """Whether the machine is gone, and not the run at fault."""
     done: Any = arrival.outcome
     return done.outcome in ("lost", "not_started") and done.reason.startswith(
         "connection_"

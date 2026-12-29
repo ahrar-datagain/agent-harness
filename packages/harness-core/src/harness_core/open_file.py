@@ -1,9 +1,3 @@
-"""Read one open file of a folder, as far as it may go along to others.
-
-A file that is in no commit lies there as somebody left it: it can be a link, grow at this moment, or hold what must not go
-anywhere. So its name is asked first, then its kind and its size, and only then is it read. What is in it comes last, and
-`look` asks that too. Whoever takes a file along in any other way has a second rule."""
-
 import os
 import stat
 from contextlib import ExitStack
@@ -19,17 +13,10 @@ INSIDE: Final = "a repository of its own inside this one, and no submodule"
 
 
 class Raw(NamedTuple):
-    """What lies there, before anybody has asked what is in it. Nothing of `data` may be written down or shown yet."""
-
     mode: str
-    """As Git writes it. Empty if no file is there, or a folder has taken its place: what is in that one has names of its
-    own."""
     data: bytes = b""
-    """Of a link where it leads."""
     why: str = ""
-    """Why it stays out. Then nothing was read, or it has grown too large meanwhile."""
     when: float = 0
-    """When it was changed."""
 
 
 def read(
@@ -40,7 +27,6 @@ def read(
     known: bool,
     directory: tuple[int, ...] = (),
 ) -> Raw:
-    """Never follow a link on the way to the file. A checkout must still be the `directory` that Git inspected, whatever came into it since."""
     if path.endswith("/"):
         return Raw(copies_allowed.PART, why=INSIDE)
     root = at.absolute().parts[1:]
@@ -104,7 +90,6 @@ def _read(parent: int, name: str, path: str, limit_mb: float, known: bool) -> Ra
 
 
 def _plain(parent: int, name: str, most: int, expected: os.stat_result) -> bytes:
-    """So much of a file and of nothing else, also if somebody puts a link or a pipe in its place at this moment."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     fd = os.open(name, flags, dir_fd=parent)
     with open(fd, "rb") as file:

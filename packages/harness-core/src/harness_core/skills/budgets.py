@@ -1,5 +1,3 @@
-"""Packaged guidance. Only a deployment's configured budget is enforced."""
-
 import tomllib
 from dataclasses import dataclass
 from importlib.resources import files

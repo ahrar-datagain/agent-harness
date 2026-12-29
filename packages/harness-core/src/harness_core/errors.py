@@ -1,21 +1,3 @@
-"""Value-free errors: one error type, one errno mapping and one renderer that never prints a value.
-
-Every log line, hook error, `doctor --json` field and tool result made from an error carries only:
-
-- a code, ``<area>_<what>`` (for example ``journal_write_short``);
-- an optional rule id (for example ``R04``);
-- paths, shown only relative to known roots: ``<project>:rel``, ``$STATE/rel``, ``$HOME/rel``;
-- enum-like detail tokens (errno names, reasons, counts).
-
-It never carries raw exception text, which can hold a value. A path under no known root is shown as
-``<path:xxxxxxxx>``: an HMAC-SHA256 of the path, keyed by a random per-install salt, so the token is stable on one
-machine for correlation but cannot be dictionary-checked anywhere else. Without the salt it is ``<path:redacted>``,
-never an unkeyed hash.
-
-`render` and `value_free_main` never raise, whatever the state of the process or the exception. They never
-read an exception's message, ``args``, notes, cause or context.
-"""
-
 import errno as _errno
 import hashlib
 import hmac
@@ -47,12 +29,9 @@ __all__ = [
 ]
 
 type Detail = int | float | bool | str
-"""A detail value: a number, a flag, or an enum-like token matching ``[A-Za-z0-9_.:-]{1,64}``."""
 
 
 class Root(NamedTuple):
-    """A known root for value-free paths. ``token`` is ``$NAME`` (shown as ``$NAME/rel``) or a project id (``id:rel``)."""
-
     token: str
     path: str
 
@@ -76,12 +55,10 @@ _FALLBACK_LINE: Final = "error code=internal_error"
 
 
 def _ok(value: object, pattern: re.Pattern[str]) -> TypeGuard[str]:
-    """True only for an exact ``str`` (not a subclass) that fully matches ``pattern``."""
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
 def _detail_value(value: object) -> Detail:
-    """Keep a detail value only if it cannot carry free text; anything else becomes ``redacted``."""
     kind = type(value)
     if kind is bool:
         return cast(bool, value)
@@ -96,7 +73,6 @@ def _detail_value(value: object) -> Detail:
 
 
 def _clean_detail(detail: object) -> dict[str, Detail]:
-    """Validate detail keys and values. Bad keys are dropped and counted, so a value can never hide in a key."""
     clean: dict[str, Detail] = {}
     if not isinstance(detail, Mapping):
         return clean
@@ -112,7 +88,6 @@ def _clean_detail(detail: object) -> dict[str, Detail]:
 
 
 def _fspath(value: object) -> str | None:
-    """A path object as text, or ``None``. Never raises."""
     try:
         if isinstance(value, str):
             return value
@@ -129,17 +104,6 @@ def _fspath(value: object) -> str | None:
 
 
 class HarnessError(Exception):
-    """The one harness error. Its text is always value-free: ``str()`` and ``repr()`` are `render`.
-
-    ``code`` matches ``[a-z][a-z0-9_]{2,63}`` and is ``<area>_<what>``. ``rule`` is a rule id such as ``R04`` or
-    ``R12``. ``paths`` are kept raw (`raw_paths`) and only ever shown relativised. ``detail`` keys match
-    ``[a-z][a-z0-9_]{0,31}``; values are numbers, flags or enum-like tokens. Any other string becomes ``redacted``,
-    so detail must never be used for names or messages.
-
-    Raise it ``from None`` when wrapping another exception: Python's own traceback printer shows the cause's text.
-    Entry points run under `value_free_main`, which prints only `render`.
-    """
-
     code: str
     rule: str | None
     detail: dict[str, Detail]
@@ -168,7 +132,6 @@ class HarnessError(Exception):
 
     @property
     def raw_paths(self) -> tuple[str, ...]:
-        """The paths as given. For programs only (a fix hint, a test); never print them: use `render`."""
         return self._raw_paths
 
     def __str__(self) -> str:
@@ -220,7 +183,6 @@ def _errno_number(exc: BaseException) -> int | None:
 
 
 def _errno_name(number: int | None) -> str | None:
-    """Python refuses to write out a number with too many digits."""
     if number is None:
         return None
     try:
@@ -246,8 +208,6 @@ def os_error(
     rule: str | None = None,
     detail: Mapping[str, object] | None = None,
 ) -> HarnessError:
-    """Map an `OSError` (or any exception) to ``<area>_no_space``, ``_permission_denied``, ``_not_found``,
-    ``_unsafe`` or ``_io_error``. Keeps only the errno name and the class name, never ``strerror`` or a filename."""
     safe_area = area if _ok(area, _AREA_RE) else "unknown"
     number = _errno_number(exc)
     errno_name = _errno_name(number)
@@ -264,16 +224,11 @@ def os_error(
 
 
 class KeyStatus(NamedTuple):
-    """Why path tokens look the way they do, for ``doctor``. ``state`` is one of ``ok``, ``not_created`` (nothing
-    tried yet in this process), ``unreadable``, ``unsafe``, ``create_failed`` or ``paths_unavailable``; ``errno`` is the
-    errno name when there is one."""
-
     state: str
     errno: str | None = None
 
 
 KEY_RETRY_S: Final = 60.0
-"""A failure counts for so long. Else every render would import and try to create the salt again."""
 _monotonic: Callable[[], float] = time.monotonic
 _key_cache: bytes | None = None
 _key_status: KeyStatus = KeyStatus("not_created")
@@ -285,7 +240,6 @@ def _errno_status(state: str, exc: OSError) -> KeyStatus:
 
 
 def _read_salt(path: str) -> tuple[bytes | None, KeyStatus]:
-    """Read the salt only if it is a 32-byte regular file, owned by us, mode 0600, not a symlink."""
     flags = (
         os.O_RDONLY
         | os.O_NOFOLLOW
@@ -320,15 +274,12 @@ def _read_salt(path: str) -> tuple[bytes | None, KeyStatus]:
 
 
 def _harness_paths() -> HarnessPaths:
-    """Imported here, because `paths` imports this module."""
     from harness_core import paths
 
     return paths.resolve()
 
 
 def _load_key() -> tuple[bytes | None, KeyStatus]:
-    """Imports `files` here, because that imports this module. It needs no lock: the salt is created by an exclusive link and
-    then read back, so several first loads agree."""
     try:
         harness = _harness_paths()
         salt = os.fspath(harness.salt_file)
@@ -351,10 +302,6 @@ def _load_key() -> tuple[bytes | None, KeyStatus]:
 
 
 def path_key() -> bytes | None:
-    """The per-install HMAC key for path tokens, created lazily as ``<state>/salt`` (32 random bytes, 0600).
-
-    Created with an exclusive link, so concurrent first users agree on one salt. Returns ``None`` (paths then show as
-    ``<path:redacted>``) if the salt cannot be read or created; `path_key_status` says why. Never raises."""
     global _key_cache, _key_status, _key_failed_at
     if _key_cache is not None:
         return _key_cache
@@ -395,7 +342,6 @@ def _join(token: str, rel: str) -> str:
 
 
 def _under(path: str, root: str) -> str | None:
-    """The path relative to root, ``""`` for the root itself, or ``None``. Compares whole components."""
     if not root or not os.path.isabs(root):
         return None
     root = os.path.normpath(root)
@@ -408,8 +354,6 @@ def _under(path: str, root: str) -> str | None:
 def relativise(
     path: str | os.PathLike[str], roots: Roots, *, key: bytes | None = None
 ) -> str:
-    """Show a path relative to the longest matching root: ``id:rel``, ``$NAME/rel``. Under no root, an HMAC token
-    ``<path:xxxxxxxx>`` when ``key`` is given, else ``<path:redacted>``. Never raises."""
     try:
         text = _fspath(path)
         if not text:
@@ -445,7 +389,6 @@ def relativise(
 
 
 def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
-    """Everything is checked once more. The attributes are public and may have been changed since."""
     code: object = getattr(exc, "code", None)
     fields: list[tuple[str, str]] = [
         ("code", code if _ok(code, _CODE_RE) else "invalid_error_code")
@@ -472,7 +415,6 @@ def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, 
 
 
 def _value_text(value: Detail) -> str:
-    """Python refuses to write out a number with too many digits."""
     if value is True:
         return "true"
     if value is False:
@@ -488,7 +430,6 @@ def _value_text(value: Detail) -> str:
 
 
 def _fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
-    """Never `isinstance`: it reads `__class__`, which an exception may override to raise."""
     kind = type(exc)
     if issubclass(kind, HarnessError):
         return _harness_fields(exc, roots)
@@ -513,11 +454,6 @@ def _fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
 
 
 def render(exc: BaseException, *, roots: Roots | None = None) -> str:
-    """One value-free line for any exception: ``error code=<code>[ rule=..][ path=..][ key=value..]``.
-
-    `HarnessError` gives its fields. Any other exception gives ``code=internal_error class=<Class>``, plus
-    ``errno=<NAME>`` for an `OSError` and ``count=N`` for an exception group. ``roots`` default to the harness's own
-    (`paths.HarnessPaths.roots`); pass project roots to show ``<project>:rel``. Never raises."""
     try:
         return "error " + " ".join(
             f"{name}={value}" for name, value in _fields(exc, roots)
@@ -538,11 +474,6 @@ def _write(stream: TextIO | None, line: str) -> None:
 def value_free_main(
     main: Callable[[], int | None], *, stream: TextIO | None = None
 ) -> int:
-    """Run an entry point so that only `render` output can reach the terminal.
-
-    Returns ``main()``'s exit status (``None`` is 0). Any exception prints one `render` line to ``stream`` (default
-    stderr) and returns 1. Ctrl-C returns 130. A return or SystemExit status outside 0 through 255
-    (including a message) gives 1, so a failure can never wrap to success. Never raises."""
     try:
         status: object = main()
     except SystemExit as stop:

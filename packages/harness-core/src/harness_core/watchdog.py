@@ -1,11 +1,3 @@
-"""Lightweight (<20ms, zero-blocking) loop and edit-churn watchdog.
-
-Runs in PostToolUse / SessionStart / SessionEnd hooks without ever blocking a tool call:
-- Detects >=3 consecutive identical failing tool calls and emits a 2-line advisory nudge.
-- Detects >=6 repeated edits to the same file without a passing `harness verify-changed` receipt.
-- Bounded state per thread, with transient streaks cleared on SessionEnd.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +27,6 @@ def thread_slot(config: paths.HarnessPaths, thread_id: str) -> Path:
 
 
 def _stripe(slot: Path) -> Path:
-    """Only a few lock files that stay, however many short sessions come and go."""
     return slot.parent / (".slot-" + slot.stem[:2] + ".lock")
 
 
@@ -43,7 +34,6 @@ def _stripe(slot: Path) -> Path:
 def _locked_slot(
     config: paths.HarnessPaths, thread_id: str
 ) -> Generator[tuple[Path, dict[str, Any]]]:
-    """One serialized update per event."""
     slot = thread_slot(config, thread_id)
     files.ensure_private_dir(slot.parent, base=config.state)
     with files.exclusive_lock(_stripe(slot), timeout_s=0.25):
@@ -54,7 +44,6 @@ def _locked_slot(
 
 
 def write_slot(path: Path, data: dict[str, Any]) -> None:
-    """Sub-millisecond atomic rename write without fsync (for ephemeral in-session watchdog counters)."""
     payload = json.dumps(data, separators=(",", ":")).encode()
     files.atomic_write(path, payload, durable=False)
 
@@ -66,7 +55,6 @@ def _warning(exc: BaseException) -> None:
 def remember_target(
     config: paths.HarnessPaths, workspace: Path, actor: radar.Actor
 ) -> None:
-    """A routing hint that can't be kept never fails the command it came with."""
     try:
         radar.remember_message_target(config, workspace, actor)
     except (OSError, sqlite3.Error, HarnessError) as exc:
@@ -74,8 +62,6 @@ def remember_target(
 
 
 def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
-    """Only explicit GC visits other threads. Recheck age under the writer's lock. A session that ends meanwhile has taken its
-    own file away."""
     root = config.state / "radar/watchdog"
     if not root.is_dir():
         return 0
@@ -118,7 +104,6 @@ def record_tool_event(
     failed: bool,
     now: int | None = None,
 ) -> str:
-    """Update per-thread watchdog state (<2ms) and return a 2-line advisory nudge if triggered."""
     if not tool_name:
         return ""
     ws = workspace.resolve()

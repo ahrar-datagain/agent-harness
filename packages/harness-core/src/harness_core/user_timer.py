@@ -1,7 +1,3 @@
-"""What every nightly run of the harness needs from systemd: values and folders for a unit file, and the user's manager.
-
-Each run says what stands in its own two files. `Timer` writes, checks and removes them, for all runs in the same way."""
-
 import os
 import subprocess
 from collections.abc import Mapping
@@ -24,7 +20,6 @@ __all__ = [
     "systemctl",
 ]
 
-# Folders that a program looks for under another name, with the place it takes by itself.
 _PASSED_ON: Final = {
     "CLAUDE_CONFIG_DIR": ".claude",
     "CODEX_HOME": ".codex",
@@ -36,15 +31,12 @@ _PASSED_ON: Final = {
 
 
 def quoted(value: str) -> str:
-    """One value for a unit file."""
     for old, new in (("\\", "\\\\"), ('"', '\\"'), ("%", "%%")):
         value = value.replace(old, new)
     return f'"{value}"'
 
 
 def environment() -> str:
-    """The lines for a service that looks where this session looks: the search path, and every folder that is not in its
-    usual place."""
     home = paths.resolve().home
     now = {**os.environ, "T3CODE_HOME": str(paths.t3_home(home=home))}
     env = {"PATH": f"{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin"}
@@ -81,12 +73,10 @@ def systemctl(*argv: str, check: bool = True) -> str:
 
 
 def asks(what: Literal["enabled", "active"], unit: str) -> str:
-    """What the manager says of a unit. Empty if it did not answer."""
     return systemctl(f"is-{what}", unit, check=False).strip()
 
 
 def lasting(files: Mapping[str, str]) -> dict[str, list[str]]:
-    """Without the lines about the terminal in which they were written."""
     return {
         name: [x for x in text.splitlines() if not x.startswith("Environment=")]
         for name, text in files.items()
@@ -94,9 +84,6 @@ def lasting(files: Mapping[str, str]) -> dict[str, list[str]]:
 
 
 class Stays(NamedTuple):
-    """One program of ours that systemd keeps running. It ends by itself every few minutes and is started again, so a new harness
-    comes to something."""
-
     unit: str
     mark: str
     about: str
@@ -107,7 +94,6 @@ class Stays(NamedTuple):
     still_on: str
 
     def text(self) -> str:
-        """It calls the installed program, so an update needs no new file."""
         harness = quoted(str(paths.resolve().home / ".local/bin/harness"))
         return (
             f"{self.mark}\n[Unit]\nDescription=Harness: {self.about}\n"
@@ -120,7 +106,6 @@ class Stays(NamedTuple):
         )
 
     def there(self) -> str:
-        """Our file, if it is there. One of the same name that we did not write is never touched."""
         at = folder() / self.unit
         try:
             text = at.read_text()
@@ -140,10 +125,6 @@ class Stays(NamedTuple):
         return "on" if active and asks("enabled", self.unit) == "enabled" else "off"
 
     def apply(self) -> None:
-        """Write the service and switch it on. Again changes nothing but to bring it up to date. Without a manager for this user
-        nothing is written: the program alone can be there without one. If it runs and only its file is new, it starts anew. A new harness it
-        sees by itself (`stays.exchanged`), and to start twice takes twice what it has to find out. The import stands in here because this
-        file goes along with a command to another machine, and that end has only the few files that it needs (`trip.CODE`)."""
         from harness_core.installation import runs_from_installed
 
         if not runs_from_installed(paths.resolve(), Path(__file__)):
@@ -159,7 +140,6 @@ class Stays(NamedTuple):
         systemctl("start" if same else "restart", self.unit)
 
     def remove(self) -> bool:
-        """Switch it off and remove it. Returns whether there was one. The file stays until systemd says that nothing runs."""
         if not self.there():
             return False
         systemctl("disable", "--now", self.unit, check=False)
@@ -171,7 +151,6 @@ class Stays(NamedTuple):
 
 
 def places(files: Mapping[str, str]) -> dict[str, list[str]]:
-    """Where each service looks, if it is not the usual place. The search path does not count."""
     return {
         name: sorted(
             x
@@ -183,11 +162,8 @@ def places(files: Mapping[str, str]) -> dict[str, list[str]]:
 
 
 class Timer(NamedTuple):
-    """The service and the timer of one run. Its errors begin with `area`, so that each command explains its own."""
-
     area: str
     mark: str
-    """The first line of both files. One of the same name without it is somebody else's, never touched."""
 
     @property
     def service(self) -> str:
@@ -201,7 +177,6 @@ class Timer(NamedTuple):
         return f"{self.area.replace('-', '_')}_{what}"
 
     def present(self) -> dict[str, str]:
-        """Our files that are there."""
         found: dict[str, str] = {}
         for name in (self.service, self.timer):
             try:
@@ -216,8 +191,6 @@ class Timer(NamedTuple):
     def state(
         self, wanted: Mapping[str, str]
     ) -> Literal["none", "old", "elsewhere", "off", "ok"]:
-        """Whether the timer is there as this version writes it, looks where this session looks, and waits for its time. A timer
-        can be enabled for the next start of the machine and still not run now."""
         present = self.present()
         if not present:
             return "none"
@@ -229,8 +202,6 @@ class Timer(NamedTuple):
         return "ok" if on == ("enabled", "active") else "off"
 
     def apply(self, wanted: Mapping[str, str]) -> None:
-        """Write the timer and switch it on. Again changes nothing. Without a manager for this user nothing is written: the
-        program alone can be there without one."""
         present = self.present()
         systemctl("daemon-reload")
         folder().mkdir(parents=True, exist_ok=True)
@@ -241,8 +212,6 @@ class Timer(NamedTuple):
         systemctl("enable", "--now", self.timer)
 
     def remove(self) -> bool:
-        """Switch the timer off and remove it. Returns whether there was one. The files stay until the scheduler itself has
-        said that nothing of it runs any more."""
         present = self.present()
         if not present:
             return False

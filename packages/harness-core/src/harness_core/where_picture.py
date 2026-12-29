@@ -1,10 +1,3 @@
-"""The picture of a program for a person: its parts with a name each, how they hang together, what changed there this week, and which
-of them somebody works on now. Only the data. Somebody else draws it.
-
-The parts are found and named once, and from then on each new commit goes on from what is kept here (`where_parts`), so that whoever
-knows the picture by heart finds everything where it was. A small model gives a name and one sentence. It gets the names of files and
-the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until an answer arrives."""
-
 import hashlib
 import os
 import time
@@ -32,17 +25,12 @@ type Row = dict[str, Any]
 
 FORM: Final = 1
 RULE: Final = 4
-"""It goes up when other files belong to a picture than before. Then each one is made anew from the one that is there, and keeps its names."""
 NAMED_BY: Final = 9
-"""So many files of a part the model is told."""
 SUBJECTS: Final = 7
-"""So many subjects of a wide part are named."""
 SUBJECT: Final = 1000
-"""From this number on it is a subject and no part, in the question to the model."""
 WAIT_S: Final = 120.0
 AT_WORK: Final = ("running", "waiting", "starting")
 STILL_S: Final = 7200
-"""A thread that has rested for less than this still counts as working there."""
 _SYSTEM: Final = """You name the parts of a program for the person who owns it. They don't read code. A program has already grouped the files. You get for each part its most central files with the first line of each.
 Give each part a name of two to four plain words that says what it does for the people who use the program (no file names, no technical words, no abbreviations, no two names alike, none that is taken), and one sentence of at most eighteen words that says what happens there. Say nothing that the lines don't show. If a part had a name before, keep that name as long as it still fits: people know it.
 Some parts are wide. Then you also get the subjects inside them. Give each subject a name of one to three plain words, and no sentence. It must not repeat the name of its part.
@@ -55,7 +43,6 @@ def store(config: paths.HarnessPaths, gits: Sequence[Path]) -> Path:
 
 
 def _moved(repo: Path, before: str, now: str, prefix: str) -> dict[str, str]:
-    """Files that have another name since: they are the same ones. A commit that is gone says nothing."""
     asked = ("diff-tree", "-r", "-M", "--diff-filter=R", "--name-status", "-z")
     with suppress(HarnessError):
         said = calm_git.look(repo, *asked, before, now).decode(errors="surrogateescape").split("\0")  # fmt: skip
@@ -64,8 +51,6 @@ def _moved(repo: Path, before: str, now: str, prefix: str) -> dict[str, str]:
 
 
 def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[str, str], where_parts.Links]:  # fmt: skip
-    """Each file with its lines and what it says of itself, and how much each uses another one. Two repositories hang together by
-    the names that one of them defines and the other one has."""
     size: dict[str, int] = {}
     says: dict[str, str] = {}
     links: where_parts.Links = {}
@@ -88,34 +73,24 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
 
 
 class Subject(TypedDict):
-    """One of those that a wide part consists of."""
-
     name: str
-    """Empty as long as no model has given it one. A folder says too little here."""
     named: list[str]
-    """Its files when it got its name."""
     files: list[str]
     main_files: list[str]
 
 
 class Part(TypedDict):
-    """One part as it is kept."""
-
     id: int
     name: str
     does: str
-    """Empty as long as only its folder gives it a name."""
     named: list[str]
-    """Its files when it got its name. None: it needs one."""
     files: list[str]
     lines: int
     main_files: list[str]
     within: NotRequired[list[Subject]]
-    """What a wide one consists of, the largest first."""
 
 
 def _folder_name(some: Sequence[str], taken: Collection[str]) -> str:
-    """What a part is called as long as no model has named it."""
     folders = Counter(file.rpartition("/")[0].rpartition("/")[2] for file in some)
     first = screen.name(some[0].rpartition("/")[2].partition(".")[0])
     name = screen.name(folders.most_common(1)[0][0]) or first
@@ -123,7 +98,6 @@ def _folder_name(some: Sequence[str], taken: Collection[str]) -> str:
 
 
 def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
-    """Ask once for all parts and subjects that need a name. What the model gets: the names of files and what these say of themselves."""
     needs = [part for part in parts if not part["named"]]
     inside = [(part, one) for part in parts for one in part.get("within", ()) if not one["named"]]  # fmt: skip
     if not needs and not inside:
@@ -165,7 +139,6 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
 
 
 def _within(near: where_parts.Around, size: Mapping[str, int], some: Collection[str], was: Sequence[Subject]) -> list[Subject]:  # fmt: skip
-    """The largest subjects of a part, each with the name that it had."""
     found = where_parts.subjects(near, size, some)[:SUBJECTS]
     old = where_parts.match({n: {*one["files"]} for n, one in enumerate(was)}, found, len(was))  # fmt: skip
     of = {min(files): n for n, files in old.items()}
@@ -190,7 +163,6 @@ def _within(near: where_parts.Around, size: Mapping[str, int], some: Collection[
 
 
 def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.Around, size: Mapping[str, int]) -> tuple[where_parts.Parts, dict[int, Part]]:  # fmt: skip
-    """The parts of this commit, begun from those that are kept, and what each of these was called."""
     moved: dict[str, str] = {}
     for prefix, (repo, now) in repos.items():
         if (before := kept["commits"].get(prefix)) and before != now:
@@ -211,7 +183,6 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
 
 
 def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: float, *, busy: bool = False) -> Row:  # fmt: skip
-    """A number is never given twice, also if its part is gone (`next`)."""
     size, says, links = _graph(maps)
     if not size:
         raise where.NoAnswer("where_no_code", others="")
@@ -269,7 +240,6 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
 def picture(
     root: Path, here: where_shared.Program, wait_s: float, idle: bool = False
 ) -> Row:
-    """The named parts at precisely the commits that will also be used for the ways."""
     around = [(repo, git) for repo, git, _ in here.repos.values()]
     old = store(paths.resolve(), [git for _, git in around])
 
@@ -320,18 +290,15 @@ def _picture(
 
 
 def kept(root: Path, wait_s: float) -> Row:
-    """The parts alone, without their week, for a process that takes only what is idle."""
     return _picture(root, wait_s, idle=True)[0]
 
 
 def _project(around: Sequence[tuple[Path, Path]]) -> str:
-    """The name of its folder, the same from each worktree."""
     homes = [git.parent if git.name == ".git" else git for _, git in around]
     return homes[0].name if len(homes) == 1 else homes[0].parent.name
 
 
 def kept_at(root: Path, ending: str) -> Path:
-    """Where something else is kept that belongs to this picture."""
     config = paths.resolve()
     at = store(config, [git for _, git in where.repositories(root)])
     files.ensure_private_dir(at.parent, base=config.state)
@@ -341,7 +308,6 @@ def kept_at(root: Path, ending: str) -> Path:
 def _week(
     repo: Path, commit: str, prefix: str, of: Mapping[str, int]
 ) -> dict[int, Row]:
-    """What was changed in each part in the last seven days, and what the largest changes say."""
     raw = calm_git.look(repo, "log", "--since=7.days", "--no-merges", "--no-renames", "--numstat", "-z", "--format=%x01%ct%x02%s%x02", commit)  # fmt: skip
     found: dict[int, Row] = {}
     says: dict[int, list[tuple[int, str]]] = defaultdict(list)
@@ -363,12 +329,10 @@ def _week(
 
 
 def subjects(part: Part) -> list[str]:
-    """What a wide part consists of, in words."""
     return [one["name"] for one in part.get("within", ()) if one["name"]]
 
 
 def parts(root: Path, wait_s: float = WAIT_S) -> Row:
-    """The program that this folder belongs to, for a picture: its parts, what they use of each other, and their week."""
     kept, repos = _picture(root, wait_s)
     of = {file: part["id"] for part in kept["parts"] for file in part["files"]}
     week: dict[int, Row] = {}
@@ -412,8 +376,6 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
 
 
 def working(root: Path, wait_s: float = WAIT_S) -> list[Row]:
-    """Who is at work here now, and in which parts, the one with most files first. It's the list of `harness radar threads`. A
-    repository goes by its name in that list, and here by its folder."""
     kept, repos = _picture(root, wait_s)
     of = {file: part["id"] for part in kept["parts"] for file in part["files"]}
     now = time.time()

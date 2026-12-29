@@ -1,5 +1,3 @@
-"""Advisory test selection reports. Neither discards nor executes tests."""
-
 from __future__ import annotations
 
 import ast
@@ -34,7 +32,6 @@ LIMITATIONS = (
     "Dotted suffixes can match multiple packages. A single-part import under a nested root "
     "other than src can be missed. Selection does not measure coverage."
 )
-# Limit display only. All importers contribute to both counts.
 _SAMPLE = 10
 SOURCE_SUFFIXES = (".py", *verify.JS_SUFFIXES)
 _SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".nox"}
@@ -87,7 +84,6 @@ def _open_cache_db(
 
 
 def _files(repo: Path, suffixes: tuple[str, ...]) -> Iterator[Path]:
-    """One working-tree inventory including new files, never follow a test link."""
     if (repo / ".git").exists():
         data = git(
             repo,
@@ -123,7 +119,6 @@ def declared_tests(policy: verify_policy.VerifyPolicy) -> set[str]:
 
 
 def is_source(path: Path, declared: set[str]) -> bool:
-    """Classify a workspace-relative path for the inventory, import report and strict check."""
     return (
         path.name.endswith(SOURCE_SUFFIXES)
         and not verify.is_test_file(path)
@@ -134,7 +129,6 @@ def is_source(path: Path, declared: set[str]) -> bool:
 
 @workspace_policy.only_shows()
 def inventory(ws: Path) -> dict[str, Any]:
-    """Report source files for which the normal selector finds no tests, and the repositories that can't be read."""
     policy = verify_policy.load(ws)
     declared = declared_tests(policy)
 
@@ -157,7 +151,6 @@ def inventory(ws: Path) -> dict[str, Any]:
 
 
 def _modules(path: str) -> set[str]:
-    """Include possible import roots within a checkout, without matching every bare stem."""
     parts = Path(path).with_suffix("").parts
     if parts[-1] == "__init__":
         parts = parts[:-1]
@@ -278,7 +271,6 @@ def _cached_imports(
 
 
 def _cached_names(rows: object) -> list[str] | None:
-    """An incomplete or malformed AST record must not look like zero imports."""
     if not isinstance(rows, list) or not rows:
         return None
     first: object = cast(list[object], rows)[0]
@@ -302,7 +294,6 @@ def import_gaps(
     *,
     selected_imports: dict[str, set[str]] | None = None,
 ) -> dict[str, Any]:
-    """Index tests once per checkout, independent of the number of sources."""
     declared = declared_tests(policy)
     sources: dict[tuple[str, str], list[str]] = defaultdict(list)
     entries: list[tuple[str, str, str]] = []

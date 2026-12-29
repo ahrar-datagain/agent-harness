@@ -1,15 +1,3 @@
-"""The known faults on the tickets: the one hand that writes them there, for all machines and projects.
-
-What stands on the tickets is read. What machines have said since is put in one word after the other, and what differs then is written, to the
-version that was read. So two readers in one minute are no clash, and neither is a person who writes there at the same time: then all of it
-is thought through once more. A copy of the lines is kept only so that they aren't read each time. If it is lost, the tickets have everything.
-
-A line gets its tick when a commit on the live line names its number, or when somebody has said why it is no fault. The program ticks none
-for another reason and opens none again. A fault that comes back after its repair is a new line with a number of its own.
-
-A fault goes to the ticket that has an open line about the same function. What fits nowhere waits in the collecting ticket of its project,
-where whoever takes it finds what belongs together."""
-
 import json
 import re
 import time
@@ -60,9 +48,7 @@ _REST: Final = re.compile(
     r"^(?:Older|Known) faults\b.*\bnobody has sorted yet(?:, part \d+)?$"
 )
 MOST: Final = 25
-"""So many open lines a collecting ticket takes. After that a second one begins, because nobody reads through more."""
 _GONE: Final = "was removed"
-"""What Colophon says of the number of a line that somebody has taken off."""
 _SUBJECT: Final = "Known faults that were there before the work in which somebody saw them"  # fmt: skip
 _OUTCOME: Final = "Every line is ticked, each because its repair is live or because it was no fault."  # fmt: skip
 _ABOUT: Final = (
@@ -78,20 +64,15 @@ _KEEPS: Final = ("id", "kind", "title", "note", "state", "human_required", "proo
 
 @dataclass
 class Ticket:
-    """One ticket with faults: the lines as they stand, and as they will."""
-
     key: str
     row: Row
     items: dict[str, Row]
     was: dict[str, Fault]
     now: dict[str, Fault]
     after: set[str] = field(default_factory=set[str])
-    """The tickets that get a line from here. It is taken off here when it stands there."""
 
     @classmethod
     def of(cls, key: str, row: Row, items: Sequence[Row], open_: Mapping[str, Sequence[Any]]) -> Ticket:  # fmt: skip
-        """`open_` is what was known of the open ones the last time. It says how grave one is that a person has renamed, as long as its line
-        doesn't say it."""
         its = [one for item in items if item["kind"] == "todo" and (one := older.read(item))]  # fmt: skip
         was = {one.id: one._replace(weight=one.weight or "MEDIUM") for one in its}
         now = was | {one.id: one._replace(weight=open_[one.id][0]) for one in its if not one.weight and one.id in open_}  # fmt: skip
@@ -108,7 +89,6 @@ class Ticket:
 
     @property
     def newest(self) -> tuple[bool, str, int]:
-        """What sorts tickets by time: an open one is newer than each that is closed, and of two closed ones the one that closed later."""
         number = self.key.rpartition("-")[2]
         return not self.shut, self.row.get("ended", ""), int(number) if number.isdecimal() else 0  # fmt: skip
 
@@ -117,7 +97,6 @@ class Ticket:
 
 
 def bring(run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:
-    """Put what is new onto the tickets. `who` works on which ticket now."""
     _Board(run, who).all()
 
 
@@ -154,7 +133,6 @@ class _Board:
         self.saves()
 
     def asks(self, words: Sequence[Word]) -> None:
-        """Read the tickets that have changed: all are asked for in one question every hour, and one that Colophon names at once."""
         known: Row = self.row["tickets"]
         if not 0 <= self.now - self.row.get("asked", 0) < _HOUR:
             self.row["called"] = {}
@@ -173,7 +151,6 @@ class _Board:
             self.reads(self.named(more))
 
     def finds(self) -> set[str]:
-        """The tickets of pieces that have a line about a fault. Asked only where nothing is known yet."""
         found: set[str] = set()
         for project in self.projects:
             lines = pieces._pages("delivery", "todos", "--project", project, of="todos")[0]  # fmt: skip  # pyright: ignore[reportPrivateUsage]
@@ -191,10 +168,8 @@ class _Board:
         return found
 
     def reads(self, rows: Mapping[str, Row]) -> None:
-        """It is kept after each part, so that nothing is read again if this ends here."""
 
         def items(key: str) -> tuple[list[Row], int]:
-            """Colophon answers only a few questions of one workspace at the same time, so it is asked again."""
             for n in range(TRIES):
                 try:
                     return pieces._pages("work", "list", key, of="items")  # pyright: ignore[reportPrivateUsage]
@@ -216,7 +191,6 @@ class _Board:
         self.saves()
 
     def saves(self) -> None:
-        """What is known now, if it is another than before. Most looks change nothing."""
         if (now := digest(self.row)) != self.last:
             self.last = now
             self.run.save(FAULTS)
@@ -225,13 +199,10 @@ class _Board:
         return self.run.kept.get(_name(key), {})
 
     def off(self, key: str, ids: Collection[str]) -> None:
-        """Colophon never takes the number of a line again that somebody has taken off."""
         if ids:
             self.row["off"][key] = sorted({*self.row["off"].get(key, ()), *ids})
 
     def begins(self) -> None:
-        """What stands on the tickets now, and the line of each number: an open one, or else that of the newest ticket. Nothing can be written
-        in a closed ticket, so there the new name of a repository is only for whoever looks for it."""
         self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}  # fmt: skip
         names: dict[str, list[str]] = self.row["names"]
         used = {old.repo for one in self.there.values() for old in one.now.values()}
@@ -247,9 +218,6 @@ class _Board:
         self.on = {id_: (ticket, one.id) for ticket, one in lines for id_ in one.numbers}  # fmt: skip
 
     def round(self, words: Sequence[tuple[str, Word]]) -> bool:
-        """Put everything in and write what differs. False if somebody was there in between, so that it has to be thought
-        through again. Whatever goes to another ticket stands there before it is taken off here. A new ticket is opened with
-        open lines only, and what is said of one that isn't comes in the next round."""
         self.begins()
         had: dict[str, float] = self.row["had"]
         took = {key: self.takes(word) for key, word in words if key not in had}
@@ -286,8 +254,6 @@ class _Board:
         return not again
 
     def moved(self, one: Ticket) -> bool:
-        """Whether somebody has changed the ticket since it was read. Then that is known now. One that was deleted is gone with
-        whatever stood there."""
         if one.row.get("new"):
             return False
         before = self.lines(one.key).get("version")
@@ -302,7 +268,6 @@ class _Board:
         return rows[one.key]["version"] != before or rows[one.key]["category"] != one.row["category"]  # fmt: skip
 
     def fault(self, word: Word) -> Fault:
-        """What it says, without a sentence that may not go out."""
 
         def clean(text: str) -> str:
             return self.run.clean({"repos": [word.repo]}, text)
@@ -312,7 +277,6 @@ class _Board:
         return Fault(word.id, word.weight, what, self.label(word.repo, word.name), path, word.line, place, also, day, came, self.piece(word), clean(word.known), word.base[:12], by=self.by(word))  # fmt: skip
 
     def by(self, word: Word) -> str:
-        """Who says it. A reader whose name may not go out is still one."""
         hides = partial(self.run.private, {"repos": [word.repo]})
         if not hides(word.by):
             return word.by
@@ -322,8 +286,6 @@ class _Board:
         return nobody if hides(said) else said
 
     def label(self, repo: str, name: str, project: str = "") -> str:
-        """What a repository is called on the tickets: like its folder, unless that is a private name or another one is called so already.
-        It is told by that, so once given it stays, until its name may not go out any more: that is asked each time."""
         names: dict[str, list[str]] = self.row["names"]
         name = " ".join(re.split(r"[\s,:]+", name))
         if not repo or not name:
@@ -337,7 +299,6 @@ class _Board:
         return label
 
     def project(self, word: Word) -> str:
-        """The project in Colophon: that of its repository, or else the one that is called like the project of the reader in T3."""
         if word.project in self.projects:
             return word.project
         if found := next((its[1] for its in self.row["names"].values() if its[0] == word.repo), ""):  # fmt: skip
@@ -345,7 +306,6 @@ class _Board:
         return self.called(word.project)
 
     def called(self, name: str) -> str:
-        """The project of Colophon with this name, asked once in an hour."""
         known: dict[str, str] = self.row["called"]
         if name and name not in known:
             self.names = self.names or colophon_tickets.list_projects()
@@ -353,14 +313,11 @@ class _Board:
         return known.get(name, "")
 
     def piece(self, word: Word) -> str:
-        """The ticket of the piece with which it is due. Many readers write only its number."""
         if word.piece.isdigit() and (project := self.project(word)):
             return f"{project}-{word.piece}"
         return word.piece if ticket_of.KEY.fullmatch(word.piece) else ""
 
     def takes(self, word: Word) -> set[str] | None:
-        """Put one word in, and say which tickets it has changed. None if it has to wait: nobody knows its fault or its project yet, or only
-        a newer version knows what it means."""
         if word.kind == FOUND:
             return self.found(word)
         if word.kind not in (NO, GROUP):
@@ -387,8 +344,6 @@ class _Board:
         return {to.key, *(one.key for one in its)}
 
     def found(self, word: Word) -> set[str] | None:
-        """One that stands open gets no second line, however often it is reported, and one that was no fault stays none. The number of a line
-        that is over is used up, so what is found again in another version gets the next one, and so does the same number of another project."""
         if not (project := self.project(word)):
             return None
         one = self.fault(word)
@@ -417,15 +372,12 @@ class _Board:
         return {ticket.key}
 
     def again(self, ticket: Ticket, old: Fault, one: Fault) -> set[str]:
-        """The line of a fault that somebody has reported once more: with the other number too, and as grave as the graver of the two."""
         ids = ", ".join(dict.fromkeys((*old.numbers[1:], *({one.id} - {old.id}))))
         ticket.now[old.id] = old._replace(ids=ids, weight=min(old.weight, one.weight, key=WEIGHTS.index))  # fmt: skip
         self.on[one.id] = ticket, old.id
         return {ticket.key}
 
     def like(self, project: str, one: Fault) -> Ticket:
-        """The ticket with an open line about the same function, or a collecting ticket with room. On 231 faults that people had put together
-        by hand the function was right for 37 of 45. With no line to go by a program would only guess."""
         mine = [ticket for ticket in self.there.values() if ticket.row["group"] and ticket.project == project]  # fmt: skip
         rest = {ticket.key for ticket in mine if _REST.match(ticket.row["summary"])}
         its = sorted((ticket for ticket in mine if not ticket.shut), key=lambda ticket: (ticket.key in rest, ticket.key))  # fmt: skip
@@ -435,7 +387,6 @@ class _Board:
         return next(chain(near, room), None) or self.group(project, f"{REST}, part {len(rest) + 1}" if rest else REST, "")  # fmt: skip
 
     def group(self, project: str, name: str, cause: str) -> Ticket:  # fmt: skip
-        """The open ticket with this name, or a new one. Its number is made of the name, so that a try whose answer got lost is found."""
         name = older.cut(name, 200)
         for n in count():
             ref = older.line_id(f"{project}\n{name.casefold()}", n)
@@ -449,8 +400,6 @@ class _Board:
         raise AssertionError
 
     def mends(self) -> None:
-        """A tick for each open line that a live commit names, whichever machine has seen it. If two name another one, the machine that writes
-        is right. If a person opens the line again, the same commit doesn't tick it once more."""
         live: Row = {id_: commit[:12] for part in reversed(self.parts.values()) for id_, commit in part.get("live", {}).items()}  # fmt: skip
         for ticket in self.there.values():
             for one in () if ticket.shut else ticket.open():
@@ -459,7 +408,6 @@ class _Board:
                     ticket.now[one.id] = one._replace(done=True, how=LIVE, of=commit)
 
     def ops(self, one: Ticket) -> list[Row]:
-        """What differs. All else on the ticket is somebody else's."""
         found: list[Row] = []
         for id_, new in one.now.items():
             old = one.was.get(id_)
@@ -476,8 +424,6 @@ class _Board:
         return [*found, *({"id": old.item or older.line_id(old.id), "remove": True} for old in gone)]  # fmt: skip
 
     def puts(self, one: Ticket) -> None:
-        """If somebody has taken a line off before this machine has looked, another number is free. After any other refusal the
-        ticket itself says whether the call has arrived."""
         mine = self.lines(one.key)
         for ops in batched(self.ops(one), 50):
             fresh = [op["id"] for op in ops if "title" in op and op["id"] not in one.items]  # fmt: skip
@@ -501,7 +447,6 @@ class _Board:
         return colophon_tickets.call(args, stdin="" if said is None else json.dumps(said))  # fmt: skip
 
     def opens(self, one: Ticket) -> None:
-        """Open a ticket once, with its lines. Colophon keeps its reference for good, so a second try finds the one that is there."""
         kind, assignee, parent = self.kind(one.project)
         cause = self.run.clean({}, one.row["cause"])
         first = _LOOSE if _REST.match(one.row["summary"]) else cause and f"What they have in common, and what is repaired once: {cause}"  # fmt: skip
@@ -524,8 +469,6 @@ class _Board:
         return row["key"]
 
     def kind(self, project: str) -> tuple[str, bool, str]:
-        """The type for a ticket of faults, whether it asks for an assignee, and the subject that it asks for. A fault is a bug where there is
-        such a type."""
         if project not in self.setups:
             self.setups[project] = self.call(["project", "export", project])
         needs = colophon_tickets.parse_project_requirements(self.setups[project])
@@ -546,8 +489,6 @@ class _Board:
         return type_, assignee, parent
 
     def ends(self) -> None:
-        """Close a ticket when its last line has its tick. One that asks for a person or a proof stays open, and so does one that somebody
-        has opened again after that."""
         for one in self.there.values():
             lines = [item for item in one.items.values() if item["kind"] == "todo"]
             asks = [item for item in one.items.values() if item["kind"] == "criterion" and item["state"] != "met"]  # fmt: skip
@@ -572,10 +513,6 @@ class _Board:
                 self.run.fails(self.row["bad"].setdefault(one.key, {}), ticket_writer.reason(exc))  # fmt: skip
 
     def tells(self) -> None:
-        """Whoever works on a ticket hears once of a fault that has come there, unless they have heard of it with their verdict. What one
-        report has found belongs to one piece. So of several it goes to the one who changes most of its files, at least half of them, and
-        only if there is none, all are asked who has written it. On 27 December 2026 19 of 30 faults went to more than one, up
-        to five. Whoever has moved stands there twice, and counts once."""
         by = defaultdict[tuple[str, Address, bool], list[Fault]](list)
         reports = defaultdict[tuple[str, str, str], list[tuple[Fault, Word]]](list)
         changes: Mapping[tuple[str, str], Mapping[Address, Mapping[str, float]]] = {}
@@ -605,9 +542,6 @@ class _Board:
             older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)  # fmt: skip
 
     def nobody(self) -> None:
-        """Whoever leads a project hears which tickets have a grave fault that nobody repairs. Each is news once. If one goes, or comes back
-        within a day, the line on their desk says so and nobody is told. Of several leads it is the one of whose repositories most of these
-        tickets are."""
         late = defaultdict[str, dict[str, str]](dict)
         open_ = (older.Open(id_, *said) for id_, said in self.row["open"].items())
         graves = older.alone(open_, self.row["who"].keys())
@@ -632,8 +566,6 @@ class _Board:
                 del named[project]
 
     def notes(self) -> None:
-        """What every machine has to know: which of its words stand there, which faults are open and which are over, and who has each ticket.
-        In a project in which nobody keeps the tickets in step with the work, who has one is written here."""
         out = {key for part in self.parts.values() for key in part.get("out", {})}
         row = self.row
         row["had"] = {key: at for key, at in row["had"].items() if key in out or self.now - at < _DAY}  # fmt: skip
@@ -650,8 +582,6 @@ class _Board:
                 self.holds(key, (who[0], who[1]))
 
     def over(self) -> Row:
-        """What became of the faults that are over, those that have ended since the last look first, and what wasn't told yet last. An old ticket
-        can have the newest. Each project has the same room, so a large one doesn't push a small one out."""
         told = {id_: n for n, id_ in enumerate([*self.row["open"], *self.row.get("order", ())])}  # fmt: skip
         by = defaultdict[str, Row](dict)
         for ticket in sorted(self.there.values(), key=lambda one: one.newest, reverse=True):  # fmt: skip
@@ -665,7 +595,6 @@ class _Board:
         return past
 
     def holds(self, key: str, who: Address) -> None:
-        """What couldn't be read is tried again with the next look, and nothing else waits for it."""
         talk = self.run.talk(who)
         mine = self.lines(key)
         if not talk or mine.get("worker") == talk:

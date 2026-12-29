@@ -1,13 +1,3 @@
-"""Finished means live: what is ready on a project's main line goes out by itself, counts only once it is seen running, and goes
-back by itself if something got worse.
-
-A project says how in `[live]` of its `.harness.toml`, and this is the one place that reads it. Without that table nothing happens.
-One version is on its way at a time. The next one is looked at while the last is still watched, and follows it only if that ends well.
-
-No end code says that something is live. Only `seen` does, which the project names and which prints a commit. A version that is worse
-than the one before it goes back, unless it has changed how data is stored: then its lead is asked at once, because going back could
-lose what was written since. What nobody could look at counts as neither good nor bad, and is said."""
-
 import itertools
 import json
 import os
@@ -63,33 +53,20 @@ EACH, LANDED = "each", "landed"
 FIRST, ASKS, GOES, WATCHED = "looked at first", "waits for a yes", "going out", "watched"  # fmt: skip
 LIVE, NOT_OUT, BACK, NO_WAY = "live", "not out", "went back", "worse, and not back"
 OPEN: Final = frozenset({FIRST, ASKS, GOES, WATCHED})
-"""A run in one of these has not ended. If nobody is at work on it, it broke off."""
 AHEAD, FOLLOWS = "looked at while the last one is watched", "looked at, and goes next"
 NEXT: Final = frozenset({AHEAD, FOLLOWS})
-"""Nothing of such a run has been sent. It only counts for what comes right after the version that it was compared with (`_drops`)."""
 
 SEEN_S, LOOK_S = 60, 300
-"""So long `seen` and `look` may take."""
 QUICK_S: Final = 600
-"""What takes seconds may take so long on a busy machine. If it takes longer, nobody knows whether it is right."""
 AGAIN: Final = os.EX_TEMPFAIL
-"""`put` and `check` end with this if nobody could look at the version and nothing was sent. Then it stays and is tried again by itself."""
 LATE_S: Final = 600
-"""After so long whoever sent a version, and the lead, hear that it doesn't run yet."""
 REMOTE: Final = "origin/"
-"""So begins a main line that lies at GitHub."""
 LOOKS: Final = (0, 60, 120)
-"""So many seconds after a version is seen running it is looked at."""
 LATER_S: Final = (1800, 3600, 7200)
-"""And so long afterwards it is looked at once more, as long as it is the one that is live. Some things only show in use."""
 AWAY_S: Final = 600
-"""So often a place that was away is asked whether it answers again, and a version is tried again that nobody could look at."""
 SURE_S: Final = 10
-"""After so long a bad sign is looked at once more. Only what is bad twice counts."""
 COUNTS_S: Final = 2
-"""So often whoever looks at the next version asks whether that still counts."""
 KEPT: Final = 400
-"""So many versions are kept. In December 2026 25 went out on one day, and who counts a week needs all of them."""
 _LOOKED, _NEXT_LOCK = "looked.json", "next.lock"
 
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
@@ -107,35 +84,25 @@ _WENT: Final = ("Went back", "COULD NOT GO BACK")
 _STEP: Final = re.compile(r"^([\w@.+-]+: )?STEP ")
 _NOT_GONE: Final = "Nobody could go one of its main ways, so nobody has seen it work"
 _MENDS: Final = re.compile(r"^Mends: *(LIVE-[0-9a-f]{6})\b", re.MULTILINE)
-# Words, colours and layout go live without a reader.
 _LOOKS_ONLY: Final = frozenset(".md .rst .txt .css .scss .sass .less .svg .png .jpg .jpeg .webp .gif .ico .woff .woff2".split())  # fmt: skip
 
 
 class Plan(NamedTuple):
-    """How a project goes live. `seen` prints the commit that is live, or one line `NAME COMMIT` for each place."""
-
     put: str = ""
     seen: str = ""
     back: str = ""
     look: str = ""
-    """Prints one line for each thing that isn't as it should be, and ends with 1 if there is one."""
     quick: str = ""
-    """Anything else that takes seconds and has to be right before something is sent."""
     check: str = ""
-    """What takes minutes and has to be right as well. It runs beside the main ways."""
     yes: str = LEAD
     read: str = EACH
-    """landed: only a lead lands work, and only what they have read, so that is a yes. A no still counts."""
     on: str = ""
     line: str = ""
     limit_s: int = 1800
     aside: tuple[str, ...] = ()
-    """Files that nobody meets. A version of nothing else isn't put anywhere."""
 
 
 class Unseen(HarnessError):
-    """Nobody can see what is live, or whether a version is right, with a sentence that says why. An error alone keeps only words that can't be private."""
-
     def __init__(self, code: str, said: str) -> None:
         super().__init__(code)
         self.said = said
@@ -143,52 +110,34 @@ class Unseen(HarnessError):
 
 @dataclass
 class Run:
-    """One version on its way. Kept as JSON, so that anybody can say later what became of it. `was`: what ran in each place when it was looked
-    at first. `had`: the places where it has run, without those where the harness itself took it back."""
-
     id: str
     old: str
     new: str
     at: float
     state: str = FIRST
     unsure: bool = False
-    """Nobody could look at it. That is no fault of its own, so it is tried again without a new commit."""
     does: str = ""
-    """What it does or waits for within this state, in words."""
     since: float = 0
-    """Since when it does that."""
     why: str = ""
     by: str = ""
     title: str = ""
     commits: int = 0
     yes: str = ""
-    """Who has said yes, where the project wants one."""
     seen_at: float = 0
     ended: float = 0
     known: list[str] = field(default_factory=list[str])
-    """What was wrong already before it, by its sign."""
     later: int = 0
-    """How often it was looked at since it is live."""
     places: dict[str, str] = field(default_factory=dict[str, str])
-    """Each place with the commit that runs there."""
     away: dict[str, str] = field(default_factory=dict[str, str])
-    """Why the others have none."""
     steps: list[str] = field(default_factory=list[str])
-    """Something that a person or the lead still has to do. The version stays all the same."""
     notes: list[str] = field(default_factory=list[str])
     asks: dict[str, str] = field(default_factory=dict[str, str])
-    """Of each main way what came out differently without anybody having asked for it. Only whoever wrote it can say whether it is meant."""
     alone: list[str] = field(default_factory=list[str])
-    """The same of one machine, while it was as before on the next one. It stays here and wakes nobody."""
     was: dict[str, str] = field(default_factory=dict[str, str])
     had: list[str] = field(default_factory=list[str])
-    """The places where this version was seen."""
     missed: list[str] = field(default_factory=list[str])
-    """Places that were away when it went out, or back. They get what is live as soon as they answer."""
     decision: str = ""
-    """The question on a ticket, where the person can answer it as well."""
     told: list[str] = field(default_factory=list[str])
-    """The threads that have a line about it."""
 
     @property
     def key(self) -> str:
@@ -196,7 +145,6 @@ class Run:
 
 
 def names_commit(command: str) -> bool:
-    """Whether a command of the project says which commit it means. Any other one sees the files that lie in the main checkout."""
     return bool(_GIVEN.search(command))
 
 
@@ -205,7 +153,6 @@ def _wrong(key: str, reason: str) -> HarnessError:
 
 
 def read(table: Mapping[str, Any]) -> Plan:
-    """The table as it is meant. A name that isn't known is most likely a misspelled one, and what it says would not hold."""
     texts = (
         "put",
         "seen",
@@ -244,14 +191,11 @@ def plan(root: Path) -> Plan:
 
 class Said(NamedTuple):
     code: int | None
-    """None: it was ended because it took too long."""
     text: str
     last: str
 
 
 def call(command: str, at: Path, more: Mapping[str, str], limit_s: float, log: Path, late: Callable[[], None] | None = None, *, leaves: bool = False, stop: Stop | None = None) -> Said:  # fmt: skip
-    """Run a command of the project with everything it starts, and end all of that with it. One that `leaves` something running may do
-    so, such as a server that it has begun. `late` is called once if it still runs after ten minutes."""
     env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}  # fmt: skip
     began = time.monotonic()
     with log.open("ab") as out:
@@ -297,26 +241,21 @@ def _commit(root: Path, name: str) -> str:
 
 
 def _in(root: Path, old: str, new: str) -> bool:
-    """Whether a version has all of another one. What this repository doesn't have is in none."""
     one, other = _commit(root, old), _commit(root, new)
     return bool(one and other) and calm_git.look(root, "merge-base", one, other, missing=True).decode().strip() == one  # fmt: skip
 
 
 class Seen(NamedTuple):
     places: dict[str, str]
-    """The one place of a project that has no names for its places is called ""."""
     away: dict[str, str]
 
     @property
     def commit(self) -> str:
-        """What most places have. Of two that are as frequent the first one named."""
         all_ = [*self.places.values()]
         return max(all_, key=all_.count) if all_ else ""
 
 
 def places(root: Path, how: Plan, log: Path) -> Seen:
-    """What is live, as the project says it. An error if it can't be seen: silence is no answer. A commit that this repository
-    doesn't have is live all the same."""
     if not how.seen:
         raise Unseen("live_no_seen", "`seen` is missing in [live].")
     said = call(how.seen, root, {}, SEEN_S, log)
@@ -336,7 +275,6 @@ def places(root: Path, how: Plan, log: Path) -> Seen:
 
 
 def seen(root: Path) -> str:
-    """The commit that is live now. For whoever only wants to know that."""
     folder = store(paths.resolve(), root).parent
     log = folder / f"asked-{token_hex(3)}.log"
     try:
@@ -346,7 +284,6 @@ def seen(root: Path) -> str:
 
 
 def store(config: paths.HarnessPaths, root: Path) -> Path:
-    """All worktrees of a repository have one."""
     name = own_changes.identity(root)[:16]
     if not name:
         raise HarnessError("live_no_repository")
@@ -354,7 +291,6 @@ def store(config: paths.HarnessPaths, root: Path) -> Path:
 
 
 def runs(config: paths.HarnessPaths, root: Path) -> list[Run]:
-    """The versions of this project, the newest last."""
     kept = cast(Row, files.read_state(store(config, root), default={"runs": []}))
     known = {*Run.__dataclass_fields__}
     return [Run(**{k: v for k, v in one.items() if k in known}) for one in kept["runs"]]
@@ -362,7 +298,6 @@ def runs(config: paths.HarnessPaths, root: Path) -> list[Run]:
 
 @contextmanager
 def _changing(config: paths.HarnessPaths, root: Path) -> Generator[list[Run]]:
-    """All versions, to change them. Two programs write here: one watches a version while the other looks at the next one."""
     file = store(config, root)
     with files.exclusive_lock(file.with_name("runs.lock")):
         yield (all_ := runs(config, root))
@@ -370,7 +305,6 @@ def _changing(config: paths.HarnessPaths, root: Path) -> Generator[list[Run]]:
 
 
 def _keep(config: paths.HarnessPaths, root: Path, one: Run, *, new: bool = False) -> bool:  # fmt: skip
-    """False if it was taken away meanwhile, because what it was to follow went back. Nothing brings it in again."""
     with _changing(config, root) as all_:
         at = next((n for n, x in enumerate(all_) if x.id == one.id), len(all_))
         if there := new or at < len(all_):
@@ -380,11 +314,8 @@ def _keep(config: paths.HarnessPaths, root: Path, one: Run, *, new: bool = False
 
 class Ready(NamedTuple):
     commit: str = ""
-    """What can go out now. Empty: nothing can."""
     behind: int = 0
-    """So many commits are on the main line and not live."""
     waits: tuple[str, ...] = ()
-    """Why not more of them, each as one sentence."""
     commits: tuple[str, ...] = ()
 
 
@@ -397,9 +328,6 @@ class _Commit(NamedTuple):
 
 
 def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
-    """What `new` has and `old` hasn't, the oldest first. Of a merge only the files that aren't as Git joins them by itself. So a clash that
-    somebody has solved is in there, also if they took one side as it was, and what Git joined isn't. Git doesn't say that of a merge of
-    more than two, so there it is all that differs from any of them."""
     asked = calm_git.look(root, "log", "--topo-order", "--reverse", "--remerge-diff", "--name-only", "--format=%x01%H%x00%P%x00%ct%x00%s%x00%B%x02", f"{old}..{new}", "--")  # fmt: skip
     found = dict[str, _Commit]()
     for part in asked.decode(errors="replace").split("\1")[1:]:
@@ -414,7 +342,6 @@ def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
 
 
 def titled(its: Mapping[str, _Commit]) -> str:
-    """What the newest of these says it does. A merge only says what was joined, so it counts only if there is nothing else."""
     some = [x for x in its.values() if len(x.parents) < 2] or [*its.values()]
     return max(reversed(some), key=lambda x: x.at).title if some else ""
 
@@ -428,7 +355,6 @@ def _line(root: Path, how: Plan) -> str:
 
 
 def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bool:
-    """Whether something that came after a version that went back says that it repairs it, or takes one of its commits back."""
     from harness_core import older_git
 
     back = tuple({name for one in since.values() for name in older_git.reverts(one.text)})  # fmt: skip
@@ -436,9 +362,6 @@ def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bo
 
 
 def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False, tip: str = "") -> Ready:  # fmt: skip
-    """The newest version of the main line in which everything may go out. Whoever calls it by hand says yes to what no reader has
-    seen, and to a version that went back once. Nobody says yes to what a reader has refused. Only a part of the line is judged once
-    more by itself: it can lie beside what is live, or have what was refused without its repair."""
     tip = tip or _line(root, how)
     if not old or not tip or old == tip:
         return Ready()
@@ -481,7 +404,6 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
 
 
 def _said(config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, _Commit], now: float, tip: str, how: Plan) -> tuple[dict[str, who_read.Answer], list[str]]:  # fmt: skip
-    """What readers have said of each of these commits, and which machines can know more."""
     from harness_core import landing
 
     its = landing.said(config.state, now, since)
@@ -504,8 +426,6 @@ def _said(config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, 
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
-    """The places that were away, each with the version that it missed or still has to give back, the newest first. Only where the
-    project can do that for one place."""
     found = list[tuple[Run, str]]()
     for one in reversed(all_):
         command = {LIVE: how.put, BACK: how.back}.get(one.state, "")
@@ -516,8 +436,6 @@ def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
 
 
 def _barred(config: paths.HarnessPaths, root: Path, old: str, commit: str, since: Mapping[str, _Commit]) -> Run | None:  # fmt: skip
-    """The last version that went back, if this one still has all of it. What was put back would come again with the next one. Or the one
-    that is worse and still live, if nothing in this one repairs it and it didn't go well later."""
     settled = False
     for last in reversed(runs(config, root)):
         settled |= last.new == old and last.state == LIVE
@@ -531,8 +449,6 @@ def _barred(config: paths.HarnessPaths, root: Path, old: str, commit: str, since
 
 
 def coming(config: paths.HarnessPaths, root: Path, how: Plan, now: float) -> Run | None:  # fmt: skip
-    """What can be looked at already while the last version is watched, compared with that one. None if somebody did it already, or if a
-    question is open: what is ready later waits for the answer."""
     all_ = runs(config, root)
     last = next((x for x in reversed(all_) if x.state == WATCHED), None)
     if not last or any(x.state == ASKS for x in all_):
@@ -549,13 +465,11 @@ def _run(root: Path, old: str, new: str, now: float) -> Run:
 
 
 def _tried(all_: Sequence[Run], commit: str) -> Run | None:
-    """The last one, if it was this commit and didn't get out. It has been said why, and the same commit would say it again."""
     last = next((x for x in reversed(all_) if x.state != ASKS), None)
     return last if last and last.new == commit and last.state == NOT_OUT and not last.why.startswith(_REFUSED) else None  # fmt: skip
 
 
 def needs_nobody(how: Plan, one: _Commit) -> bool:
-    """Words, colours and layout, what nobody meets, and a merge that has changed nothing itself."""
     return all(Path(file).suffix in _LOOKS_ONLY or _aside(how, file) for file in one.files)  # fmt: skip
 
 
@@ -569,7 +483,6 @@ def _under(tip: str, since: Mapping[str, _Commit]) -> set[str]:
 
 
 def _newest(tip: str, since: Mapping[str, _Commit], good: Collection[str]) -> str:
-    """The newest commit of the line itself with nothing below it that has to wait."""
     line, at = list[str](), tip
     while at in since:
         line.append(at)
@@ -588,7 +501,6 @@ def _newest(tip: str, since: Mapping[str, _Commit], good: Collection[str]) -> st
 
 
 def _there(command: str, at: Path) -> bool:
-    """Whether the program that a command begins with is there. What the shell itself knows is there as well."""
     word = next((x for x in command.split() if not re.fullmatch(r"\w+=\S*", x)), "")
     if "/" in word and not word.startswith(("/", "~", "$", '"', "'")):
         return (at / word).exists()
@@ -597,10 +509,6 @@ def _there(command: str, at: Path) -> bool:
 
 
 def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
-    """All that takes seconds and could turn the version away later. The tools look at the whole of it, not only at what has changed: a
-    formatter also reads the code in documents. What they said of the live version already is no fault of this one. The leak
-    scan is only for a public one: elsewhere the commit is where it is already, and what stops nobody there must not stop its
-    way out."""
     wrong = list[str]()
     for name in ("put", "seen", "back", "check"):
         command = getattr(how, name)
@@ -621,7 +529,6 @@ def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
 
 
 def _tools(root: Path, how: Plan, commit: str) -> dict[str, str]:
-    """What this project looks at itself with. Nothing is laid out for one that has none."""
     there = calm_git.look(root, "ls-tree", "--name-only", commit, "--", "ruff.toml", ".ruff.toml", "pyproject.toml", "uv.lock").decode().split()  # fmt: skip
     tools = dict[str, str]()
     if {"ruff.toml", ".ruff.toml"} & {*there} or "pyproject.toml" in there and b"[tool.ruff" in calm_git.look(root, "show", f"{commit}:pyproject.toml"):  # fmt: skip
@@ -643,32 +550,26 @@ def _says_no(root: Path, commit: str, tools: Mapping[str, str], env: Mapping[str
 
 
 def _ended(name: str, said: Said) -> int:
-    """A time limit says something about whoever was busy then, and nothing about the version."""
     if said.code is None:
         raise Unseen("live_late", f"the {name} came to no end")
     return said.code
 
 
 def _public(root: Path) -> bool:
-    """Whether this repository is protected as one that everybody can read."""
     its = Repository.at(root)
     return its.strict() or bool((state := registration.load(its)) and state.strict)
 
 
 def _first_said(said: Said) -> str:
-    """A tool names the place first and counts at the end."""
     lines = [threads.one_line(x, 160) for x in said.text.splitlines() if x.strip()]
     return " … ".join(dict.fromkeys([*lines[:1], *lines[-1:]])) or said.last
 
 
 class _files_of:
-    """The files of a commit in a folder of their own, outside of every checkout, and gone afterwards."""
-
     def __init__(self, root: Path, commit: str) -> None:
         self.root, self.commit = root, commit
 
     def __enter__(self) -> Path:
-        """Nobody is at work on one version for six hours, so whoever laid out a folder that old was ended in the middle."""
         config = paths.resolve()
         base = files.ensure_private_dir(config.ensure_state_dir(config.state) / "live" / "files", base=config.state)  # fmt: skip
         for one in base.iterdir():
@@ -691,11 +592,8 @@ class _files_of:
 
 class Look(NamedTuple):
     bad: dict[str, str]
-    """Each sign by its words without numbers, so that "3 failed" and "4 failed" are one."""
     steps: list[str] = []
-    """What somebody still has to do. That is no fault of the version."""
     unsure: str = ""
-    """Why nobody can say it. Empty: somebody can."""
 
 
 def _looks(root: Path, how: Plan, one: Run, log: Path) -> Look:
@@ -714,20 +612,16 @@ def _looks(root: Path, how: Plan, one: Run, log: Path) -> Look:
 
 
 def _where(places: Mapping[str, str]) -> str:
-    """Which version is live, and in which places."""
     by = {at: [name for name, its in places.items() if its == at and name] for at in places.values()}  # fmt: skip
     return " and ".join(f"{at[:9]} is live now" + f" on {', '.join(names)}" * bool(names) for at, names in by.items())  # fmt: skip
 
 
 def _of_place(sign: str, all_: Collection[str]) -> str:
-    """The place that a sign names, as in `NAME: what is wrong`."""
     name = sign.partition(":")[0].strip()
     return name if name in all_ else ""
 
 
 class Go:
-    """One version on its way, from the first look to the last. Everything it does is in one log that stays."""
-
     def __init__(self, root: Path, by: str, *, by_hand: bool = False, unseen: bool = False) -> None:  # fmt: skip
         self.config, self.root = paths.resolve(), root
         self.by, self.by_hand, self.unseen = by, by_hand, unseen
@@ -739,9 +633,6 @@ class Go:
         self.stop = Stop()
 
     def all(self) -> list[Run]:
-        """Bring out what is ready, and then what got ready meanwhile. Another one at work does it as well. If this program
-        itself is what went out, the new one goes on with the look of the next minute (`due`). Whoever has called it has said
-        yes to what was there then, and not to what came later."""
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
@@ -759,8 +650,6 @@ class Go:
         return done
 
     def _broken_off(self) -> None:
-        """A run that nobody is at work on any more, because this machine or its program has ended in the middle. Nobody has
-        watched it to the end, so nothing follows it that was looked at meanwhile."""
         for one in runs(self.config, self.root):
             if one.state in OPEN - {ASKS}:
                 now = self._now_live(one)
@@ -777,7 +666,6 @@ class Go:
         return _keep(self.config, self.root, one, new=new)
 
     def _does(self, one: Run, what: str) -> None:
-        """What stands in brackets is why, and that may change while it still waits for the same."""
         if what.partition(" (")[0] != one.does.partition(" (")[0]:
             one.since = time.time()
         if what != one.does:
@@ -797,8 +685,6 @@ class Go:
         return None
 
     def ahead(self) -> Run | None:
-        """Look at what comes next while the last one is watched, so that it goes out as soon as that has ended well. Nothing is sent
-        here. That is for whoever watches (`_follows`)."""
         try:
             with files.exclusive_lock(self.folder / _NEXT_LOCK, timeout_s=0):
                 if not (one := coming(self.config, self.root, self.how, time.time())):
@@ -817,7 +703,6 @@ class Go:
 
     @contextmanager
     def _while_it_counts(self, one: Run) -> Generator[None]:
-        """If what it was to follow goes back, nobody needs the answer, and its room is free for others within seconds."""
         over = threading.Event()
 
         def looks() -> None:
@@ -835,8 +720,6 @@ class Go:
             beside.join()
 
     def _follows(self, live: str) -> list[Run]:
-        """What was looked at while the version that is live now was watched, the newest last. If there is only one that isn't finished,
-        it is waited for: to begin again would take longer."""
 
         def those() -> list[Run]:
             return [x for x in runs(self.config, self.root) if x.state in NEXT and x.old == live]  # fmt: skip
@@ -847,13 +730,11 @@ class Go:
         return [x for x in those() if x.state == FOLLOWS]
 
     def _drops(self, but: Run | None = None) -> None:
-        """What was looked at ahead counts no more: what it was to follow went back, or something else goes in its place."""
         if any(x.state in NEXT for x in runs(self.config, self.root)):
             with _changing(self.config, self.root) as all_:
                 all_[:] = [x for x in all_ if x.state not in NEXT or but and x.id == but.id]  # fmt: skip
 
     def one(self) -> Run | None:
-        """One version, if there is one to bring out."""
         asked = next((x for x in reversed(runs(self.config, self.root)) if x.state == ASKS), None)  # fmt: skip
         log = self.folder / "seen.log"
         log.unlink(missing_ok=True)
@@ -909,7 +790,6 @@ class Go:
         return one
 
     def _later(self, now: float) -> bool:
-        """Look at the one that is live once more after an hour. True if it went back."""
         one = next((x for x in reversed(runs(self.config, self.root)) if x.seen_at), None)  # fmt: skip
         if not one or one.state != LIVE or not self.how.look or one.later >= len(LATER_S) or now - one.seen_at < LATER_S[one.later]:  # fmt: skip
             return False
@@ -923,23 +803,18 @@ class Go:
         return True
 
     def _still(self, asked: Run, found: Ready) -> bool:
-        """Whether the question that is open still holds. What got ready since then waits for the answer and goes with the next one, or
-        a person would be asked again for each commit."""
         if asked.new not in found.commits:
             return False
         after = between(self.root, asked.new, found.commit or asked.new)
         return not _mended(asked, after, {asked.new})
 
     def _stays(self, one: Run, wrong: Sequence[str], *, said: bool = False) -> Run:
-        """Nothing was sent. Whoever wrote it and the lead hear why, once."""
         one.why = " ".join(wrong)
         if self._end(one, NOT_OUT) and not said:
             self._says(one, f"Not sent, and nothing has changed for anybody: {one.why}")
         return one
 
     def _wrong(self, one: Run) -> list[str]:
-        """What takes seconds, and then the main ways with the check of the project beside them. What is wrong for certain isn't
-        tried again because somebody else could say nothing."""
         try:
             if wrong := first(self.root, self.how, one.old, one.new, self._log(one)):
                 return wrong
@@ -957,8 +832,6 @@ class Go:
         return self._unseen(one, " ".join([*ways, *wrong])) if ways or wrong else []
 
     def _checks(self, one: Run) -> tuple[list[str], bool]:
-        """What the check of the project says against it, and whether that is only that nobody could say it. One that doesn't name `$COMMIT`
-        says something of this version only if that lies in the main checkout from its beginning to its end. Landing moves it on meanwhile."""
         from harness_core import landing
 
         if not self.how.check or landing.Lands(self.config, self.root).green(one.old, one.new):  # fmt: skip
@@ -975,7 +848,6 @@ class Go:
         return [f"The check says no: {said.last}"] if said.code else [], False
 
     def _ways(self, one: Run) -> list[str]:
-        """The main ways on both versions, where the project names some. They compare two commits and never touch what is live."""
         from harness_core import ways, ways_go
 
         if not workspace_policy.load_section(self.root, "ways"):
@@ -1006,13 +878,10 @@ class Go:
         return [f"{why}. Whoever has looked themselves sends it with `harness live go --unseen`"]  # fmt: skip
 
     def _unseen(self, one: Run, why: str) -> list[str]:
-        """A version that nobody has seen at work isn't a good one, and not a bad one either."""
         one.unsure = True
         return [f"{threads.one_line(why, 360).rstrip('.')}. It is tried again every {AWAY_S // 60} minutes, and said only once."]  # fmt: skip
 
     def _asks(self, one: Run) -> None:
-        """Once. Whoever leads the project passes it on where the person has to say it, in words that they understand. The answer counts
-        wherever it is given: by the command, on the desk, or on the ticket."""
         self._keeps(one, ASKS)
         if self.how.yes == PERSON:
             one.decision = _on_ticket(self.root, one)
@@ -1034,9 +903,6 @@ class Go:
         one.had = sorted({*one.had} | {name for name, at in now.places.items() if at == one.new})  # fmt: skip
 
     def _by_hand(self, one: Run, now: Seen) -> dict[str, str]:
-        """The places to which somebody has sent another version since this one was looked at first. It stays there. Of a place that was away
-        then, nobody knows what it had. It is from somebody if it isn't in this version, or older than what was seen there last before this
-        version. What this repository doesn't have can't be compared, so then the one before that counts."""
         found = {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name))}  # fmt: skip
         if found.keys() <= one.was.keys():
             return found
@@ -1050,8 +916,6 @@ class Go:
         return {name: at for name, at in found.items() if name in one.was or not _in(self.root, at, one.new) or older(name, at)}  # fmt: skip
 
     def _refused(self, one: Run) -> str:
-        """What a reader has said no to in this version by now. The checks take minutes, and the look at the machines most of one. A no against
-        a yes counts as well, but whoever has sent it by hand has seen the one that was there before."""
         who_read.hears(self.config.state, now := time.time())
         since = between(self.root, one.old, one.new)
         said, _ = _said(self.config, self.root, one.old, since, now, one.new, self.how)  # fmt: skip
@@ -1059,7 +923,6 @@ class Go:
         return f"{no[-1]}" + (f", and {len(no) - 1} more" if len(no) > 1 else "") + "." if no else ""  # fmt: skip
 
     def _goes(self, one: Run, *, told: bool = False) -> None:
-        """`told`: that nobody could look at it has been said already."""
         if not (now := self._now_live(one)):
             self._stays(one, self._unseen(one, "Nobody can see what is live"), said=told)  # fmt: skip
             return
@@ -1111,14 +974,12 @@ class Go:
         return f"The last it said: {threads.one_line(last, 160)}"
 
     def _there(self, one: Run) -> bool:
-        """Whether it runs in at least one place. Where it doesn't is said of each one that answers."""
         if not (now := self._now_live(one)):
             return False
         self._sees(one, now)
         return one.new in now.places.values()
 
     def _watches(self, one: Run, before: Look) -> None:
-        """For some minutes: does it still run, and is anything worse than before? Only what is bad twice counts."""
         began, unsure = self.clock(), ""
         for after in LOOKS if self.how.look else LOOKS[:1]:
             self.sleep(max(0.0, after - (self.clock() - began)))
@@ -1143,7 +1004,6 @@ class Go:
         return worse, unsure
 
     def _worse(self, one: Run, before: Look) -> tuple[dict[str, str], str]:
-        """What is worse with this version. A place to which somebody has sent another one by hand says nothing about it."""
         now = self._now_live(one)
         if not now:
             return {}, "Nobody could see whether it still runs."
@@ -1158,7 +1018,6 @@ class Go:
         return bad, its.unsure
 
     def _place_by_place(self, one: Run, worse: Mapping[str, str]) -> bool:
-        """What only some places can't take goes back there, and the others keep it. False if that isn't how it is."""
         where = {_of_place(x, one.places) for x in worse.values()}
         if not where:
             return True
@@ -1176,13 +1035,10 @@ class Go:
         return True
 
     def _data(self, one: Run) -> list[str]:
-        """What it changes in how data is stored. Going back over that could lose what was written since."""
         out = calm_git.look(self.root, "diff", "--name-only", "--no-renames", one.old, one.new, "--")  # fmt: skip
         return [x for x in out.decode(errors="replace").splitlines() if _DATA.search(x)]
 
     def _goes_back(self, one: Run, why: Sequence[str]) -> None:
-        """Everywhere, or only where this version runs if somebody has sent another one to some places. If it runs nowhere any more, somebody
-        was faster, and nothing is taken back."""
         one.why = " ".join(why)
         self._drops()
         now = self._now_live(one)
@@ -1227,9 +1083,6 @@ class Go:
             self._says(one, f"WORSE, AND IT COULD NOT GO BACK: `back` {self._how(said)}: {said.last} {bars} Seen: {one.why}")  # fmt: skip
 
     def _come_back(self, now: Seen) -> None:
-        """Each place that was away and answers now gets what is live. One that was away while a version went back gives it back as well. If
-        somebody has sent another version by hand meanwhile, to this place or to another one, nothing goes there by itself, and that is
-        said once. The next version goes to all of them."""
         for one, place in _owed(self.how, runs(self.config, self.root)):
             if place not in now.places:
                 continue
@@ -1266,7 +1119,6 @@ class Go:
         return f"live.{self.folder.name}.{one.id}"
 
     def _quiet(self, one: Run) -> None:
-        """What was said of it is over."""
         state = self.config.state
         who_hears.matter(state, self._part(one), "", "")
         if one.told:
@@ -1277,7 +1129,6 @@ class Go:
             self._keeps(one)
 
     def _says(self, one: Run, text: str) -> None:
-        """One line for the lead, and one for each thread that wrote something of it, while it can still do something."""
         head = f"{one.key}, {self.root.name} {one.new[:9]}: "
         said = threads.one_line(head + text, desk.LETTERS)
         state = self.config.state
@@ -1295,8 +1146,6 @@ class Go:
             desk.spread(state, at)
 
     def _writers(self, one: Run, world: desk.World) -> set[Address]:
-        """Whoever has handed in something of it, on any machine, and whoever made a commit of it here, wherever they are now. Whoever has taken
-        over their desk wrote none of it. A join is nobody's work."""
         its = between(self.root, one.old, one.new)
         known = readings.known(self.config.state, world, time.time())
         handed = [(x.tip, x.sender) for x in world.lines if x.ready and x.tip]
@@ -1309,8 +1158,6 @@ class Go:
         return {threads.follow(world.moves, by) for by in who}
 
     def _to_writers(self, one: Run) -> str:
-        """Its writers read once what nobody had asked for, with the old and the new line. What is left for the lead: nothing, unless none of
-        them can be reached."""
         if not one.asks:
             return ""
         state, now, here = self.config.state, time.time(), threads.machine()
@@ -1331,8 +1178,6 @@ class Go:
         return f"Nobody who wrote it can be reached, and nobody has asked for this: {' '.join(rows)}"
 
     def _still_open(self, one: Run, said: Sequence[str]) -> None:
-        """What is left to do or to know although it is live. That can wait, so it is one line on the desk of the lead, and the next version
-        takes its place."""
         state, now = self.config.state, time.time()
         with suppress(*neighbours.broken()):
             if not (here := threads.machine()):
@@ -1345,8 +1190,6 @@ class Go:
 
 
 def mine(config: paths.HarnessPaths, how: Plan) -> bool:
-    """Whether this is the machine that brings it out. Two at once would both do it, so it is the one that the project names, or else
-    the one that keeps the commits of all."""
     from harness_core import shared
 
     if how.on:
@@ -1356,7 +1199,6 @@ def mine(config: paths.HarnessPaths, how: Plan) -> bool:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    """Once a minute, from the look that runs anyway. It begins a run where the main line or the word of a reader is new."""
     from harness_core import landing, older
 
     config = paths.resolve()
@@ -1371,8 +1213,6 @@ def look(state: Path, world: desk.World, now: float) -> None:
 
 
 def hears(state: Path, now: float) -> None:
-    """Another machine has just brought something. A yes among it puts its piece on the main line right away, because a look takes a minute and
-    more, and begins only every other one. Each yes is asked for once on this machine. What goes wrong here the next look does."""
     from harness_core import landing, neighbours_list, older, readings
 
     broken = (*neighbours.broken(), LookupError, TypeError)
@@ -1394,12 +1234,10 @@ def hears(state: Path, now: float) -> None:
 
 
 def goes_by_itself(how: Plan) -> bool:
-    """Whether a yes is enough here: the harness brings it out, or merges its pull request at GitHub."""
     return bool(how.put and how.seen) or how.line.startswith(REMOTE)
 
 
 def _goes_live(root: Path) -> Plan | None:
-    """How this project goes live by itself, if it says that."""
     file = root / ".harness.toml"
     if not file.is_file() or b"[live]" not in file.read_bytes():
         return None
@@ -1408,7 +1246,6 @@ def _goes_live(root: Path) -> Plan | None:
 
 
 def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, now: float) -> None:  # fmt: skip
-    """Begin where something has changed. While somebody is at work this look doesn't count, because they may end without taking what is new."""
     last = store(config, root).with_name(_LOOKED)
     before = cast(Row, files.read_state(last, default={}))
     for one in runs(config, root):
@@ -1441,8 +1278,6 @@ def busy(lock: Path) -> bool:
 
 
 def begin(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
-    """Start it as a program of its own, which goes on when whoever has begun it is gone. Where there is a service manager it's a
-    service, so that the project's commands have the same surroundings whoever has said yes."""
     call_ = [sys.executable, "-m", "harness_cli", "live", "--workspace", str(root), "go", "--by-itself", *["--ahead"] * ahead, *["--lands"] * lands]  # fmt: skip
     if manager := shutil.which("systemd-run"):
         names = [f"--setenv={k}={v}" for k in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "T3CODE_HOME") if (v := os.environ.get(k))]  # fmt: skip
@@ -1455,8 +1290,6 @@ def begin(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
 
 
 def cut(root: Path, base: str, tip: str, found: Collection[str]) -> str:
-    """Which part of a piece could go out now, although a reader has said no to it twice: the commits that no finding is about and that
-    share no file with those. Empty if there is none, or if a finding names no file."""
     all_ = {
         id_: {*one.files} for id_, one in between(root, base, tip).items() if one.files
     }
@@ -1479,7 +1312,6 @@ def cut(root: Path, base: str, tip: str, found: Collection[str]) -> str:
 
 
 def _on_ticket(root: Path, one: Run) -> str:
-    """The same question on the newest ticket that this version names, where the person has buttons for it. Empty if there is none."""
     from harness_core import colophon_tickets
 
     its = between(root, one.old, one.new)
@@ -1495,7 +1327,6 @@ def _on_ticket(root: Path, one: Run) -> str:
 
 
 def _answered(world: desk.World, part: str, one: Run) -> tuple[str, str]:
-    """What was said to the question that is open, and by whom."""
     if one.decision:
         from harness_core import colophon_tickets
 
@@ -1520,7 +1351,6 @@ def _hears(config: paths.HarnessPaths, root: Path, world: desk.World, one: Run) 
 
 
 def answer(config: paths.HarnessPaths, root: Path, key: str, who: str, no: str = "") -> Run:  # fmt: skip
-    """The yes or the no to the version that waits for one."""
     found = [one for one in runs(config, root) if one.state == ASKS and key in ("", one.key, one.id)]  # fmt: skip
     if not found:
         raise HarnessError("live_nothing_asked")
@@ -1535,7 +1365,6 @@ def answer(config: paths.HarnessPaths, root: Path, key: str, who: str, no: str =
 
 
 def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list[str]]:  # fmt: skip
-    """Five lines: what is live, what is ready, what is on its way, what went back, and what waits and why."""
     from harness_core import landing
 
     how = plan(root)

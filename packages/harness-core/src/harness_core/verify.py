@@ -1,9 +1,3 @@
-"""Changed-files-only fast verification backpressure loop (Theo's `check:changed` pattern).
-
-Runs strictly on the agent's specified or Radar-claimed paths — never sweeps up
-unrelated dirty files in a shared checkout and never triggers repo-wide test suites.
-"""
-
 from __future__ import annotations
 
 import re
@@ -41,7 +35,6 @@ if TYPE_CHECKING:
 def group_by_repo(
     workspace: Path, rel_paths: Sequence[str], *, include_missing: bool = False
 ) -> dict[Path, list[str]]:
-    """Map workspace-relative paths to their owning git repo and repo-relative path."""
     ws = workspace.resolve()
     repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
     grouped: dict[Path, list[str]] = {}
@@ -63,8 +56,6 @@ def group_by_repo(
 
 
 def _find_tool(repo: Path, name: str) -> list[str] | None:
-    """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH. Pyright takes the first Python on the path, and
-    calls all wrong that isn't installed there, so it is told which one."""
     pythons = (repo / one / "bin" / py for one in (".venv", "venv") for py in ("python", "python3"))  # fmt: skip
     python = next(filter(Path.is_file, pythons), None) if name == "pyright" else None
     its = ["--pythonpath", str(python)] if python else []
@@ -103,7 +94,6 @@ def is_test_file(path: Path) -> bool:
 
 
 def test_candidates(source: str) -> list[str]:
-    """Every explicit or adjacent name considered on disk and in a Git tree."""
     path = Path(source)
     if is_test_file(path):
         return [source]
@@ -138,7 +128,6 @@ def select_tests(
     inventory: Container[str] | None = None,
     deleted: Container[str] = (),
 ) -> Selection:
-    """Merge explicit, adjacent and policy-declared tests in the owning checkout."""
     prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
     selected: set[str] = set()
     untested: list[str] = []
@@ -195,7 +184,6 @@ def _run_step(
     timeout: int = 60,
     only: str = "",
 ) -> StepResult:
-    """With `only`, a tool that got to its end has found nothing but the lines that fit."""
     t0 = time.monotonic()
     repo_label = (
         repo.name if repo == workspace else repo.relative_to(workspace).as_posix()
@@ -284,7 +272,6 @@ def receipt_plans(ws: Path, rec: dict[str, Any]) -> list[verify_plan.Plan]:
 def proof_refusals(
     ws: Path, asks: Sequence[tuple[dict[str, Any], bool]]
 ) -> dict[tuple[str, bool], str]:
-    """Validate a batch against its recorded trees and today's effective settings."""
     from harness_core import proof_plan
 
     return proof_plan.refusals(ws, asks)
@@ -312,7 +299,6 @@ def compare_paths(
 
 
 def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
-    """Who still imports a Python file that is gone. Whatever else is wrong with those files isn't of this change."""
     lost = [t for t in targets if t.endswith(".py") and not (ws / t).exists()]
     steps: list[StepResult] = []
     for repo, files in group_by_repo(ws, lost, include_missing=True).items():

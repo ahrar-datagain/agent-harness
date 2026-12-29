@@ -1,5 +1,3 @@
-"""The sentences and examples that people see on a project page and on the page of each change."""
-
 import os
 import re
 import sqlite3
@@ -19,14 +17,11 @@ from harness_core.threads import Address
 
 KEPT_S: Final = desk.KEPT_S
 WORK_S: Final = 6 * KEPT_S
-"""How long the desk keeps a writer’s assignment after a description or a hand-in."""
 SHORT: Final = 12
 SAID: Final = 160
 ROWS: Final = 12
 WIDTH: Final = 100
-"""So much of an output somebody takes in at a glance."""
 NOTHING: Final = "nothing"
-"""What stands for an output if there was none, or if what was done didn't exist yet."""
 _BIG: Final = 1 << 18
 
 _DDL: Final = """
@@ -41,14 +36,9 @@ CREATE TABLE IF NOT EXISTS desk_shown(
   at REAL NOT NULL, PRIMARY KEY(thread, unit, tip)
 ) STRICT, WITHOUT ROWID;
 """
-"""Tables of their own beside the lines. A session that still runs the older harness writes whole rows into theirs. A line only
-keeps the last word about a unit, and which commits it has handed in is needed for as long as a version can bring them.
-`desk_shown` is what each of these commits has for people. It isn't in `desk_handed`, because an older harness fills all columns there."""
 
 
 def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bool:
-    """In one sentence for people what a piece is. It holds until somebody says another one, whatever line follows. True if it
-    takes the place of one that was about a commit handed in since."""
     with desk.writing(state, also=_DDL) as db:
         ask = "SELECT 1 FROM desk_people p JOIN desk_handed h USING(thread, unit) WHERE thread = ? AND unit = ? AND text <> ?"  # fmt: skip
         other = db.execute(ask, (mine[1], unit, text)).fetchone()
@@ -62,15 +52,12 @@ def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bo
 
 
 class Shown(NamedTuple):
-    """What a hand-in has for people: what is new for them, and what came out before and comes out now."""
-
     people: str = ""
     before: str = ""
     now: str = ""
 
 
 def _keep(db: sqlite3.Connection, mine: Address, unit: str, tip: str, its: Shown, now: float) -> None:  # fmt: skip
-    """What is said anew takes the place of the old. What isn't said again stays, and the two outputs only change together."""
     db.execute(
         """INSERT INTO desk_shown(thread, unit, tip, people, before, now, at) VALUES(?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(thread, unit, tip) DO UPDATE SET at = excluded.at,
@@ -82,7 +69,6 @@ def _keep(db: sqlite3.Connection, mine: Address, unit: str, tip: str, its: Shown
 
 
 def adds(state: Path, mine: Address, unit: str, its: Shown, now: float) -> bool:
-    """The same for what is handed in already: the last commit of this unit. False if there is none."""
     with desk.writing(state, also=_DDL) as db:
         ask = "SELECT tip FROM desk_handed WHERE thread = ? AND unit = ? ORDER BY at DESC LIMIT 1"  # fmt: skip
         last = db.execute(ask, (mine[1], unit)).fetchone()
@@ -92,7 +78,6 @@ def adds(state: Path, mine: Address, unit: str, its: Shown, now: float) -> bool:
 
 
 def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Shown = Shown(), *, repair_of: str = "") -> None:  # fmt: skip
-    """This commit is of this unit, whatever a list of a version calls it later. The first time counts."""
     with desk.writing(state, also=_DDL) as db:
         row = mine[1], unit, tip[:SHORT], now
         if repair_of and unnoticed(its.people):
@@ -113,7 +98,6 @@ def _present(db: sqlite3.Connection) -> bool:
 
 
 def writers(db: sqlite3.Connection, now: float) -> set[str]:
-    """The full local set before retiring an assignment, including a hand-in still awaiting publication."""
     if not _present(db):
         return set()
     ask = "SELECT thread FROM desk_people WHERE at >= ?1 UNION SELECT thread FROM desk_handed WHERE at >= ?1"
@@ -121,7 +105,6 @@ def writers(db: sqlite3.Connection, now: float) -> set[str]:
 
 
 def _said(state: Path) -> Row:
-    """What the agents of this machine have said for people, the newest first."""
     found: Row = {"said": [], "handed": []}
     with migration_view.opened(desk.store(state)) as db:
         if db is None or not _present(db):
@@ -141,13 +124,10 @@ _COMMIT: Final = re.compile(r"[0-9a-f]{12,64}")
 
 
 def everywhere(config: paths.HarnessPaths) -> Row:
-    """Older machines need four empty fields to read the descriptions and hand-ins."""
     return _said(config.state) | {"checks": [], "shows": [], "wrong": "", "unread": ""}
 
 
 class Forms(NamedTuple):
-    """The simple forms of `neighbours_list`, which has the one door for all that other machines say."""
-
     id: Callable[[Any], str]
     time: Callable[[Any], float]
     text: Callable[[Any], str]
@@ -155,15 +135,12 @@ class Forms(NamedTuple):
 
 
 def _received(said: Any) -> str:
-    """An output as `output` leaves it, or nothing."""
     rows = said.split("\n") if isinstance(said, str) else []
     fits = len(rows) <= ROWS + 1 and all(len(one) <= WIDTH and one.isprintable() for one in rows)  # fmt: skip
     return "\n".join(rows) if fits else ""
 
 
 def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Shown]:
-    """What each commit handed in has for people, by the thread, the unit and the beginning of the commit. Of all machines, and of
-    this one as it is right now."""
     parts = {**world.boards, world.here: (0.0, _said(state))}
     return {
         ((machine, row["thread"]), row["unit"], row["tip"]): Shown(
@@ -175,7 +152,6 @@ def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Show
 
 
 def beside(its: Shown | None) -> list[str]:
-    """The same below a line of the desk."""
     if not its:
         return []
     out = [f"  For people: {its.people}"] if its.people else []
@@ -187,7 +163,6 @@ def beside(its: Shown | None) -> list[str]:
 
 
 def plain(said: Any, form: Forms) -> Row:
-    """The sentences and examples shared by another machine."""
     id_, time_, text = form.id, form.time, form.text
 
     def described_(row: Row) -> Row:
@@ -212,12 +187,10 @@ OTHER: Final = "It takes the place of your last sentence, also for what you have
 
 
 def unnoticed(people: str) -> bool:
-    """A writer can give a reason after 'nothing'."""
     return not people or bool(desk.NOTHING.match(people) or re.match(r"nothing(?:\s*[.:,;—–-]| to see\b| for people\b)", people, re.I))  # fmt: skip
 
 
 def fits(text: str) -> str:
-    """A sentence for people, checked by what this machine knows of private names. The machine that publishes looks again."""
     said = desk.clean(text, "the sentence for people", SAID)
     _nothing_private(said, "This sentence has")
     return said
@@ -233,7 +206,6 @@ def _nothing_private(said: str, what: str) -> None:
 
 
 def output(path: str, flag: str) -> tuple[str, str]:
-    """What came out, as it stands in a file: as much as somebody takes in at a glance. And what the writer has to hear of the rest."""
     from harness_core import credential_text, screen
 
     if desk.NOTHING.fullmatch(path.strip()):

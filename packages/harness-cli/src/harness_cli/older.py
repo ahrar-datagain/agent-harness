@@ -73,7 +73,6 @@ def _show(state: Path, world: desk.World, what: str) -> Answer:
 
 
 def _ahead(state: Path, its: Sequence[Open]) -> list[Open]:
-    """The same ones, each with the commit here that names it and isn't live yet."""
     roots, of = older.repositories(state), dict[str, str]()
     for repo in {one.repo for one in its} & roots.keys():
         with suppress(HarnessError, OSError, ValueError):
@@ -82,7 +81,6 @@ def _ahead(state: Path, its: Sequence[Open]) -> list[Open]:
 
 
 def _known(state: Path, world: desk.World, ids: Sequence[str]) -> list[Open]:
-    """Two numbers may have become one fault."""
     if not all(id_.strip() for id_ in ids):
         raise desk.No("older_unknown", "One of the numbers is empty, so nothing is changed. Perhaps a variable has nothing in it.")  # fmt: skip
     its = older.open_(state, world)

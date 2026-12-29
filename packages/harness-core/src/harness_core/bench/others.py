@@ -1,7 +1,3 @@
-"""Steps and messages of agents whose provider leaves no record that we read, such as Antigravity: T3 keeps them for every provider.
-
-Claude and Codex are read from their own files, because those also hold what was done outside T3."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +10,6 @@ from harness_core import t3_runs
 from harness_core.errors import HarnessError
 
 type Row = tuple[Any, ...]
-"""One step or message: its ID, kind, time, what it is about (JSON), the run, how that ended, and the folder of the thread."""
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _RUNS: Final = "orchestration_v2_projection_runs"
@@ -31,7 +26,6 @@ _INDEXES: Final = {
     _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal"),
 }
 OWN_FILES: Final = ("claudeAgent", "codex")
-"""These are read from their own files (`history_sessions`)."""
 _ABOUT: Final = "json_extract(i.payload_json, '$.text', '$.toolName', '$.input', '$.title', '$.fileName', '$.pattern')"  # fmt: skip
 _ASKED: Final = f"""
     SELECT r.thread_id, i.turn_item_id, i.type, coalesce(json_extract(i.payload_json, '$.completedAt'), i.updated_at), {_ABOUT}, i.run_id, r.status,
@@ -42,15 +36,12 @@ _ASKED: Final = f"""
      WHERE r.provider NOT IN ({", ".join("?" * len(OWN_FILES))}) AND (r.completed_at IS NULL OR r.completed_at >= json_extract(k.value, '$[1]'))
        AND i.type IN ({", ".join("?" * 7)}) AND json_valid(i.payload_json)
 """
-"""By way of the runs: a thread can have a hundred thousand items, and only those of new runs are read."""
 FIRST_S: Final = 16 * 86_400
-"""So far back goes the first look at a thread. That is what two weeks of the numbers need. T3's store can be some fifty gigabytes large."""
 MESSAGE: Final = "assistant_message"
 _KINDS: Final = (MESSAGE, "command_execution", "dynamic_tool", "file_change", "file_search", "web_search", "subagent")  # fmt: skip
 
 
 def rows(since: Mapping[str, float]) -> dict[str, list[Row]]:
-    """By thread, what was done there since then, in its order. A machine without T3 has none of these."""
     asked = [(thread, datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%S")) for thread, at in since.items()]  # fmt: skip
     functions, found = ("coalesce", "json_extract", "json_valid"), defaultdict[str, list[Row]](list)  # fmt: skip
     try:

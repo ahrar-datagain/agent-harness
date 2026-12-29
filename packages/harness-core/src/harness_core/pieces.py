@@ -1,7 +1,3 @@
-"""What was found goes into the list of the ticket where it belongs, instead of into a ticket of its own.
-
-Colophon has the record. Nothing is kept here, and nothing goes there by itself: somebody chooses the ticket."""
-
 import json
 import math
 import re
@@ -21,37 +17,29 @@ _COMMON: Final = frozenset(
     "the and for with that this not are its from has have but than then one can when only each which they their them there"
     " was were will what who any all does into".split()
 )
-# A line of a file: a heading, an entry of a list, or the beginning of a block of code.
 _HEAD: Final = re.compile(r"(#{1,6})\s+")
 _ITEM: Final = re.compile(r"(\s*)(?:[-*+]|\d+[.)])\s+")
 _CODE: Final = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)?(```+|~~~+)[^`]*$")
 _SENTENCE: Final = re.compile(r".{25,}?[.?!](?=\s|$)")
 _W: Final = "(?:CRITICAL|HIGH|MEDIUM|LOW)"
 _WEIGHT: Final = re.compile(rf"\b{_W}\b")
-# The two forms of a finding, this and `_LISTED`. Of a weight elsewhere nobody knows what it means.
 _HEADED: Final = re.compile(rf"(?:\d+[.)]?\s+)?{_W}(?:\s*[:—–]|\s+-)\s*\S")
 _LISTED: Final = re.compile(rf"(?:\*\*|\[)?{_W}\b(?!-\w)\W*\w")
 _NEAR: Final = re.compile(rf"(?!\s*\|)\W*(?:\*\*[^*]*?\b{_W}\b|(?:[A-Z][A-Z\d-]*\d\W+)?{_W}\b|(?i:{_W})\s*[:*\])]|(?i:severity|priority)\W+(?i:{_W})\b)")  # fmt: skip
-# In the place of its weight, once it is repaired. It needs no line any more.
 _GONE: Final = re.compile(r"(?:\*\*)?GONE\b")
 FORM: Final = "A finding is `### HIGH: what is wrong` with all about it below, or `- LOW: what is wrong` in a list that isn't indented."  # fmt: skip
 _ITSELF: Final = frozenset(
     "key project type summary description status status_category version rank parent reporter created_by created_at updated_at"
     " permissions conversations_enabled can_link_creator client_ref transitions".split()
 )
-"""What a ticket says of itself. All else would be lost with it, but `_ALONG` goes into its line."""
 _ALONG: Final = ("priority", "labels", "components", "due", "due_at", "fields")
 _TIMES: Final = ("estimate_s", "remaining_s", "spent_s")
 _GIVEN: Final = frozenset("id kind state title origin position human_required proof_required owner_mode".split())  # fmt: skip
-"""What an entry that its type has given to every ticket says of itself."""
 _COUNTS: Final = frozenset("todo_count criterion_count proof_missing human_count missing_definition".split())  # fmt: skip
-"""What Colophon says of its own counts."""
 _REASON: Final = re.compile(r"Define at least one verifiable outcome in Definition of Done\.|(?:Finish|Verify|Provide evidence for) \d+ [a-z -]+\.")  # fmt: skip
 
 
 class No(HarnessError):
-    """Why nothing comes of it, in a sentence for whoever ran the command."""
-
     def __init__(self, code: str, said: str) -> None:
         super().__init__(code)
         self.said = said
@@ -66,7 +54,6 @@ class Piece(NamedTuple):
 
 
 def known(said_: object, *needs: str) -> list[Row]:
-    """These rows of an answer of Colophon, if they have what is needed. Whatever breaks after that is our own."""
     rows = cast(list[object], said_) if isinstance(said_, list) else [None]
     if any(not isinstance(one, dict) or not {*needs} <= cast(Row, one).keys() for one in rows):  # fmt: skip
         raise No("colophon_form", "Colophon has answered in a form that can't be read here.")  # fmt: skip
@@ -74,8 +61,6 @@ def known(said_: object, *needs: str) -> list[Row]:
 
 
 def _pages(*words: str, of: str) -> tuple[list[Row], int]:
-    """All that these words ask for, and the version of the ticket at the first page. Whoever writes names that one, so if
-    somebody has changed the ticket between two pages, Colophon refuses it, and all is read anew."""
     found: list[Row] = []
     seen: list[Row] = []
     while not seen or seen[-1]["next"]:
@@ -89,12 +74,10 @@ def _pages(*words: str, of: str) -> tuple[list[Row], int]:
 
 
 def subjects(project: str) -> set[str]:
-    """The types that have other tickets below them."""
     return {kind.id for kind in colophon_tickets.project_requirements(project).types if kind.level > 0}  # fmt: skip
 
 
 def opened(project: str) -> list[Piece]:
-    """The open tickets of a project with their open lines, without the subjects."""
     asked = f"project = {project} AND statusCategory != done"
     rows = colophon_tickets.call(["issue", "list", asked, "--all", "--limit", "200", "--json"], timeout=90)  # fmt: skip
     above = subjects(project)
@@ -106,7 +89,6 @@ def opened(project: str) -> list[Piece]:
 
 
 def _coded(text: str) -> tuple[list[tuple[int, str, str]], int]:
-    """Each line with its number, and whether it begins a block of code or stands in one. Then where one begins that never ends."""
     rows: list[tuple[int, str, str]] = []
     code, since = "", 0
     for at, line in enumerate(text.expandtabs(4).splitlines(), 1):
@@ -120,7 +102,6 @@ def _coded(text: str) -> tuple[list[tuple[int, str, str]], int]:
 
 
 def prose(text: str) -> str:
-    """Leave out quoted examples and fenced or indented code before looking for instructions to act on."""
     return "\n".join(
         line
         for _, line, code in _coded(text)[0]
@@ -131,7 +112,6 @@ def prose(text: str) -> str:
 
 
 def below(text: str, name: str) -> str:
-    """What stands under the headings with this name, for `findings`. A finding on the same level ends none of them."""
     rows: list[str] = []
     level = 0
     for _, line, code in _coded(text)[0]:
@@ -148,13 +128,6 @@ def below(text: str, name: str) -> str:
 
 
 def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]]]:
-    """What a file says, one by one, what is left out of it, and each line of which nobody knows for certain what is meant,
-    with its number and the reason.
-
-    Two forms count: a heading that begins with its weight, with all below it up to the next one of the same or a higher level,
-    and an entry of a list that isn't indented and begins with its weight. `over` is the level of the heading whose finding we
-    are in, `entry` whether we are in an entry, and `plain` has the entries of this list without a weight. What stands below one
-    that is repaired is no part of it."""
     parts: list[tuple[int, int, str, list[str]]] = []
     gap = True
     lines_, since = _coded(text)
@@ -211,16 +184,10 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
 
 
 def words(text: str) -> Counter[str]:
-    """The words of a text that say what it is about, and how often each stands there."""
     return Counter(w for w in _WORD.findall(text.lower()) if w not in _COMMON)
 
 
 def index(pieces: Sequence[Piece]) -> Callable[[str], list[tuple[Piece, list[str]]]]:
-    """Which tickets are most like a text, and the words that say so. What they have is read once for all texts.
-
-    A ticket is what stands in it: its name and its lines, each by itself, so a long list doesn't win by its length. The three
-    lines that are most alike count most. On 506 real tickets the right one was among the first eight for 84%, and for 75%
-    where they had no names yet."""
     has = [(n, words(one)) for n, piece in enumerate(pieces) for one in (f"{piece.title} {piece.subject}", *piece.lines)]  # fmt: skip
     often = Counter(word for _, words in has for word in words)
 
@@ -248,11 +215,9 @@ def index(pieces: Sequence[Piece]) -> Callable[[str], list[tuple[Piece, list[str
 
 
 def _ways(row: Row) -> list[str]:
-    """The steps that close a ticket without calling it done."""
     return [step["name"] for step in row["transitions"] if step.get("outcome") == "cancelled" and not step.get("person_only")]  # fmt: skip
 
 
-# `False` and 0 are none of these: somebody may have meant them.
 _NOTHING: Final[tuple[Any, ...]] = (None, "", [], {})
 
 
@@ -261,7 +226,6 @@ def _said(value: Any) -> Any:
 
 
 def _own_list(row: Row) -> list[str]:
-    """What stands in the list of a ticket that its type hasn't given to every ticket."""
     work = cast(Row, _said(row.get("work")) or {})
     if not {"todo_count", "criterion_count", "blocked_reasons"} <= work.keys():
         return ["work"]
@@ -276,8 +240,6 @@ def _own_list(row: Row) -> list[str]:
 
 
 def more(row: Row) -> list[str]:
-    """What a ticket holds beyond its text, by name. Whatever isn't known for certain counts, and so does what is missing.
-    Whoever has opened it is told of it, always, and stands wherever a person is named, so that alone counts for nothing."""
     who = {"person": cast(Row, row.get("reporter") or {}).get("person")}
     none: Row = {"items": [], "total": 0}
     empty: dict[str, list[Any]] = {
@@ -300,14 +262,11 @@ def more(row: Row) -> list[str]:
 
 
 def told(row: Row) -> str:
-    """All that a ticket says, if there is nothing more in it."""
     along = [f"{name}: {json.dumps(row[name], ensure_ascii=False)}" for name in _ALONG if row.get(name)]  # fmt: skip
     return " ".join(" ".join((f"{row['summary']}.", row.get("description") or "", *along)).split())  # fmt: skip
 
 
 def line(key: str, text: str, row: Row | None = None) -> Row:
-    """A finding as a line of a ticket. The same words in the same ticket are the same line, whoever says them again, and so is
-    the same ticket that becomes one."""
     end = f" · {row['key']}" if row else ""
     first = found[0] if (found := _SENTENCE.match(text)) else text
     first = " ".join(row["summary"].split()) if row else first
@@ -318,8 +277,6 @@ def line(key: str, text: str, row: Row | None = None) -> Row:
 
 
 def put(key: str, lines: Sequence[Row], anew: bool) -> list[Row]:
-    """Write these lines into the list of a ticket with one call, and say which were there already. `anew` also writes those
-    again whose words have changed."""
     for _ in range(3):
         version = 0
         try:
@@ -336,8 +293,6 @@ def put(key: str, lines: Sequence[Row], anew: bool) -> list[Row]:
 
 
 def fold(row: Row, into: str) -> list[str]:
-    """Close a ticket that is a line of another one now. If it is closed already, another agent may have done the same, or
-    something else."""
     why = f"It is a line of {into} now."
     try:
         colophon_tickets.call(["issue", "move", row["key"], _ways(row)[0], "--if-version", str(row["version"]), "--comment", why, "--json"])  # fmt: skip

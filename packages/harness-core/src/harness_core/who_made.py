@@ -1,9 +1,3 @@
-"""Which thread wrote a commit or worked at a path at a given moment, by the runs and steps of T3. The one place for this question, for whoever asks.
-
-A commit keeps the time and the subject of its first moment, also when it is laid anew. So this finds whoever wrote it, and nobody
-who only carried it on, holds its branch, handed it in or read it. On one busy day one machine knew 147 of 170, and named none
-wrongly as far as could be seen. The rest came from other machines."""
-
 import json
 import sqlite3
 import time
@@ -41,9 +35,7 @@ _MADE: Final = f"""
  SELECT updated_at, thread_id {_STEPS} AND ordinal BETWEEN ?2 AND ?3 AND type = 'command_execution' AND updated_at BETWEEN ?4 AND ?5
    AND instr(payload_json, ?6) AND (instr(payload_json, '] ' || ?6) OR instr(payload_json, 'commit -'))
  ORDER BY updated_at LIMIT 1"""
-"""Git says "[branch 0123abcd] subject", or nothing with -q. Then the subject stands in the command."""
 _ROUND: Final = 40
-"""The steps of a run have numbers in the order of their time. The most that one was off by was 6."""
 
 
 _CHANGES: Final = f"""
@@ -58,8 +50,6 @@ _CHANGES: Final = f"""
 def changes(
     times: Collection[float], prefix: str, until: float
 ) -> Iterator[tuple[str, str, str]]:
-    """Completed steps around these times. The caller checks the actual path and action. Look up all runs once, and
-    release T3 between batches. A long run can span several of the times, but is read only once."""
     if not times:
         return
     starts = sorted(utc(at - 2) for at in times)
@@ -85,8 +75,6 @@ def changes(
 
 
 def _step(db: sqlite3.Connection, run: str, low: int, high: int, at: str) -> int:
-    """The first step of a run that ended at this time or later, by the index. To read all steps of the runs of one moment took more
-    than 3 seconds in the largest store, which has 54 GB. This way the longest single question took 0.7."""
     while low < high:
         half = (low + high) // 2
         # harness: allow-loop-io some ten steps instead of all
@@ -96,7 +84,6 @@ def _step(db: sqlite3.Connection, run: str, low: int, high: int, at: str) -> int
 
 
 def _ran(db: sqlite3.Connection, runs: Sequence[tuple[str, str, str]], subject: str, since: str, end: str) -> str:  # fmt: skip
-    """In whose run a commit with this subject ended between these times. Without a subject every step would fit."""
     if not subject:
         return ""
     made, said = (
@@ -115,9 +102,6 @@ def _ran(db: sqlite3.Connection, runs: Sequence[tuple[str, str, str]], subject: 
 
 
 def threads_of(repo: Path, commits: Collection[str], seconds: float) -> dict[str, str]:
-    """The thread of this machine for each of these commits of the repository, or "" if none here made it. What doesn't fit into
-    the time is left out. Whoever asks comes again, and by then what was read is in memory. Nine of ten steps end within the
-    first seconds that are looked at, and a longer time costs that much more."""
     if not commits:
         return {}
     raw = own_changes.ask(repo, "log", "--no-walk=unsorted", "--format=%H%x00%at%x00%s", *commits)  # fmt: skip

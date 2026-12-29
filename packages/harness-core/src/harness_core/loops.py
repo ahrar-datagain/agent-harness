@@ -1,5 +1,3 @@
-"""Whether a call in a Python loop is made once for each row, or its loop only waits, or goes through a list in the code, batches or stores."""
-
 from __future__ import annotations
 
 import ast
@@ -17,12 +15,10 @@ _WAITS: Final = frozenset({"sleep", "wait", "wait_for"})
 _NUMBERS: Final = frozenset({"float", "int", "max", "min", "round"})
 _GROWS: Final = frozenset({"add", "append", "extend", "insert", "setdefault", "update"})
 _FEW: Final = 10
-"""So many rounds of a `range` in the code are no rows, and a step of so many makes batches."""
 _CONSTANT: Final = re.compile(r"_*[A-Z][A-Z0-9_]+")
 _TAKES: Final = frozenset(
     "advance get get_nowait next pop popitem popleft read readline recv send take".split()
 )
-"""Calls that can give something else each time, although they are given the same."""
 
 
 def last_name(expr: ast.expr) -> str | None:
@@ -39,7 +35,6 @@ def _names(node: ast.AST, how: type[ast.expr_context] = ast.Load) -> Counter[str
 
 
 def _chain(node: ast.expr | None) -> Iterator[ast.expr]:
-    """What a call is made on, step by step, from the last call back to the name it all begins with."""
     while node:
         yield node
         match node:
@@ -50,14 +45,12 @@ def _chain(node: ast.expr | None) -> Iterator[ast.expr]:
 
 
 def _place(node: ast.expr) -> str:
-    """The name of a variable, or of an attribute with its dot. With brackets behind it, it is the same place."""
     while isinstance(node, ast.Subscript):
         node = node.value
     return f".{node.attr}" if isinstance(node, ast.Attribute) else last_name(node) or ""
 
 
 def _bound(node: ast.AST) -> Iterator[tuple[str, ast.expr]]:
-    """Each plain name that gets a value here, with that value. What a `with` opens is such a value too."""
     for n in ast.walk(node):
         match n:
             case ast.Assign(targets=[ast.Name(id=name)], value=value):
@@ -73,7 +66,6 @@ def _bound(node: ast.AST) -> Iterator[tuple[str, ast.expr]]:
 
 
 def _touched(loop: ast.AST) -> set[str]:
-    """What can be something else in the next round: names that get a value, and those that something is put into or taken from."""
     found = {*_names(loop, ast.Store)}
     for n in ast.walk(loop):
         match n:
@@ -93,7 +85,6 @@ def _touched(loop: ast.AST) -> set[str]:
 
 
 def _by_the_clock(value: ast.expr, touched: set[str]) -> bool:
-    """A time, or how much of it is left. Nothing that also says which row it is."""
     match value:
         case ast.Call(func=func) if last_name(func) in _CLOCKS:
             return True
@@ -127,7 +118,6 @@ def _waits(loop: ast.AST, timed: set[str]) -> bool:
 
 
 def _asked_again(loop: ast.For | ast.AsyncFor | ast.While, call: ast.Call) -> bool:
-    """Whether this call asks the same thing in each round, until it is there or the time is over."""
     if not isinstance(loop, ast.While) and not (
         isinstance(loop.iter, ast.Call)
         and last_name(loop.iter.func) in {"range", "count"}
@@ -189,7 +179,6 @@ def _asked_again(loop: ast.For | ast.AsyncFor | ast.While, call: ast.Call) -> bo
 
 
 def _inside(scope: ast.AST) -> Iterator[ast.AST]:
-    """What belongs to a function itself, without the functions and classes in it."""
     todo = [*ast.iter_child_nodes(scope)]
     while todo:
         yield (one := todo.pop())
@@ -198,7 +187,6 @@ def _inside(scope: ast.AST) -> Iterator[ast.AST]:
 
 
 def _written(name: str, scope: ast.AST) -> bool:
-    """Whether this name stands for items that its function names itself: given once, not by a caller, and nothing is put in later."""
     if _names(scope, ast.Store)[name] != 1:
         return False
     for n in ast.walk(scope):
@@ -224,7 +212,6 @@ def _written(name: str, scope: ast.AST) -> bool:
 
 
 def _few(args: Sequence[ast.expr]) -> bool:
-    """Whether `range` with these arguments goes round a few times, or in steps."""
     numbers = [n.value for n in args if isinstance(n, ast.Constant)]
     if len(args) == 3 and not isinstance(args[2], ast.Constant):
         return isinstance(args[2], ast.Name | ast.Attribute)
@@ -235,7 +222,6 @@ def _few(args: Sequence[ast.expr]) -> bool:
 
 
 def _no_rows(over: ast.expr, scope: ast.AST) -> bool:
-    """Whether a loop over this goes through what the code itself names, or through batches."""
     match over:
         case ast.Constant():
             return True
@@ -273,7 +259,6 @@ def _no_rows(over: ast.expr, scope: ast.AST) -> bool:
 
 
 def _own_store(loop: ast.For | ast.AsyncFor | ast.comprehension, call: ast.Call) -> bool:  # fmt: skip
-    """Whether each round asks a database of its own, so that no one question could be asked of all."""
     named = last_name(call.func) or ""
     if not (
         named.startswith("execute")
@@ -291,7 +276,6 @@ def _own_store(loop: ast.For | ast.AsyncFor | ast.comprehension, call: ast.Call)
 
 
 def _goes_on(block: Sequence[ast.AST], call: ast.Call, ends: tuple[type[ast.stmt], ...] = (ast.Return, ast.Raise, ast.Break)) -> bool | None:  # fmt: skip
-    """Whether a loop can come round again after this call. None if the call isn't in this block."""
     for at, one in enumerate(block):
         if not any(n is call for n in ast.walk(one)):
             continue
@@ -315,7 +299,6 @@ def _goes_on(block: Sequence[ast.AST], call: ast.Call, ends: tuple[type[ast.stmt
 
 
 def per_row(loop: Loop, call: ast.Call, scope: ast.AST) -> bool:
-    """Whether this loop makes the call for each of its rows. The scope is the function around it."""
     if not isinstance(loop, ast.While) and (
         _no_rows(loop.iter, scope) or _own_store(loop, call)
     ):

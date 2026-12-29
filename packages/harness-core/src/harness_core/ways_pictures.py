@@ -1,5 +1,3 @@
-"""Before and after a changed step in a way with invented data. Pictures never go into the verdict."""
-
 import json
 import re
 import shutil
@@ -27,7 +25,6 @@ class Pair(NamedTuple):
 
 
 def keep(back: Path, store: Path, record: Row) -> None:
-    """Across retries, only ways without a pair of successful old runs are asked again."""
     try:
         offered = json.loads((back / "pictures.json").read_text())
         counts = record.setdefault("counts", {})
@@ -62,7 +59,6 @@ def expire(config: paths.HarnessPaths, now: float) -> None:
 
 
 def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]], *, record: bool = True) -> dict[str, list[Pair]]:  # fmt: skip
-    """All changes of this version, keyed by their tips, with their repository-relative files."""
     from harness_core import ways
 
     result: dict[str, list[Pair]] = {}

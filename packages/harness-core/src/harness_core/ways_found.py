@@ -1,8 +1,3 @@
-"""The ways of a program, found in its code (`where_ways`) and kept: with names, once for each commit across machines.
-
-A small model names them in one call, and is asked again only for what has changed. It gets the labels that stand in the code and the
-names of the data, never code. Without it, those labels are the names. Everybody else reads what is kept, in milliseconds."""
-
 import json
 import re
 import time
@@ -30,23 +25,15 @@ from harness_core.where_ways import WRITES, Deed, Way
 type Row = dict[str, Any]
 
 FORM: Final = 3
-"""It goes up when the same commit gives other ways."""
 _NAMED: Final = frozenset((1, 2, FORM))
-"""From a row in one of these forms the names are taken over, so that nobody is asked for them again."""
 WAIT_S: Final = 120.0
 EACH: Final = 3
-"""In so many ways a place can lie at most. What lies in more is there for all of them and says nothing."""
 DATA: Final = 6
-"""So many tables or files of a step are named, those that say most about it first."""
 SCREENS: Final = 3
 BESIDE: Final = 12
-"""So much of what lies on no way is named."""
 WAY, STEP = 45, 34
-"""So many letters a name has at most. A picture has no room for more."""
 _READ: Final = 0.3
-"""If the screens are known to ask for more of the addresses than this share, the others are asked by nobody there."""
 _SAME: Final = 1 / 3
-"""Ask again about a group without a story when more than this share of its doors has changed."""
 _SYSTEM: Final = """You tell the person who owns a program what happens in it. They don't read code. A program has found doors, where somebody or something comes in, and grouped them by the data they share. For each door you get its label from the code, the tables or files it reads, makes, changes or removes, and the screens that ask for it.
 For each group find the one story in it that somebody really goes through from beginning to end, such as: publish a page, share it, somebody opens it, comments, a new version, it goes live. Choose its three to eight doors and put them in the order in which they happen: before each door ask what has to be done already so that it can work, and take that in if it is there (a page is published before a visitor fills it in). "No screen asks for it" means that nobody gets there by hand: take such a door only if visitors, another program or a clock use it, and never a story of nothing but such doors. Doors that one screen asks for mostly belong together. Leave out settings, lists, clean-up, repairs of what went wrong, and doors that only do the same again in another place. To make, change, look at and remove one kind of thing is no story either (a filter, a key, a template). If a group has none, answer "none" for it: five true ways are better than ten that hold everything. Two groups never tell the same story.
 Give each story a name of two to six plain words, at most 45 letters, that says from where to where it goes or what is achieved, for the people who use the program (no table names, no technical words), and one sentence of at most twenty words that says what happens. Give each chosen door a name of two to five plain words, at most 30 letters, that begins with a verb. Say nothing that the labels don't show. What had a name before keeps it as long as it fits: people know it.
@@ -62,7 +49,6 @@ def _slug(said: str, most: int = 60) -> str:
 
 
 def _plain(step: Step, deed: Deed) -> str:
-    """A name out of what the code says, as long as no model has given one."""
     words = where_map.apart(step.label.partition(" ")[2] if step.kind == "route" else step.label)  # fmt: skip
     words = re.sub(r"[{\[:<][^/}\]]*[}\]>]?|\b(?:api|v\d+)\b|[/*]", " ", words)
     said = " ".join(words.split()) or step.name
@@ -80,8 +66,6 @@ def _data(deed: Deed, what: Iterable[str]) -> list[str]:
 
 
 def _links(ways: Sequence[Way], ids: Mapping[str, str], links: Sequence[Link]) -> list[Row]:  # fmt: skip
-    """Who hands on to whom, as few as say it: each step from the nearest one before it that writes what it reads, and between two ways
-    from the step that makes what is needed there most. A call from one step to another one is a link as well."""
     found: dict[tuple[str, str], str] = {}
     makers: dict[str, tuple[int, str]] = {}
     for n, way in enumerate(ways):
@@ -103,19 +87,14 @@ def _links(ways: Sequence[Way], ids: Mapping[str, str], links: Sequence[Link]) -
 
 
 class Told(NamedTuple):
-    """What a way is, once somebody has told it: its doors in order, and the names."""
-
     name: str
     says: str
     keys: list[str]
     names: dict[str, str]
     pool: list[str]
-    """The doors it was chosen from."""
 
 
 def _again(ways: Sequence[Way], old: Sequence[Row]) -> list[Row | None]:
-    """A group can borrow doors from its neighbours. Match all groups together so the closest one gets the story.
-    A group without a story must still have much the same doors."""
     pools = [{deed.doors[0].key for deed in way.maybe} for way in ways]
     pairs: list[tuple[bool, int, int, int]] = []
     for i, row in enumerate(old):
@@ -153,7 +132,6 @@ def _line(n: int, deed: Deed, was: str, asked: Mapping[str, Sequence[str]]) -> s
 
 
 def _asked(all_: Sequence[Step], links: Sequence[Link]) -> dict[str, list[str]]:
-    """The screens that ask for each door. None at all: nobody there asks for this address, as far as the others can be read."""
     pages = {step.key: step.label for step in all_ if step.kind == PAGE}
     found: dict[str, list[str]] = defaultdict(list)
     for link in links:
@@ -166,7 +144,6 @@ def _asked(all_: Sequence[Step], links: Sequence[Link]) -> dict[str, list[str]]:
 
 
 def _tell(project: str, ways: Sequence[tuple[int, Way]], names: Mapping[str, str], taken: Sequence[str], asked: Mapping[str, Sequence[str]]) -> tuple[dict[int, Told | None], Row]:  # fmt: skip
-    """Ask once for all ways that nobody has told yet. None: there is no story in it."""
     said = [f"The program is called {screen.line(project, 80)}."]
     said += [f"Told already: {', '.join(taken)}."] if taken else []
     for n, (_, way) in enumerate(ways):
@@ -194,8 +171,6 @@ def _tell(project: str, ways: Sequence[tuple[int, Way]], names: Mapping[str, str
 
 
 def _lies(ways: Sequence[Way], ids: Sequence[str]) -> dict[str, list[tuple[str, int]]]:  # fmt: skip
-    """On which way and at which of its steps each place lies, the one that it says most about first. A step that isn't told
-    lies where its data does."""
     found: dict[str, dict[str, tuple[float, int]]] = defaultdict(dict)
     for way, name in zip(ways, ids, strict=True):
         at: dict[tuple[str, str], int] = {}
@@ -222,8 +197,6 @@ def _lies(ways: Sequence[Way], ids: Sequence[str]) -> dict[str, list[tuple[str, 
 
 
 def _beside(all_: Sequence[Step], ways: Sequence[Way]) -> list[tuple[str, int]]:
-    """What people can do here that lies on none of the ways, such as settings: what it's about, and how many doors lead there.
-    What a step changes says more about it than what it reads."""
     on = {door.key for way in ways for deed in (*way.all_, *way.deeds) for door in deed.doors}  # fmt: skip
     about: Counter[str] = Counter()
     for step in all_:
@@ -316,9 +289,6 @@ def _is_of(kept: Row, commits: Mapping[str, str]) -> bool:
 
 
 def keep(root: Path, wait_s: float = WAIT_S, *, pinned: tuple[where_shared.Program, Row] | None = None) -> Row:  # fmt: skip
-    """The ways as they are for the main line now. Whoever comes first makes them, once, and all others read those. They may
-    have been made offline with a different numbering of the parts. Questions about a file use the names in this checkout, even
-    if another machine named the repositories differently."""
     if pinned is None:
         here = where_shared.program(root)
         parts = where_picture.picture(root, here, wait_s)
@@ -368,7 +338,6 @@ _SHOWN: Final = ("id", "name", "kind", "at", "part", "reads", "changes", "outsid
 
 
 def data(root: Path) -> Row:
-    """In the form that the page of Colophon reads."""
     kept = keep(root)
     return {
         **({"busy": True} if kept.get("busy") else {}),
@@ -379,7 +348,6 @@ def data(root: Path) -> Row:
 
 
 def told(root: Path) -> str:
-    """The ways for whoever reads them at a shell."""
     kept = keep(root)
     steps = {step["id"]: step for step in kept["steps"]}
     commit = "+".join(commit[:9] for commit in kept["commits"].values())
@@ -405,7 +373,6 @@ def told(root: Path) -> str:
 
 
 def _read(root: Path) -> Row:
-    """What is kept, also if it's of the commit before. Nothing is made, and nobody waits."""
     try:
         return _kept(_store(root))
     except HarnessError, OSError, ValueError:
@@ -413,18 +380,15 @@ def _read(root: Path) -> Row:
 
 
 def ways(root: Path) -> list[Row]:
-    """The ways with their steps, for whoever may not wait. Empty if there are none yet."""
     return whole(_read(root))
 
 
 def whole(kept: Mapping[str, Any]) -> list[Row]:
-    """The ways of a row (`keep`), each with all of its steps."""
     steps = {step["id"]: {key: step[key] for key in ("name", "at", "kind", "label")} for step in kept.get("steps", [])}  # fmt: skip
     return [{**{key: way[key] for key in ("id", "name", "says")}, "steps": [steps[one] for one in way["steps"]]} for way in kept.get("ways", [])]  # fmt: skip
 
 
 def ways_at(root: Path, places: Sequence[str]) -> dict[str, list[Row]]:
-    """For each of these places, as `file:name`, on which ways it lies: the step, how many the way has, and the steps around it."""
     kept = _read(root)
     if not kept:
         return {}
@@ -448,17 +412,11 @@ def ways_at(root: Path, places: Sequence[str]) -> dict[str, list[Row]]:
 
 
 class On(NamedTuple):
-    """A way on which some places lie."""
-
     said: str
-    """In a line: which of its steps they are, and what comes before and after."""
     places: list[int]
-    """Which of them, as they were named, from 0."""
 
 
 def lie_on(root: Path, places: Sequence[str], ranked: bool = False) -> list[On]:
-    """The ways on which these places (`file:name`) lie, at most `EACH`: that with the most of them first, or if they are `ranked` that with
-    the first ones. Empty if nobody has found the ways yet. It takes some milliseconds, and never fails."""
     at = ways_at(root, places)
     much: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
     those: dict[str, list[int]] = defaultdict(list)
@@ -483,7 +441,6 @@ def lie_on(root: Path, places: Sequence[str], ranked: bool = False) -> list[On]:
 
 
 def on(row: Mapping[str, Any]) -> str:
-    """One of them in a line."""
     said = f"step {row['step']} of {row['of']} of {row['way']!r}: {row['name']}"
     around = [f"{how} it {row[key]!r}" for how, key in (("before", "before"), ("after", "after")) if row[key]]  # fmt: skip
     return "; ".join([said, *around])

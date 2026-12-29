@@ -1,11 +1,3 @@
-"""The change in some files, as whoever is to read it gets it: for `harness consult` and `land-check --review-packet`.
-
-A reader needs the difference and not the files. It begins where the branch has begun, so what is committed is in it, and
-what is still open as well. There is not room for everything, and not everything may go out. What is missing is named, each
-time with the reason and with the way to it, because a reader takes what they are shown for all there is.
-
-The number of questions to Git does not depend on how many files there are."""
-
 import os
 import re
 from collections.abc import Collection, Sequence
@@ -17,10 +9,8 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 
 LINES: Final = ("main", "master")
-"""On a line where the work of all comes together nobody can tell which commits somebody means."""
 LARGE_MB: Final = 1
 FEW: Final = 12
-"""So many names help. Of more is said how many there are."""
 
 _SETTINGS: Final = (
     *("-c", "core.quotePath=false", "-c", "core.bigFileThreshold=2m"),
@@ -30,21 +20,16 @@ _PATCH: Final = (
     *("--no-color", "--no-renames", "--relative", "--ignore-submodules=none"),
     *("--src-prefix=a/", "--dst-prefix=b/"),
 )
-"""The prefixes are said, because somebody can have set up other ones, or none."""
 _FROM: Final = "`harness consult --from COMMIT`"
 _FILE: Final = re.compile(r"^(?=diff --git )", re.MULTILINE)
 
 
 class Change(NamedTuple):
-    """`text` goes between the marks for code, and `about` are lines about it: where it begins, and what is missing."""
-
     text: str
     about: list[str]
 
 
 class Held(HarnessError):
-    """Something that stands in these files now may not leave this machine. So nothing goes out until it is repaired."""
-
     def __init__(self, hits: list[dict[str, Any]]) -> None:
         super().__init__("change_holds_secret")
         self.hits = hits
@@ -60,8 +45,6 @@ def _commit(repo: Path, name: str) -> str:
 
 
 def _begins(repo: Path, since: str) -> tuple[str, str]:
-    """The commit from which on it is shown, and in words what that means. Without a commit it is all that is there. Where Git
-    can't say it, only what is open is shown. That is better than whole files."""
     head = _commit(repo, "HEAD")
     if since:
         if not (start := _commit(repo, since)):
@@ -97,8 +80,6 @@ def _begins(repo: Path, since: str) -> tuple[str, str]:
 
 
 def _whole(root: Path, path: str, what: str) -> tuple[str, str]:
-    """All of a file, written like a difference, with what it is. Or nothing, and why. It counts like a file of a commit: every
-    kind of text, but no rows that somebody only put there for a test, and nothing whose name says that it holds secrets."""
     raw = open_file.read(root, path, LARGE_MB, known=True)
     if raw.why:
         return "", raw.why
@@ -122,12 +103,10 @@ def _names(paths: Sequence[str]) -> str:
 
 
 def _around(paths: Collection[str]) -> set[str]:
-    """These paths and every folder that one of them is in."""
     return {*paths, *(str(up) for path in paths for up in PurePosixPath(path).parents)}
 
 
 def _listed(repo: Path, names: Sequence[str]) -> tuple[list[str], set[str]]:
-    """Which files under these names Git does not know, and which it does."""
     asked = "ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"
     raw = calm_git.look(repo, *_SETTINGS, *asked, "--", *names)
     rows = [os.fsdecode(row).split(" ", 1) for row in raw.split(b"\0") if row]
@@ -145,18 +124,6 @@ def shown(
     rules: leak.Ruleset | None = None,
     at: str = "",
 ) -> Change:
-    """The change in these files and folders of one repository, in at most `room` letters.
-
-    It begins with the commit `since`, or where the branch began. Files that are named in `first` come before the others. A
-    file goes in whole or not at all, or a reader would take its beginning for all of it.
-
-    With `rules` nothing goes out that may not leave this machine, and that is judged of every file before the room is shared
-    out: a reader is also sent to what does not fit. If it stands in the file now, that is `Held`. If it is only in a line
-    that was removed, nobody can repair it any more, so just this file stays out, and no command shows it.
-
-    `at` is the folder of the repository, for the command, if that is not where the reader begins. Before the first file Git
-    says which ones somebody still has to merge. Only if not one file fits, the beginning of one goes in, and it says that it is
-    one."""
     names = list(dict.fromkeys(names))
     few = names if len(names) <= own_changes.FEW else []
     try:
@@ -194,8 +161,6 @@ def shown(
     held = list[dict[str, Any]]()
 
     def may(path: str, text: str) -> bool:
-        """A name that says that the file holds secrets is no matter any more once the file is gone. The name can hold one
-        itself, so it is shown without."""
         if rules is None:
             return True
         names = rules.path_hits(path)
@@ -224,7 +189,6 @@ def shown(
         out.append(begin + "\n")
 
     def way(paths: Sequence[str]) -> str:
-        """The command that shows these. Empty if no quoting makes it safe."""
         named = [*paths] if len(paths) <= FEW else list[str]()
         if at and named:
             return screen.command("git -C {} diff {} -- {}", at, base, named)

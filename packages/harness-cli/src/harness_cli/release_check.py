@@ -1,5 +1,3 @@
-"""Offline preflight for a commit before it leaves the checkout."""
-
 import argparse
 import hashlib
 import json
@@ -27,7 +25,6 @@ from harness_core.skills import bundle
 
 from . import private_list
 
-# In the installed wheels, away from every checkout: each package loads, and the command answers.
 WORKER = """import contextlib,io,json,sys
 from importlib import import_module
 from pathlib import Path
@@ -44,12 +41,9 @@ print(json.dumps(dict(packages=names)))
 
 
 STEP_S = 900
-"""So long one step may take, only so that nothing hangs for ever. The same step takes 1 second on a machine with room and more than 60
-on a busy one, and that says nothing about the commit."""
 
 
 def resources_match(source: Path, installed: Path) -> bool:
-    """Compare packaged data with the release tree."""
 
     def resource(root: Path) -> bytes:
         path = root / "skills/budgets.toml"
@@ -64,12 +58,10 @@ def resources_match(source: Path, installed: Path) -> bool:
 
 
 def late(exc: Exception) -> bool:
-    """Whether it only says that something took too long. That is about whoever was busy then, and not about the commit."""
     return isinstance(exc, subprocess.TimeoutExpired) or isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout"  # fmt: skip
 
 
 def carry_skills(tree: Path, work: Path, candidate: str, pin: str) -> dict[str, Any]:
-    """Publish the export's skills as an installation will, into the work folder only."""
     store = bundle.Store(work / "skill-releases", work / "skill-revisions")
     return bundle.emit(tree, store, revision=candidate, pin=pin).to_dict()
 
@@ -86,7 +78,6 @@ def scan_outputs(
 def execute(
     command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float = STEP_S
 ) -> bytes:
-    """What it says. All that it started ends with it."""
     with subprocess.Popen(
         command,
         cwd=cwd,
@@ -115,8 +106,6 @@ def execute(
 def build(
     tree: Path, work: Path, *, offline: bool = True
 ) -> tuple[tuple[Path, ...], Path]:
-    """Build from the export and install alongside it, outside all source paths. The packages of others come by the lock. A
-    frozen sync doesn't store the index that the names would need to be resolved again."""
     wheel_dir, environment = work / "wheels", work / "environment"
     env = {
         k: os.environ[k]
@@ -231,7 +220,6 @@ def digest(raw: bytes) -> str:
 
 
 def changes(base: str, candidate: str, identities: tuple[NewIdentity, ...]) -> Changes:
-    """What a person has to have seen before it leaves the house, bound to both commits."""
     rows = [(person.role, person.commit, person.fingerprint) for person in identities]
     details = [
         f"New {person.role} name and email. Inspect the first occurrence with "
@@ -246,9 +234,6 @@ def changes(base: str, candidate: str, identities: tuple[NewIdentity, ...]) -> C
 def new_identities(
     repo: Repository, candidate: str, outgoing: Sequence[str]
 ) -> tuple[NewIdentity, ...]:
-    """Read both sides in one walk. The range check proved the base is an ancestor. The headers come raw, because Git's
-    placeholders trim the blanks around a name. In a merge, an outgoing branch may come before the base, so what is public is
-    only known at the end."""
     raw = repo.run(
         "rev-list",
         "--header",
@@ -293,8 +278,6 @@ def new_identities(
 def history(
     repo: Repository, base: str, candidate: str, rules: leak.Ruleset
 ) -> tuple[list[str], tuple[NewIdentity, ...]]:
-    """Strict range review without the daily hook's approvals, baseline or disk cache. The review of pairs stands in for the
-    private list only in these fields of a commit. A file can have the same path, and the built-in checks still apply."""
     selection = repo.commit_range(f"{base}..{candidate}")
     identities = new_identities(repo, candidate, selection.commits)
     review = Review(repo, rules, State(strict=True), {}, None)
@@ -344,7 +327,6 @@ def resolve(repo: Repository, ref: str) -> str:
 
 
 def checker_version(repo: Repository, base: str, candidate: str) -> str | None:
-    """Identify a checkout or frozen export by the actual command and comparison code."""
     from harness_core import leak as scanner
 
     paths = {
@@ -498,7 +480,6 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
 
     @contextmanager
     def diagnostics(phase: str) -> Generator[None]:
-        """Of a program that failed: uv prints its error before hints, and Python puts the exception last."""
         try:
             yield
         except subprocess.CalledProcessError as exc:
@@ -551,7 +532,6 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
 
 
 def unused(now: float) -> str:
-    """The commands that nobody has called in two weeks, on whichever machine. Two names of the same command are one."""
     from harness_cli import _COMMANDS  # pyright: ignore[reportPrivateUsage]
 
     said: list[dict[str, float]] = []

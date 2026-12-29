@@ -1,5 +1,3 @@
-"""Conservative read exceptions for the optional pre-tool ticket requirement."""
-
 import os
 import re
 

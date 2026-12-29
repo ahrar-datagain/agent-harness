@@ -26,8 +26,6 @@ _LOCAL_BLOCKS: Final = 5
 
 
 class _Range(NamedTuple):
-    """What somebody asks about. A single commit has no lower end."""
-
     word: str
     low: str
     high: str
@@ -36,10 +34,6 @@ class _Range(NamedTuple):
 def commits_of(
     repo: Path, names: Sequence[str], warned: list[str] | None = None
 ) -> list[str]:
-    """The commit that each of these names in this checkout, in one question. For a tag it is the one behind it.
-
-    `warned` gets what Git says of a name that it cannot read. Of a name that it doesn't know, or that can be several, Git says
-    something else, and then it is empty here."""
     asked = "".join(f"{name}^{{commit}}\n" for name in names)
     how = ("cat-file", "--batch-check=%(objecttype) %(objectname)")
     raw = parity.read(repo, *how, data=os.fsencode(asked), warned=warned)
@@ -51,8 +45,6 @@ def commits_of(
 
 
 def _asked(repo: Path, words: Sequence[str], warned: list[str]) -> list[_Range]:
-    """The words that name something in this checkout, in one question. As for Git, an end that is left out is what is checked
-    out."""
     cut = [word.rpartition("..") for word in words]
     ends = [
         end
@@ -68,8 +60,6 @@ def _asked(repo: Path, words: Sequence[str], warned: list[str]) -> list[_Range]:
 
 
 def _shown(repo: Path, commits: Sequence[str]) -> dict[str, Row]:
-    """What Git itself says of these commits, in one question for all of them. Without a commit Git would answer for the one
-    that is checked out."""
     if not commits:
         return {}
     how = ("log", "--no-walk=unsorted", "--no-show-signature", "--stdin")
@@ -86,12 +76,6 @@ def _shown(repo: Path, commits: Sequence[str]) -> dict[str, Row]:
 
 
 class _Git:
-    """Which branches, and which commits that somebody names, have a commit in their history.
-
-    That is one bit for each of them. So commits with the same bits are alike in all that is
-    said here, and whatever is asked about them is asked with their bits.
-    """
-
     def __init__(
         self,
         repo: Path,
@@ -99,9 +83,6 @@ class _Git:
         others: Collection[str],
         meant: Collection[str] | None,
     ) -> None:
-        """People decide by this list. So it also looks for what Git leaves out without a word. A folder whose own HEAD is
-        damaged stands on nothing that anybody can read. In `order` the published line and the root are first, then the branch
-        that went on the least."""
         self.repo, self.cut, self.meant = repo, parity.history_cut(repo), meant
         self.broken: dict[str, parity.Way] = {}
         refs, upstreams = parity.ref_inventory(repo, broken=self.broken, decides=True)
@@ -134,11 +115,9 @@ class _Git:
         )
 
     def may(self, ref: str) -> bool:
-        """Whether whoever reads the list may hear of this name."""
         return self.meant is None or ref in self.meant
 
     def holds(self, tip: str, bits: int) -> bool:
-        """Whether it has a commit with these bits. It has none that anybody knows of if Git does not have it."""
         return bool(self.bit.get(tip, 0) & bits)
 
     def on(self, bits: int) -> list[str]:
@@ -147,7 +126,6 @@ class _Git:
         ]
 
     def name(self, ref: str) -> str:
-        """What people call it. One here that is called like one at the server keeps its whole name."""
         short = ref.removeprefix(_HEADS).removeprefix(parity.REMOTE)
         taken = ref.startswith(_HEADS) and parity.REMOTE + short in self.branches
         return ref if taken else short
@@ -156,7 +134,6 @@ class _Git:
 def _left_out(
     repo: Path, broken: Mapping[str, parity.Way], meant: Collection[str] | None
 ) -> dict[str, None]:
-    """What Git leaves out of its lists. It can have any commit. Each way out names what is damaged, so nobody else reads it."""
     ways = broken.values() if meant is None else ()
     return {f"a name in {repo.name} ({way})": None for way in ways}
 
@@ -164,16 +141,6 @@ def _left_out(
 def _names(
     git: _Git, commits: Sequence[str], unread: dict[str, None]
 ) -> dict[str, str]:
-    """Another name by which Git has each of these commits here, where it has one.
-
-    The first choice is a folder without a branch, then a tag or what a lead keeps, and last
-    what T3 keeps for itself. There can be tens of thousands. So this is asked only of commits
-    that are on no branch. Whatever a branch has need not be looked through for that.
-
-    Git can have lost a commit below one of them. That hides nothing else, and goes to `unread`.
-    Git goes on past a commit that is gone, and stops at one that is damaged. Of several names the best one counts, and among
-    equal ones the first on the way down.
-    """
     if not commits:
         return {}
     form, warned = "--format=%(objectname) %(refname)", list[str]()
@@ -221,12 +188,6 @@ def _names(
 
 
 def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
-    """Each commit that Git's logs say was made on a branch, with that branch.
-
-    A rebase or a pick makes a commit of its own, however much it looks like another one.
-    The log of a branch that Git can't read is still there. A copied branch takes the log along, and what that says so far was
-    made on the other one.
-    """
     made: dict[str, str] = {}
     for ref in (*git.branches, *filter(damaged_names.shown, git.broken)):
         if not ref.startswith(_HEADS) or not git.may(ref):
@@ -248,7 +209,6 @@ def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
 
 
 def published(repo: Path) -> str:
-    """The published line of this repository, by its short name. Empty where none is known."""
     broken: dict[str, parity.Way] = {}
     refs, upstreams = parity.ref_inventory(repo, broken=broken)
     root = parity.worktrees(repo)[0].get("branch", "")
@@ -260,7 +220,6 @@ def published(repo: Path) -> str:
 
 
 def _blocks(git: _Git, asked: Sequence[_Range], unread: dict[str, None]) -> Row:
-    """What is known of these commits. Those of which the same is known are one block."""
     ranges = [one for one in asked if one.low]
     single = {one.high for one in asked if not one.low}
 
@@ -363,7 +322,6 @@ def listing(
 
 
 def _name(ref: str) -> str:
-    """The name of a branch or a folder, as it is. Somebody else has chosen it."""
     said = screen.name(ref)
     return said if said == screen.HIDDEN else f"'{said}'"
 
@@ -379,7 +337,6 @@ def clock(at: int) -> str:
 
 
 def _sent(one: Row) -> str:
-    """One name at the shared place in words: from whom the commit has come, and which thread works there."""
     what = {shared.HEADS: "branch", shared.OPEN: "open work of the folder"}
     said = (
         f"From {screen.name(one['machine'])}: {what[one['kind']]} {_name(one['rest'])}"
@@ -424,8 +381,6 @@ def block_lines(block: Row, *, alone: bool, more_below: bool = False) -> list[st
 
 
 def lines_of(found: Row) -> list[str]:
-    """The list for whoever reads it in a terminal. What it leaves out, it counts. If the shared place was asked too, it has the
-    commits of all machines, and nobody is sent to the others."""
     out, left = list[str](), 0
     there: Row | None = found.get("there")
     alone = not there or not there["name"] or bool(there["why"])

@@ -1,5 +1,3 @@
-"""Local-only comparisons over the value-free leak engine."""
-
 from collections import defaultdict
 from collections.abc import Sequence
 from contextlib import ExitStack
@@ -23,8 +21,6 @@ from .rules import Ruleset
 
 
 def entries(denylist: Denylist, ev: Evidence, *, strict: bool) -> dict[str, str]:
-    """Counted anew at the next protect, never from text that isn't committed. An older baseline could let a name pass that it
-    had only found inside another word."""
     kind = "literal" if strict else "word"
     result = {
         f"denylist:L{line}": ev.token(kind, normal, *sorted(profile))
@@ -91,7 +87,6 @@ class Review:
         ]
 
     def inspect(self, selection: Selection, *, use_cache: bool = True) -> list[Match]:
-        """The same content at another place or in another commit is compared with the old versions of that place and commit."""
         with ExitStack() as stack:
             batch = stack.enter_context(object_batch(self.repo.root))
             cache = cache_for(stack) if use_cache else None
@@ -149,7 +144,6 @@ class Review:
                     old_values[m.source, m.file].add((m.hit.pattern_id, m.value))
 
             def files(refs: list[BlobRef]) -> dict[str, set[tuple[str, str]]]:
-                """What was in each file, by its path."""
                 found = defaultdict[str, set[tuple[str, str]]](set)
                 for ref in refs:
                     path = records.token("path", ref.path)
@@ -202,7 +196,6 @@ class Group:
     note: bool
     places: int = 1
     files: set[str] | None = None
-    """Set only for a note on a commit, where several files make one line."""
 
     def priority(self) -> int:
         hit = self.first.hit
@@ -212,7 +205,6 @@ class Group:
 
 
 def group_findings(findings: list[Match], strict: bool, hook: str) -> list[Group]:
-    """By the private digests of path and value, because two files can look the same once their paths are made safe."""
     groups: dict[tuple[str, str, str], Group] = {}
     for m in findings:
         rule = m.hit.pattern_id
@@ -231,8 +223,6 @@ def group_findings(findings: list[Match], strict: bool, hook: str) -> list[Group
 
 
 class WorkspaceScan:
-    """One local policy decision and match counter per CLI invocation."""
-
     def __init__(self, config: paths.HarnessPaths | None = None) -> None:
         self.config = config
         self.allowed_matches: int | None = None
@@ -266,12 +256,9 @@ class WorkspaceScan:
         )
 
     def for_agents(self, workspace: Path) -> Ruleset:
-        """For what only our own agents read, such as the call of a reader: secrets and private names, in every project. By the strict
-        rules, which are for what is published, a reader was refused wherever an e-mail address or a thread stood in a commit."""
         return self.ruleset(workspace, classes=AGENTS)
 
     def review(self, repo: Repository) -> Review:
-        """Validate explicit scans even if Git protection forbids all exceptions."""
         from harness_core import workspace_policy
 
         with workspace_policy.reader_scope():
@@ -285,8 +272,6 @@ class WorkspaceScan:
     def range_hits(
         self, repo: Repository, expr: str, *, ruleset: Ruleset | None = None
     ) -> list[Hit]:
-        """Use the range CLI's effective policy and approvals, without writing state. Rules that the caller brings come on top,
-        and never replace the repository's own."""
         check = self.review(repo)
         selected = repo.commit_range(expr)
         findings = check.inspect(selected, use_cache=False)
@@ -309,7 +294,6 @@ def repository_review(
     record: bool = False,
     scan: WorkspaceScan | None = None,
 ) -> Review:
-    """Resolve the same profile, binary policy, identity and private term baselines for all Git readers."""
     state.strict = state.strict or repo.strict()
     if scan is not None and not state.strict:
         rules = scan.ruleset(repo.root, classes=PRODUCT)
@@ -335,7 +319,6 @@ def repository_review(
 
 
 def push_selection(repo: Repository, raw: bytes, address: str) -> Selection:
-    """Use only the supplied ref input, and what the remote at this address says that it has."""
     refs: list[str] = []
     positive: list[str] = []
     negative: list[str] = []

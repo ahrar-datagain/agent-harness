@@ -1,24 +1,3 @@
-"""Where the harness keeps its files on Linux and macOS: the one definition of every directory and named path.
-
-Both OSes use the XDG layout, as uv does on macOS, honouring the ``XDG_*`` variables:
-
-=========  ==========================  ================================================
-base       variable                    default
-=========  ==========================  ================================================
-config     ``XDG_CONFIG_HOME``         ``$HOME/.config``
-state      ``XDG_STATE_HOME``          ``$HOME/.local/state`` (or the user's ``state_dir``)
-data       ``XDG_DATA_HOME``           ``$HOME/.local/share``
-cache      ``XDG_CACHE_HOME``          ``$HOME/.cache``
-runtime    ``XDG_RUNTIME_DIR``         none on Linux; ``$TMPDIR`` on macOS
-=========  ==========================  ================================================
-
-The harness's own directory is ``<base>/agent-harness``. An empty variable means the default. A relative one is
-refused loudly (``paths_env_relative``): an input that is accepted but ignored is worse than one that is rejected.
-
-Home and state roots are resolved at configuration time. Only the ``ensure_*`` helpers
-create directories 0700 through `harness_core.files.ensure_private_dir`.
-"""
-
 import os
 import pwd
 import re
@@ -44,7 +23,6 @@ __all__ = [
 ]
 
 APP: Final = "agent-harness"
-# The state folder for receipts of placements made from an installed release.
 SKILL_RELEASE_RECORDS: Final = "skills-release"
 
 type Platform = Literal["linux", "darwin"]
@@ -53,8 +31,6 @@ _SAFE_NAME_RE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 def current_platform(platform: str | None = None) -> Platform:
-    """``linux`` or ``darwin``. Any other platform is ``paths_platform_unsupported``: the profiles are Linux and
-    macOS only."""
     value = sys.platform if platform is None else platform
     if value.startswith("linux"):
         return "linux"
@@ -64,8 +40,6 @@ def current_platform(platform: str | None = None) -> Platform:
 
 
 def safe_name(value: str, *, what: str) -> str:
-    """A name that is safe as one path component (a session, project or user id): ``[A-Za-z0-9][A-Za-z0-9._-]{0,127}``.
-    No ``/``, no ``..``, never empty. Anything else is ``paths_name_invalid``."""
     if type(value) is not str or _SAFE_NAME_RE.fullmatch(value) is None:
         raise HarnessError("paths_name_invalid", detail={"what": what})
     return value
@@ -87,7 +61,6 @@ def _home(env: Mapping[str, str]) -> Path:
 
 
 def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -> Path:
-    """Resolve the same T3 directory for explicit hook environments and CLI defaults."""
     from harness_core import move_there
 
     source = os.environ if env is None else env
@@ -99,13 +72,10 @@ def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -
 
 
 def search_path(home: Path) -> str:
-    """Where the shell of every agent looks for a program, whichever provider it is from. A login shell finds more."""
     return f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 
 def look_as_an_agent() -> None:
-    """A plain ssh, a timer and a service have a shorter path than an agent. What theirs lacks goes behind it, for each program
-    that this process starts by its bare name and for what that one starts in turn. Only the command itself does this."""
     had = os.environ.get("PATH", "")
     more = [one for one in search_path(_home(os.environ)).split(":") if one not in had.split(os.pathsep) and os.path.isdir(one)]  # fmt: skip
     if more:
@@ -122,7 +92,6 @@ def _xdg(env: Mapping[str, str], var: str, default: Path | None) -> Path | None:
 
 
 def _required(path: Path | None) -> Path:
-    """For callers that pass a default."""
     assert path is not None
     return path
 
@@ -139,8 +108,6 @@ def _state_override(value: str, home: Path) -> Path:
 
 @dataclass(frozen=True)
 class HarnessPaths:
-    """The harness's directories for one user on one machine, and every named path in them."""
-
     platform: Platform
     home: Path
     config: Path
@@ -155,22 +122,18 @@ class HarnessPaths:
 
     @property
     def sign_in_toml(self) -> Path:
-        """The screen on which a person can see a sign-in, and from where."""
         return self.config / "sign-in.toml"
 
     @property
     def history_toml(self) -> Path:
-        """Where the daily text of what was said is kept, and the time zone that ends a day."""
         return self.config / "history.toml"
 
     @property
     def disk_toml(self) -> Path:
-        """Whose which folder of this machine is."""
         return self.config / "disk.toml"
 
     @property
     def vault_toml(self) -> Path:
-        """Who may use the vault on this machine, and what goes in by itself."""
         return self.config / "vault.toml"
 
     @property
@@ -183,7 +146,6 @@ class HarnessPaths:
 
     @property
     def memory_dir(self) -> Path:
-        """Notes the harness owns: the machine-wide ones, and an old archive."""
         return self.state / "memory"
 
     @property
@@ -192,8 +154,6 @@ class HarnessPaths:
 
     @property
     def skill_release_records_dir(self) -> Path:
-        """Receipts of placements made from an installed release. Apart from `skills_dir`, whose receipts an
-        older build in checkout mode acts on."""
         return self.state / SKILL_RELEASE_RECORDS
 
     @property
@@ -202,22 +162,17 @@ class HarnessPaths:
 
     @property
     def salt_file(self) -> Path:
-        """32 random bytes (0600) that key the `<path:xxxxxxxx>` tokens of value-free errors."""
         return self.state / "salt"
 
     @property
     def skill_releases_dir(self) -> Path:
-        """Skill bundles, one folder per manifest digest. Beside the runtime, because a bundle must outlive a
-        prefix that is backed up and restored whole."""
         return self.data / "skill-releases"
 
     @property
     def skill_revisions_dir(self) -> Path:
-        """One record per released revision, naming the digest of the bundle it shipped."""
         return self.data / "skill-revisions"
 
     def ensure_state_dir(self, path: Path) -> Path:
-        """Create a directory at or under the state directory 0700 (`harness_core.files.ensure_private_dir`)."""
         return ensure_private_dir(path, base=self.state)
 
     def ensure_config_dir(self, path: Path) -> Path:
@@ -226,8 +181,6 @@ class HarnessPaths:
     def roots(
         self, projects: Mapping[str, str | os.PathLike[str]] | None = None
     ) -> Roots:
-        """Roots for `harness_core.errors.relativise`: each project as ``<id>:``, then ``$STATE``, ``$CONFIG``,
-        ``$DATA``, ``$CACHE``, ``$RUNTIME`` and ``$HOME``, each also by its real path when that differs."""
         named: list[tuple[str, str | os.PathLike[str]]] = [
             (safe_name(key, what="project"), value)
             for key, value in (projects or {}).items()
@@ -257,9 +210,6 @@ def resolve(
     platform: str | None = None,
     state_dir: str | None = None,
 ) -> HarnessPaths:
-    """The harness's directories from the environment. ``state_dir`` is the user's ``[paths] state_dir`` (it replaces
-    the whole harness state directory; ``~/`` is the home). The user selects the base of the settings, so links in that one are
-    followed. The harness's own folder beneath it stays as it is, so private file checks can still reject links inside it."""
     environ: Mapping[str, str] = os.environ if env is None else env
     kind = current_platform(platform)
     home = _home(environ).resolve()

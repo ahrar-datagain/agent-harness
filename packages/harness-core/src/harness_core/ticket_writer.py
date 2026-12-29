@@ -1,13 +1,3 @@
-"""The one writer of what is happening on the tickets: on one machine, for all projects, from what every machine has told.
-
-Of a ticket only what the program has written itself is its own. Its words stand first in a field and end with a line that says so. What
-others have written stands below, letter for letter. A step that somebody has ticked, renamed or taken off stays as they left it, and a
-ticket that somebody has moved since stays where they put it. Each change names the version of the ticket that was read. If anybody was
-there in between, Colophon refuses it, and all is read again.
-
-What is about to be written is noted before it goes out. So after a break nothing stands there twice: what has arrived is found there word
-for word. What doesn't get through is tried again, and after an hour whoever leads the project hears of it once."""
-
 import json
 import os
 import re
@@ -58,32 +48,23 @@ from harness_core.ticket_shows import (  # fmt: skip
 )
 
 CALM_S: Final = 1800
-"""A step that is ticked or a word of an agent waits so long, so that a ticket isn't written again every minute. That somebody begins, is
-stuck, has finished or was read goes out at once."""
 FIRST_S: Final = 60
 LONGEST_S: Final = 3600
-"""So long at most until the next try, and after so long somebody hears that nothing arrives."""
 _PROJECTS_S: Final = 3600
 _READS_S: Final = 3600
-"""So long Colophon is asked again for the words of a person that it doesn't show."""
 TRIES: Final = 4
 _ALIKE: Final = 0.6
-"""A step whose words are so much the same is the same one, said a bit differently."""
 AGENT: Final = "harness-tickets"
 _NAMED: Final = 'provider="harness",session="{}",name="{}"'
-"""How Colophon names whoever has made a change, in the history of a ticket and as the one who works on it."""
 _ITSELF: Final = "Written by itself"
 _HIDDEN: Final = "One sentence is left out here, because it has something private in it"  # fmt: skip
 _OUTCOMES: Final = (("read by", "reviewed", "review"), ("live", "deployed", "released"))
-"""The two outcomes that a project can ask of each ticket and that the program can see for itself."""
 _REVIEW: Final = ("review", "reader", "reading")
 _LANDED: Final = ("landed", "merged", "ready to")
 BROKEN: Final = (HarnessError, *neighbours_list.ODD)
-"""What can come of one ticket, and must stop none of the others."""
 _PLACE, _OF, _FEED, _HEARD, _WORDS, _STARTS = "\tplace", "\tof", "\tfeed", "\theard", "\twords", "\tstarts"  # fmt: skip
 PART: Final = "tickets"
 FAULTS: Final = "\tfaults"
-"""What `older_board` keeps here, and what every machine is told of it."""
 
 
 def store(state: Path) -> Path:
@@ -91,8 +72,6 @@ def store(state: Path) -> Path:
 
 
 def kept(state: Path, *only: str) -> Row:
-    """What was written last, all of it or only these entries. It is many megabytes. A damaged entry counts as forgotten: how its ticket stands
-    is read again then."""
     ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"
     if only:
         ask += " AND name IN (SELECT value FROM json_each(?))"
@@ -107,8 +86,6 @@ def keeps(state: Path, rows: Mapping[str, Row], now: float) -> None:
 
 
 def left_alone(state: Path, project: str, alone: bool, now: float) -> None:
-    """A project whose lead wants to look at it first, or whose tickets nobody but people may write. It stands here until it is taken
-    back."""
     files.ensure_private_dir(store(state).parent, base=state)
     with files.exclusive_lock(store(state).with_suffix(".lock"), timeout_s=30):
         place: Row = kept(state, _PLACE).get(_PLACE, {})
@@ -118,13 +95,10 @@ def left_alone(state: Path, project: str, alone: bool, now: float) -> None:
 
 
 def writes(state: Path, world: desk.World) -> bool:
-    """Whether it is the turn of this machine."""
     return bool(world.here) and older.turn(state, world)[0] == world.here
 
 
 def turn(state: Path, world: desk.World, now: float) -> bool:
-    """The same, noted for all machines. One that begins has the next number and reads all tickets anew: another may have written since it
-    did. If nobody can say here whose turn it is, nothing is written, and what is noted stays."""
     whose, highest = older.turn(state, world)
     if whose is None or not world.here:
         return False
@@ -138,7 +112,6 @@ def turn(state: Path, world: desk.World, now: float) -> bool:
 
 
 def prepares(config: paths.HarnessPaths) -> None:
-    """The conversation and the agent of whoever has started this process aren't those of what it writes."""
     os.environ.pop("COLOPHON_CONVERSATION", None)
     os.environ["COLOPHON_AGENT"] = _NAMED.format(AGENT, _ITSELF)
     os.environ["PATH"] = f"{config.home / '.local/bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}"  # fmt: skip
@@ -146,14 +119,12 @@ def prepares(config: paths.HarnessPaths) -> None:
 
 
 def with_starts(config: paths.HarnessPaths, does: Callable[[ticket_starts.Starts], str]) -> str:  # fmt: skip
-    """Let somebody see or change the tickets that start an agent, while the program itself waits. Returns what they say."""
     prepares(config)
     with files.exclusive_lock(store(config.state).with_suffix(".lock"), timeout_s=60):
         return does(Run(config, time.time()).starts)
 
 
 def cursor(state: Path, anew: bool = False) -> str:
-    """Up to where the changes in Colophon are known. `anew` forgets it."""
     if not anew:
         return str(kept(state, _FEED).get(_FEED, {}).get("next", ""))
     keeps(state, {_FEED: {}}, 0)
@@ -161,8 +132,6 @@ def cursor(state: Path, anew: bool = False) -> str:
 
 
 def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pages: list[Row] | None = None) -> dict[str, str]:  # fmt: skip
-    """Bring every ticket up to date that differs, or only those of these projects, and hand on what people have written: `pages` are
-    what Colophon has told since the last time, and what was heard goes out of them. Returns what was written, for whoever wants to see it."""
     prepares(config)
     try:
         with files.exclusive_lock(store(config.state).with_suffix(".lock"), timeout_s=60 if pages else 0):  # fmt: skip
@@ -181,8 +150,6 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
 
 
 class Run:
-    """One run over the tickets of all projects."""
-
     def __init__(self, config: paths.HarnessPaths, now: float, world: desk.World | None = None) -> None:  # fmt: skip
         self.config, self.state, self.now = config, config.state, now
         self.world = world or desk.world(config.state, threads.machine())
@@ -192,7 +159,6 @@ class Run:
         self.repos = older.repositories(config.state)
         self.wrote: dict[str, str] = {}
         self.touched: set[str] = set()
-        """The tickets that somebody else has changed since the last time."""
         self.starts = ticket_starts.Starts(config, self.world, self.place, self.kept.setdefault(_STARTS, {}), now, lambda: self.save(_STARTS, _PLACE), self._clean_for)  # fmt: skip
 
     def _clean_for(self, key: str, text: str) -> str:
@@ -203,8 +169,6 @@ class Run:
         keeps(self.state, {name: self.kept[name] for name in names}, self.now)
 
     def projects(self) -> set[str]:
-        """The projects that Colophon has, but for those that somebody has asked to leave alone. Every machine hears of them, so that it
-        knows a ticket from a word that only looks like one."""
         if not 0 <= self.now - self.place.get("asked", 0) < _PROJECTS_S:
             with suppress(HarnessError):
                 self.place["projects"] = [one["key"] for one in colophon_tickets.list_projects()]  # fmt: skip
@@ -217,8 +181,6 @@ class Run:
         return {*self.place.get("projects", ())} - {*self.place.get("alone", ())}
 
     def hears(self, pages: Sequence[Row]) -> None:
-        """Keep each change of a person before Colophon is told that it was heard. So none is lost if the program ends just now. What they have
-        written in it is asked for afterwards (`reads`), so nothing that Colophon doesn't show holds up what comes behind it."""
         heard: Row = self.kept.setdefault(_HEARD, {})
         for page in pages:
             for change in page.get("changes") or ():
@@ -248,8 +210,6 @@ class Run:
             heard[name] = {**change, "late": colophon_tickets.ticket_time(change["at"]) + _READS_S}  # fmt: skip
 
     def reads(self) -> None:
-        """Ask Colophon what people have written in the changes that were heard. What it doesn't show is asked for again, one of these with
-        each look, the one with the fewest tries first. After an hour whoever works there hears that there is something."""
         heard: Row = self.kept.get(_HEARD, {})
         if not heard:
             return
@@ -269,11 +229,9 @@ class Run:
         self.save(_HEARD, _WORDS)
 
     def working(self, facts: Mapping[str, Facts]) -> dict[str, list[Address]]:
-        """Who works on each ticket now."""
         return {key: its_ for key, its in facts.items() if (its_ := [one.address for one in its.who if one.state and one.state != ticket_shows.ELSEWHERE and one.address not in self.world.done])}  # fmt: skip
 
     def back(self, who: Mapping[str, list[Address]]) -> None:
-        """One step further with what people have said, and with what they want to start."""
         self.reads()
         words: Row = self.kept.setdefault(_WORDS, {})
         if not words:
@@ -287,7 +245,6 @@ class Run:
             self.save(_WORDS)
 
     def wanted(self, facts: Mapping[str, Facts], projects: Collection[str]) -> dict[str, Want]:  # fmt: skip
-        """The tickets that a person has set to start and on which nobody works yet."""
         found: dict[str, Want] = {}
         for one in self.kept.get(_WORDS, {}).values():
             key = one["key"]
@@ -296,9 +253,6 @@ class Run:
         return found
 
     def all(self, only: Collection[str]) -> dict[str, str]:
-        """One look at all that has happened. What a person waits for comes before the faults, and if those can't be brought,
-        what happens to the work is said all the same. Where a thread can't be seen right now, what stands there is truer than
-        what could be said. If one isn't taken for a reason that isn't its own, the others wait as well."""
         projects = self.projects() & {*only} if only else self.projects()
         of = self.kept[_OF] = ticket_facts.remembers(self.world, self.kept.get(_OF, {}))
         facts = ticket_facts.gather(self.state, self.world, of, self.kept, self.now)
@@ -364,7 +318,6 @@ class Run:
             mine.pop("live", None)
 
     def fails(self, mine: Row, why: str) -> None:
-        """When there is a next try. At the moment when somebody hears of it there is one too."""
         tries = mine["tries"] = mine.get("tries", 0) + 1
         since = mine.setdefault("failed", self.now)
         mine["next"] = self.now + min(FIRST_S * 2 ** min(tries - 1, 6), LONGEST_S)
@@ -373,8 +326,6 @@ class Run:
         mine["why"] = why
 
     def tells(self) -> None:
-        """Whoever leads a project hears once which of its tickets don't take what has happened, and that is over when all has
-        arrived."""
         late: dict[str, list[str]] = {}
         kept = {key: mine for key, mine in self.kept.items() if ticket_of.KEY.fullmatch(key) and not mine.get("gone") and not mine.get("why", "").startswith("No issue ")}  # fmt: skip
         kept |= {key: mine for key, mine in self.kept.get(FAULTS, {}).get("bad", {}).items() if "failed" in mine}  # fmt: skip
@@ -395,7 +346,6 @@ class Run:
         self.save(_PLACE)
 
     def clean(self, mine: Row, text: str) -> str:
-        """The same text without each sentence that may not leave. What stands in its place says no more than that."""
         if not text or not self.private(mine, text):
             return text
         out: list[str] = []
@@ -419,14 +369,11 @@ class Run:
         return False
 
     def answers(self, key: str, its: Facts, mine: Row) -> bool:
-        """Whether somebody has said something since a person wrote there, and it doesn't stand there yet."""
         asked = max((one["at"] for one in self.kept.get(_WORDS, {}).values() if one["key"] == key), default=0.0)  # fmt: skip
         said = its.said.when if its.said else 0.0
         return 0 < asked < said and mine.get("at", 0) < said
 
     def ticket(self, key: str, mine: Row, its: Facts, wanted: Want | None) -> None:
-        """Read what is there, and write what differs. If somebody was there in between, all of it once more. On a closed one
-        Colophon takes nothing more, and whoever has closed it knows why."""
         for number in range(TRIES):
             there = There(key)
             if there.row.get("status_category") == "done":
@@ -441,9 +388,6 @@ class Run:
                 mine["met"] = mine.get("met", 0) + 1
 
     def step(self, key: str, mine: Row, its: Facts, there: There, wanted: Want | None) -> None:  # fmt: skip
-        """What differs, in the order in which Colophon takes it. A step that somebody has ticked here is done, whatever the
-        record of the agent says. The words come last, because Colophon warns of those that are older than the ticket, but
-        before it is closed, for then it takes none any more."""
         self.settles(mine, there)
         done = {one["id"] for one in there.items if one["state"] == "done"}
         its = its._replace(steps=[(text, ticked or mine.get("points", {}).get(f"step:{text}", {}).get("id") in done) for text, ticked in its.steps])  # fmt: skip
@@ -462,8 +406,6 @@ class Run:
         mine["open"] = want.stage == LIVE and not (step and ends)
 
     def settles(self, mine: Row, there: There) -> None:
-        """Whose each word is. What was on its way when the program ended has arrived if it stands there word for word. If this
-        machine has never written here and somebody else's program has, its own changes say which words were its."""
         sending: Row = mine.pop("sending", {})
         ours: dict[str, list[str]] = {name: [text] if (text := mine.get("fields", {}).get(name)) else [] for name in FIELDS}  # fmt: skip
         for name, text in sending.get("fields", {}).items():
@@ -478,7 +420,6 @@ class Run:
         }
 
     def sends(self, key: str, mine: Row, what: Row, args: Sequence[str], there: There, said: Any = None) -> Row:  # fmt: skip
-        """One change. It is noted first, and it goes only to the version that was read."""
         mine["sending"] = what
         self.save(key)
         row: Row = colophon_tickets.call([*args, "--if-version", str(there.version)], stdin="" if said is None else json.dumps(said))  # fmt: skip
@@ -488,9 +429,6 @@ class Run:
         return row
 
     def context(self, key: str, mine: Row, want: Want, there: There) -> None:
-        """The words of the ticket and its links. Colophon refuses a whole batch without naming the bad pin. A ticket has only a
-        handful, so each is tried once to save the good ones. A site that was made anew gives the pin a different ID, so a
-        refusal ends only when the same walk has linked this outcome at the new site."""
         new: dict[str, str | None] = {}
         blocks: dict[str, str] = {}
         for name in FIELDS:
@@ -522,7 +460,6 @@ class Run:
             self.save(key)
 
         def link(batch: list[Row]) -> str:
-            """Only a definite refusal of an obsolete pin permits a different write."""
             ids = [p["id"] for p in batch]
             try:
                 update({"artifacts": ids}, {"artifacts": batch})
@@ -574,15 +511,6 @@ class Run:
         self.save(key)
 
     def outputs(self, key: str, mine: Row, want: Want, there: There) -> tuple[list[Row], dict[str, Row]]:  # fmt: skip
-        """The pages that were published for this ticket, for the list of what came out of it, and what is known of each then. A link
-        that Colophon doesn't know isn't one of ours, and is asked for only once. One that somebody has taken off stays off. A
-        walk has already read back the exact site and version, so its outcome never goes by today's address. A stale report can
-        name the earlier, now unlinked ID. `there` has the first page, so a previous pin outside it may still be there. “Use
-        version” keeps the purpose: seeing this declaration is enough to know that it arrived, whatever version the person chose
-        afterwards. Distinct sites are compared by our clock, and the publisher's own time identifies a local retry. Where
-        another writer linked an older declaration after the publisher's snapshot, there is no duplicate, and no build is
-        claimed under a different ID. A new writer has no local record: Colophon dates the last choice of version, which can be
-        newer than our first report."""
         known: dict[str, Row] = dict(mine.get("pages", {}))
         stands = {one["id"]: one for one in there.outputs}
         ops: list[Row] = []
@@ -617,8 +545,6 @@ class Run:
         shown = {row[3]["id"]: row for row in latest.values()}
 
         def issued(link: str, at: float) -> float:
-            """Only choosing between reports uses the clock correction. A declaration stays the same on every machine, even as
-            that estimate changes."""
             return (
                 current[link][1]["at"]
                 if link in current and current[link][0] >= at
@@ -721,10 +647,6 @@ class Run:
         return ops, known
 
     def points(self, key: str, mine: Row, want: Want, there: There, ticks: Sequence[Row]) -> None:  # fmt: skip
-        """The steps and findings as lines of the ticket, and the outcomes that the program can see for itself. A step that
-        stands there already is that step, whoever has written it, also when this machine has never seen the ticket. It gets its
-        tick, but it is never taken off. One that somebody has taken off stays off. Nobody ticks the open ones of a ticket that
-        is live, and Colophon closes none with an open step, so they go."""
         known: dict[str, Row] = mine.setdefault("points", {})
         items = {one["id"]: one for one in there.items}
         titles = {one["title"]: one["id"] for one in there.items if one["kind"] == "todo"} if not known else {}  # fmt: skip
@@ -768,9 +690,6 @@ class Run:
         self.save(key)
 
     def worker(self, key: str, mine: Row, want: Want, there: There) -> None:
-        """Whose conversation it is, with a link that opens it. One that a person or an agent has named itself stays. Colophon
-        shows whoever names the conversation as the one who works there, so this one change is made in the agent's name. A
-        workspace that takes no conversations is sent none for a day."""
         talk = self.talk(want.worker)
         held = ticket_marks.holder(there.row)
         if not talk or held == talk or want.stage == LIVE:
@@ -797,7 +716,6 @@ class Run:
         self.save(key)
 
     def talk(self, who: Address | None) -> dict[str, str] | None:
-        """The conversation of an agent, or else the one in which it is a helper: Colophon doesn't take the number of a child."""
         seen: set[Address] = set()
         while who and who != desk.NOBODY and who not in seen:
             seen.add(who)
@@ -807,8 +725,6 @@ class Run:
         return None
 
     def moves(self, key: str, mine: Row, want: Want, there: There, step: Row) -> None:
-        """Its step in the list of the project. Whoever has moved it since something happened knows more, so then it stays there. The mark for
-        an agent is no such place: it is taken up as soon as one is there."""
         for one in there.past() if there.row["status"] != ticket_starts.STEP else ():
             if "status" in (one.get("fields") or ()) and one["version"] > 1:
                 if not _by_us(one) and colophon_tickets.ticket_time(one["at"]) >= want.at:  # fmt: skip
@@ -826,8 +742,6 @@ class Run:
 
 
 class There:
-    """A ticket as it stands, all of it at one version."""
-
     def __init__(self, key: str) -> None:
         self.key = key
         for _ in range(TRIES):
@@ -847,7 +761,6 @@ class There:
         self._past: list[Row] | None = None
 
     def past(self) -> list[Row]:
-        """Its last changes, the newest first."""
         if self._past is None:
             self._past = colophon_tickets.call(["issue", "history", self.key, "--limit", "200", "--json"])  # fmt: skip
         return self._past or []
@@ -868,7 +781,6 @@ def _due(mine: Row, want: Want, now: float, answers: bool) -> bool:
 
 
 def _page_time(value: str | None) -> float | None:
-    """An offset-aware Colophon timestamp, if this response gives one."""
     try:
         return colophon_tickets.ticket_time(value) if value else None
     except TypeError, ValueError, OverflowError, OSError:
@@ -876,7 +788,6 @@ def _page_time(value: str | None) -> float | None:
 
 
 def _page(key: str, link: str) -> Row | None:
-    """Which page of Colophon stands behind a link. None if it is none, or if this machine may not see it."""
     try:
         found: Row = colophon_tickets.call(["context", "targets", key, "--url", link])
     except TicketCallError as exc:
@@ -898,7 +809,6 @@ def _by_us(one: Row) -> bool:
 
 
 def _same(known: dict[str, Row], points: Iterable[Point]) -> None:
-    """A step that was said a bit differently keeps its line."""
     new = [one.key for one in points if one.key not in known and one.key.startswith("step:")]  # fmt: skip
     there = {one.key for one in points}
     old = [name for name in known if name.startswith("step:") and name not in there]
@@ -910,7 +820,6 @@ def _same(known: dict[str, Row], points: Iterable[Point]) -> None:
 
 
 def _free(name: str, value: object, stands: Row, last: Row | None, sent: Row | None) -> bool:  # fmt: skip
-    """Whether the program may write this of a line: it differs, and it stands there as the program has written it."""
     is_ = stands.get(name) or None
     if is_ == (value or None):
         return False
@@ -919,8 +828,6 @@ def _free(name: str, value: object, stands: Row, last: Row | None, sent: Row | N
 
 
 def outcomes(items: Sequence[Row], its: Facts, ours: Collection[str] = ()) -> tuple[list[Row], list[str]]:  # fmt: skip
-    """What the program can see for itself of what the ticket asks for, and the names of all else that is still open there. `ours` are the
-    steps that the program has written."""
     how, at = ticket_shows.stage(its, time.time())
     reading = its.read[-1] if its.read else None
     facts = (
@@ -943,7 +850,6 @@ def outcomes(items: Sequence[Row], its: Facts, ours: Collection[str] = ()) -> tu
 
 
 def target(row: Row, stage: str, closes: bool) -> Row | None:
-    """The step in its project's own list that says how far it is. None if it is there already, or if that list has no such step."""
     steps: list[Row] = [one for one in row["transitions"] if not one.get("person_only") and {*one.get("checks", ())} <= {"comment_required"}]  # fmt: skip
     here = f"{row['status']}".lower()
 
@@ -971,7 +877,6 @@ def target(row: Row, stage: str, closes: bool) -> Row | None:
 
 
 def comment_kind(setup: Row, step: str) -> str:
-    """The kind of comment that a project asks for with this step of its workflow. Empty if it asks for none."""
     flows: list[Row] = setup["workflows"]
     rules: list[Row] = [rule for flow in flows for one in flow["transitions"] if one["id"] == step for rule in one.get("conditions", ())]  # fmt: skip
     kinds: list[str] = [rule["comment_required"]["kind"] for rule in rules if "kind" in (rule.get("comment_required") or ())]  # fmt: skip
@@ -979,7 +884,6 @@ def comment_kind(setup: Row, step: str) -> str:
 
 
 def unreachable(exc: Exception) -> bool:
-    """Whether it isn't about this ticket: the program is missing, nobody is signed in, or Colophon can't be reached."""
     if isinstance(exc, TicketCallError):
         return exc.reason.lower().startswith(("could not reach", "your session", "not signed in"))  # fmt: skip
     return isinstance(exc, HarnessError) and exc.code.startswith("colophon_")

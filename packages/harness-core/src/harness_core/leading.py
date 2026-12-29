@@ -1,8 +1,3 @@
-"""Threads that somebody writes to and others lead: which of them can be theirs by now, so that one word is enough to say so.
-
-On 26 December 2026 a lead was divided into parts, and of 55 lines that the threads of one part said, 50 went to somebody else.
-Nobody has to list them: T3 has in its record of the lead itself to whom they wrote."""
-
 import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
@@ -15,7 +10,6 @@ from harness_core.threads import Address
 
 _BACK_S: Final = 2 * 86_400
 SURE: Final = 3
-"""So many messages in two days. Whoever got fewer may only have been asked something."""
 HINT: Final = 5
 _LEADS: Final = re.compile(r"\blead\b", re.I)
 OFFERED, DOUBT, LEADS, READS = "offered", "doubt", "leads", "reads"
@@ -32,7 +26,6 @@ class One(NamedTuple):
 def _fits(
     world: desk.World, names: Collection[str], called: Mapping[Address, str]
 ) -> tuple[set[Address], Callable[[Address], bool]]:
-    """A thread ID selects just that thread, even when somebody else quotes it in their title."""
     ids = defaultdict[str, set[Address]](set)
     for who in (*world.moves, *called):
         ids[who[1]].add(threads.follow(world.moves, who))
@@ -62,13 +55,10 @@ def _fits(
 
 
 def reads(who: Address, title: str) -> bool:
-    """Whether it reads what somebody has written. Whoever has begun it leads nobody by that."""
     return who[1].startswith(readings.OURS) or goes_on.reads(title)
 
 
 def found(world: desk.World, me: Address, names: Collection[str], but: Collection[str], *, state: Path | None = None, hinting: bool = False) -> dict[str, list[One]]:  # fmt: skip
-    """The open threads that somebody else leads. With `names` those that they fit, also a closed one that has left something open, or else
-    those that this one has written to."""
     if any(not name.strip() for name in (*names, *but)):
         raise desk.No("desk_empty", "Give a word of the title or a thread ID.")
     if hinting and world.now(me) != me:
@@ -162,7 +152,6 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
 
 
 def hint(state: Path, me: Address) -> str:
-    """For whoever has just written to somebody. A new lead of a part knows of this only if it is told."""
     world = desk.glimpse(state, me[0])
     if who_hears.subjects(world, me):
         return ""

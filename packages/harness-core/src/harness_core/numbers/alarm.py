@@ -1,8 +1,3 @@
-"""A version that has made something worse is found by itself: whoever leads the harness gets one line, and nobody hears of a good one.
-
-It rings if a number was worse on its two newest days than in the two weeks before, by more than chance, and versions went out from the
-day before on. Only the machine that keeps the commits of all looks, because it has the numbers and the versions of all."""
-
 from __future__ import annotations
 
 from typing import Any, Final, NamedTuple, cast
@@ -24,9 +19,7 @@ from harness_core.numbers.days import later
 
 _BEFORE: Final = 14
 _ENOUGH: Final = 8
-"""With fewer cases a day says nothing."""
 _OLD: Final = 3
-"""Two days that are older than that are no news."""
 _LISTED: Final = 30
 _PART: Final = "numbers"
 
@@ -45,7 +38,6 @@ class Ring(NamedTuple):
 
 
 def worse(project: table.Project, key: str, until: str = "") -> Ring | None:
-    """Whether the two newest days are worse than those before, as it was known at the end of a day."""
     kind = table.KINDS[key]
     end = later(until or project.until, -kind.lag)
     rows = [row for row in project.cases(key, end, _BEFORE + 2) if kind.many([row[1]]) >= _ENOUGH]  # fmt: skip
@@ -64,8 +56,6 @@ def worse(project: table.Project, key: str, until: str = "") -> Ring | None:
 
 
 def rings(said: table.Said) -> list[Ring]:
-    """What has got worse now, without what somebody has seen to since. A version reaches all projects at once, so what a person
-    says is only judged in all of them together, where it shows sooner. What was done has to have had both days to show."""
     ends, found, known = table.gone(said), list[Ring](), table.together(said)
     for project in (table.all_(known), *known) if known else ():
         for key in project.keys:
@@ -79,7 +69,6 @@ def rings(said: table.Said) -> list[Ring]:
 
 
 def versions(config: paths.HarnessPaths, one: Ring) -> list[tuple[float, str, str]]:
-    """The versions of the harness from the day before the first of the two on, until its end: when, which, and what was in it."""
     at, moved = table.versions(config)
     if not at:
         return []
@@ -98,8 +87,6 @@ def versions(config: paths.HarnessPaths, one: Ring) -> list[tuple[float, str, st
 
 
 def look(config: paths.HarnessPaths, now: float) -> list[Ring]:
-    """Put it on the desk of whoever leads the harness, or take it away again. It is the same line until something new gets
-    worse. It is said again each night: if nobody led the harness yesterday, somebody hears it today."""
     if (place := shared.place(config)) and not place.here:
         return []
     said, developed = table.everywhere(config, now), table.versions(config)[0]
@@ -117,7 +104,6 @@ def look(config: paths.HarnessPaths, now: float) -> list[Ring]:
 
 
 def _goes(said: table.Said, today: str) -> str:
-    """A number on which nobody acts says so itself, a week before it goes."""
     ends = {key: day for key, day in table.gone(said).items() if today < day <= later(today, 7)}  # fmt: skip
     if not ends:
         return ""
@@ -126,7 +112,6 @@ def _goes(said: table.Said, today: str) -> str:
 
 
 def _stopped(said: table.Said) -> str:
-    """A machine that is there and no longer counts is left out of the numbers. That is only right for as long as nobody can repair it."""
     out = dict[str, str]()
     for project in table.together(said):
         out |= project.stopped
@@ -155,7 +140,6 @@ def _text(config: paths.HarnessPaths, found: list[Ring]) -> str:
 
 
 def why(config: paths.HarnessPaths, one: Ring) -> str:
-    """All of it: the two days, the versions that can have done it, and three examples to read."""
     kind = table.KINDS[one.key]
     said = [f"{screen.name(one.project.name)}: {kind.title}, {table.amount(one.now)} on {table.date(one.first)} and {table.date(one.last)} instead of {table.amount(one.before)} in the two weeks before."]  # fmt: skip
     said.append("\nThree examples:")
@@ -172,7 +156,6 @@ def why(config: paths.HarnessPaths, one: Ring) -> str:
 
 
 def examples(one: Ring) -> list[str]:
-    """The newest first, and nothing twice."""
     found = dict[str, tuple[str, str, str]]()
     for machine, day, some in one.project.examples:
         for first, second in some.get(one.key, ()) if day in (one.first, one.last) else ():  # fmt: skip

@@ -1,17 +1,3 @@
-"""Supervise one run as the main process of its systemd service. Standard library only.
-
-It takes the space for its record first and makes a group for its steps. Then it says that it is ready and waits for its
-job. The job counts only with its last byte, a line end. The caller writes that one when the manager lists this service.
-So a caller that is gone by then leaves nothing that could run, however late the service began.
-
-A job has steps before the command, the command, and steps that look at what it left. One failed step before the command
-means that the command never began. The record says so, and nothing else can. The end of the command is recorded before
-anybody looks at what it left, so whatever happens to those last steps, how it ended is known.
-
-Every later byte is a sign of life from the caller, and only that feeds the service's watchdog. A closed input means that
-the caller is gone. This process then ends, and the service manager ends the rest.
-"""
-
 import json
 import os
 import select
@@ -25,7 +11,6 @@ from typing import TypedDict
 RECORD_SIZE = 4096
 SETTLE_S = 10.0
 LINE = os.dup(0) if __name__ == "__main__" else -1
-"""The caller's input. A step gets another one in its place, and looks at this one before it begins."""
 
 
 class Step(TypedDict):
@@ -55,7 +40,6 @@ def notify(message: bytes) -> None:
 
 
 def read_job() -> Job | None:
-    """The whole job, or nothing. Its last byte is the only line end in it, so half a job is never taken for one."""
     data = b""
     while b"\n" not in data:
         block = os.read(LINE, 65536)
@@ -66,22 +50,13 @@ def read_job() -> Job | None:
 
 
 def hung_up() -> bool:
-    """Whether the caller is gone. That counts at once, also when an old sign of life is still to be read."""
     line = select.poll()
     line.register(LINE, select.POLLIN)
     return any(said & ~select.POLLIN for _, said in line.poll(0))
 
 
 class Steps:
-    """One group around all steps of this run, `work`, and in it a new one for each step.
-
-    So one write ends whatever any step has left running, at any depth, and one read says whether anybody is there.
-    What a step has done to its own group, such as freezing it, is no matter for the next one.
-    """
-
     def __init__(self) -> None:
-        """The files of the group are opened once: if somebody puts another group in its place, they fail and no further step
-        begins. `settled` is tried before anything begins, because where it can't be done no run can be held."""
         with open("/proc/self/cgroup", encoding="utf-8") as stream:
             self.group = "/sys/fs/cgroup" + stream.read().strip().rpartition("::")[2]
         self.count = 0
@@ -93,7 +68,6 @@ class Steps:
             raise OSError
 
     def fresh(self) -> Callable[[], None]:
-        """Make a group now and let just the child enter it before exec."""
         self.count += 1
         os.mkdir(group := f"{self.group}/work/step-{self.count}")
 
@@ -104,8 +78,6 @@ class Steps:
         return enter
 
     def usage(self) -> dict[str, int]:
-        """CPU time of the command and all its children. Size memory for the whole service, including setup. What this kernel
-        doesn't count is left out and never 0, as `memory.peak` on an older one."""
         used: dict[str, int] = {}
         try:
             with open(f"{self.group}/work/step-{self.count}/cpu.stat") as stream:
@@ -128,13 +100,6 @@ class Steps:
         return os.pread(self.beside, 4096, 0).split() == [b"%d" % os.getpid()]
 
     def settled(self) -> bool:
-        """End what the steps have left running, and see that nobody is left.
-
-        Only this process starts others, and each of them enters `work` before it becomes a step. Whoever is somewhere else
-        all the same has moved there: beside it, or into a group beside it. So these are read next. Then `work` and the
-        place beside it are read once more. In this order nobody gets past with one move, wherever they are and whenever
-        it is. Only who moves twice between these reads is missed.
-        """
         until = time.monotonic() + SETTLE_S
         try:
             os.write(self.kill, b"1")
@@ -151,7 +116,6 @@ class Steps:
 
 
 def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool]:
-    """Run one step to its end, its time limit, or the end of the caller. Last, whether it has begun at all."""
 
     def too_late() -> str:
         if hung_up():
@@ -159,7 +123,6 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
         return "timed_out" if time.monotonic() >= until else ""
 
     def enter() -> None:
-        """The only look at the caller, in the process that is about to become the step. An earlier one proves less."""
         move()
         if too_late():
             raise InterruptedError
@@ -191,9 +154,6 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
 
 
 def main() -> int:
-    """The record takes its space first, so that a full disk is noticed when nothing has begun. The job is a sign of life too,
-    because the first of the others may have come along with it. A step that counts keeps the limit of the command itself and
-    can say so, and `SETTLE_S` is the stop behind that."""
     folder = sys.argv[1]
     kept = os.open(
         f"{folder}/result.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600

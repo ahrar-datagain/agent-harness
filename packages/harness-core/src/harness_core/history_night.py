@@ -1,13 +1,3 @@
-"""Whether the daily text is kept up, the line about it at every session start, and the timer of the nightly run.
-
-`health` is the one answer. It needs no timer, so it also notices a timer that is off and a machine that was.
-
-Where the daily text has settings, every session begins with one line (`line`): that there is such a text, up to which
-night, and how to search it. Agents come upon it that way without a person who tells them. The same line says when no night
-went well, and from the second one on it asks the session to tell its user. It holds times, counts and reasons, never a
-title or a word of any text. Nothing is sent to anybody.
-"""
-
 import shlex
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -23,10 +13,8 @@ from harness_core.user_timer import environment, folder, quoted
 
 __all__ = ["Health", "apply", "health", "judge", "line", "remove", "timer", "units"]
 
-# One night and the time its retries take. After another one, a person has to know.
 _LATE: Final = timedelta(hours=26)
 _ASKS: Final = timedelta(hours=50)
-# Two clocks, or one that is set right, differ by less. A time further ahead is wrong.
 _AHEAD: Final = timedelta(minutes=10)
 
 _DAMAGED: Final = (
@@ -38,9 +26,7 @@ _DAMAGED: Final = (
     "history_zone_changed",
     "history_zone_unset",
 )
-"""The settings or the folder are damaged, so a run stops too. Any other error is the reader's own."""
 
-# Every other night ends in the same way, until a person does something.
 _WAITING_IS_NO_HELP: Final = ("history_secrets_lost", "t3_run_schema")
 
 type Verdict = Literal[
@@ -53,13 +39,10 @@ class Health(NamedTuple):
     state: Verdict
     what: str = ""
     good: datetime | None = None
-    """The last good night, in the owner's zone."""
     asks: bool = False
-    """It has lasted so long that a person has to know."""
 
     @property
     def bad(self) -> bool:
-        """``stopped`` is not bad: somebody ended the last run, and the next one goes on."""
         return self.state in _BAD
 
 
@@ -69,7 +52,6 @@ def _set_up() -> datetime:
 
 
 def health(now: datetime | None = None) -> Health:
-    """What the last run said comes first. It may have stopped at the list of secrets as well."""
     try:
         config = settings()
         state = look(config)
@@ -101,7 +83,6 @@ def _shut(where: object) -> str:
 
 
 def judge(config: Settings, state: State | None, now: datetime | None = None) -> Health:
-    """The same for a state that was read already."""
     now = datetime.now(UTC) if now is None else now
     run = state.run if state else {}
     began, ended, good = (
@@ -150,11 +131,6 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
 
 
 def line(*, now: datetime | None = None) -> str:
-    """What is wrong with the daily text, for the start of every session and for a hand-off. Nothing while it is kept up, where
-    there are no settings, or if the text is not for whoever asks. Settings that cannot be read are said. What starts the
-    nightly run does not matter: on a Mac it is not systemd.
-
-    That the text exists is not said here: `harness --help` has it, and nobody has to go there to begin."""
     with suppress(HarnessError):
         if not settings().may_read():
             return ""
@@ -175,9 +151,6 @@ _NIGHTLY: Final = user_timer.Timer(
 
 
 def units() -> dict[str, str]:
-    """The timer and its service. They call the installed program, so an update needs no new files.
-    An idle class counts only for the schedulers bfq and mq-deadline. Exit code 1 is a run that ended with something to look
-    at, and 2 a wrong command: neither gets better by itself, so it isn't started again."""
     config, chosen = paths.resolve(), settings()
     harness = config.home / ".local/bin/harness"
     hour = f"{chosen.nightly:%H:%M}:00 {chosen.zone.key}"
@@ -203,14 +176,12 @@ def timer() -> Literal["none", "old", "elsewhere", "off", "ok"]:
 
 
 def apply() -> None:
-    """Write the timer and switch it on. Again changes nothing."""
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise HarnessError("history_not_installed")
     _NIGHTLY.apply(units())
 
 
 def remove() -> bool:
-    """Switch the timer off and remove it, also without any settings."""
     return _NIGHTLY.remove()
 
 

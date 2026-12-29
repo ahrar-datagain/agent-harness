@@ -1,9 +1,3 @@
-"""What is on wherever the harness is installed, without anybody switching it on. Every installation ends with it.
-
-A part that is there already is not changed. What somebody has decided stays: hooks that are switched off for a whole agent, an
-entry that Codex has asked a person about, and every file that is not ours. What could not be put there is said with the reason,
-and the next installation tries it again."""
-
 import io
 import os
 import sqlite3
@@ -71,7 +65,6 @@ _WORDS: Final = {
 
 
 def _quiet(do: Callable[[], object]) -> tuple[object, str]:
-    """What it returns, and the last line that it would have shown to a person."""
     said = io.StringIO()
     with redirect_stdout(said), redirect_stderr(said):
         done = do()
@@ -79,12 +72,10 @@ def _quiet(do: Callable[[], object]) -> tuple[object, str]:
 
 
 def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
-    """The entries of each agent that is set up here, also of each account that T3 has for Antigravity."""
     build = partial(review_hooks.entry, "waiting")
     for home in review_hooks.active_homes(config):
         if review_hooks.shut_off(home.path):
             continue
-        # The card reader needs the agent's own process. A command approved in Codex keeps its place and words.
         try:
             good, why = _quiet(partial(review_hooks.for_home, "waiting", build, config, home.path, "add", False, acp=home.provider == "antigravity", approved_stay=True))  # fmt: skip
         except PROBLEMS as exc:
@@ -99,7 +90,6 @@ def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
 
 
 def _loss(config: paths.HarnessPaths) -> Iterator[str]:
-    """Append the isolated shell check after existing routes, without approving a provider."""
     build = partial(review_hooks.entry, "loss")
     for home in review_hooks.active_homes(config):
         if review_hooks.shut_off(home.path):
@@ -127,7 +117,6 @@ def _loss(config: paths.HarnessPaths) -> Iterator[str]:
 def _listener(
     config: paths.HarnessPaths, pending: list[hooks.Destination]
 ) -> Iterator[str]:
-    """The one program that answers the hooks. What it takes the place of goes only once it answers."""
     try:
         yield from listener.put(config, pending)
     except Exception as exc:
@@ -136,8 +125,6 @@ def _listener(
 
 
 def _zone() -> str:
-    """The time zone of this machine by its name. Once there is a text it can't change, so nobody guesses here. Some machines
-    name it below another folder of the same table, such as `posix`."""
     name = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
     with suppress(OSError):
         name = name or Path("/etc/timezone").read_text().strip()
@@ -150,8 +137,6 @@ def _zone() -> str:
 
 
 def _text() -> None:
-    """The day of the daily text ends where this machine says, unless somebody has named another place. It is written down,
-    because it can't change any more once there is a text. A file that is there belongs to whoever has written it."""
     config = paths.resolve()
     file = config.history_toml
     if not os.path.lexists(file):
@@ -162,7 +147,6 @@ def _text() -> None:
 
 
 def _commits(config: paths.HarnessPaths) -> None:
-    """Only where the settings name another machine that has the commits of all, or one that gets a copy."""
     if shared.ways(config) and not neighbours.name_here(config.state):
         raise HarnessError("machine_unnamed")
     if shared.goal(config):
@@ -170,15 +154,11 @@ def _commits(config: paths.HarnessPaths) -> None:
 
 
 def _given(config: paths.HarnessPaths) -> None:
-    """What a person has given before there was one vault for all machines. It stays here as well until somebody takes it away."""
     if vault_over.bring(config).lost:
         raise HarnessError("vault_not_opened")
 
 
 def _runs(config: paths.HarnessPaths) -> Iterator[str]:
-    """What systemd starts. A Mac has another program for that, and there nothing of it is missing. Without systemd nothing is
-    written, or files would lie there that nobody starts, and every session would hear of them. The copy of unfinished work
-    comes after the daily text, whose settings say when the night is."""
     if sys.platform != "linux":
         return
     try:
@@ -199,7 +179,6 @@ def _runs(config: paths.HarnessPaths) -> Iterator[str]:
 
 
 def _each(parts: dict[str, Callable[[], None]]) -> Iterator[str]:
-    """Whatever is wrong with one of them, the others come all the same."""
     for name, put_there in parts.items():
         try:
             put_there()
@@ -232,9 +211,6 @@ def models() -> list[str]:
 
 
 def _tell(config: paths.HarnessPaths, missing: list[str], unknown: list[str]) -> None:
-    """It lies on the desk of whoever leads the harness, as something that can't wait, until a later run finds nothing missing.
-    From there it goes the way of every thread that is stuck, also to another machine. Without T3 only the last line of the
-    installation says it. If nobody leads it as far as this machine knows, it is tried again each night."""
     name = neighbours.name_here(config.state) or os.uname().nodename
     why = ""
     if issues := missing + unknown:
@@ -259,14 +235,11 @@ def _one_at_a_time(
 
 class Ended(NamedTuple):
     missing: list[str]
-    # What is there and doesn't run before a person has said yes.
     waits: list[str]
     unknown: list[str]
 
 
 def put(config: paths.HarnessPaths, wait_s: float = 120) -> Ended | None:
-    """Put everything there, and say what is missing and why. None if this isn't the installed harness: a checkout, a test
-    and a trial change nothing on this machine. Of two at the same moment the second waits, and finds all of it there."""
     if not installation.runs_from_installed(config, Path(__file__)):
         return None
     with _one_at_a_time(config, wait_s):
@@ -282,14 +255,11 @@ def _put(config: paths.HarnessPaths) -> Ended:
             versions.leave_note, config
         ),  # fmt: skip
     }
-    # A change that was cut off stops all others in that file, until the one that it belongs to has had its turn.
     hooks_ = [*_hooks(config)] and [*_hooks(config)]
     pending: list[hooks.Destination] = []
     asks = [*_listener(config, pending)]
     hooks_.extend(_loss(config))
     unknown: list[str] = []
-    # All new entries are in place. Give busy homes one minute together and use
-    # the final inspection's answer to finish registration, once per home.
     probe = cache(partial(review_hooks.ask_codex, config))
     if pending:
         time.sleep(60)
@@ -312,7 +282,6 @@ def _put(config: paths.HarnessPaths) -> Ended:
         if check.code.startswith("hooks.loss.") and check.state == "unknown":
             unknown.append(f"{check.message} {check.next}")
     said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip
-    # What only a person can do in there is said by the look of each hour (`hourly`), once for each machine and until it is done.
     person = said.get(False, [])
     missing = [
         *hooks_,
@@ -330,7 +299,6 @@ def _put(config: paths.HarnessPaths) -> Ended:
 
 
 def show(config: paths.HarnessPaths) -> bool:
-    """The same at the end of an installation, for whoever reads it. Returns whether something is missing."""
     try:
         ended = put(config)
     except HarnessError as exc:
@@ -352,7 +320,6 @@ def show(config: paths.HarnessPaths) -> bool:
 
 
 def nightly(config: paths.HarnessPaths) -> None:
-    """What the timer of the disk calls once a night, when nobody needs the machine. What was missing is tried once more."""
     with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
         rules_look.nightly(config)
     with suppress(FileNotFoundError):
@@ -363,7 +330,6 @@ def nightly(config: paths.HarnessPaths) -> None:
 
 
 def alone() -> None:
-    """The same from the start of a session, if an installation ended before it came to this. Of several only one does it."""
     config = paths.resolve()
     with _one_at_a_time(config, 0):
         if installation.unfinished(config):

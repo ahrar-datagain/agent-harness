@@ -1,11 +1,3 @@
-"""Every text of ours that goes into a conversation: its name, what should go differently because of it, and what shows that it did.
-
-`improve` counts them by these names, and leaves one at a time out for half of the threads. Only a text that `shows` something in the
-next steps can be tried, and none that says why it is `never` left out. A text without a line here is counted under the part that says
-it, and never tried. So a new one that nobody has named costs words, and nothing else can happen to it.
-
-A name stands for one wording. Whoever writes a text anew gives it a new name: then it is tried anew."""
-
 import re
 from collections.abc import Iterator
 from functools import cache
@@ -17,17 +9,11 @@ WORDS: Final = "somebody has written it, or waits for it: "
 
 class Text(NamedTuple):
     part: str
-    """Of the listener (`listener_work.PARTS`)."""
     begins: str
-    """How its first line begins. Empty for all else that this part says."""
     what_for: str
-    """What goes differently because of it."""
     shows: str = ""
-    """What stands in the calls of the next ten steps if that is so."""
     less: bool = False
-    """It should be there less often, not more."""
     whole: bool = False
-    """The lines after its first one belong to it, up to the next one with a name."""
     never: str = ""
 
 
@@ -73,20 +59,16 @@ TEXTS: Final[dict[str, Text]] = {
     "start: who you are": Text("begins", r"You are \"|Thread |Lead: ", "Messages go to the right thread", never="nothing else says it to them: who they are, and who leads them"),
     "start: a warning": Text("begins", "", "What can hurt this agent's work now is known", never=GRAVE + "lost commits, a full disk, somebody's unsaved files"),
 }  # fmt: skip
-"""By name. What can be `never` left out says why."""
 
 
 @cache
 def _of(part: str) -> tuple[str, tuple[tuple[re.Pattern[str], str], ...]]:
-    """The name for all that a part says, and those that begin in their own way."""
     own = [(name, one) for name, one in TEXTS.items() if one.part == part]
     rest = next((name for name, one in own if not one.begins), part)
     return rest, tuple((re.compile(one.begins), name) for name, one in own if one.begins)  # fmt: skip
 
 
 def named(part: str, text: str) -> Iterator[tuple[str, str]]:
-    """What a part says, in pieces with a name. A line that begins like none of ours never goes along with one that does, unless that
-    one takes `whole` what follows it: what warns somebody may stand right below a line that is being tried."""
     rest, own = _of(part)
     if not own:
         yield rest, text

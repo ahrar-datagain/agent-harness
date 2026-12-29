@@ -55,7 +55,6 @@ until: the day on which it ends (such as 3 Jan 2027), only if the words name one
 
 
 def main(argv: Sequence[str] | None = None, *, typed: str = "") -> int:
-    """`typed`: when a person typed the words, if another machine has found them."""
     parser = argparse.ArgumentParser(prog="harness rules", description="harness rules: a person's general rules, one source for every provider and every machine, each rule with its reason.")  # fmt: skip
     does = parser.add_subparsers(
         dest="does", metavar="{status,show,why,say,back,bring,night}"
@@ -129,7 +128,6 @@ def _does(config: paths.HarnessPaths, args: argparse.Namespace, given: list[str]
 
 
 def quiet(argv: Sequence[str], typed: str) -> tuple[int, str]:
-    """The same for a machine that asks: what it would have printed, in one text."""
     out = io.StringIO()
     code = 1
     with redirect_stdout(out), redirect_stderr(out), suppress(SystemExit):
@@ -138,7 +136,6 @@ def quiet(argv: Sequence[str], typed: str) -> tuple[int, str]:
 
 
 def _there(config: paths.HarnessPaths, given: list[str], typed: str) -> int:
-    """The source is on another machine, and whatever changes it happens there."""
     name = rules_bring.comes_from(config)
     known = machines.load(config)
     there = machines.reach(known.get(name) or {"ssh": name, "folder": "~", "python": "python3", "uv": "uv"})  # fmt: skip
@@ -150,13 +147,11 @@ def _there(config: paths.HarnessPaths, given: list[str], typed: str) -> int:
 
 
 def _away(dry: bool = False) -> None:
-    """The listener sees a change as well. So this is only for a machine where it doesn't run."""
     if not dry:
         migration_view.away("from harness_cli.rules_bring import due; due()")
 
 
 def _typed(words: str) -> str | None:
-    """When the person typed these words, on any machine. Empty if nobody did, and None if there is no list of what they typed."""
     pieces = [one.strip() for one in re.split(r"…|\.\.\.", words) if one.strip()]
     try:
         hits = history_find.find(pieces, owner=True, limit=1).hits if pieces else []
@@ -243,7 +238,6 @@ def _whole(rule: Rule) -> str:
 
 
 def _sorted(source: Source, words: str) -> tuple[dict[str, Any], str]:
-    """Where it belongs, from one closed question. What isn't there or can't be is no answer."""
     rules = "\n\n".join(f"[{one.name}] in {one.part}: {one.text.removeprefix('- ')}" for one in source.rules)  # fmt: skip
     parts = "\n".join(f"{one}{_only(source, one)}" for one in source.parts)
     reply = ask(_SORTS, f"Their words:\n{words}\n\nThe parts:\n{parts}\n\nThe rules:\n\n{rules}", effort="high", limit_s=150)  # fmt: skip
@@ -263,7 +257,6 @@ def _sorted(source: Source, words: str) -> tuple[dict[str, Any], str]:
 
 
 def _only(source: Source, part: str) -> str:
-    """For whom a part is as a whole, by the comment under its heading."""
     said = [rules_source.whom({word: one.note[word] for word in OF_ALL if word in one.note and word not in rules_source.own(one, source)}) for one in source.rules if one.part == part]  # fmt: skip
     return f" ({', '.join(dict.fromkeys(filter(None, said)))})" if any(said) else ""
 

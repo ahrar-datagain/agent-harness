@@ -1,12 +1,3 @@
-"""One program per machine that is always on and answers the hooks of all agents, so that none of them starts anything.
-
-This is its front. It takes what a hook asks, hands it to a worker that has everything loaded (`listener_work`), and answers
-with what is ready in time. It does no work itself, so a slow part never holds up an agent. What comes too late is said at the
-next step of the same agent. And it adds up what each part costs, so that it can't grow without anybody seeing it.
-
-A new release needs nobody: the listener sees it, tries it, and goes on as the new one with the same open port. Whoever asks
-meanwhile waits for a moment and is answered by the new one. `docs/listener.md` has the whole of it."""
-
 import asyncio
 import faulthandler
 import json
@@ -43,44 +34,30 @@ from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
 type Row = dict[str, Any]
 
 MARK: Final = "agent-harness-listener-v1"
-"""Stands in the address of each entry, so everybody sees whose it is. There is no version of the harness in it: a release
-changes no entry."""
 KEY: Final = "X-Harness-Key"
-"""Any program of this machine can reach a local port. Only who can read this user's settings knows this."""
 PASSES: Final = (
     "T3CODE_THREAD_ID",
     "HARNESS_RADAR",
     "CLAUDE_CONFIG_DIR",
     "T3CODE_HOME",
 )
-"""What of an agent's own environment goes along with each question."""
 STEP: Final = "PostToolBatch"
-"""Claude: once after all calls that ran side by side. What our checks cost is counted for each of these."""
 
 
 _NAMED_S: Final = 0.1
-"""How long to identify the captains at a prompt, or the edited files when a finished check is waiting."""
 _GONE_S: Final = 0.22
-"""By then it has its answer. The small program that asks for some providers goes on after 250 ms, and what comes later is lost."""
 
 
 class Limit(NamedTuple):
     soon: float = 0.012
-    """So long an agent waits at most. What isn't ready by then is said at its next step."""
     waits: float = 0.5
-    """After so long Claude itself goes on, also if nobody here answers any more."""
     hard: float = 10.0
-    """A worker that takes longer is ended, and another one takes its place."""
     tools: str = ""
-    """For which tools it is asked. Empty means for all. Before a command nobody may ever have to wait."""
     says: bool = False
-    """Whether anything is ever answered. At the end of a turn a text would make the turn go on."""
     late: bool = False
-    """Whether what came too late for a step before is said here."""
 
 
 SEND_ONLY: Final = "^mcp__t3-code__t3_thread_send$"
-"""An existing approved Codex command keeps this exact matcher and its position."""
 OTHER_CALLS: Final = f"{places.MATCHER}|^mcp__t3[-_]code__(tool_call|t3_thread_send_attachments|create_threads)$|^mcp__t3_code__t3_thread_send$"
 BEFORE: Final = f"{SEND_ONLY}|{OTHER_CALLS}"
 
@@ -99,8 +76,6 @@ LIMITS: Final[Mapping[str, Limit]] = {
     "SessionEnd": Limit(soon=0),
     "PostCompact": Limit(soon=0),
 }
-"""Each event that Claude asks here about. Only where an agent really needs the answer may it wait for longer. Nobody waits for
-`SessionEnd` and `PostCompact`, so they are done after the answer."""
 _START: Final = Limit(soon=14, waits=20, hard=20, says=True)
 ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     "claude": {
@@ -135,32 +110,20 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         ),
     },
 }
-"""What is asked through a small program (`listener_ask.sh`), because the provider knows nothing else at this event. In Codex a
-person approves each entry with its time limit, so `waits` never changes there.
-
-Codex gives `SessionEnd` one second at most. T3 gives Gemini `delegate_task` itself, and which other tool of T3 it is stands in the call."""
 STUCK_S: Final = 20
-"""If the front itself stands still for so long, it ends, and the service begins it anew."""
 WORKERS: Final = 3
 MOST: Final = 12
-"""While all of them are busy there can be more, up to this number. So slow questions never keep a quick one waiting."""
 CROWD: Final = 100
-"""More questions than this never wait for a worker. Whoever asks then gets an empty answer."""
 _APART: Final = ("PreToolUse", "PreCompact")
-"""What is answered there goes to the provider, and isn't said into the conversation."""
 LETTERS: Final = 9_500
-"""Claude puts a longer text into a file that nobody reads. What is over it comes with the next step."""
 LATE_KEPT_S: Final = 3600
 BODY: Final = 64 << 20
 LOOKS_S: Final = 2.0
 SAVES_S: Final = 60
 PORTS: Final = range(20_000, 32_000)
-"""Below those that a system gives to outgoing connections, so nobody takes ours by chance while it is closed."""
 
 _SOCKET: Final = "HARNESS_LISTENER_SOCKET"
 _SOURCE: Final = re.compile(rb'"source"\s*:\s*"(\w+)"')
-"""Why a session starts. Only after `resume` the agent still has what it was told. Gemini gives no reason, and there a new
-conversation has a new name."""
 _WHO: Final = re.compile(
     rb'"(session_id|agent_id|conversationId)"\s*:\s*"([A-Za-z0-9_-]{1,128})"'
 )
@@ -172,7 +135,6 @@ class Address(NamedTuple):
 
 
 def address(state: Path) -> Address | None:
-    """Where the listener of this machine is asked, if it has ever run here."""
     try:
         said = files.read_state(folder(state) / "address.json", default={})
     except OSError, HarnessError:
@@ -185,7 +147,6 @@ def address(state: Path) -> Address | None:
 
 
 def answers(at: Address, wait_s: float = 1.0, *, findings: str = "") -> Row | None:
-    """What the listener says of itself, or None if nobody answers there."""
     import http.client
 
     line = http.client.HTTPConnection("127.0.0.1", at.port, timeout=wait_s)
@@ -202,8 +163,6 @@ def answers(at: Address, wait_s: float = 1.0, *, findings: str = "") -> Row | No
 
 @dataclass
 class Asked:
-    """One question of a hook, and what the parts have said to it so far."""
-
     event: str
     provider: str
     limit: Limit
@@ -215,16 +174,12 @@ class Asked:
     answered: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     looked: asyncio.Event = field(default_factory=asyncio.Event)
-    """What they have just edited is known. Nothing that was checked before may be said without it."""
     checked: list[listener_checks.Work] = field(
         default_factory=list[listener_checks.Work]
     )
     thread: str = ""
-    """Whose thread it is."""
     window: improve.Window | None = None
-    """What this step may show of the text that is being tried (`improve`)."""
     gone: Callable[[], bool] = bool
-    """Whether whoever asked has given up meanwhile."""
 
 
 class Worker(NamedTuple):
@@ -260,8 +215,6 @@ class Front:
         self.rules: rules_source.Watch | None = None
 
     async def hire(self) -> None:
-        """A new worker, forked from the program that has everything loaded and does nothing else. Without it nothing works
-        here, so this program ends and the service begins anew."""
         self.there += 1
         ours, theirs = socket.socketpair()
         try:
@@ -445,7 +398,6 @@ class Front:
         return self.reply(asked, checked)
 
     def reply(self, asked: Asked, checked: str = "") -> bytes:
-        """The one way out for everything that a hook says, on every provider."""
         texts, rest = asked.texts, asked.more
         if not asked.limit.says:
             texts, rest = [], {}
@@ -512,8 +464,6 @@ class Front:
     async def line(
         self, reads: asyncio.StreamReader, writes: asyncio.StreamWriter
     ) -> None:
-        """One connection. Claude keeps it open and asks again and again. Whoever asks how things stand reads the numbers next,
-        so they are of this moment."""
         with suppress(OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):  # fmt: skip
             while True:
                 top, *rows = (await reads.readuntil(b"\r\n\r\n")).decode("latin-1").split("\r\n")  # fmt: skip
@@ -552,11 +502,6 @@ class Front:
         return {"pid": os.getpid(), "since": self.began, "release": self.runs, "idle": self.idle.qsize()}  # fmt: skip
 
     async def look(self) -> None:
-        """Every two seconds: whether there is a new release, and what is to be written down or thrown away. An SSH child
-        already given to a run can outlive the observer and this process image, and an exit status is never taken from a newly
-        started check. An unavailable observer must not interrupt hooks or the next release. The general rules reach every
-        machine by themselves, right after somebody has changed them. What hangs (`leftovers`) can be gone in the same moment.
-        Once an hour a worker looks whether somebody has to hear of what is broken here."""
         from harness_core import limits_read
 
         limits: asyncio.Task[None] | None = None
@@ -600,9 +545,6 @@ class Front:
                     tried = now + 60
 
     def hour_is_over(self) -> bool:
-        """Start a look an hour after the listener's last one. The disk timer runs only part of it.
-
-        The first mark starts the wait. If the disk is full, remember the start in this process."""
         now, mark = time.time(), folder(self.config.state) / "hour"
         last = [self.asked]
         with suppress(OSError):
@@ -629,10 +571,6 @@ class Front:
             self.said.tidy(self.last)
 
     async def change_over(self) -> bool:
-        """Go on as the release that is installed now. It is tried first, so a broken one never takes the place of this. While
-        the observer closes, questions are still answered, so idle connections have a chance to close. From then on nobody is
-        let in: whoever comes waits in the open port for the new one. Whoever is in already is still answered, also if their
-        question is only on its way."""
         python, library = _installed(self.config)
         tries = await asyncio.create_subprocess_exec(
             *(python, "-I", "-S", "-c", TRIES, library),
@@ -662,7 +600,6 @@ class Front:
         os.execv(python, [python, "-I", "-S", "-c", STAYS, library])
 
     def write_down(self) -> None:
-        """All that is only in here, for whoever goes on after this."""
         with suppress(OSError, HarnessError):
             self.costs.save()
             self.told.save()
@@ -685,8 +622,6 @@ class Front:
         os._exit(0)
 
     async def stay(self) -> None:
-        """A release from before didn't name the part in `late.json`. Questions come from the first moment on, and until a
-        worker is there they wait, each as long as its agent does."""
         asyncio.get_running_loop().add_signal_handler(
             signal.SIGTERM, lambda: self.jobs.add(asyncio.create_task(self.ends()))
         )
@@ -712,8 +647,6 @@ class Front:
 
 
 def _who(body: bytes) -> tuple[str, str]:
-    """The session and the helper in it, if it is one. They stand before all that an agent has written, and only they are read
-    here: a step can have many megabytes."""
     at = body.find(b'"tool_calls"')
     found = dict(reversed(_WHO.findall(body[: at if at > 0 else 4096])))
     whose = found.get(b"session_id") or found.get(b"conversationId", b"")
@@ -733,7 +666,6 @@ def header(name: str) -> str:
 
 
 def release(config: paths.HarnessPaths) -> str:
-    """Which release is installed: its launcher, and when its record was written. That is the last thing an installer writes."""
     launcher = config.home / ".local/bin/harness"
     try:
         real = Path(os.path.realpath(launcher))
@@ -767,7 +699,6 @@ def _bound(port: int) -> socket.socket | None:
 
 
 def _port(config: paths.HarnessPaths) -> tuple[socket.socket, Address]:
-    """The open port of the one before, the one that the settings name, or a new one if somebody else has taken that."""
     at = address(config.state)
     if at and (given := os.environ.pop(_SOCKET, "")):
         with suppress(OSError, ValueError):
@@ -793,7 +724,6 @@ def _port(config: paths.HarnessPaths) -> tuple[socket.socket, Address]:
 
 
 def client(state: Path) -> Path:
-    """The small program that asks for a hook which has to be one. An entry of Codex names it, so it never has another place."""
     return folder(state) / "ask"
 
 
@@ -809,7 +739,6 @@ def prepare_client(config: paths.HarnessPaths, at: Address) -> None:
 
 
 def _settings_follow(config: paths.HarnessPaths) -> None:
-    """The settings of the agents name another port than we have now. Nobody waits for it."""
     import subprocess
 
     python, library = _installed(config)
@@ -823,7 +752,6 @@ def _settings_follow(config: paths.HarnessPaths) -> None:
 
 
 def _reap(inherited: set[int]) -> None:
-    """Forget the previous listener's children only when they have exited."""
     for pid in tuple(inherited):
         with suppress(ChildProcessError):
             if not os.waitpid(pid, os.WNOHANG)[0]:
@@ -832,9 +760,6 @@ def _reap(inherited: set[int]) -> None:
 
 
 def stay() -> None:
-    """What the service runs. It ends only if something is wrong, and is begun anew then. Immediately after `exec` there are no
-    new workers, no new checks and nobody who waits for a child, so dead children are taken away here, before the nurse
-    starts."""
     from harness_core import leftovers, listener_work
 
     inherited: set[int] = set()

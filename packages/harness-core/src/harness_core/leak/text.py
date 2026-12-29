@@ -1,22 +1,3 @@
-"""How text is decoded, cut and normalised: the one definition every matcher shares.
-
-The local matcher (plaintext deny-list) and the CI matcher (sealed deny-list) both read text only through this module,
-so for a literal entry they see exactly the same characters and refuse exactly the same text.
-
-Terms:
-
-- **fold**: drop invisible formatting, then NFKC, then casefold, then keep only alphanumeric characters. An entry's normal form is ``fold(entry)``;
-  every separator-joined spelling of it (``a-b``, ``a_b``, ``a.b``, ``aB``, ``a b``) folds to the same key.
-- **glued stream**: a text's lines, each folded (whitespace removed too), joined with ``\\n``.
-- **join**: what lies between two neighbouring glued characters in the original line. Empty, one separator and
-  runs of blanks are always eligible. Other joins must match the entry's own punctuation at that offset, ignoring
-  blanks and folding quote and dash styles. A match may not combine punctuation from different entries.
-- **substring rule**: within a run, strict accepts matches inside words. Product requires token boundaries
-  except where the literal explicitly opens an edge with a star.
-- **n-gram rule**: a match that crosses a space or tab must start at a token start and end at a token end.
-- **token**: camelCase parts, digit runs and runs of other letters (`TOKEN_RE`).
-"""
-
 import re
 import unicodedata
 from collections.abc import Callable, Iterator
@@ -24,28 +5,18 @@ from dataclasses import dataclass
 from typing import Final, Self
 
 BINARY_SNIFF_BYTES: Final = 8000
-"""git's rule for a binary file: a NUL byte in the first 8000 bytes (``buffer_is_binary``, ``FIRST_FEW_BYTES`` in git's
-``xdiff-interface.c``). Using git's own rule means the engine and ``git diff`` agree on what is binary."""
 
 SEGMENT_BYTES: Final = 1 << 20
-"""Text is matched in segments of complete lines of at most this size, so memory stays O(1 MiB) whatever the input."""
 
 OVERLAP_BYTES: Final = 64 << 10
-"""A line longer than `SEGMENT_BYTES` is matched in windows that overlap by this much. Every built-in pattern matches
-at most `MAX_BUILTIN_WIDTH` characters (tested), so no built-in match is lost at a seam."""
 
 MAX_BUILTIN_WIDTH: Final = 8 << 10
-"""The widest match any built-in pattern can make, in characters. Must stay below `OVERLAP_BYTES`."""
 
 MIN_ENTRY_CHARS: Final = 3
-"""A literal deny-list entry must fold to at least this many characters. One or two letters would match almost any
-text as a substring, so such an entry is refused at load with its line number (use ``re:`` for a short word)."""
 
 TOKEN_RE: Final = re.compile(
     r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+|[^\W_\x00-\x7f]+"
 )
-"""Tokens: an acronym before a capitalised word (``HTTP``Server), a word, an acronym, a digit run, or a run of other
-alphanumerics. Every alphanumeric character belongs to exactly one token."""
 
 _ASCII_KEEP_LINES: Final = b"abcdefghijklmnopqrstuvwxyz0123456789\n"
 _ASCII_DROP_LINES: Final = bytes(b for b in range(128) if b not in _ASCII_KEEP_LINES)
@@ -61,7 +32,6 @@ _BOMS: Final = (
 
 
 _NON_ASCII: Final = re.compile(r"[^\x00-\x7f]")
-# Default-ignorable marks, fillers and reserved ranges outside category Cf.
 _IGNORABLE: Final = re.compile(
     r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0"
     r"\ufff0-\ufff8\U000e0000-\U000e0fff]"
@@ -73,8 +43,6 @@ def _ignored(c: str) -> bool:
 
 
 def _normalize(text: str) -> str:
-    """One literal normalization for loading, sealing, candidate search and verification. U+02BC counts as a letter, so it
-    becomes a quote before anything is cut into words."""
     if text.isascii():
         return text
     clean = _NON_ASCII.sub(lambda m: "" if _ignored(m[0]) else m[0], text)
@@ -82,12 +50,6 @@ def _normalize(text: str) -> str:
 
 
 def _source_columns(raw: str, normalized: str) -> Iterator[tuple[int, int]]:
-    """Map normalized characters to half-open source columns in linear time.
-
-    Both sides have the same decomposition. One source character can supply
-    several output characters and one composed character can consume several.
-    Keep a combining sequence together even if its marks were reordered.
-    """
     if raw == normalized:
         for i in range(len(raw)):
             yield i, i + 1
@@ -113,7 +75,6 @@ def _source_columns(raw: str, normalized: str) -> Iterator[tuple[int, int]]:
 
 
 def glue(text: str) -> str:
-    """The glued stream of a text: each line folded, lines kept apart by ``\\n``."""
     if text.isascii():
         return (
             text.lower()
@@ -131,7 +92,6 @@ def _fold_char(c: str) -> str:
 
 
 JOIN_SEPARATORS: Final = frozenset("-_./:@ \t")
-"""A single one of these may join any two letters, regardless of entry spelling."""
 
 _QUOTES: Final = str.maketrans(
     {
@@ -142,7 +102,6 @@ _QUOTES: Final = str.maketrans(
 
 
 def _punctuation(gap: str) -> str:
-    """The gap has already passed through the same normalization as its letters."""
     return "".join(
         "-" if c == "−" or unicodedata.category(c) == "Pd" else c
         for c in gap.translate(_QUOTES)
@@ -164,7 +123,6 @@ _UNSPACED: Final = (
     "Khmer",
     "Myanmar",
 )
-"""In these scripts any letter can be the edge of a word. Extensions count as this Python knows them."""
 
 
 def _unspaced(c: str) -> bool:
@@ -174,7 +132,6 @@ def _unspaced(c: str) -> bool:
 
 
 def _word_edge(line: str, i: int, previous: str, gap: list[str]) -> bool:
-    """Compare original case before folding, including the last capital of an acronym."""
     if not previous or (
         gap and any(not unicodedata.category(mark).startswith("M") for mark in gap)
     ):
@@ -199,13 +156,6 @@ def _join_key(offset: int, value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class GluedLine:
-    """One line's glued characters, with where each came from: built only for lines that hold a candidate match.
-
-    ``cols[k]`` and the exclusive stop give original columns of glued character ``k``. ``bad[k]`` counts the joins
-    before glued characters 1..k that need entry evidence in `gaps`. `spaces[k]` counts joins containing blanks. ``starts`` are
-    the glued indices where a token starts; ``ends`` the glued indices (exclusive) where a token ends.
-    """
-
     text: str
     cols: tuple[int, ...]
     stops: tuple[int, ...]
@@ -219,9 +169,6 @@ class GluedLine:
     def build(
         cls, line: str, *, capture: set[str] | None = None, product: bool = False
     ) -> Self:
-        """Optionally capture an entry's own joins, including generic single separators. Strict scans and the counts of the
-        sealed format still go by `TOKEN_RE`. A sign above a letter, such as U+0345, can become a letter itself once the case is
-        gone."""
         raw = line
         line = _normalize(raw)
         first: set[int] = set()
@@ -295,7 +242,6 @@ class GluedLine:
         )
 
     def token_bounds(self, a: int, b: int, *, substring: bool) -> bool:
-        """Crossing any blank requires whole tokens, even in a punctuated join."""
         if b > len(self.text) or a >= b:
             return False
         return (substring and self.spaces[b - 1] == self.spaces[a]) or (
@@ -303,22 +249,17 @@ class GluedLine:
         )
 
     def required(self, a: int, b: int) -> Iterator[str]:
-        """Only joins that cannot be crossed by default need verification."""
         for n in range(self.bad[a], self.bad[b - 1]):
             offset, value = self.gaps[n]
             yield _join_key(offset - a, value)
 
 
 def newline_offsets(text: str) -> list[int]:
-    """Offsets of every ``\\n`` in ``text`` (found by the regex engine, not a Python loop)."""
     return [m.start() for m in _NEWLINE.finditer(text)]
 
 
 @dataclass(frozen=True, slots=True)
 class Segment:
-    """Complete lines (or one window of a very long line). ``line`` is the 1-based number of its first line; ``col`` is
-    the 0-based column, within that line, of its first character (non-zero only for a long line's later windows)."""
-
     text: str
     line: int
     col: int
@@ -326,8 +267,6 @@ class Segment:
 
 
 def decode(data: bytes) -> str:
-    """UTF-8, or latin-1 when the bytes are not UTF-8 (lossless: every byte becomes one character). Callers cut on
-    newlines or character boundaries, so a multi-byte character is never split between two calls."""
     try:
         return data.decode("utf-8", "surrogatepass")
     except UnicodeDecodeError:
@@ -335,7 +274,6 @@ def decode(data: bytes) -> str:
 
 
 def bom_codec(head: bytes) -> str | None:
-    """The codec a UTF-16 or UTF-32 byte-order mark names, or None."""
     for bom, codec in _BOMS:
         if head.startswith(bom):
             return codec
@@ -343,12 +281,10 @@ def bom_codec(head: bytes) -> str | None:
 
 
 def is_binary(head: bytes) -> bool:
-    """git's rule: a NUL in the first 8000 bytes. UTF-16 and UTF-32 text with a BOM is text, not binary."""
     return b"\0" in head[:BINARY_SNIFF_BYTES] and bom_codec(head) is None
 
 
 def _char_boundary(data: bytes, at: int) -> int:
-    """The largest offset <= ``at`` that does not split a UTF-8 character (at most 3 steps back)."""
     at = max(0, min(at, len(data)))
     for _ in range(3):
         if at <= 0 or at >= len(data) or (data[at] & 0xC0) != 0x80:
@@ -358,13 +294,9 @@ def _char_boundary(data: bytes, at: int) -> int:
 
 
 type Reader = Callable[[int], bytes]
-"""Reads up to n bytes; returns b"" at the end."""
 
 
 def segments(first: bytes, read: Reader) -> Iterator[Segment]:
-    """Cut a byte stream (its first bytes already read into ``first``) into segments of complete lines of at most
-    `SEGMENT_BYTES`; a longer line becomes overlapping windows. Memory stays O(`SEGMENT_BYTES`). A window goes back two bytes
-    more than the longest literal, so that one has a neighbour on each side."""
     buf = first
     eof = False
     line = 1
@@ -399,7 +331,6 @@ def segments(first: bytes, read: Reader) -> Iterator[Segment]:
 
 
 def str_reader(text: str) -> tuple[bytes, Reader]:
-    """A byte reader over a str, for `segments`. Lone surrogates (from JSON, say) pass through unchanged."""
     data = text.encode("utf-8", "surrogatepass")
     view = memoryview(data)
     pos = 0

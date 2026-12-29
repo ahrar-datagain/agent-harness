@@ -1,13 +1,3 @@
-"""Commits that are gone although a name stands for them, and Git's own setting against it.
-
-`git repack` lists the packs that it merges, leaves out of the new pack what another fetch has marked since then, and
-deletes the listed ones all the same. So a commit that two fetches bring at the same moment can be lost, and Git refuses
-to fetch there as long as its name stands. With `repack.packKeptObjects` nothing is left out.
-
-Each installation of the harness sets it where nobody has decided it (`keep`). Everything else here only reads, and only says
-what is missing. docs/git-packs.md has the cause, what the setting does not cover, and the way back.
-"""
-
 import contextlib
 import os
 import re
@@ -26,7 +16,6 @@ _SHOWN: Final = 3
 
 
 def setting() -> bool | None:
-    """What this person's Git settings say. None where nobody has set it, or where Git can't read them."""
     with contextlib.suppress(HarnessError):
         asked = ("config", "--type=bool", "--get", SETTING)
         if said := git(Path("/"), *asked, missing=True):
@@ -40,8 +29,6 @@ def _general() -> Path:
 
 
 def keep() -> None:
-    """Set it for this person. One that says `false` is what somebody has decided, and stays. So does a file that is a link,
-    as of somebody who keeps such files in a repository, and one that nobody may write."""
     if setting() is None:
         for file in (Path.home() / ".gitconfig", _general()):
             if file.is_symlink() or file.exists() and not os.access(file, os.W_OK):
@@ -50,8 +37,6 @@ def keep() -> None:
 
 
 class Lost(NamedTuple):
-    """The names of one repository whose commit is not in it, each behind the number of that commit."""
-
     repo: Path
     names: tuple[tuple[str, str], ...]
 
@@ -78,10 +63,6 @@ class Lost(NamedTuple):
 
 
 def lost(repo: Path) -> Lost | None:
-    """The names whose commit is missing. Where all is well it is one question, which Git asks itself at each fetch. A fetch
-    asks for the `HEAD` of every worktree too, also where the folder is gone. Git doesn't list the one of a bare repository
-    there, so that is asked for by itself. Zeros are no commit that could be missing. There the name itself is damaged
-    (`damaged_names`)."""
     with contextlib.suppress(HarnessError):
         git(repo, "rev-list", "--quiet", "--not", "--all")
         return None
@@ -108,7 +89,6 @@ def lost(repo: Path) -> Lost | None:
 
 
 def said(repos: list[Path]) -> list[str]:
-    """A line for each repository with such a name. One that can't be read is somebody else's to tell."""
     found: list[str] = []
     for repo in repos:
         with contextlib.suppress(HarnessError):

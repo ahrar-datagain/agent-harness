@@ -1,9 +1,3 @@
-"""The service that keeps the listener always on: systemd for this user on Linux, launchd on a Mac.
-
-It stands beside the service for commits and not in it: that one waits for the network and runs with what nobody else needs, and
-an agent waits for this one. Its file names no version. The listener itself goes over to a new release (`listener`), so an
-installation has nothing to start again."""
-
 import os
 import plistlib
 import pwd
@@ -34,8 +28,6 @@ def _program() -> str:
 
 
 def unit() -> str:
-    """`KillMode=process`: what a worker has started for later, such as a look at the other machines, goes on if this one is
-    begun anew."""
     return (
         f"{_MARK}\n[Unit]\nDescription=Harness: answers the hooks of all agents here\n"
         "StartLimitIntervalSec=0\n\n[Service]\n"
@@ -79,7 +71,6 @@ def _launchctl(*argv: str) -> bool:
 
 
 def up(wait_s: float = 0, *, install: bool = False) -> bool:
-    """An older listener can answer while handing over. Only register hooks for the release actually serving them."""
     config, until = paths.resolve(), time.monotonic() + wait_s
     while True:
         if (at := listener.address(config.state)) and (reply := listener.answers(at)):
@@ -93,13 +84,6 @@ def up(wait_s: float = 0, *, install: bool = False) -> bool:
 
 
 def apply() -> None:
-    """Have it run, and wait until it answers. Where it does already nothing is touched, so nobody has to wait for it.
-
-    Only the installed harness does that: a checkout or a test would start the listener of this machine anew. Written from
-    another terminal, only what is around it differs. If it answers, an old version isn't interrupted, and the handover is
-    waited for. An installation on trial has a home of its own, and the service manager reads only the real one, where this name
-    is the listener that everybody here asks right now. So it is refused. Over ssh a Mac may have no desktop to put it in, and
-    then it belongs to the user alone."""
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise HarnessError("listener_not_installed")
     file = _file()
@@ -150,9 +134,6 @@ def check(
     weight: str = "idle",
     clears: int = 1,
 ) -> tuple[int, bytes]:
-    """Own unit, own budget and a private result. No manager means unavailable, even for the first check. Never in the service
-    that answers hooks. Once it is stopped it has `clears` seconds to clear up after itself, and what runs elsewhere has to end
-    that too."""
     label = "harness-check-" + secrets.token_hex(12)
     unit = label + ".service"
     env = dict(os.environ)

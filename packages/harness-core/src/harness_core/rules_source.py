@@ -1,12 +1,3 @@
-"""The one source of a person's general rules: its form, what each reader gets of it, and how a rule comes in, goes out and comes back.
-
-The source is one Markdown file, private to one machine (`rules.md` in the config folder). Under each rule stands a comment: why
-it is there, whose word it was, by what one sees that it is kept, until when it holds, and for whom. No agent ever reads a comment.
-What an agent reads is written from here and nowhere else (`written`), so no provider's file is changed by hand.
-
-A rule never gets lost: whatever leaves the source, by whichever way, lies in the archive beside it. A source that can't be read
-as a whole is used for nothing. docs/shared-rules.md has the form."""
-
 import hashlib
 import os
 import re
@@ -25,17 +16,13 @@ from harness_core.errors import HarnessError
 NAME: Final = "rules.md"
 ARCHIVE: Final = "rules-archive.md"
 END: Final = "<!-- end -->"
-"""The last line. A source that was cut off can still be read, and the rules that are missing would be missed by nobody."""
 CLAUDE, CODEX, ANTIGRAVITY, LEADS = "claude", "codex", "antigravity", "leads"
 PROVIDERS: Final = (CLAUDE, CODEX, ANTIGRAVITY)
 WHY, WHOSE, FOR, ON, BUT, UNTIL, STAYS = "why", "whose", "for", "on", "but", "until", "stays"  # fmt: skip
 WORDS: Final = (WHY, WHOSE, "seen by", UNTIL, FOR, ON, BUT, STAYS, "corrected")
 OF_ALL: Final = (FOR, ON, BUT)
-"""What may stand under a heading too. Then it holds for each rule there that says nothing else itself."""
 ALL: Final = "all"
-"""Said as `for` or `on` of a rule that comes in: it is for everybody, whatever the one was that it replaces."""
 NEW: Final = "New"
-"""The part for a rule that nobody could sort in."""
 _NOTE: Final = re.compile(r"<!--(.*?)-->", re.S)
 _THEIRS: Final = re.compile(r"the (?:owner|person)\b", re.I)
 _UNKNOWN: Final = re.compile(r"not noted\b", re.I)
@@ -43,7 +30,7 @@ _LEAD: Final = re.compile(r"\*\*(.+?)\*\*", re.S)
 
 
 class Wrong(ValueError):
-    """What is wrong with the source, for a person."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -51,14 +38,11 @@ class Rule:
     name: str
     part: str
     text: str
-    """As an agent reads it, without the comment."""
     note: Mapping[str, str]
     lines: tuple[int, int] = field(compare=False)
-    """The first line and the one after the last, in the source."""
 
     @property
     def theirs(self) -> bool:
-        """The person's own word, or one of which nobody knows whose it was. Only a person ends such a rule."""
         return bool(_THEIRS.match(self.note[WHOSE]) or _UNKNOWN.match(self.note[WHOSE]))
 
     @property
@@ -70,7 +54,6 @@ class Rule:
         return machine not in but and (not on or machine in on)
 
     def meets(self, other: Rule) -> bool:
-        """Whether anybody reads both. Whoever leads reads the file of their provider as well."""
         together = self.readers & other.readers
         led = LEADS in self.readers | other.readers
         mine, its = _names(self.note.get(ON, "")), _names(other.note.get(ON, ""))
@@ -96,7 +79,6 @@ def _names(text: str) -> list[str]:
 
 
 def named(text: str) -> str:
-    """What a rule is called: its first words, those in bold if it begins with any."""
     lead = _LEAD.match(text.removeprefix("- "))
     words = re.findall(r"\w+", lead[1] if lead else text)
     return "-".join(words[:6]).lower()
@@ -117,7 +99,6 @@ def _note(comment: str, number: int) -> dict[str, str]:
 
 
 def read(raw: str) -> Source:
-    """The whole source, or `Wrong` with the line. Nothing is passed over: a rule that is written wrongly would reach nobody."""
     lines = raw.rstrip().split("\n")
     if lines[-1].strip() != END:
         raise Wrong(f"it isn't whole, because its last line is not {END}")
@@ -218,7 +199,6 @@ def current(config: paths.HarnessPaths | None, text: str) -> str:
 
 
 def written(source: Source, reader: str, machine: str, leads: Path) -> str:
-    """What this provider reads on this machine, or whoever leads. Empty if there is nothing for them."""
     mine = [one for one in source.rules if reader in one.readers and one.here(machine)]
     if not mine:
         return ""
@@ -243,23 +223,19 @@ def place(config: paths.HarnessPaths) -> Path:
 
 
 def leads_file(config: paths.HarnessPaths) -> Path:
-    """What only whoever leads needs, as this machine has it. `rules_lead` says it into their conversations."""
     return config.data / "rules" / "leads.md"
 
 
 def me(config: paths.HarnessPaths) -> str:
-    """What this machine is called in the rules: as the others call it, and otherwise as it calls itself."""
     return neighbours.name_here(config.state) or os.uname().nodename.split(".")[0]
 
 
 def load(config: paths.HarnessPaths) -> Source | None:
-    """The source on this machine. None where it is kept somewhere else, or nowhere."""
     raw = host.read(place(config))
     return None if raw is None else read(raw.decode("utf-8"))
 
 
 def stamp(config: paths.HarnessPaths) -> tuple[int, int] | None:
-    """Whether the source was changed: one question to the disk, for whoever asks all the time."""
     try:
         info = place(config).stat()
     except OSError:
@@ -272,7 +248,6 @@ def day(at: float | None = None) -> str:
 
 
 def lines_of(text: str, note: Mapping[str, str]) -> list[str]:
-    """A rule as it stands in the source. What somebody has said can't end the comment, or become a word of it."""
 
     def safe(one: str) -> str:
         one = re.sub(r"\s+", " ", one).strip()
@@ -284,8 +259,6 @@ def lines_of(text: str, note: Mapping[str, str]) -> list[str]:
 
 
 def with_rule(source: Source, part: str, text: str, note: Mapping[str, str], out: Set[str] = frozenset()) -> Source:  # fmt: skip
-    """The same with one rule more, at the end of its part, and without those in `out`. A part that isn't there yet comes last.
-    Nothing comes behind the last line of the source, which begins like a comment too."""
     lines, new = source.raw.rstrip().split("\n"), lines_of(text, note)
     at = last = len(lines) - 1
     if inside := [one for one in source.rules if one.part == part]:
@@ -305,15 +278,12 @@ def _out(source: Source, names: Set[str]) -> list[tuple[int, int, list[str]]]:
 
 
 def _edited(lines: list[str], edits: Iterable[tuple[int, int, list[str]]]) -> Source:
-    """All at once and read only at the end: a new rule may be called like one that goes, and that one may be the only one."""
     for start, end, new in sorted(edits, key=lambda one: one[:2], reverse=True):
         lines[start:end] = new
     return read("\n".join(lines) + "\n")
 
 
 def put(source: Source, part: str, text: str, note: Mapping[str, str], replaces: Iterable[str] = ()) -> tuple[Source, Rule]:  # fmt: skip
-    """A rule that comes in, for others or for none. In the part of the first one it takes its place, and for whom that one was it is as
-    well, unless `note` says otherwise. In another part only that part and `note` say for whom it is."""
     old = [one for name in replaces if (one := source.get(name))]
     names = {one.name for one in old}
     given = {word: said for word, said in note.items() if said != ALL or word not in (FOR, ON)}  # fmt: skip
@@ -335,7 +305,6 @@ def put(source: Source, part: str, text: str, note: Mapping[str, str], replaces:
 
 
 def whom(note: Mapping[str, str]) -> str:
-    """For whom a rule is, in words. Empty if it is for everybody."""
     limits = {FOR: "only for", ON: "only on", BUT: "not on"}
     return ", ".join(f"{limit} {note[word]}" for word, limit in limits.items() if note.get(word))  # fmt: skip
 
@@ -346,7 +315,6 @@ def without(source: Source, names: Set[str]) -> Source:
 
 
 def changed(source: Source, name: str, text: str, note: Mapping[str, str]) -> Source:
-    """The same with other words for one rule, at its place. What its comment says otherwise stays."""
     if (rule := source.get(name)) is None:
         return source
     lines = source.raw.rstrip().split("\n")
@@ -355,23 +323,18 @@ def changed(source: Source, name: str, text: str, note: Mapping[str, str]) -> So
 
 
 def own(rule: Rule, source: Source) -> dict[str, str]:
-    """The comment of a rule as it stands there itself, without what its heading gives."""
     lines = source.raw.split("\n")[slice(*rule.lines)]
     return _note(_NOTE.findall("\n".join(lines))[0], rule.lines[0] + 1)
 
 
 @contextmanager
 def turn(config: paths.HarnessPaths) -> Generator[None]:
-    """Whoever changes the source reads and writes it in one turn, so that nobody writes over the change of another."""
     config.ensure_state_dir(config.state / "rules")
     with files.exclusive_lock(config.state / "rules/source.lock", timeout_s=30):
         yield
 
 
 def keep(config: paths.HarnessPaths, new: Source, gone: Mapping[str, str] | None = None) -> None:  # fmt: skip
-    """Write the source anew. Whatever was in it and isn't any more goes into the archive first, with the reason in `gone`. So
-    the archive is right also if this is cut off between the two.
-    The same words for other readers are another rule, and only the older one says whose they were."""
     if old := load(config):
         left, gone = _left(old, new), gone or {}
         left += [one for name in gone if (one := old.get(name)) and one not in left and one != new.get(name)]  # fmt: skip
@@ -381,13 +344,11 @@ def keep(config: paths.HarnessPaths, new: Source, gone: Mapping[str, str] | None
 
 
 def _left(old: Source, new: Source) -> list[Rule]:
-    """Also a rule that has other words now: those may have been somebody's own."""
     there = {one.text for one in new.rules}
     return [one for one in old.rules if one.text not in there]
 
 
 def vanished(config: paths.HarnessPaths, before: Source, now: Source) -> list[str]:
-    """Somebody has changed the source by hand. What they took out goes into the archive all the same."""
     kept = (host.read(config.config / ARCHIVE) or b"").decode()
     new = [one for one in _left(before, now) if one.text not in kept]
     _archive(config, before, new, now, {})
@@ -410,7 +371,6 @@ def _archive(config: paths.HarnessPaths, source: Source, out: Iterable[Rule], ne
 
 
 def archived(config: paths.HarnessPaths) -> dict[str, tuple[str, str]]:
-    """What lies in the archive, by name: why it went, and the block with all about it. Of two with one name the later one."""
     text = (host.read(config.config / ARCHIVE) or b"").decode()
     blocks = re.split(r"(?m)^(?=## )", text)[1:]
     return {
@@ -420,7 +380,6 @@ def archived(config: paths.HarnessPaths) -> dict[str, tuple[str, str]]:
 
 
 def back(config: paths.HarnessPaths, name: str) -> Source:
-    """Put a rule back that went. It stays then: no look of a program takes it out again."""
     source, there = load(config), archived(config)
     if source is None:
         raise Wrong("the source of the rules isn't on this machine")
@@ -439,11 +398,9 @@ def back(config: paths.HarnessPaths, name: str) -> Source:
 
 
 SOON_S, AGAIN_S = 60, 600
-"""The second try comes soon, because a machine may only have been busy. After that one asks less often."""
 
 
 def said(config: paths.HarnessPaths, name: str) -> dict[str, Any]:
-    """`here`: what was written on this machine. `brought`: which machine has what, only where the source is."""
     return _said(config.state, name)
 
 
@@ -468,7 +425,6 @@ def received(config: paths.HarnessPaths, here: Mapping[str, Any]) -> Path | None
 
 
 def again(row: Mapping[str, Any], now: float) -> bool:
-    """Whether a machine that didn't take it is asked once more."""
     pause = AGAIN_S if row.get("tries", 0) > 1 else SOON_S
     return bool(row.get("why")) and now - row.get("at", 0) >= pause
 
@@ -558,7 +514,6 @@ def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
 
 
 def by_hand(state: Path, changed: Iterable[str]) -> str:
-    """For whoever has just changed a file that is written from elsewhere: where the source is."""
     here = _said(state, "here")
     ours = [one for one in changed if one in here.get("wrote", {})]
     if not ours:
@@ -573,7 +528,6 @@ _MONTHS: Final = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 
 
 def over(rule: Rule, today: date) -> bool:
-    """Whether its `until` begins with a day that has passed. What it says in other words only a person can judge."""
     text = rule.note.get(UNTIL, "")
     if found := re.match(
         r"(?:the |end of )?(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4})", text

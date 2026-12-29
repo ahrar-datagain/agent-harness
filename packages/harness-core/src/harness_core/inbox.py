@@ -1,5 +1,3 @@
-"""What a hook answers its provider with, and which fields of a tool call a guard may see."""
-
 import hashlib
 import json
 import os
@@ -48,7 +46,6 @@ def deny(acp: bool, message: str) -> Object:
 
 
 def guard_input(data: Object, acp: bool, cwd: Path) -> Object:
-    """Only the fields that a guard of paths or commands needs go on, never a document or what is in it."""
     if acp:
         call: Object = data["toolCall"]
         name = call["name"]

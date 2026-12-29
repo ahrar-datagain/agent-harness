@@ -1,8 +1,3 @@
-"""What a recorded conversation holds for the bench: the agent's steps, one line each, and what it showed.
-
-A file only grows, and most of it is what tools gave back. So each run begins where the last one stopped, and looks at a line
-before it reads it whole."""
-
 from __future__ import annotations
 
 import compression.zstd as zstd
@@ -21,31 +16,22 @@ from harness_core.bench import others
 from harness_core.history_text import items_of, table_of
 
 PIECE: Final = 256 << 20
-"""So much of a file one program reads at a time. One conversation can be several gigabytes long."""
 _LOOKED_AT: Final = 2000
 _SECRET: Final = 200
-"""A known secret is at most that long. So much behind the cut is looked at as well, because it could begin before it."""
 _LONG: Final = 20_000
-"""More than that of one message no part needs."""
 _HUGE: Final = 3_000_000
-"""Nobody types that much, and a picture is no words."""
 _NEAR_S: Final = 900.0
-"""So long a message may have waited before the agent got it."""
 _SIGNS: Final = re.compile(r"\W+")
 _MUTE: Final = frozenset({"TodoWrite", "TaskCreate", "TaskUpdate", "ToolSearch"})
-"""These only keep the agent's own list, or load a tool."""
 
 
 class Task(NamedTuple):
-    """A piece of a file, for one program."""
-
     path: str
     session: str
     codex: bool
     begin: int
     end: int
     since: float
-    """What was before this is in a moment already."""
 
 
 class Step(NamedTuple):
@@ -54,7 +40,6 @@ class Step(NamedTuple):
     line: str
     folder: str
     session: str
-    """The one it was first taken in. A copy of a conversation repeats its steps with the same ID, time and words."""
 
 
 class Shown(NamedTuple):
@@ -68,18 +53,14 @@ class Shown(NamedTuple):
 class Read(NamedTuple):
     task: Task
     to: int
-    """Behind the last whole line that began in this piece, or nothing if none did."""
     steps: list[Step]
     shown: list[Shown]
 
 
 type Typed = Mapping[str, Sequence[tuple[float, str]]]
-"""When and in which thread a person typed something, by how it begins (`start_of`)."""
 
 
 class Sought(NamedTuple):
-    """A conversation that T3 doesn't know, or no longer: a thread that gets a new one forgets the one before."""
-
     path: str
     codex: bool
     begin: int
@@ -98,8 +79,6 @@ type Clean = Callable[[str], str]
 
 
 def _called(name: str, given: dict[str, Any], clean: Clean) -> str:
-    """One line on what a step did: what it touched, and how the command begins. Half a password is one that nobody finds any more,
-    so known secrets go out before anything is cut."""
 
     def of(*keys: str, most: int = 300) -> str:
         said = next((str(given[key]) for key in keys if given.get(key)), "")
@@ -141,8 +120,6 @@ def _name(*parts: str) -> str:
 
 
 class _Reader:
-    """Lines come in, steps and messages go out."""
-
     def __init__(self, task: Task, clean: Clean) -> None:
         self.task, self.clean = task, clean
         self.steps, self.shown = list[Step](), list[Shown]()
@@ -164,7 +141,6 @@ class _Reader:
             self.shown.append(Shown(name, at, said, ended, whose))
 
     def claude(self, raw: bytes) -> None:
-        """Only `stop_reason` says that the turn was over with a message. In between it is `tool_use`."""
         if b'"type":"assistant"' not in raw or not (
             b'"type":"tool_use"' in raw or b'"type":"text"' in raw
         ):
@@ -230,7 +206,6 @@ class _Reader:
                 pass
 
     def _over(self, turn: dict[str, Any]) -> None:
-        """Codex says at the end of a turn what its last message was. A turn that was stopped has no such line."""
         last = self.clean(str(turn.get("last_agent_message") or "").strip())
         for n in range(len(self.shown) - 1, max(-1, len(self.shown) - 4), -1):
             if last and self.shown[n].text == last:
@@ -238,7 +213,6 @@ class _Reader:
                 return
 
     def other(self, row: others.Row, ended: bool) -> None:
-        """Each provider writes the names of what it gives a tool in its own way."""
         name, kind, when_, about, _, _, folder = row
         text, tool, given, title, file, pattern = json.loads(about)
         at = when(when_)
@@ -264,7 +238,6 @@ class _Reader:
 
 
 def of_t3(thread: str, rows: Sequence[others.Row], since: float) -> Read:
-    """What T3 has kept of a thread, in the same form as a recorded conversation. A run that ended well was over with its last message."""
     if _clean is None:
         start()
     assert _clean is not None
@@ -279,8 +252,6 @@ def of_t3(thread: str, rows: Sequence[others.Row], since: float) -> Read:
 def _lines(
     stream: IO[bytes] | zstd.ZstdFile, task: Task
 ) -> Iterator[tuple[int, bytes]]:
-    """The lines that begin in this piece, each with where it ends. The piece before this one reads the line that lies across
-    the border."""
     if task.begin:
         stream.seek(task.begin - 1)
         stream.readline()
@@ -291,13 +262,11 @@ def _lines(
 
 
 def start_of(text: str) -> str:
-    """How a message begins, however it was wrapped. A short one says nothing about where it was typed."""
     said = _SIGNS.sub("", text[:400]).lower()[:40]
     return said if len(said) >= 12 else ""
 
 
 def _said(raw: bytes, codex: bool) -> tuple[float, list[str]]:
-    """What a line says that somebody has said to the agent, also what waited in the queue."""
     line = json.loads(raw)
     if codex:
         return when(line["timestamp"]), [_text(line["payload"]["item"].get("content"))]
@@ -308,8 +277,6 @@ def _said(raw: bytes, codex: bool) -> tuple[float, list[str]]:
 
 
 def find(sought: Sought) -> str:
-    """The thread in which a person typed what stands in this conversation, at the same time. The same words alone prove nothing: a
-    lead hands them on to its helpers."""
     marks = (b'"UserMessage"',) if sought.codex else (b'"type":"user"', b'"queue-operation"', b'"queued_command"')  # fmt: skip
     path = Path(sought.path)
     with suppress(FileNotFoundError, zstd.ZstdError, EOFError):
@@ -328,12 +295,10 @@ def find(sought: Sought) -> str:
 
 _clean: Clean | None = None
 _seen: set[str] = set()
-"""What this program has handed on already. Copies of a long conversation repeat it, and the work goes into cleaning each line."""
 _typed: Typed = {}
 
 
 def start(typed: Typed | None = None) -> None:
-    """In each program that reads: after everybody else, and with the secrets this machine knows."""
     global _clean, _typed
     os.nice(15)
     _typed = typed or {}
@@ -344,7 +309,6 @@ def start(typed: Typed | None = None) -> None:
 
 
 def read(task: Task) -> Read:
-    """A line in a form nobody knows is left out. A file that has gone is empty: Claude and Codex clear up at any time."""
     if _clean is None:
         start()
     assert _clean is not None

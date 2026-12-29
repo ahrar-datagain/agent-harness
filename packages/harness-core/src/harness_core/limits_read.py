@@ -1,8 +1,3 @@
-"""How much of each account is used, when T3 has read that, and to have T3 read it again.
-
-T3 repeats a reading by itself only while a client says that somebody uses it (`leaseMayRunScopedWork` in its program). With all of
-them away the last number stays, and it says nothing after a while: on 26 December 2026 it said 32 % for Claude, and it was 62 %."""
-
 import json
 import time
 from collections.abc import Collection, Mapping
@@ -18,17 +13,12 @@ from harness_core.errors import HarnessError
 PROVIDERS: Final = ("claudeAgent", "codex", "antigravity")
 OLD_S: Final = 1800
 _RENEW_S: Final = 15 * 60
-"""Seven simultaneous renewals can take nine minutes with 30 s between looks. Leave time for retries and publication."""
 AGAIN_S: Final = 240
-"""So often at most T3 is asked for one account on one machine. Whoever stands still is looked at every five minutes, and each of
-these looks has to find it due."""
 _WAITS_S: Final = 35
-"""T3 allows a Gemini usage probe 30 seconds. Its cache write can follow the answer."""
 _FILE: Final = "limits_asked.json"
 
 
 def read_at(catalog: Catalog, instance: str) -> float:
-    """0 if T3 has never read it."""
     at = (catalog.usage_limits(instance) or {}).get("checked_at")
     return datetime.fromisoformat(at).timestamp() if at else 0.0
 
@@ -48,8 +38,6 @@ def _asked(file: Path) -> dict[str, float]:
 def _readings(
     catalog: Catalog, instances: Collection[str], state: Path
 ) -> dict[str, float]:
-    """Only the very reading that a failed refresh has left counts for nothing. To have asked is no failure, and a later reading
-    ends that by itself."""
     asked = _asked(state / _FILE)
     found = {one: read_at(catalog, one) for one in instances}
     return {
@@ -69,9 +57,6 @@ def _failed(state: Path, old: Mapping[str, float]) -> None:
 def said(
     catalog: Catalog, instances: Collection[str], *, state: Path | None = None
 ) -> dict[str, Any]:
-    """For the other machines: how much of each limit of each account is used, in percent, when that limit begins anew, 0 where
-    nobody knows, and when that was read. The limits of each model are worked out here, because the short list for older
-    machines loses them. A model that T3 doesn't offer is never named."""
     from harness_core import roster_advice
 
     capacity = {i: roster_advice.measured(catalog, i) for i in instances}
@@ -96,12 +81,6 @@ def said(
 
 
 def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, float] | None = None, below: float = 100, *, age: float = OLD_S) -> Catalog:  # fmt: skip
-    """What T3 knows now, after it has read again whatever is older than half an hour. T3 does that with its own sign-ins, as it
-    does while somebody uses it. If it can't, the old number stands there, and nobody takes that for room.
-
-    If somebody stands still, `empty` says when each account was empty last. One of which `below` percent or more are used, or
-    that was empty after it was read, is then read again at each look: whoever pays for it can sign in with another one at any
-    time, and T3 notices that only when it reads it. T3 answers before the number stands in its file, so this waits for that."""
     now, old = catalog.now.timestamp(), dict[str, float]()
     resets: dict[str, float] = {}
     for one in catalog.ready():
@@ -147,7 +126,6 @@ def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, floa
 
 
 def grant(state: Path, ask: dict[str, Any]) -> dict[str, Any]:
-    """One turn per provider and minute by the keeper's clock. Only names go over the line."""
     from harness_core import migration_view, neighbours, neighbours_list
 
     with neighbours.writing(state, 1) as db:
@@ -166,14 +144,11 @@ def grant(state: Path, ask: dict[str, Any]) -> dict[str, Any]:
 
 
 def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, resets: Mapping[str, float]) -> list[str]:  # fmt: skip
-    """Check local cooldown twice, without holding its lock while asking the keeper. If the answer gets lost, the turn may be
-    used up, and the next look tries again."""
     from harness_core import handed, machines, neighbours
 
     file = config.ensure_state_dir(config.state) / _FILE
 
     def eligible(last: Mapping[str, float], one: str) -> bool:
-        """What was asked before a limit began anew says nothing about the new one."""
         at = last.get(one, 0.0)
         return at < resets.get(one, 0.0) or not 0 <= now - at < AGAIN_S
 
@@ -203,10 +178,6 @@ def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, reset
 
 
 def tend(config: paths.HarnessPaths) -> None:
-    """The listener's periodic look, even without a T3 client. Never wait in the front or a hook. Before the first look after an
-    update there is only a count. A lead can have agents at work here also where no start from elsewhere is taken. That T3 is
-    busy, or no longer, goes out at once, and other numbers with the next look. A quiet machine changes nothing that would start
-    an exchange, so only the minute for its offer ends here."""
     from harness_core import (
         listener_cost,
         machine_fit,

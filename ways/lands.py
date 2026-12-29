@@ -53,13 +53,11 @@ live.begin = _nothing
 
 
 def look() -> None:
-    """What runs every minute on each machine. What it would begin is called below by its name."""
     neighbours.wants(config.state, str(SHOP), time.time())
     neighbours_look.look(config, asked=neighbours.asked(config.state), memory=neighbours_look.Memory())  # fmt: skip
 
 
 def catch_up() -> None:
-    """A new home reads what was said in steps, and nothing lands before it is through."""
     while any(one.itself for one in who_read.heard(config.state, time.time())[1]):
         who_read.look(config.state, threads.machine(), time.time(), at_once=True)
 

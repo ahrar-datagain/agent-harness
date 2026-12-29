@@ -1,9 +1,3 @@
-"""Our own pull requests that somebody has forgotten: who hears of it, and in which words.
-
-`pulls_ask` finds them. A thread hears of the one that it has linked in T3, once a day and at its next turn, so nobody is
-woken. `harness radar` has all of a project, and the brief in the main folder of the project as well, because the lead works
-there. What is not of a project here is only counted, so that nobody reads the name of somebody else's repository."""
-
 from __future__ import annotations
 
 import json
@@ -27,13 +21,9 @@ if TYPE_CHECKING:
 
 SECTION: Final = "pull_requests"
 USUAL: Final = {"trouble_hours": 24, "quiet_days": 3, "review_days": 7, "old_days": 60}
-"""Of 47 pull requests of ours that were merged 46 were so within eight hours. What is older than the last one stands in one
-line together: nobody does something about each of them, and in lines of their own they would hide the others."""
 FOR_GOOD: Final = 9e10
 LONGEST: Final = 365
 AGAIN_S: Final = 20 * 3600
-"""Nobody hears the same one again before that, and only if GitHub was asked meanwhile. What was seen yesterday may be
-repaired today."""
 OLD_S: Final = 2 * 86_400
 KEPT_S: Final = 30 * 86_400
 MOST: Final = 3
@@ -53,7 +43,6 @@ OTHERS: Final = ("review", "approved")
 
 
 def validate(raw: Mapping[str, Any]) -> Row:
-    """The ``[pull_requests]`` table: after how long without anything from us somebody is told."""
     for key, value in raw.items():
         most = LONGEST * (24 if key == "trouble_hours" else 1)
         if key not in USUAL or type(value) is not int or not 0 < value <= most:
@@ -63,7 +52,6 @@ def validate(raw: Mapping[str, Any]) -> Row:
 
 
 def end_of(day: str) -> float:
-    """The end of a day such as 2027-01-15. In UTC, so that it is the same day on machines in several countries."""
     try:
         end = date.fromisoformat(day) + timedelta(1)
         ends = datetime.combine(end, datetime.min.time(), UTC).timestamp()
@@ -75,7 +63,6 @@ def end_of(day: str) -> float:
 
 
 def day_of(ends: float) -> str:
-    """The day that somebody has named, from its end."""
     return str(datetime.fromtimestamp(ends - 1, UTC).date())
 
 
@@ -84,15 +71,12 @@ def left_file(state: Path) -> Path:
 
 
 def left(state: Path) -> dict[str, list[float]]:
-    """By address until when, and when that was said. In a file of its own: the list can be read anew, and this cannot.
-    One that is damaged is an error in any form, so that nobody takes it for an empty one and writes over it."""
     try:
         said: object = json.loads(left_file(state).read_bytes())
     except FileNotFoundError:
         return {}
 
     def fits(both: object) -> bool:
-        """`NaN` doesn't fit either, because it is below nothing."""
         if not isinstance(both, list) or len(times := cast(list[object], both)) != 2:
             return False
         return all(type(one) in (int, float) and abs(cast(float, one)) <= FOR_GOOD for one in times)  # fmt: skip
@@ -103,8 +87,6 @@ def left(state: Path) -> dict[str, list[float]]:
 
 
 def leave(state: Path, urls: Collection[str], until: float, now: float) -> None:
-    """Say nothing more of these until then. A time that is over takes it back. The next look says it to the other machines, and
-    takes away what lies ready."""
     at = left_file(state)
     files.ensure_private_dir(at.parent, base=state)
     with files.exclusive_lock(at.with_suffix(".lock")):
@@ -115,13 +97,10 @@ def leave(state: Path, urls: Collection[str], until: float, now: float) -> None:
 
 
 def _open(all_: World, who: Address) -> bool:
-    """A thread that reads what it is told. A child that has done its task has no next turn."""
     return who in all_.people and not all_.people[who]["finished"]
 
 
 def hearer(all_: World, row: Row) -> tuple[Address | None, str]:
-    """Which thread is told, on whichever machine it is, and what to say of it. All machines find the same one: whoever has
-    linked it, else an open thread on the same branch, else the one that the closed thread worked for."""
     from harness_core import threads
 
     linked = all_.linked.get(row["url"])
@@ -165,10 +144,6 @@ def tell(
     lying: Collection[str],
     now: float,
 ) -> Iterator[tuple[str, Row]]:
-    """What is to lie ready for the threads of this machine, and for `harness radar` what there is. What lay ready and is gone
-    was read, and the hook has left the time. What no longer lies ready for another reason was not read. The latest come first,
-    because something can still be done about them. One that is left alone is looked at too: it can come back at any time, and
-    then it is shown before the next look."""
     ask = "SELECT me, url, at FROM pulls"
     told = {(me, url): at for me, url, at in db.execute(ask).fetchall()}
     gone = [
@@ -216,7 +191,6 @@ def tell(
 
 
 def _what(row: Row, now: float) -> str:
-    """What is wrong with it and how old that is. Never that somebody else is late: we only speak of ourselves."""
     said = " and ".join(WHY[why] for why in row["why"])
     ago = since(now - row["since"])
     text = f"{row['url']} {neighbours.called(row)} {said}. No commit or comment from us for {ago}"
@@ -227,7 +201,6 @@ def _what(row: Row, now: float) -> str:
 
 
 def _old(rows: Collection[Row], whose: str) -> list[str]:
-    """All that are very old, in one line."""
     if not (days := [row["old"] for row in rows if row["old"]]):
         return []
     many = "1 forgotten pull request" if len(days) == 1 else f"{len(days)} forgotten pull requests"  # fmt: skip
@@ -236,7 +209,6 @@ def _old(rows: Collection[Row], whose: str) -> list[str]:
 
 
 def told(things: list[Row], now: float) -> list[str]:
-    """For the thread itself, one line for each."""
     way = "Go on with it, close it, or write `on hold until YYYY-MM-DD` into its text."
     out: list[str] = []
     old, things = things, [one for one in things if not one["old"]]
@@ -256,10 +228,6 @@ def told(things: list[Row], now: float) -> list[str]:
 
 
 def _of_project(state: Path, ws: Path) -> Row:
-    """What `tell` has left for a project, by the repositories that lie in its folder. Every look leaves something, also if
-    there is nothing in it. A folder of several repositories can have only a link to one of them. Two checkouts can be of one
-    repository: it is asked for once, and one of them is enough for that. What was said here just now counts at once, and of all
-    machines the last word counts. If that can't be read, more is shown than somebody wants, and nothing is missing."""
     from harness_core import own_changes, radar, threads
 
     with neighbours.opened(state, 0.1) as db:
@@ -280,7 +248,6 @@ def _of_project(state: Path, ws: Path) -> Row:
     now, last = time.time(), kept.get("pulls", {})
 
     def why(git: str) -> str:
-        """Why nobody asks for this checkout. It says when that was seen, unless it is seen all the time."""
         if git in unread:
             return "Git cannot read it"
         if not gits[git]:
@@ -329,7 +296,6 @@ def _of_project(state: Path, ws: Path) -> Row:
 
 
 def of_project(state: Path, ws: Path) -> Row:
-    """For `harness radar` and the brief. A list that cannot be read stops nobody."""
     try:
         return _of_project(state, ws)
     except neighbours.broken() as exc:
@@ -344,7 +310,6 @@ def _one(row: Row, now: float) -> str:
 def brief(
     state: Path, found: Row, me: Collection[str], now: float, once: bool
 ) -> list[str]:
-    """For the lead, one line each. With `once` nobody reads the same one twice in a day."""
     rows: list[Row] = found.get("rows", [])
     if once and rows:
         mine = {(found["here"], one) for one in me}
@@ -360,8 +325,6 @@ def brief(
 
 
 def _not_yet(state: Path, me: str, rows: list[Row], now: float) -> list[Row]:
-    """Those that were not in a brief of this thread today. If that cannot be written down, it is said once too often. All that
-    are very old are one line, so they are written down as one."""
     who = f"brief\t{me}"
     with suppress(*neighbours.broken()), neighbours.writing(state, 0.1) as db:
         ask = "SELECT url FROM pulls WHERE me = ? AND at > ?"
@@ -378,7 +341,6 @@ def _not_yet(state: Path, me: str, rows: list[Row], now: float) -> list[Row]:
 
 
 def render(found: Row, now: float | None = None) -> list[str]:
-    """For `harness radar`: all of the project, and what nobody can know. That the list cannot be read is said there."""
     if "rows" not in found:
         return []
     now = time.time() if now is None else now
@@ -390,7 +352,6 @@ def render(found: Row, now: float | None = None) -> list[str]:
 
 
 def listing(found: Row, now: float) -> list[str]:
-    """For `harness radar pulls`: each one, also the very old ones and those that are left alone."""
     if "rows" not in found:
         return [found.get("trouble", "GitHub has not been asked yet.")]
     out = _asked(found, now)
@@ -409,8 +370,6 @@ def listing(found: Row, now: float) -> list[str]:
 
 
 def _asked(found: Row, now: float) -> list[str]:
-    """What became of each repository of the project, so that none of them is missing without a word. Why GitHub said nothing of
-    one is said with the numbers, in `harness radar` as well."""
     lines: dict[str, list[str]] = {}
     for one in found["repos"]:
         if one["asked"]:

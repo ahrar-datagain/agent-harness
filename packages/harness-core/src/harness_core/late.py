@@ -1,8 +1,3 @@
-"""What of ours runs regularly and is late, and which commits stay on a machine although agents work on them there.
-
-A run that has stopped can't say so. So only its last success counts: two periods without one are late, and less than an hour
-never is. `harness doctor` shows all of it, and `harness_cli.hourly` tells whoever has to act."""
-
 import hashlib
 import json
 import os
@@ -41,7 +36,6 @@ SILENT: Final = "late.silent."
 T3_COMMAND: Final = "late.t3_command"
 HOOK: Final = "late.hook."
 ASKS: Final = "asks."
-"""How the code of a question begins."""
 
 
 class Late(NamedTuple):
@@ -49,16 +43,13 @@ class Late(NamedTuple):
     message: str
     step: str
     now: bool = True
-    """False for a question about a project in which no agent works."""
 
 
 def day(at: float) -> str:
-    """Never how long ago: a line that says something else each hour would be news each hour."""
     return f"{datetime.fromtimestamp(at).astimezone():%-d %b %H:%M %Z}"
 
 
 def found(config: paths.HarnessPaths) -> list[Late]:
-    """A file of ours can have anything in it. That costs only the line of the part that reads it."""
     from harness_core import used_up, versions
 
     out: list[Late] = []
@@ -71,7 +62,6 @@ def found(config: paths.HarnessPaths) -> list[Late]:
 
 
 def _hooks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """One line for each cause, and it stays as it is until that is gone."""
     from harness_core import unsaid
 
     for one in unsaid.found(config.state, now):
@@ -80,11 +70,6 @@ def _hooks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:
-    """Whether the `t3` in the path is another one than the T3 that runs, or doesn't start. The harness asks the right one all the
-    same (`move_there.t3_program`). But a person or an agent who types `t3` gets an error. A link that leads nowhere counts as
-    typed, because whoever typed it before misses it. A T3 that was killed leaves its file behind, and one that is just starting
-    has not written its own yet, so the file alone proves nothing. T3 itself keeps only two programs up to date. The folder of
-    one version goes with the next update, so the step never names that."""
     from harness_core import move_there, processes
     from harness_core.everywhere import search_path
 
@@ -113,8 +98,6 @@ def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:
 
 
 def _timers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """Every timer of ours, also one that comes later. systemd says when each ran and runs next, and how the last run ended, but
-    not when the last good one was. So that is kept here."""
     if not (ours := {one.stem for one in user_timer.folder().glob("harness-*.timer")}):
         return
     ask = ("-pId", "-pResult", "-pExecMainExitTimestamp", "--timestamp=unix")
@@ -138,9 +121,6 @@ def _cleaners(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def _exchange(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """The notes that come from the place for all, and the commits that go there. Without the service commits are only tried
-    while an agent works, and then only a try that went wrong counts. One cause is one line. Of what stays here by a setting
-    there is one question for each project in which agents have worked lately."""
     if not (place := shared.place(config)) or place.here:
         return
     notes, rows = stores.copied(config), shared.kept(config, "sent.json")
@@ -175,14 +155,11 @@ def _exchange(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def said(config: paths.HarnessPaths) -> dict[str, shared.Row]:
-    """What each machine says of itself."""
     with neighbours.opened(config.state) as db:
         return {one.machine: one.said for one in (parts(db) if db else ()) if one.name == THREADS}  # fmt: skip
 
 
 def _silent(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """The machines that are silent. One that sleeps is left out: a Mac, whose memory nobody can read, and one that wants new
-    work last."""
     here, all_ = threads.machine(), said(config)
     with neighbours.opened(config.state) as db:
         rows = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall() if db else []  # fmt: skip
@@ -194,9 +171,6 @@ def _silent(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def _helpers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """The servers that only do runs. They tell nobody anything, and a run passes by one that is gone. So each is asked, and
-    said if it gives no answer in two looks one after the other. One that gets no runs by itself is asked only for its version.
-    Somebody can have looked by hand a minute ago, so the first silence has to be most of an hour old."""
     from harness_core import versions
 
     rows = machines.only_helpers(config)
@@ -223,8 +197,6 @@ def _helpers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def _answers(row: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Which version of the harness is there, and nothing if there is none. Any answer will do, also that there is no such
-    command. None if there was no answer."""
     from harness_core import versions
 
     there = machines.reach(row)

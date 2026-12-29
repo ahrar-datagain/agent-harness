@@ -39,8 +39,6 @@ def cpu_wait() -> float | None:
 
 
 def _linux(home: Path, row: Row, ticks: Row) -> None:
-    """Counters for one filesystem device. Adding a partition to its parent would count it twice. Waiting for I/O leaves a core
-    idle."""
     proc = Path("/proc")
     with suppress(*_MISSING):
         ticks["boot"] = (proc / "sys/kernel/random/boot_id").read_bytes().strip()
@@ -83,8 +81,6 @@ def _linux(home: Path, row: Row, ticks: Row) -> None:
 
 
 def _mac_io(ticks: Row) -> None:
-    """Read block-driver statistics directly, avoiding mounted APFS volumes that share a disk. A disk image can lack a counter
-    and is left out. The set of devices is compared before a difference is taken."""
     import ctypes as ct
 
     io = ct.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
@@ -174,7 +170,6 @@ _HOST_VM_INFO: Final = 2
 
 
 def _mac(row: Row, ticks: Row) -> None:
-    """Use the same Mach counters as vm_stat and iostat. Do not start subprocesses."""
     import ctypes as ct
 
     lib = ct.CDLL(None)
@@ -285,7 +280,6 @@ def _last(state: Path) -> Row:
 
 
 def tend(config: paths.HarnessPaths) -> None:
-    """Called by the existing listener. Save one sample and its counters, without scheduling any other work."""
     previous = _last(config.state)
     if previous and time.time() - previous["row"]["at"] < PERIOD:
         return
@@ -296,7 +290,6 @@ def tend(config: paths.HarnessPaths) -> None:
 
 
 def backing_space(volume: Path) -> os.statvfs_result | None:
-    """Check and measure the same open mount, never the directory left when it is unmounted."""
     with suppress(OSError, HarnessError):
         with _directories.directory(volume) as fd:
             here, parent = os.fstat(fd), os.stat("..", dir_fd=fd)
@@ -308,8 +301,6 @@ def backing_space(volume: Path) -> os.statvfs_result | None:
 
 
 def _report(config: paths.HarnessPaths, sample: Row) -> Row:
-    """Recheck the backing volume even with a cached guest reading. Either can run out first. It says an error in the settings
-    itself, because the run manager may not be there to do it."""
     row: Row = dict(sample["row"])
     try:
         volume, limits = host.machine_settings(config)
@@ -330,7 +321,6 @@ def _report(config: paths.HarnessPaths, sample: Row) -> Row:
 
 
 def received(view: Row, now: float) -> Row:
-    """Put a direct reply on our clock before caching it. Keep the age of each reading, even on a reused connection."""
     sent = view.pop("sent_at", None)
     if type(sent) in (int, float) and 0 < sent < 1e11:
         for part, key in (("host", "at"), ("t3", "t3_at")):
@@ -344,14 +334,12 @@ def received(view: Row, now: float) -> Row:
 
 
 def cached(config: paths.HarnessPaths) -> Row:
-    """The latest measurement for the ordinary exchange. No cold-start delay or extra probe."""
     if sample := _last(config.state):
         return _report(config, sample)
     return {}
 
 
 def report(config: paths.HarnessPaths) -> Row:
-    """At a cold start only, take two readings for the explicit command. The listener never waits."""
     sample = _last(config.state)
     if not sample or "cpu_pct" not in sample["row"]:
         before = _read(config.home)

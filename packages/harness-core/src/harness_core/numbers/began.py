@@ -1,10 +1,3 @@
-"""Whether the picture of a program (`where_start`) reaches whoever begins there, and whether they search less by hand.
-
-Once an hour the records of Claude and Codex on this machine are read: what a hook has said in them, and of the first ten steps in how many
-somebody searched by hand and how much came back. No more is looked at, because no more can be said for sure: what a change is, or when one is
-done, no record says. Kept are numbers and no word. They stand with the other numbers of a day (`days`), so they reach the other machines and
-`harness numbers` by themselves. Nobody goes without the picture for this, so it is this week against the week before it came."""
-
 import json
 import re
 import statistics
@@ -32,7 +25,6 @@ type Row = dict[str, Any]
 KEPT_S: Final = 56 * days.DAY_S
 STEPS: Final = 10
 LARGE: Final = 4_000_000
-"""A longer line is a picture or a whole file, and says nothing of a search."""
 _DRIVERS: Final = {"claude": "claudeAgent", "codex": "codex"}
 _SEARCHED: Final = re.compile(rf"{texts.SEARCH}|(?:\\n|[\s;&|(`'\"])(?:ls|tree)(?: |\\n|\"|$)", re.M)  # fmt: skip
 _CALLS: Final = frozenset(("custom_tool_call", "function_call", "local_shell_call"))
@@ -43,9 +35,7 @@ class Begun(NamedTuple):
     at: float
     folder: str
     has: int
-    """Whether it has the picture: 1 since its first ten steps, 2 since later, 0 not at all."""
     first: list[int]
-    """In how many of the first ten steps somebody searched, and how many letters came back in them. Empty as long as it has fewer."""
 
 
 class _Count:
@@ -53,16 +43,13 @@ class _Count:
         self.at, self.folder, self.has = 0.0, "", 0
         self.steps = self.searched = self.letters = 0
         self.last = ""
-        """The step that is going on, and whether somebody has searched in it."""
         self.looks = False
         self.ten = False
-        """Ten steps are over: the next one has begun."""
 
     def had(self) -> None:
         self.has = self.has or 1 + self.ten
 
     def step(self, id_: str) -> None:
-        """A step of this name begins or goes on."""
         self.ten = self.ten or id_ != self.last and self.steps == STEPS
         if id_ != self.last and not self.ten:
             self.last, self.steps, self.looks = id_, self.steps + 1, False
@@ -78,7 +65,6 @@ class _Count:
 
 
 def _claude(rows: Iterable[bytes], count: _Count) -> None:
-    """Somebody can quote what a hook has said, so it only counts in a line of its own."""
     for raw in rows:
         if not count.has and where_start.BEGINS.encode() in raw and b'"hook_additional_context"' in raw:  # fmt: skip
             its = cast(Row, cast(Row, json.loads(raw)).get("attachment") or {})
@@ -107,8 +93,6 @@ def _claude(rows: Iterable[bytes], count: _Count) -> None:
 
 
 def _codex(rows: Iterable[bytes], count: _Count) -> None:
-    """One that Codex has started inside a turn begins with what its parent tells it, and one that T3 has handed out is its own.
-    What a hook says comes from the `developer`, and whoever quotes it is a `user`."""
     for raw in rows:
         begins = not count.has and where_start.BEGINS.encode() in raw
         if count.ten and not begins:
@@ -139,8 +123,6 @@ def _when(text: str) -> float:
 
 
 def read(file: Path, claude: bool) -> Begun | None:
-    """How this conversation began. Nothing if nobody has asked anything in it yet, or if a provider has started it inside a
-    turn. The last line can be half written."""
     count = _Count()
     with file.open("rb") as lines:
         (_claude if claude else _codex)((raw for raw in lines if raw.endswith(b"\n")), count)  # fmt: skip
@@ -154,8 +136,6 @@ def _file(state: Path) -> Path:
 
 
 def look(config: paths.HarnessPaths, now: float) -> None:
-    """Once an hour, in a process of its own. One that has no ten steps yet, or not the picture, is read again when it goes on, however long
-    it has rested."""
     files.ensure_private_dir(_file(config.state).parent, base=config.state)
     kept = cast(Row, files.read_state(_file(config.state), default={}))
     known = {key: row for key, row in cast(dict[str, list[Any]], kept.get("of") or {}).items() if row[1] > now - KEPT_S}  # fmt: skip
@@ -187,7 +167,6 @@ def look(config: paths.HarnessPaths, now: float) -> None:
 
 
 def _projects(new: Mapping[tuple[str, str], Begun]) -> dict[tuple[str, str], str]:  # fmt: skip
-    """To which project of T3 each one belongs: T3 says it, or else the folder in which it began."""
     thread = dict[tuple[str, str], str]()
     t3 = days.t3_of("9")
     if t3.projects:
@@ -201,9 +180,6 @@ def _projects(new: Mapping[tuple[str, str], Begun]) -> dict[tuple[str, str], str
 
 
 def told(said: Iterable[Mapping[str, list[list[int]]]], until: str) -> Row:
-    """Of one project, from all machines: since when there is the picture, whom it has reached, and the first ten steps in the week up to this
-    day and in the one before the picture. Empty as long as nobody has it. Who began before that day can have got it since, but
-    had none in their first steps."""
     by = defaultdict[str, list[list[int]]](list)
     for one in said:
         for day, rows in one.items():
@@ -224,7 +200,6 @@ def told(said: Iterable[Mapping[str, list[list[int]]]], until: str) -> Row:
 
 
 def shown(one: Row) -> list[str]:
-    """For `harness numbers`."""
     if not one:
         return []
 
@@ -238,5 +213,4 @@ def shown(one: Row) -> list[str]:
 
 
 def away() -> None:
-    """Thousands of records the first time, and a few later. Nobody waits for it."""
     look(paths.resolve(), time.time())

@@ -14,7 +14,6 @@ HOME, OUT = Path(os.environ["HOME"]), Path(os.environ["OUT"])
 ROOT = Path(__file__).resolve().parent.parent
 SHOP, TREES = HOME / "Documents/shop", HOME / ".t3/worktrees/shop"
 KEPT = HOME.parent / f"{HOME.name}-kept"
-"""A copy of the home after `day`. With `back` the home is that again."""
 NOW = "2026-12-25T01:00:00.000Z"
 ENV = os.environ | {
     "PATH": f"{HOME}/.local/bin:{os.environ['PATH']}",
@@ -27,7 +26,6 @@ ENV = os.environ | {
         for what, said in (("NAME", "a"), ("EMAIL", "a@example.org"))
     },  # fmt: skip
 }
-"""The real ticket program has a sign-in on some machines, so none is used here."""
 
 
 def git(*words: str, at: Path = SHOP) -> None:
@@ -35,7 +33,6 @@ def git(*words: str, at: Path = SHOP) -> None:
 
 
 def note(name: str, said: str) -> None:
-    """One more answer in $OUT."""
     with (OUT / f"{name}.txt").open("a") as file:
         file.write(said.rstrip("\n") + "\n")
 
@@ -43,7 +40,6 @@ def note(name: str, said: str) -> None:
 def harness(
     name: str, *words: str, me: str = "mcp:first", text: str = "", at: Path = SHOP
 ) -> str:
-    """Call the harness as somebody at a shell would, and keep what it says under this name."""
     program = [sys.executable, "-m", "harness_cli", *words]
     env = ENV | {"T3CODE_THREAD_ID": me}
     done = subprocess.run(program, cwd=at, env=env, input=text, capture_output=True, text=True, timeout=90)  # fmt: skip
@@ -52,7 +48,6 @@ def harness(
 
 
 def shop() -> None:
-    """A project with twenty migrations, a published line and a branch of somebody at work."""
     versions = SHOP / "alembic/versions"
     versions.mkdir(parents=True)
     for n in range(1, 21):
@@ -79,7 +74,6 @@ def migration(n: int, before: int | None = None) -> Path:
 
 
 def t3(*threads: tuple[str, str, str], own: str = "") -> Path:
-    """A T3 with these threads: name, title, and who has started it. `own`: which of them has a checkout of its own."""
     store = HOME / ".t3/userdata/statev2.sqlite"
     store.parent.mkdir(parents=True)
     (store.parent / "environment-id").write_text("environment-here")
@@ -102,7 +96,6 @@ def t3(*threads: tuple[str, str, str], own: str = "") -> Path:
 
 
 def put(db: sqlite3.Connection, table: str, **row: object) -> None:
-    """A row with what is known, and something for each column that wants a value."""
     for _, name, kind, needed, usual, _ in db.execute(f"PRAGMA table_info({table})"):
         if name not in row and (name.endswith("_at") and needed or needed and usual is None):  # fmt: skip
             row[name] = NOW if name.endswith("_at") else 0 if "INT" in kind else ""
@@ -113,7 +106,6 @@ def put(db: sqlite3.Connection, table: str, **row: object) -> None:
 
 
 def back() -> None:
-    """The home is again what it was after `day`. Only what differs is written, so that it can be done hundreds of times."""
 
     def its(file: str) -> tuple[int, ...]:
         about = os.stat(file)
@@ -131,7 +123,6 @@ def back() -> None:
 
 
 def tells() -> dict[str, Any]:
-    """What this machine tells the others after a look."""
     from harness_core import neighbours, neighbours_list, neighbours_look, paths
 
     neighbours_look.look(paths.resolve(), asked=())
@@ -141,7 +132,6 @@ def tells() -> dict[str, Any]:
 
 
 def comes(whose: str, state: Path, its: dict[str, Any]) -> None:
-    """A machine tells its list to the one that has this state."""
     from harness_core import neighbours, neighbours_list
 
     now = time.time()
@@ -153,9 +143,6 @@ def comes(whose: str, state: Path, its: dict[str, Any]) -> None:
 
 
 def day(ask: Callable[[str, str], object]) -> None:
-    """The shop on a working day: a lead with two threads, one in a checkout of its own, unfinished files, settings, hooks of ours and of
-    somebody else, what they have claimed, asked, handed in and noted, and another machine that says the same. `ask` gives a command to
-    the harness as one of them."""
     from harness_core import paths
 
     shop()

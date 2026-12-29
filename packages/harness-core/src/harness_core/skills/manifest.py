@@ -1,5 +1,3 @@
-"""One canonical release inventory. Only the caller supplies the approved digest."""
-
 import fcntl
 import hashlib
 import json
@@ -109,19 +107,11 @@ def load(root: Path, pin: str) -> Manifest:
 
 
 class Seal:
-    """Which file the manifest of a tree is that was proven in full.
-
-    Each transaction checks its own skill's files by digest against that proof.
-    This adds only that the manifest was not replaced meanwhile: one look at the
-    file before an exchange, whatever the number of skills in the release.
-    """
-
     def __init__(self, root: Path) -> None:
         self.skills = root / "skills"
         self.first = self._look()
 
     def _look(self) -> tuple[int, ...]:
-        """In a folder reached without a link."""
         with tree.directory(self.skills, owned=True) as fd:
             return tree.key(os.stat("manifest.json", dir_fd=fd, follow_symlinks=False))
 
@@ -145,7 +135,6 @@ def _manifest_temp(name: str, info: os.stat_result) -> bool:
 
 @contextmanager
 def updating(root: Path) -> Generator[None]:
-    """Alone with every other writer. The folder itself is the lock, so no file comes into `skills/`."""
     with tree.directory(root / "skills") as parent:
         try:
             fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -209,7 +198,6 @@ def entries(
 
 
 def build_manifest(release_root: Path, *, harness_version: str) -> bytes:
-    """Return canonical bytes. This operation never updates an approved manifest."""
     try:
         skills = {
             name: entries(release_root / "skills" / name)

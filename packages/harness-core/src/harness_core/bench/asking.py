@@ -1,5 +1,3 @@
-"""Many closed questions to a model, a few at a time. Several cases go into one question, because each question costs its own beginning."""
-
 from __future__ import annotations
 
 import tomllib
@@ -21,14 +19,11 @@ _AGAIN: Final = (BROKEN, LATE, NO_NETWORK)
 
 class Sorted(NamedTuple):
     said: dict[str, dict[str, Any]]
-    """By the ID of the case. One that is missing got no answer, and comes again next time."""
     tokens: int
     why: str
-    """The most frequent reason for a missing answer, if there is any."""
 
 
 def twice(system: str, text: str, model: str, effort: str, limit_s: float) -> Reply:
-    """Once more if the answer was late or broken. Both count in what it cost."""
     first = ask(system, text, model=model, effort=effort, limit_s=limit_s)
     if first.why not in _AGAIN:
         return first
@@ -46,8 +41,6 @@ def each[T](job: Callable[[T], Reply], cases: Sequence[T]) -> list[Reply]:
 
 
 def sort(system: str, cases: Sequence[tuple[str, str]], pack: int, model: str = JUDGE) -> Sorted:  # fmt: skip
-    """Ask about each case, ``pack`` of them in one question. The answer has to name each case by its number, and one that it leaves out
-    or names twice counts as not answered: nobody guesses which one was meant."""
     packs = [cases[n : n + pack] for n in range(0, len(cases), pack)]
 
     def one(some: Sequence[tuple[str, str]]) -> Reply:

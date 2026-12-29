@@ -1,5 +1,3 @@
-"""How sure a number is: the interval in which it lies in 95 of 100 cases, never a bare share."""
-
 from __future__ import annotations
 
 import math
@@ -11,12 +9,10 @@ from typing import Final, NamedTuple, Self
 _Z: Final = 1.96
 _DRAWS: Final = 2000
 _EXACT: Final = 14
-"""Up to so many every order is looked at, and none is drawn."""
 CHANCE: Final = 0.025
 
 
 def share(part: int, whole: int) -> tuple[float, float]:
-    """Wilson's interval for a share. It also holds for few cases, and for none or all of them."""
     if not whole:
         return 0.0, 1.0
     p, z = part / whole, _Z * _Z / whole
@@ -26,8 +22,6 @@ def share(part: int, whole: int) -> tuple[float, float]:
 
 
 def drawn[T](cases: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> tuple[float, float] | None:  # fmt: skip
-    """What ``value`` would have been with other cases of the same kind: they are drawn again and again out of these. Whatever belongs
-    together has to be one case. Nothing if there are too few to say anything."""
     if len(cases) < 2:
         return None
     dice, found = random.Random(len(cases)), list[float]()
@@ -41,12 +35,6 @@ def drawn[T](cases: Sequence[T], value: Callable[[Sequence[T]], float | None]) -
 
 
 def shuffled[T](before: Sequence[T], now: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> float | None:  # fmt: skip
-    """How often would days in another order differ at least as much, in the same direction? Above zero if ``value`` has risen, below
-    if it has fallen. From 0.025 on it can be chance. Nothing if there is nothing to compare.
-
-    Drawing the cases again (``drawn``) said "better" or "worse" of 14 days in random order in 13 to 16 of 100 cases, because one week has
-    so few of them. This is exact for any number: with fewer than four days on a side it is never sure. The days as they were
-    are one of these orders too, whatever a sum of fractions makes of it."""
     old, new = value(before), value(now)
     if old is None or new is None:
         return None
@@ -62,12 +50,6 @@ def shuffled[T](before: Sequence[T], now: Sequence[T], value: Callable[[Sequence
 
 
 def signs(gains: Sequence[float]) -> float:
-    """How often would sums that go up and down by chance alone come out at least as far on the side where these lie? Above zero if they
-    have gone up, below if down. From 0.025 on it can be chance, so it takes at least six that all go one way. One that hasn't changed
-    says nothing, and whatever hangs together has to be one sum.
-
-    Of 100 trials of a part that brought nothing, with the moments, threads and projects of our own, 2 to 3 came out as "better" like this. With each
-    moment for itself (``drawn``) it was 4 to 11. It is never surer than so many draws can be."""
     sizes, whole = [abs(one) for one in gains if one], sum(gains)
     if not sizes or not whole:
         return 1.0
@@ -86,9 +68,6 @@ def signs(gains: Sequence[float]) -> float:
 
 
 def swapped[T](one: Sequence[T], other: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> float | None:  # fmt: skip
-    """Like ``shuffled``, for two groups that were divided by lot: how often would another lot set them at least as far apart, in the same
-    direction? Above zero if ``other`` has more. It also holds for few, where an interval says too much: with three threads on a side
-    ``drawn`` found something in 19 of 100 cases in which nothing was."""
     if len(one) + len(other) <= _EXACT:
         return shuffled(one, other, value)
     old, new = value(one), value(other)
@@ -105,9 +84,6 @@ def swapped[T](one: Sequence[T], other: Sequence[T], value: Callable[[Sequence[T
 
 
 class Sums(NamedTuple):
-    """How often something was so, in cases that each were looked at many times: a thread, for example. Those of several machines add
-    up, and nobody can read a single case out of them."""
-
     cases: int = 0
     many: int = 0
     many2: int = 0
@@ -117,7 +93,6 @@ class Sums(NamedTuple):
 
     @classmethod
     def of(cls, cases: Iterable[tuple[int, int]]) -> Self:
-        """Out of how often each case was looked at, and what came of it."""
         rows = [(n, got) for n, got in cases if n]
         return cls(len(rows), sum(n for n, _ in rows), sum(n * n for n, _ in rows), sum(got for _, got in rows), sum(got * got for _, got in rows), sum(n * got for n, got in rows))  # fmt: skip
 
@@ -130,7 +105,6 @@ class Sums(NamedTuple):
 
     @property
     def wide(self) -> float:
-        """The variance of the rate. What belongs to one case counts as one."""
         if self.cases < 2:
             return math.inf
         rate = self.rate
@@ -139,11 +113,6 @@ class Sums(NamedTuple):
 
 
 def always(one: Sums, other: Sums, matters: float) -> tuple[float, float]:
-    """The interval of ``other``'s rate less ``one``'s, however often somebody looks and whenever they stop. ``share`` and ``shuffled``
-    hold for one look: who looks every hour until something shows finds something in the end, also where nothing is.
-
-    It is narrowest for a difference that ``matters`` (a sequential test with a mixture, https://arxiv.org/abs/1512.04922).
-    Where nothing has differed yet nothing is known, and an interval without width would be sure of it."""
     wide, mix = one.wide + other.wide, matters * matters
     if not math.isfinite(wide) or not mix:
         return -math.inf, math.inf
