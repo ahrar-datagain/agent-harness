@@ -214,12 +214,14 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
 
 
 class Answer(NamedTuple):
-    """`state` is yes, no, nobody, or look if a person has to. `how` says by which way the first word belongs to the commit."""
+    """`state` is yes, no, nobody, or look if a person has to. `how` says by which way the first word belongs to the commit, and `since` is
+    the word that made it a yes."""
 
     state: str
     how: str
     words: list[Word]
     title: str = ""
+    since: Word | None = None
 
 
 class _About(NamedTuple):
@@ -290,11 +292,11 @@ def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None
             db.executemany("INSERT OR REPLACE INTO read_ids VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
 
-def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = ()) -> dict[str, Answer]:  # fmt: skip
-    """Who has read each of these commits. A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the
-    answer only a reader that the harness has asked says yes, because only there it is known that somebody else has written it. A line
-    that anybody can write still says no, and takes back a no of its own. `answered` are the readings of which one repairs the other
-    (`readings.answered`)."""
+def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
+    """Who has read each of these commits, or who had by the time that `until` names for it. A set of commits is a number here, with one bit
+    for each. For whatever `lets_in` a commit by the answer only a reader that the harness has asked says yes, because only there it is
+    known that somebody else has written it. A line that anybody can write still says no, and takes back a no of its own. `answered` are
+    the readings of which one repairs the other (`readings.answered`)."""
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:  # fmt: skip
         full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
         words = [w._replace(ids=tuple("..".join(full.get(x) or x for x in one.split("..")) for one in w.ids)) for w in words]  # fmt: skip
@@ -359,8 +361,10 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         ways |= {x: f"laid from {x[:10]}" + (" and changed on the way" if x in have else ", which isn't here to compare") for x in twins[c] if x in came[c] and x not in ways}  # fmt: skip
         found = {w: way for w, (its, _) in names.items() for x, way in reversed(ways.items()) if bit[x] & its}  # fmt: skip
         found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}  # fmt: skip
+        end = (until or {}).get(c, float("inf"))
+        found = {w: way for w, way in found.items() if w.at <= end}
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
-        upon = {w for w in laid if any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
+        upon = {w for w in laid if w.at <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
         out[c] = _decided(found, yes, upon, lets_in, answered)._replace(title=title)
     return out
 
@@ -379,7 +383,7 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
     of what was refused and all that it names is in this version. If the harness has put another reader in their place, the word of that
     one counts like theirs, but only where its record says that they were given the points of this no. Two pieces can have one name."""
     nos = [w for w in found if not w.yes]
-    ends = [w for w in {*yes, *laid} if nos]
+    ends = sorted({*yes, *laid} if nos else (), key=lambda w: w.at)
     repaired = {
         no: next((w for w in ends if w.at > no.at and (w.who == no.who and w.who[1] and (w in yes or w.unit == no.unit != "") or w in laid and (no.place.removeprefix(_OURS), w.place.removeprefix(_OURS)) in answered and _ours(w) and _ours(no))), None)
         for no in nos
@@ -392,9 +396,11 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
         return Answer(NOBODY, "", [])
     if yes:
         last = max(yes, key=lambda w: w.at)
-        return Answer(YES, found[last], [last, *(w for w in found if w is not last)])
+        since = max((w for w in repaired.values() if w), default=min(yes, key=lambda w: w.at), key=lambda w: w.at)  # fmt: skip
+        return Answer(YES, found[last], [last, *(w for w in found if w is not last)], since=since)  # fmt: skip
     if nos:
-        return Answer(YES, "a yes to its repair", [w for w in repaired.values() if w] + nos)  # fmt: skip
+        its = [w for w in repaired.values() if w]
+        return Answer(YES, "a yes to its repair", its + nos, since=max(its, key=lambda w: w.at))  # fmt: skip
     return Answer(LOOK, next(iter(found.values())), [*found]) if found else Answer(NOBODY, "", [])  # fmt: skip
 
 

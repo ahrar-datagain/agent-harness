@@ -1005,9 +1005,7 @@ def _report(state: Path, me: str, to: threads.Address, text: str, now: float) ->
         )
         call = call or 'harness desk say "What changed in one line"'
         if _HAND_IN.search(text):
-            call += (
-                ' --ready --asked "..." --seen "..." --not-done "..." --different "..."'
-            )
+            call += ' --ready --asked "..." --seen "..." --not-done "..." --different "..." --people "..."'
         kept["desk_day"] = day
     return f"Next time put this update on your lead's desk with `{call}`. No second message is needed."
 

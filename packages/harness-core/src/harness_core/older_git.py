@@ -28,47 +28,18 @@ _ENOUGH, _SHORT = 5, 11
 """A repair that was put together anew is known by nearly all the lines it has added. Fewer than so many, or shorter ones, are no proof."""
 
 
-ONCE: Final = 100
-"""So many commits are compared in one look. 239 of the largest repository took 11 seconds, and a look has 30 for all."""
-AWAY: Final = 500
-"""So many commits are told at the most of versions that went back, and of what was taken back by hand. One version has about ten."""
-
-
 class Version(NamedTuple):
     tip: str
-    refs: dict[str, str]
     ref: str = ""
-
-
-def sign(repo: Path) -> tuple[str, str]:
-    """Git replaces a loose ref in its folder, or replaces the packed refs or the table list."""
-    from harness_core import shared_send
-
-    roots = ("refs/heads", "refs/remotes", shared.AREA)
-    return shared_send.sign(parity.store(repo), roots=roots), migration_map.settings_of(
-        repo
-    ).get("live", "")
 
 
 def version(repo: Path) -> Version:
     """The configured live line or the published main line. Never substitute a test line."""
-    inventory = parity.read(
-        repo,
-        "for-each-ref",
-        "--format=%(objectname)%00%(refname)%00%00%(symref)",
-        "refs/heads",
-        "refs/remotes",
-        f"{shared.AREA}/*/{shared.HEADS}/**",
-    )
-    refs, _ = parity.ref_inventory(repo, inventory)
     live = migration_map.settings_of(repo).get("live")
-    wanted = (
-        [parity.REMOTE + live]
-        if live
-        else ["refs/remotes/origin/main", "refs/remotes/origin/master"]
-    )
-    ref = next((name for name in wanted if name in refs), "")
-    return Version(refs.get(ref, ""), refs, ref)
+    names = [live] if live else ["origin/main", "origin/master"]
+    refs = [parity.REMOTE + name for name in names]
+    its = zip(who_has.commits_of(repo, refs), refs, strict=True)
+    return next((Version(tip, ref) for tip, ref in its if tip), Version(""))
 
 
 @dataclass
@@ -190,6 +161,17 @@ def _brought(repo: Path, names: Collection[str]) -> set[str]:
     full = {*who_has.commits_of(repo, sorted(names))} - {""} if names else set[str]()
     # harness: allow-loop-io once for each commit that was taken back, two in the largest repository in 60 days
     return full.union(*(parity.read(repo, "rev-list", one, f"^{one}^1", "--", missing=True).decode().split() for one in full))  # fmt: skip
+
+
+def repairs(repo: Path, live: str, now: float) -> dict[str, str]:
+    """The faults that a commit on the live line names as repaired. One that was taken back there names none."""
+    return _mends(repo, [live], now - _DAYS_S)[0]
+
+
+def ahead(repo: Path, live: str, now: float) -> dict[str, str]:
+    """The same of every other line that this machine knows, for repairs that aren't live."""
+    lines_ = "--branches", "--remotes", f"--glob={shared.AREA}/*/{shared.HEADS}/*"
+    return _mends(repo, lines_, now - _DAYS_S, live)[0]
 
 
 def taken_back(repo: Path, version: str, now: float) -> tuple[set[str], set[str]]:
@@ -324,61 +306,6 @@ def line_of(repo: Path, live: str, most: int) -> list[tuple[str, float, set[str]
         commit, when, *names = block.split(b"\0")
         found.append((commit.decode("ascii"), float(when), {os.fsdecode(name) for one in names if (name := one.strip(b"\n"))}))  # fmt: skip
     return found
-
-
-class Repairs(NamedTuple):
-    of: dict[str, tuple[str, bool]]
-    """The repair of each fault that has one, and whether it is live."""
-    checked: dict[str, str]
-    """For each commit that was asked about the one on the live line that is the same, or nothing."""
-    back: list[str]
-    """What was taken back in the version that runs."""
-    more: bool
-    """Whether the next look has to go on with it."""
-    away: list[str]
-    """What ran in a version that went back, and doesn't run now. It is as good as before, and runs again with the next version."""
-
-
-def repairs(repo: Path, version: Version, runs: str, gone: Collection[str], faults: Mapping[str, str], checked: Mapping[str, str], now: float) -> Repairs:  # fmt: skip
-    """The repair of each of these faults, by the commit that somebody has named for it, if any. A `Mends:` on a branch or on the main line
-    says that there is a repair, and only the version that runs says that the fault is gone (`runs`, as `running` knows it, and `gone` are
-    those that went back). `checked` is what was asked before of the same one."""
-    since = now - _DAYS_S
-    live, back, _ = _mends(repo, [runs], since)
-    heads = [end for ref, end in version.refs.items() if ref.startswith("refs/heads/") or shared.named(ref)]  # fmt: skip
-    working, *_ = _mends(repo, [*heads, version.tip], since, runs)
-    named_ = {key: working.get(key) or commit for key, commit in faults.items()}
-    known = {one for one in named_.values() if COMMIT.fullmatch(one)}
-    done = {word: oid for word, oid in checked.items() if word in known}
-    more = False
-    if runs and (new := sorted(known - done.keys())):
-        # One that this machine doesn't have yet is asked for again.
-        full = {word: oid for word, oid in zip(new, who_has.commits_of(repo, new), strict=True) if oid}  # fmt: skip
-        more = len(full) > ONCE
-        now_ = [*full][:ONCE]
-        there = publication(repo, runs, {*now_})
-        same_lines = carried(
-            repo, runs, {full[one] for one in now_ if one not in there}
-        )
-        done |= {word: there.get(word) or (full[word] if full[word] in same_lines else "") for word in now_}  # fmt: skip
-    of: dict[str, tuple[str, bool]] = {}
-    for key, oid in named_.items():
-        # One that was named for it goes first: an earlier one that is live too may not have held.
-        here = done.get(oid, "")
-        if here and here not in back:
-            of[key] = here, True
-        elif key in live or oid:
-            of[key] = live.get(key) or oid, key in live
-    here_ = [one for one in who_has.commits_of(repo, sorted(gone)) if one] if gone and runs else []  # fmt: skip
-    away = parity.outside(repo, here_, [runs]) if here_ else {}
-    return Repairs(of, done, sorted(back)[:AWAY], more, sorted(away)[:AWAY])
-
-
-def contains(repo: Path, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
-    """Which cited versions already include the published repair. Each requested version is one bit."""
-    if not pairs:
-        return set()
-    return _included(parity.outside(repo, sorted({a for a, _ in pairs}), []), pairs)
 
 
 def _included(

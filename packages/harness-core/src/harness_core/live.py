@@ -84,7 +84,8 @@ SURE_S: Final = 10
 """After so long a bad sign is looked at once more. Only what is bad twice counts."""
 COUNTS_S: Final = 2
 """So often whoever looks at the next version asks whether that still counts."""
-KEPT: Final = 100
+KEPT: Final = 400
+"""So many versions are kept. In December 2026 25 went out on one day, and who counts a week needs all of them."""
 _LOOKED, _NEXT_LOCK = "looked.json", "next.lock"
 
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")

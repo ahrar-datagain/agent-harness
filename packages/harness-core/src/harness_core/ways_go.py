@@ -14,11 +14,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -26,7 +28,16 @@ from typing import Any, Final, NamedTuple
 from harness_core import content, paths, processes
 from harness_core.errors import HarnessError
 from harness_core.room import WHY, Room
-from harness_core.run_service import GIB, Ask, Purpose, Size, Step, Stop, Work
+from harness_core.run_service import (  # fmt: skip
+    GIB,
+    Ask,
+    Outcome,
+    Purpose,
+    Size,
+    Step,
+    Stop,
+    Work,
+)
 from harness_core.ways_compare import Difference, Files, compare
 from harness_core.ways_read import LARGEST, NO_PROGRAM, Blob
 
@@ -75,6 +86,8 @@ class Plan(NamedTuple):
     limit_s: int = 600
     # What a machine has to say in its `[room] can`, or nobody goes there.
     needs: Sequence[str] = ()
+    wait_s: float = math.inf
+    """So long they wait for room. After that they go without it. A project that doesn't say it never goes without room."""
 
 
 @dataclass
@@ -243,6 +256,11 @@ class Place:
     waits: Callable[[str], None] = lambda _why: None
     # So many go right now.
     going: int = 0
+    until: float = math.inf
+    """When the patience of all copies together ends. After that they go without room, one after the other."""
+    late: bool = False
+    """Whether one has begun without room."""
+    alone: threading.Lock = field(default_factory=threading.Lock)
 
     def run(self, argv: list[str], folder: Path, own: Path, wants: Plan, limit: float) -> str:  # fmt: skip
         """Run it where there is room, with a home in `own`, and why it has no end of its own if so."""
@@ -258,7 +276,7 @@ class Place:
             asks, most = size({"": wants}), room.limits.size
             least = Size(min(asks.cores, most.cores), min(asks.memory, most.memory), min(asks.disk, most.disk))  # fmt: skip
             ask = Ask(Work(step, limit), folder, least, self.purpose, self.wait, "ways")
-            done = room.run(ask, stop=self.stop, tell=self._tell, begun=self._begun)
+            done = self._asks(room, ask)
             self.going -= not done.never_began
         except HarnessError as error:
             if error.code not in _ALONE:
@@ -267,6 +285,16 @@ class Place:
         if done.outcome == "finished":
             return "" if done.exit_code == 0 else f"it ended with {done.exit_code}"
         return f"{done.outcome} {done.reason}".strip().replace("_", " ")
+
+    def _asks(self, room: Room, ask: Ask) -> Outcome:
+        """With room, or once the patience has ended without it. Then the wait is only for memory, disk space and the copy before this one."""
+        go = partial(room.run, stop=self.stop, tell=self._tell, begun=self._begun)
+        done = go(replace(ask, wait=max(0.0, min(ask.wait, self.until - time.monotonic()))))  # fmt: skip
+        if done.outcome != "no_room" or time.monotonic() < self.until:
+            return done
+        with self.alone:
+            self.late = True
+            return go(replace(ask, anyway=True))
 
     def _tell(self, reason: str) -> None:
         if reason in WHY and self.going < 1:
@@ -461,21 +489,20 @@ def longest(task: Task, wide: int) -> float:
 
 
 def there(wide: int, kept: bool) -> int:
-    """Whoever holds the place there calls this in the tree that has arrived. What it leaves goes back."""
+    """Whoever holds the place there calls this in the tree that has arrived. What it leaves goes back, and the kept folders as one file,
+    because links don't travel. The ways go outside of this tree: it is a repository, and a program that asks Git where it is would find it.
+    What was downloaded once lies in the real home of this machine, and not in the empty one of a run."""
     job = json.loads(Path("job.json").read_text())
     task = Task({name: Plan(*one) for name, one in job["plans"].items()}, (job["old"], job["new"]), job["names"])  # fmt: skip
-    # Outside of this tree. It is a repository, and a program that asks Git where it is would find that one.
     folder, back = Path(tempfile.mkdtemp(prefix="w")), Path(os.environ[OUT])
     for name in task.plans:
         packed = folder / f"{name}.tar"
         content.git(Path(), "archive", "--format=tar", f"--output={packed}", f"HEAD:{name}")  # fmt: skip
         unpack(packed, folder / name)
-    # What was downloaded once lies in the real home of this machine, and not in the empty one of a run.
     env = environment(Path(pwd.getpwuid(os.getuid()).pw_dir))
     gone = go(folder, task, Place(env, Stop(), wide))
     if kept and gone.trips:
         keep(gone.trips, folder / "kept")
-        # As one file, because links don't travel.
         with tarfile.open(back / KEPT, "w") as tar:
             tar.add(folder / "kept", "")
     (back / SAID).write_text(json.dumps([asdict(way) | {"differences": way.differences} for way in gone.ways]))  # fmt: skip

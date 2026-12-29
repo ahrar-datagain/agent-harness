@@ -106,6 +106,8 @@ OVER_S: Final = KEPT_S
 """So long the others hear of what is over."""
 PAST_S: Final = 90 * 86_400
 """So long a question can be open. Its answer is kept longer, or it would be open again."""
+_EACH_S: Final = 2 * 86_400
+"""So long it is known everywhere when a thread has reported, also if a later report has taken the place of that one."""
 _ASKED_S, _APART_S = 86_400, 60
 """So long a question counts that has only come as a message, and by so much the clocks of two machines may differ."""
 MOST: Final = 500
@@ -404,6 +406,9 @@ class World:
     past: list[tuple[float, Address, Address]] = field(
         default_factory=list[tuple[float, Address, Address]]
     )
+    spoke: list[tuple[float, Address, Address]] = field(
+        default_factory=list[tuple[float, Address, Address]]
+    )
     # Identity only. Old addresses must never become open, eligible or wakeable from these facts.
     origins: dict[Address, tuple[str, Collection[str]]] = field(
         default_factory=dict[Address, tuple[str, Collection[str]]]
@@ -588,7 +593,6 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
                 found["lines"].append(dict(row))
         ask = "SELECT * FROM desk_asks WHERE at > ?"
         found["asks"] = [dict(row) for row in db.execute(ask, (now - PAST_S,))]
-        # Keep the old, positional desk_asks layout writable by earlier versions. An ask's history names its ID.
         if found["asks"]:
             routes = {
                 kind.partition(":")[2]: kind.partition(":")[0]
@@ -600,8 +604,6 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
             for ask_ in found["asks"]:
                 if route := routes.get(ask_["id"]):
                     ask_["route"] = route
-        # The fourth field travels by the lead's clock. For a taken line send the time it was taken, and for a question when
-        # it was answered, not when it was first read. 'over' identifies the writer's version and can be much older.
         for row in db.execute("SELECT * FROM desk_marks"):
             what, seen, over = row["what"], row["seen"], row["over"]
             taken = over and (over == seen or row["said"] in RUNS) and (len(what) == _KEY_SIZE or row["said"])  # fmt: skip
@@ -611,7 +613,6 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
                 row["said"],
                 row["at"] if taken else row["first"],
             ]
-        # A store from before has none yet.
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'desk_heirs'"
         ).fetchone():
@@ -621,10 +622,11 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
             led = db.execute("SELECT thread, lead, at FROM desk_led")
             found["led"] = {id_: [lead, when] for id_, lead, when in led}
         if history:
-            # A report from before the upgrade could already have named the lead. Even a replaced line counts.
             ask = """SELECT max(at), thread, lead FROM desk_past
                      WHERE kind IN ('ready', 'report') AND at > ? GROUP BY thread, lead"""
             found["past"] = db.execute(ask, (now - 3 * KEPT_S,)).fetchall()
+            ask = "SELECT at, thread, lead FROM desk_past WHERE kind = 'follow' AND at > ? ORDER BY at DESC"
+            found["spoke"] = db.execute(ask, (now - _EACH_S,)).fetchall()
         blind = db.execute("SELECT what FROM desk_told WHERE thread = '' AND what LIKE 'blind:%'")  # fmt: skip
         found["blind"] = [row[0].split(":", 2)[-1] for row in blind]
     return found
@@ -640,10 +642,7 @@ def everywhere(
     """For the other machines: what is open, and for some days what is over. Who gave these threads their work, when those have
     `left` that are on another machine now, and which have stopped here."""
     said = _own(state, now, history=True)
-    # A newer one-off note can have replaced a report that named the lead before assignments existed.
-    # Only its addresses and time go along with an open or moved writer, never the text.
     active = set(names) | left.keys()
-    # Notices have their own retention. A large change of lead cannot displace hand-ins.
     lines = sorted(
         (row for row in said["lines"] if not row["thread"].startswith(NOTICED + LED)),
         key=lambda row: -row["at"],
@@ -660,6 +659,9 @@ def everywhere(
             for at, thread, lead in said.get("past", ())
             if thread in active and (thread, lead, at) not in current
         ],  # fmt: skip
+        "spoke": [[*row] for row in said.get("spoke", ()) if row[1] in active][
+            : 4 * MOST
+        ],  # fmt: skip
         "asks": sorted(asks, key=lambda row: -row["at"])[:MOST],
         "led": dict(
             sorted(
@@ -669,8 +671,6 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        # First those of questions, which are six letters. An answer that is missing elsewhere opens its question again. And
-        # with which provider a stopped thread goes on, because its own machine waits for that.
         "marks": dict(
             sorted(
                 said["marks"].items(),
@@ -680,7 +680,6 @@ def everywhere(
                 ),
             )[: 4 * MOST]
         ),
-        # One row per desk or writer/lead pair. A large assignment must not push other desks out.
         "heirs": said["heirs"],
     }
 
@@ -725,9 +724,10 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
             world.heirs.append((when + shift, address(old), address(new)))
     for when, thread, to in said.get("past", ()):
         world.past.append((when + shift, (machine, thread), address(to)))
+    for when, thread, to in said.get("spoke", ()):
+        world.spoke.append((when + shift, (machine, thread), address(to)))
     for what, (seen, over, text, first) in said.get("marks", {}).items():
         if what.startswith(GOES):
-            # It is compared with when a thread stopped, and that is by the clock here.
             seen, over = seen + shift, over + shift
         last = world.mark(what)
         if (over, seen) > (last.over, last.seen):
@@ -1570,7 +1570,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         mine = waits.get(about["id"], {})
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         # harness: allow-loop-io once for each repository from which somebody has handed something in
-        runs = running.of(state, repo, older_git.Version("", {})) if mine else None
+        runs = running.of(state, repo, older_git.Version("")) if mine else None
         now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
         at, known = seen.get(git, ([], []))
         new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
@@ -1578,7 +1578,6 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         tips = {*full.values()} - {""}
         if not runs or not tips or not (live := older_git.version(repo).tip):
             continue
-        # Where the project says how to see what runs, only a machine that brings something out can see it.
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
         on = _on(repo, tips, live, now)
         there = on if version == live else _on(repo, on, version, now)
@@ -1589,10 +1588,8 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             mark = found.mark(x.key)
             before = mark.said if mark.over >= x.at else ""
             said = LIVE if sees and oid in there else BACK if oid in back else LANDED if oid in on else ""  # fmt: skip
-            # Of two machines the one that has looked later is right, whichever is heard first. One that can't see what runs has never looked.
             if said and said != before and (when >= mark.seen if before else said != BACK):  # fmt: skip
                 rows.append((x.key, when, x.at, said, now))
-        # What can still go live, or back, is asked about again.
         _set(state, rows)
     return now_
 
@@ -1850,7 +1847,7 @@ def shown(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
 
 
-_NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
+NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
 
 
 def brief(line: Line, now: float, note: str = "") -> str:
@@ -1860,7 +1857,7 @@ def brief(line: Line, now: float, note: str = "") -> str:
     missing = [
         f" · {label}: {threads.one_line(text, 140)}"
         for label, text in (("Not done", line.unchecked), ("Different", line.different))
-        if text and not _NOTHING.match(text)
+        if text and not NOTHING.match(text)
     ]
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"

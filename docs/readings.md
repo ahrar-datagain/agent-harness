@@ -31,7 +31,7 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 
 ## As a writer
 
-1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
+1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and its five sentences.
 2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the reader begins within a minute,
    whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
    steps, and wakes you if you rest. With a GO the commit [goes onto the main line by itself](parity.md#onto-the-line).
@@ -126,12 +126,11 @@ else is FIX, except a piece that isn't what was asked for.
 ## SAME DAY
 
 - LOW: 119: the badge is missing after a new sign-in · `web/bell.tsx:52` · on every new session
-- GONE: 120: a late list opens slowly · `app/lists.py:74` · on Mondays
 ```
 
 The weight, the number of the piece's ticket with a colon, then what, where and when. Each point becomes [a line in the ticket of the
 piece](#known-faults) within a minute or two, and whoever works there reads it once. If that ticket is closed or has no number, the point goes the way of
-an older fault. In a later reading `GONE` and the same words say that it is repaired. The line gets its tick when what was read is live.
+an older fault. [What closes it](#when-a-line-is-over) is the commit that names it.
 
 What nobody can take out of a report comes back to its reader once, and so does a `READY` line in another form. If the reader has ended,
 it lies for a week with whoever leads the project in which they have read: whose answer or page it is, of when, and the line itself. The
@@ -188,8 +187,8 @@ above. **A yes that is missed costs a question, and a false one puts something l
 ## Known faults
 
 **A known fault stands as a line in the ticket of its group, and nowhere else.** Open the ticket, and you see how grave each one is, where it
-is, on which day it happens, who found it, which repair is on its way and which are gone. Nobody writes there by hand, no agent keeps a
-list of their own, and no model has a part in it.
+is, on which day it happens, who found it, and what became of it. Nobody writes there by hand, no agent keeps a list of their own, and no
+model has a part in it.
 
 A reader names what was there before the work under its own heading, with the version in which they saw it:
 
@@ -211,36 +210,39 @@ Below a "None." only a point with a weight counts: what else stands there was lo
 | When | What |
 | --- | --- |
 | Within a minute or two | It is a line in a ticket. Of all machines one writes them, one after the other, so two readers in the same minute are no clash. A report on a page counts too, also if only the last message names it with its folder. |
-| It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one, also if only one of them says with which piece it is due. A report that doesn't know its repository is only compared with what stands in its own project. Whoever passes a page on is no second reader of it. |
+| It is there already | Nobody gets a second line. Two reports are one fault if they are about the same function and three quarters of the words of the shorter one stand in the other. The line notes the second number too, and counts as grave as the graver of the two. |
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
 | It is new | One of those who work on the ticket hears of it: who changes most of the files that the report names, at least half of them. If there is none, all of them hear it, and whoever has written the file takes it. What somebody brings with `harness older add` they give out themselves, and the program tells nobody. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
-| Nobody works on a ticket with a CRITICAL or a HIGH | [Whoever leads the project](desk.md#as-a-lead) has it on their desk, in one line for all such tickets. Start one agent for each. A fault that only waits for its repair to go live doesn't count, here and in `harness older`. |
-| The repair runs | The line gets its tick, whoever has made it. [What runs](#when-a-repair-is-live) is asked at one place. The tick holds also if the lead has put it together anew: then nine tenths of the lines that it added stand in the live version. |
-| It is back | A reader finds it in a version that has the repair, or the repair is taken back: the same line is open again and says why. That commit ticks it no second time. If the version went back for another reason, the line waits for the next one. |
+| Nobody works on a ticket with a CRITICAL or a HIGH | [Whoever leads the project](desk.md#as-a-lead) has it on their desk, in one line for all such tickets. Start one agent for each. |
+| A live commit names it | [The line gets its tick](#when-a-line-is-over), whoever has made that commit. |
 | All lines have their tick | The ticket closes. One that asks for a person or a proof doesn't. |
 
-**Into which ticket:** the one with an open line at the same function, or else with the most words in common about the same file. On 231 faults
-that people had put together by hand the function alone was right for 37 of 45. What fits nowhere goes into "Known faults that nobody has
-sorted yet", with 25 lines at most in each. Whoever takes such a ticket looks there first for what has one cause.
+**Into which ticket:** the one with an open line about the same function. On 231 faults that people had put together by hand that was right
+for 37 of 45. What fits nowhere goes into "Known faults that nobody has sorted yet", with 25 open lines at most in each. Whoever takes such a
+ticket looks there first for what has one cause.
 
 **A fault that was there before stops nothing.** All faults with one cause at one place go to one agent, in one ticket.
 
-### What only you can say
+### When a line is over
 
-On a line of its own in the message of the commit that repairs them, with a space between several:
+**A commit on the live line names its number,** on a line of its own in its message, with a space between several:
 
 ```
 Mends: 3fa1b2c4 77b0c1d2
 ```
 
-That is all that a repair needs. The rest is seldom needed:
+**Or somebody says why it is no fault.** Nothing else closes a line, and the program never opens one again. [What is live](#when-a-repair-is-live)
+is asked at one place, and a commit that was taken back there names nothing.
+
+- **The repair is in, and its commit doesn't name the fault:** `git commit --allow-empty -m "..."` with that line does it as well.
+- **It comes back:** then it is a new line with a number of its own, because the old one is used up.
+- **Is there a repair that isn't live yet?** `harness older 3fa1b2c4` looks for a commit on this machine that names it. Nobody watches that.
 
 ```sh
-harness older                                   # the tickets with open faults, the gravest first, who works on each, and what only waits to go live
+harness older                                   # the tickets with open faults, the gravest first, and who works on each
 harness older EX-24                             # its open lines, with their numbers
 harness older no 77b0c1d2 "The cancelled order already drops out before the count"       # no fault, for everybody
-harness older mended 3fa1b2c4 --commit COMMIT   # its commit has no line `Mends:`
 harness older group 3fa1b2c4 77b0c1d2 --new "Cancelled orders still count" --cause "The count reads the old state"
 harness older group 3fa1b2c4 --to EX-24         # into a ticket that is there
 harness older add FILE                          # a report that no reader has said here
@@ -249,13 +251,12 @@ harness older rule RULE.yml                     # whether a rule would have seen
 
 A file for `add` can hold the findings alone, or one group: `# NAME` at the top, with `Cause:` and `Ticket:` below it.
 
-You may rename a line, write below its note, tick it, open it or take it off. That stays, whatever a reader says later: only a line that the
-program itself has ticked opens again by itself. A line that you open again isn't ticked for the same commit once more. If a new name leaves out
-how grave it is, the note keeps that. If they write it before the new name, that counts.
+You may rename a line, write below its note, tick it, open it again or take it off, and that stays: a commit ticks a line that you have
+opened again no second time. If a new name leaves out how grave it is, the note keeps that. If you write it before the new name, that counts.
 
 ### When a repair is live
 
-`running.py` is the one place that says whether a commit runs. The tick of a line, "Live" on a ticket, the mark on the desk and `harness older` all ask it.
+`running.py` is the one place that says whether a commit runs. The tick of a line, "Live" on a ticket and the mark on the desk all ask it.
 **It has three answers: yes, no, and "it can't be seen from here".** The third one writes nothing and overrules nobody. Then what another machine has seen
 counts, and after that what was known last. A yes or a no from whoever can look goes before both. A repository that never had the commit can't see it either: a ticket often has work in several,
 and then the one that has it answers. If two machines have looked, the later look is right: one from which something was
@@ -265,10 +266,8 @@ brought out only once knows no more than that.
 | --- | --- |
 | says [how to see what runs](live.md) | once a version that has it was seen running and stayed. On the main line it only waits. A machine that brings nothing out can't see what runs, and leaves it to those that do |
 | says nothing of it | as soon as it stands on the live line of the repository |
-| either way | nobody can say it while its repository or the commit isn't here. Then the line stays as it is |
+| either way | nobody can say it while its repository or the commit isn't here. Then everything stays as it is |
 | either way | not any more once a later commit there says `This reverts commit …`, with the whole number or its first characters. Of a merge everything goes that came in with it, and of a commit that has put several pieces together anew each piece whose lines it had |
-
-A repair of a line of which nobody knows the repository is looked up in every repository of its project.
 
 ### Where it lies, and what if something is missing
 
@@ -276,7 +275,7 @@ A repair of a line of which nobody knows the repository is looked up in every re
   them each time. If that is lost, it reads the tickets.
 - **Colophon doesn't answer:** the words wait and are tried again. After an hour whoever leads the project hears of it.
 - **The project has no tickets in Colophon:** its faults stay on the machines, and `harness older` shows them on each one. Whoever opens the file
-  reads them all the same. A day after its repair is live, or after somebody has said that it is none, a fault is gone from there.
+  reads them all the same. A day after it is over, a fault is gone from there.
 - **A private name or a key** never goes out: that sentence is left out and the line says so.
   The name of a repository that is private goes out as "a repository" with six characters of its number, and that of a reader as "a reader with a private name".
   That is asked each time. A name that is put on the list of private names later also goes from the open lines that have it.

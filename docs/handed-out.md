@@ -94,10 +94,14 @@ read once:
 - Each wake or ordinary step takes up to 300 results, starting with the oldest problems and leaving room for ordinary answers.
   The list keeps the full 14 days of results for you and whoever takes over. A machine with the previous version
   can see only the last turn it knows about. A receipt from it keeps its original recipient and message ID.
-- Whoever has written or said something to its lead is not told on. A message to anybody else, such as whoever checks its
+- Whoever has written or said something to its lead is not told on, also if a later report has taken the place of that one, or if
+  T3 has brought the result (`delegate_task`, `notifyOnCompletion`). A message to anybody else, such as whoever checks its
   commit, is no word to the lead. Nor is one told on whose command still runs in the background, and T3 tells of its own
   children itself. A thread that has failed lies on [the desk](desk.md) as stuck,
   and one whose account is empty [goes on by itself](desk.md#an-empty-account).
+- **Only the lead's own order counts.** If another agent or a person began the turn with a message of their own, its end tells the lead
+  nothing. A turn counts that was begun by the lead, by whoever is above, by a helper of the thread or by the harness, and also one into
+  which the lead wrote. That such a turn failed the lead hears all the same, and `harness handed --recent` lists every one.
 - **The current lead receives the result.** An assignment or handover follows the desk. A message to somebody else
   leaves responsibility where it was. If that lead is settled, stopped by hand or done, the result goes up the
   [known chain of leads](desk.md). A failed lead or one with a held queue has an hour to resume. A lead waiting

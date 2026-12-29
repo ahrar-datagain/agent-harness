@@ -6,7 +6,14 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import desk, paths, project_views, threads, work_graph
+from harness_core import (
+    desk,
+    paths,
+    project_views,
+    threads,
+    wish_to_live,
+    work_graph,
+)
 from harness_core.threads import Address
 
 type Said = tuple[dict[str, Any], list[str]]
@@ -17,6 +24,7 @@ _OTHERS, _SHOWN = 2, 12
 _ABOUT: Final = """\
   harness desk graph                 the project of this folder: open pieces, who is at them, what comes next, what went live today
   harness desk graph PIECE           one piece: its writer, captain and lead, what comes next, what holds it back, what it makes possible
+  harness desk graph TICKET          its open pieces, and from the wish to live: each part, when it went live and how long it only waited
   harness desk graph --waits         what stands still, by cause and time, and who can do something about it now
   harness desk graph PROJECT --all   another project by its name in T3, and every piece
   harness desk graph --json          the same as `work` and `live`, in the form in which Colophon takes it
@@ -44,6 +52,8 @@ def _graph(opts: argparse.Namespace, state: Path, me: Address, now: float) -> Sa
         raise desk.No("desk_two_views", f'`--waits` is for a whole project, and none is called "{name}". For one piece leave `--waits` away.')  # fmt: skip
     if not project and not repos and not name:
         raise desk.No("desk_no_project", "This folder has no known project. Name one with `harness desk graph PROJECT`.")  # fmt: skip
+    if threads.TICKET.fullmatch(name.upper()):
+        return _ticket(opts, state, world, me, project, repos, name.upper())
     if name:
         return _piece(opts, state, world, me, project, repos, name)
     of = project_views.parts(state, repos) if opts.json else {}
@@ -57,6 +67,18 @@ def _graph(opts: argparse.Namespace, state: Path, me: Address, now: float) -> Sa
     sent = project_views.told(state, world, graph.repos, now)
     most = 100_000 if opts.all else work_graph.LINES - bool(sent)
     return {"ok": True}, [*work_graph.lines(graph, names, most), *[sent] * bool(sent)]
+
+
+def _ticket(opts: argparse.Namespace, state: Path, world: desk.World, me: Address, project: str, repos: Collection[str], key: str) -> Said:  # fmt: skip
+    """The open pieces of a ticket, and how long it took from the wish to each part that is live."""
+    went = wish_to_live.of(state, world, [key])[key]
+    try:
+        found, rows = _piece(opts, state, world, me, project, repos, key)
+    except desk.No:
+        if went["unsure"] == wish_to_live.NONE and not went["parts"] and not went["gaps"]:  # fmt: skip
+            raise
+        found, rows = {"ok": True}, [f"No open piece of {key}."]
+    return {**found, "wish_to_live": went}, [*rows, *wish_to_live.lines(went)]
 
 
 def _piece(opts: argparse.Namespace, state: Path, world: desk.World, me: Address, project: str, repos: Collection[str], name: str) -> Said:  # fmt: skip

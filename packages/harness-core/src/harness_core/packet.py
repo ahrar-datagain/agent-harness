@@ -1070,7 +1070,6 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
             else "It is not there any more."
         )
         stands = f"Folder `{who.folder}`. {there}"
-    # At a new piece the record and the hand-in are those of the one before.
     parts = {f"What a person has said about it ({piece.name})": _person(config, None if new else work.folder, piece.name, {} if new else line, left)}  # fmt: skip
     old = before or piece
     but = {_spoken(one) for one in (text, order, start, old.order or "")}
@@ -1091,7 +1090,7 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
         parts["How you handed it in"] = f"{claims}\n{last}"
         if which == FOUND:
             unit = f' --unit "{line["unit"]}"' if "unit" in line else ""
-            again = f'`harness desk say "…"{unit} --ready --asked … --seen … --not-done … --different …`' if line else "say what you have done and what you used to see it"  # fmt: skip
+            again = f'`harness desk say "…"{unit} --ready --asked … --seen … --not-done … --different … --people …`' if line else "say what you have done and what you used to see it"  # fmt: skip
             parts["How you handed it in"] += (
                 f"\nWhen it is repaired: commit, and {again}."
             )
@@ -1107,9 +1106,7 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
     def message() -> str:
         packet = [f"## {name}\n{said.strip()}" for name, said in parts.items() if said.strip()]  # fmt: skip
         if packet[0].startswith(f"## {whole}"):
-            # The version before doesn't know this heading.
             packet[:2] = reversed(packet[:2])
-        # What came from commands can hold a password that was typed there.
         below = words.credential_text_without("\n\n".join([*packet, *filter(None, [left.line()])]))  # fmt: skip
         return f"{first} <!-- the message below has {len(text)} letters -->\n\n{text}{_BELOW}{below}"
 

@@ -501,11 +501,10 @@ def _project(
                 row["reason"] = "scope"
                 continue
             row.update(revisions={repo: hand["tip"]}, reason="receipt")
-            # A reader's GO is a judgement on the patch, not a claim that
-            # the entire order was delivered. Use the desk's explicit answer.
             answer = hand["piece"].get("unchecked")
-            nothing = desk._NOTHING  # pyright: ignore[reportPrivateUsage]
-            if not isinstance(answer, str) or not nothing.fullmatch(answer.strip()):
+            if not isinstance(answer, str) or not desk.NOTHING.fullmatch(
+                answer.strip()
+            ):
                 row["reason"] = "scope"
                 continue
             hand.update(member=member, tree=tree, changed=changed)
