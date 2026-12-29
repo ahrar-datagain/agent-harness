@@ -36,15 +36,19 @@ harness since a week without geniune progress". They were right. This is what th
    day brings holds nothing up and gets no repair.
 2. **A mistake that a program can see becomes a check,** not a sentence in a rule file and not one more thing for a reader to think of. A check counts if it
    is red on the version before the repair and green on the one after it. If a pattern can't see the mistake, change the interface so that it can't be made.
-   What is mostly wrong is cut or goes: people switch it off, and the right ones with it.
+   What is mostly wrong is cut or goes: people switch it off, and the right ones with it. Where the order of events decides, the check is a model that tries every order.
 3. **A finding counts only if it is real:** somebody saw it while using the change on what is really there, the records show that its situation comes up, it can't be undone,
-   or it gets worse with more data. Everything else is closed and gets no line of code. Two readings at most. After the second no, whatever nobody objects to goes out.
+   or it gets worse with more data. Everything else is closed and gets no line of code. The writer brings the count, and the same reader decides, never the lead. Two readings at most. After the second no,
+   whatever nobody objects to goes out.
 4. **Better than the live version is good enough.** With its reader's yes it joins the main line, goes out by itself, and comes back by itself if it is worse.
    Nobody carries it.
 5. **Small.** A piece is under 300 new lines and live within a day. If it can't be, it is several pieces.
 6. **People judge a change by what they see:** what was asked for, before and now, the main ways, the time from the wish to use. Nobody has to read the code.
 
-This follows how Lauren Tan's team works, in [Tan's talk](https://ai.engineer/code/2026/talks/lauren-tan) and [their published tools](https://github.com/cursor/plugins),
+This follows how Lauren Tan's team works, in [Tan's talk](https://ai.engineer/code/2026/talks/lauren-tan) and [their published tools](https://github.com/cursor/plugins). Their
+[checks with TLA+ and Lean](https://github.com/cursor/plugins/blob/main/pstack/skills/create-formal-verification-skill/SKILL.md) stay with the code, and people review
+[the picture drawn from them](https://github.com/cursor/plugins/blob/main/pstack/skills/statechart/SKILL.md) beside videos and screenshots. How a model stays true to the program we take from
+[Specula](https://github.com/specula-org/specula), which replays real runs through it, and [Cedar](https://lean-lang.org/use-cases/cedar/). It also follows
 Stripe's [one-shot agents](https://stripe.dev/blog/minions-stripes-one-shot-end-to-end-coding-agents-part-2), and [KNighter](https://arxiv.org/abs/2503.09002), where a model turned past
 repairs into checks: 37 of 61 repairs gave a valid one, and those found 92 new faults. About a third of its reports were wrong, so every check is tried on real repairs first.
 
@@ -76,7 +80,9 @@ A part stays only if all five have an answer. A new one isn't merged without the
 | --- | --- | --- |
 | **The reader uses it.** Who reads a change tries it beside the version before, writes down only what is real, and names what nobody needs | Finished work no longer goes back and forth, and the code gets smaller instead of larger | At most 10 of 100 findings are made up, and it sees more of what had slipped through than before |
 | **The same merge for pull requests,** Colophon first | Nobody waits for somebody to merge there either | The first one has gone the whole way by itself |
-| **The page of a change.** One page for each ticket: the wish, before and now, the main ways, the time it took | A person can judge a change in a minute, on a phone too | The person has approved the look, and each release fills it |
+| **The page of a change.** One page for each ticket: the wish, before and now, the main ways, the time it took | A person can judge a change in a minute, on a phone too | The person approved the look on 29 December. Each release fills it by itself |
+| **Every order tried.** Where the order of events decides, a small model tries every order (TLA+). It stays with the code, runs by itself after a change, and draws what a person sees. First: from handed in to live, what is handed out comes back once, and the switch of an account | Nothing refused goes live, nothing finished stands still, and nobody waits for news that has long been there | Each model has found past faults with their repairs taken out, and our last ten days are steps of it |
+| **A rule proven.** When a reader's no ends, for every case there can be (Lean) | The same | The proven rule and the program give the same answer to every real reading, and the shorter of the two stays |
 | **Unreadable once, odd once.** A main way finds out what an answer reads and takes it away | Nothing vanishes and nothing stands still because one machine was busy | It takes under 30 seconds and 150 lines. In the trial it found 4 of 16 old faults, and about 15 in the live version that nobody knew |
 | **The old comments,** read and settled folder by folder | The code says what it does, and the rest stands where it belongs | None is left that the rule would refuse |
 | **A long conversation begins anew** when its next repair comes, with the order and the findings | A repair costs less | After a day: how often, how many steps to the first edit, and whether such pieces come back more often |
@@ -85,11 +91,8 @@ A part stays only if all five have an answer. A new one isn't merged without the
 ## What comes after
 
 1. Code that is only there for cases nobody has ever had.
-2. The functions over 200 lines.
-3. **A model before the code** only where the order of events decides and where we have been wrong before. TLA+ tries every order in seconds: for merging it found that a
-   change could still go out after a reader's no. For releases there is none, because in 65 of them nothing went wrong that way. [Lean](https://lean-lang.org) only for calculations that
-   hardly change, such as sharing a payment among invoices, and only when a project asks for it.
-4. A month of ordinary use without new parts. Then others get the upgrade recommended.
+2. More models, once the first ones have found something, and only for a promise that has been broken before.
+3. A month of ordinary use without new parts. Then others get the upgrade recommended.
 
 ## What we stopped, and why
 
@@ -100,6 +103,8 @@ These branches stay in Git, and nobody repairs them further. Each had several ro
 | A new sender for project pages (HARNESS-42) and the server part only it needed. On an ordinary day it showed new work after 80 minutes, the live one after 10 | The live sender, with two small repairs |
 | Known faults tracked by several signs (matter 109) | One rule, see above |
 | Appointing captains, opening pages for roles, keeping a reader's plan (HARNESS-39, 43), 25,000 lines | What is live. What a lead really misses comes back as a small piece |
+| A yes that overtakes a no by clocks and messages, five readings, each found another way | The way of a verdict is tried in every order by a model first |
+| Guessing from a report in which project its faults lie, 34 lines for 8 faults in three days | A reader starts in the project whose code it reads |
 | Several receivers for a report (HARNESS-27), the second half of copies (35), matched coverage (28), assignment clocks (26) | What is live |
 
 ## What we don't build
