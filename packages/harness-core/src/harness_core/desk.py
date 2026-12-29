@@ -2182,13 +2182,13 @@ def who_joins(state: Path, world: World, lead: Address, lines: Collection[Line],
     hint = "This project doesn't land by itself. Whoever leads it joins it after the checks on a clean export, and only the active lead pushes."
     repos = list[Collection[str]]()
     for x in lines:
-        if x.ready and x.tip:
+        if x.ready:
             if repo := repo_of(world, x):
                 repos.append((repo,))
             else:
                 who = threads.follow(world.moves, x.sender)
                 known = world.repos.get(who) or world.origins.get(who, ("", ()))[1]
-                repos.append(known or world.repos.get(world.now(x.lead), ()))
+                repos.append(known or world.repos.get(world.now(x.lead)) or world.repos.get(lead, ()))
     if repos and room > len(hint):
         from harness_core import live, older
 
