@@ -11,6 +11,7 @@ for word. What doesn't get through is tried again, and after an hour whoever lea
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -164,9 +165,9 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
             if not turn(config.state, world, now):
                 return {}
             run = Run(config, now, world)
-            run.hears(pages or ())
             if pages:
-                pages.clear()
+                missed = run.hears(pages)
+                pages[:] = [{"changes": missed, "next": pages[-1]["next"]}] if missed else []  # fmt: skip
             return run.all(only)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
@@ -210,31 +211,40 @@ class Run:
                 self.save(_PLACE)
         return {*self.place.get("projects", ())} - {*self.place.get("alone", ())}
 
-    def hears(self, pages: Sequence[Row]) -> None:
-        """Keep each word of a person before Colophon is told that it was heard. So none is lost if the program ends just now."""
+    def hears(self, pages: Sequence[Row]) -> list[Row]:
+        """Keep each word of a person before Colophon is told that it was heard. So none is lost if the program ends just now. Returns the
+        changes that Colophon doesn't show, because the ticket is gone or it is out of order for a moment. They hold up none of the others."""
         words: Row = self.kept.setdefault(_WORDS, {})
+        missed = list[Row]()
         for page in pages:
             for change in page.get("changes") or ():
-                name = f"{change['id']}"
-                issue: Row = change.get("issue") or {}
-                mine: Row = self.kept.get(str(issue.get("key")), {})
-                if not _by_us(change):
-                    self.touched.add(str(issue.get("key")))
-                if change["kind"] == "deleted" and mine:
-                    # Nothing can be written there any more, and nobody has to hear of that.
-                    mine["gone"] = True
-                    self.save(str(issue["key"]))
-                if mine.get("open") and not _by_us(change):
-                    # It is live and only waited for what somebody had to show, perhaps for just this.
-                    mine["again"] = True
-                # Before the change is known as heard, because what comes of it is noted here.
-                self.starts.hears(change)
-                if change.get("via") == ticket_back.SCREEN and name not in words:
-                    # harness: allow-loop-io a person writes a few of these in a day
-                    if said := ticket_back.heard(change, self.projects(), self.place.get("user", "")):  # fmt: skip
-                        words[name] = said
+                try:
+                    self.hear(change, words)
+                except (TicketCallError, *neighbours_list.ODD) as exc:
+                    if unreachable(exc):
+                        raise
+                    print(f"A change in Colophon wasn't heard yet. {reason(exc)}", file=sys.stderr, flush=True)  # fmt: skip
+                    missed.append(change)
             self.kept[_FEED] = {"next": page["next"]}
             self.save(_WORDS, _FEED)
+        return missed
+
+    def hear(self, change: Row, words: Row) -> None:
+        name = f"{change['id']}"
+        issue: Row = change.get("issue") or {}
+        mine: Row = self.kept.get(str(issue.get("key")), {})
+        if not _by_us(change):
+            self.touched.add(str(issue.get("key")))
+        if change["kind"] == "deleted" and mine:
+            mine["gone"] = True
+            self.save(str(issue["key"]))
+        if mine.get("open") and not _by_us(change):
+            mine["again"] = True
+        self.starts.hears(change)
+        if change.get("via") == ticket_back.SCREEN and name not in words:
+            # harness: allow-loop-io a person writes a few of these in a day
+            if said := ticket_back.heard(change, self.projects(), self.place.get("user", "")):  # fmt: skip
+                words[name] = said
 
     def working(self, facts: Mapping[str, Facts]) -> dict[str, list[Address]]:
         """Who works on each ticket now."""
