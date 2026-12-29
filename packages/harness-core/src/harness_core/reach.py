@@ -229,11 +229,10 @@ def _python_remarks(text: str) -> Iterator[tuple[int, int]]:
     import tokenize
 
     offsets = [0, 0, *(m.end() for m in re.finditer("\n", text))]
-    first = ""
-    start = end = depth = 0
+    start = end = 0
     literal = True
     try:
-        for kind, word, (line, column), (last, stop), _ in tokenize.generate_tokens(
+        for kind, _, (line, column), (last, stop), _ in tokenize.generate_tokens(
             io.StringIO(text).readline
         ):
             if kind == tokenize.COMMENT:
@@ -246,29 +245,16 @@ def _python_remarks(text: str) -> Iterator[tuple[int, int]]:
                 tokenize.ENDMARKER,
             ):
                 continue
-            suite = (
-                word == ":"
-                and not depth
-                and (first in ("def", "class") or _BLOCK.fullmatch(first))
-            )
-            if (
-                kind == tokenize.NEWLINE
-                or kind == tokenize.OP
-                and (word == ";" or suite)
-            ):
+            if kind == tokenize.NEWLINE:
                 if literal and end:
                     yield start, end
-                first, literal, end = "", True, 0
-                continue
-            if not first:
-                first, start = word, offsets[line] + column
-            if kind == tokenize.OP:
-                depth += (word in "([{") - (word in ")]}")
-            if literal:
-                if kind == tokenize.STRING or word == ")" and end:
-                    end = offsets[last] + stop
-                elif word != "(":
-                    literal = False
+                literal, end = True, 0
+            elif literal and kind == tokenize.STRING:
+                if not end:
+                    start = offsets[line] + column
+                end = offsets[last] + stop
+            else:
+                literal = False
     except tokenize.TokenError, IndentationError:
         for part in _PLAIN_PYTHON.finditer(text):
             if part[0].startswith("#"):
@@ -283,28 +269,17 @@ def _script_remarks(path: str, text: str) -> Iterator[tuple[int, int]]:
         language = "typescript"
     elif path.lower().endswith(".tsx"):
         language = "tsx"
-    literals = ("string", "template_string")
-    starts: list[Rule] = [
-        {"kind": kind} for kind in (*literals, "parenthesized_expression")
-    ]
+    literals: list[Rule] = [{"kind": "string"}, {"kind": "template_string"}]
     rules: list[Rule] = [
         {"kind": "comment"},
         {"kind": "hash_bang_line"},
-        {"kind": "expression_statement", "has": {"any": starts}},
+        {"kind": "expression_statement", "has": {"any": literals}},
     ]
     for node in SgRoot(text, language).root().find_all(any=rules):
         if node.kind() == "expression_statement":
-            value = node
-            while value.kind() in ("expression_statement", "parenthesized_expression"):
-                parts = [c for c in value.named_children() if c.kind() != "comment"]
-                if len(parts) != 1:
-                    break
-                value = parts[0]
-            if value.kind() not in literals:
-                continue
-            if value.text()[1:].startswith("use "):
-                continue
-            if "{" in value.text() and value.find(kind="template_substitution"):
+            if node.text()[1:].startswith("use ") or node.find(
+                kind="template_substitution"
+            ):
                 continue
         span = node.range()
         yield span.start.index, span.end.index

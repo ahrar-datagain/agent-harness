@@ -149,7 +149,10 @@ _PY_HOLDS: Final = re.compile(r"^[ \t]*+(\w++)\s*+(?::[^=\n]{1,60})?=(?!=)[ \t]*
 """What a name holds: `page = await session.scalar(` and up to three lines more, as long as each ends with a bracket."""
 _PY_TAKEN: Final = re.compile(r"\b(?:select|get|query)\(\s*([A-Z]\w+)\b")
 _PY_CALL: Final = re.compile(r"\A(?:await\s+)?(?:\w+\.)?(\w+)\(")
-_PY_GIVES: Final = re.compile(r"\A[^\n]*(?:\n(?![ \t]*[\"'])[^\n]*){0,14}?\)\s*->\s*[\"']?([A-Z]\w+)(?:\s*\|\s*None)?[\"']?\s*:")  # fmt: skip
+_PY_GIVES: Final = re.compile(
+    r"\A(?:[^\n]*(?<!:)\n(?![ \t]*[\"'])){0,14}?[^\n]*\)\s*->\s*"
+    r"[\"']?([A-Z]\w+)(?:\s*\|\s*None)?[\"']?\s*:"
+)
 _PY_NEW: Final = re.compile(r"(?<![\w.])([A-Z]\w+)\(\s*(?:\*\*|\w+\s*=)")
 _SCRIPT: Final = (
     (MAKES, re.compile(r"\.insert\(\s*(?:schema\.)?([A-Za-z_]\w+)\s*\)|\b([A-Z]\w+)\.(?:create|insertMany|insertOne|bulkCreate)\(")),

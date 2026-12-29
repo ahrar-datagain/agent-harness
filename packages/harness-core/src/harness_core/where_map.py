@@ -15,7 +15,7 @@ from typing import Final, NamedTuple, cast
 
 from harness_core import calm_git, reach, where_facts, where_says
 
-FORM: Final = 6
+FORM: Final = 7
 """Which form a map has. Raise it with every change of the tables or of what goes into them, so that no old map is read as a new one."""
 SAID: Final = 4000
 """So many commits of the past say in their own words what they have changed."""
