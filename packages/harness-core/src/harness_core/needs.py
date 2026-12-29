@@ -82,7 +82,7 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     "faults": NOTHING,
     "checks": NOTHING,
     **dict.fromkeys(
-        "began begins captains clock commands commits compact dear improve kept known leads leftovers notices others places reader"
+        "began begins captains clock commands commits compact dear improve kept known leads leftovers notices others places"
         " released sent starts tickets unheard unread waiting".split(),
         NOTHING,
     ),

@@ -203,7 +203,7 @@ def _answer(
                 continue
             key = receipts.canonical_repo_key(repo, ws)
             only = {key: meant[repo]}
-            listed = who_has.listing(config, ws, [*ends.values()], only=only)
+            listed = who_has.listing(ws, [*ends.values()], only=only)
             for one in listed["repos"]:
                 one |= {"repo": name, "ends": ends, "store": len(offers)}
                 listings.append((repo, one))
@@ -215,10 +215,9 @@ def _answer(
                 found["shut"] += listed["shut"]
     if who:
         sent(config, listings, meant)
-    else:
-        bare: Row = {"said": [], "made_on": "", "on": [], "under": ""}
-        for _, one in listings:
-            one["blocks"] = [{**block, **bare} for block in one["blocks"]]
+    bare: Row = {} if who else {"made_on": "", "on": [], "under": ""}
+    for _, one in listings:
+        one["blocks"] = [{**block, **bare, "said": []} for block in one["blocks"]]
     return {**found, "repos": [one for _, one in listings]}
 
 

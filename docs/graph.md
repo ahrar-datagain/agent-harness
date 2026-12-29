@@ -39,7 +39,7 @@ From the wish to live, EX-12:
   27 Dec 16:05 IST  asked for: “the list should open at once”
   28 Dec 14:36 IST  live after 22.5 h: EX-12 Open the list at once (1a3fcfc55)
       it only waited 0.2 h for the release, 3.1 h for a reader
-  29 Dec 04:20 IST  live after 36.3 h: EX-12 Show the shop for each delivery (d0b11bce3)
+  29 Dec 04:20 IST  live after 36.3 h: EX-12 Show the date of each entry (d0b11bce3)
       it only waited 6.2 h for the release, the yes came 5.6 h after the hand-in, and when that reader began isn't recorded
 ```
 
@@ -143,9 +143,7 @@ The same graph goes to a page by itself, with the map of the program (`harness w
   map only what somebody has named belongs to a project: with `project = "KEY"` under `[work]` in the settings of the repository or of the folder
   around it (`.harness.toml`). That it lies beside one, or that a ticket of the project was once worked on there, isn't enough.
 - **Where to:** Colophon takes each body by itself (`colophon project view put KEY map|ways|work|live`), and the project's page there draws it.
-  As long as the program `colophon` on that machine doesn't know that call, all projects stand on one page of the workspace that is signed
-  in, `project-map`, and the machine that writes the tickets publishes it. It is private, always, and after each send it is opened once
-  signed out to see that it asks for the sign-in. The five newest versions stay.
+  If no project matches, or an earlier map matched the same project in this run, the harness names the map it skipped and sends nothing for it.
 - **What never goes out:** a word with a private name or a key in it. A machine without a list of private names sends nothing. On all but the one
   that sends, the last line of `harness desk graph` says which one that is.
 - **What Colophon doesn't know yet** (an older server answers 404 for a kind) is said once, tried again after six hours, and holds nothing else up.

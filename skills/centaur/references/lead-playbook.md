@@ -56,7 +56,7 @@ before a consequential steer, design approval or acceptance of a handoff.
 | Signal | Response |
 |---|---|
 | Routine progress within the approved design | Keep the progress record current. No extra review or repeated reading. |
-| A customer name, fixed business value or copied workflow enters the implementation | Check whether a supported difference has become a code branch. Trace the existing configuration path before accepting the change. |
+| A hardcoded exception or copied workflow enters the implementation | Check whether a supported difference has become a code branch. Trace the existing configuration path before accepting the change. |
 | First risky boundary, a surprising result, repeated failure, new workflow, new scope, proposed shortcut or disputed fact | Record a checkpoint before crossing the boundary. Include the pending action, factual premise, contrary case, evidence pointer and decision needed. Continue unrelated work. |
 | Missing evidence or conflict with an approval | Hold only dependent work. The captain checks the source and revisits the approval within their authority. |
 | Restart or lost context | Recover the latest scope, decisions, open checks and ownership. Verify version and evidence freshness before resuming. |

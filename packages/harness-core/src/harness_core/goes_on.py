@@ -367,8 +367,6 @@ class Step(NamedTuple):
     until: float = 0
     why: str = ""
     way: Way | None = None
-    ways: tuple[Way, ...] = ()
-    """With what whoever waits for it can let it go on. Only they know who wrote what it reads."""
 
 
 def _seconds(said: object) -> float:
@@ -379,8 +377,8 @@ def _seconds(said: object) -> float:
 
 _READS: Final = re.compile(
     r"""^\W*(?:(?:outside|second|final|last|fresh|independent|cross-provider)\s+)*
-        (?:review(?:er|s)?|readers?|reading|reads?|evaluation|attack)\b(?!['’]s)
-      | ·\s*(?:reads|independent\s+reading\s+of|last\s+read\s+of|independent\s+release\s+review)\b
+        (?:review(?:er|s)?|readers?|reading|reads|evaluation|attack)\b(?!['’]s)
+      | ^\W*read\s*· | ·\s*reads\b
       | \b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
         (?:reads|readers?|reviews?|reviewer|challenges|judges|evaluates)\b
       | ·\s*(?:outside|independent)\s+reader\b(?!['’]s)
@@ -388,8 +386,8 @@ _READS: Final = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _WRITES: Final = re.compile(
-    r"^(?!\W*(?:reader\s+of|reviews?|reads?|attack)\b)[^·]*\b(?:fix|repair)\b|"
-    r"(?:^|[·,;:/(&.+–—-]|\b(?:and|then|also|but|who)\b)\s*(?:\w+ly\s+)?"
+    r"^(?!\W*(?:reader\s+of|reviews?|reads)\b)[^·]*\b(?:fix|repair)\b|"
+    r"(?:^|[·,;:/(&–—-]|\b(?:and|then|also|but)\b)\s*(?:\w+ly\s+)?"
     r"(?:fix(?:es|ed|ing)?|(?:mend|repair)(?:s|ed|ing)?|(?:re)?build(?:s|ing)?|writ(?:es?|ing))\b(?!\s+nothing\b)",
     re.IGNORECASE,
 )
@@ -400,7 +398,6 @@ _PINNED: Final = re.compile(
 
 
 _HOLDS: Final = "no other provider gets its conversation, because that holds something like a secret ({})"
-_READER: Final = "it is a reader, which must not run on the provider of whoever wrote what it reads"  # fmt: skip
 
 
 def reads(title: str) -> bool:
@@ -455,8 +452,6 @@ def _never(names: Collection[str]) -> dict[str, str]:
 
 
 def stays(title: str) -> str:
-    if reads(title):
-        return _READER
     if _PINNED.search(title):
         return "its title says why it is with this provider"
     return ""
@@ -798,13 +793,10 @@ def _elsewhere(
     waits: Step,
     looks: Callable[[Stop], tuple[bool, str]],
 ) -> Step:
-    """With which of these other providers it goes on, or why with none.
-    If its lead has named one, it goes there and nowhere else, because only they know who wrote what it reads. A reader gets some
-    minutes for what it has begun last. After that its lead decides, because another provider would end it."""
     never_, cannot = stop.stays in (_NAMED, _UNREAD_RULE), ""
 
-    def stays(why: str, ways: Sequence[Way] = ()) -> Step:
-        return waits._replace(why=_as_said(stop, why, cannot), ways=tuple(ways))
+    def stays(why: str) -> Step:
+        return waits._replace(why=_as_said(stop, why, cannot))
 
     wanted = [way for way in free if way.instance == stop.word and not never_]
     if stop.word and not wanted and not never_:
@@ -816,15 +808,8 @@ def _elsewhere(
         stop, free = stop._replace(stays=""), wanted
     elif wanted:
         free.sort(key=lambda way: way.instance != stop.word)
-    if stop.stays and stop.stays != _READER:
-        return stays(stop.stays)
     if stop.stays:
-        short, holds = (
-            looks(stop) if free and not _finishes(stop, now) else (False, "-")
-        )
-        may = [way for way in free if not holds and (short or way.instance != GEMINI)]
-        why = f", and {_HOLDS.format(holds)}" if holds not in ("", "-") else ""
-        return stays(stop.stays + why, may)
+        return stays(stop.stays)
     kept = [
         way for way in free if way.instance in stop.kept and way.instance != stop.word
     ]
@@ -862,26 +847,14 @@ def _rows(state: Path) -> list[sqlite3.Row]:
         return db.execute("SELECT * FROM desk_limits").fetchall()
 
 
-def _why(step_: Step, opened: bool) -> str:
-    """Why it waits, and behind that each way that is open to whoever waits for it. If one was open before and none is now, an
-    empty one says so."""
-    ways = [" ".join((f"{x.instance}/{x.model}", *x.options)) for x in step_.ways]
-    return "\t".join((step_.why, *(ways or ([""] if opened else []))))
-
-
 def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[Stop, Step]], now: float) -> bool:  # fmt: skip
     """Write down what is new. True if whoever waits for one of them is to hear something else than before.
     What was started stays so until T3 shows it."""
 
-    def opened(stop: Stop) -> bool:
-        """Whether there was a way for this thread at any time since a turn of it ended well last."""
-        rows = (x for x in kept.values() if x["thread"] == stop.thread)
-        return any("\t" in x["why"] and x["stopped"] > stop.well for x in rows)
-
     new = [
         (stop, step_, why)
         for stop, step_ in found
-        for old, why in [(kept.get(stop.run), _why(step_, opened(stop)))]
+        for old, why in [(kept.get(stop.run), step_.why)]
         if old is None
         or old["how"] != SENT
         and (old["how"], old["until"], old["why"], old["stopped"])
@@ -928,7 +901,6 @@ KEPT: Final = "only {} would have room, and this machine keeps that account for 
 _WAS_KEPT: Final = re.compile(
     re.escape(KEPT).replace(r"\{\}", "([A-Z][a-z]+)(?: and .+)?")
 )
-_GIVES_BACK: Final = "Of what you still have to read, give back what your new provider has written, and say so."
 
 
 def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
@@ -937,7 +909,7 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
     with_ = "It has room again, so you go on with it."
     if way.instance != stop.by:
         its = NAMES.get(way.instance, way.instance)
-        with_ = f"Until then you worked with {whose}, and from now on you work with {its} ({way.model}), whatever your title says. If you sign a commit, sign it as {its} from now on and no longer as {whose}, because a reader is chosen by that."  # fmt: skip
+        with_ = f"Until then you worked with {whose}, and from now on you work with {its} ({way.model}), whatever your title says."  # fmt: skip
     said_ = "Go on exactly where you stopped."
     if stop.came:
         one = "One message has" if stop.came == 1 else f"{stop.came} messages have"
@@ -951,8 +923,6 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
         if ended
         else "If something of yours was running in the background, look first how it stands."
     )
-    if way.instance != stop.by and reads(stop.title):
-        behind += f" {_GIVES_BACK}"
     if waited:
         behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word == way.instance else ''}"
     return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} {said_} {behind}"  # fmt: skip
@@ -1278,34 +1248,19 @@ class Said(NamedTuple):
     until: float
     why: str
     goes: bool
-    ways: Sequence[str] = ()
-    opened: bool = False
-    """There was a way at some time. That is news once."""
     answers: str = ""
     """What stands against a word of its lead. Each reason is news."""
 
 
 def said(state: Path) -> dict[str, Said]:
-    """Of each stop that is still open, until when nobody need hear of it, why it waits, whether it goes on by itself, and with
-    what a reader could."""
     return {
         row["run"]: Said(
-            *(
-                row["until"],
-                why,
-                row["how"] != ALONE,
-                [x for x in ways if x],
-                bool(ways),
-            ),
-            why if why.startswith(SAID) else "",
-        )  # fmt: skip
+            row["until"], why, row["how"] != ALONE, why if why.startswith(SAID) else ""
+        )
         for row in _rows(state)
         if row["how"] != OVER
-        for why, *ways in [row["why"].split("\t")]
+        for why in [row["why"].partition("\t")[0]]
     }
-
-
-NOT_CODEX: Final = " Does it read who may see what, or a sign-in? Then not Codex: its own filter stops that midway."
 
 
 def all_the_same(text: str, *ids: str) -> str:
@@ -1319,15 +1274,6 @@ def older(*threads: Address) -> str:
     which = " and ".join(f'threadId="{id_}", environmentId="{machine}"' for machine, id_ in threads)  # fmt: skip
     whose = "its machine has" if len(threads) == 1 else "their machine has"
     return f"{whose} an older harness, so do it yourself with `t3_thread_configure` (another provider) and then `t3_thread_send`, for {which}"  # fmt: skip
-
-
-def one_answer(names: Sequence[str], *ids: str) -> str:
-    """How whoever waits for these readers lets them go on. Their own machine looks for a secret once more, takes along what waits
-    for them, and starts them."""
-    rest = (
-        f" (or {' or '.join(name.lower() for name in names[1:])})" if names[1:] else ""
-    )
-    return f"`harness desk let-go-on {' '.join(ids)} --with {names[0].lower()}`{rest}"
 
 
 def gone_on(state: Path, now: float) -> list[tuple[str, float, str, float]]:

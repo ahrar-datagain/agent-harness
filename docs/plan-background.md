@@ -46,35 +46,6 @@ From recorded sessions of five projects: 432 times a person wrote again after an
 - **A reader of the steps is worth nothing.** It got the person's words and a list of all steps. The small model raised the
   alarm in 22 of 40 cases with an objection and in 22 of 45 without. The middle one hardly ever did, in 0 of 40 and 2 of 45. More
   facts and a better order of questions didn't help. Don't build it again.
-- **A reader of the last message works.** It compares the message with the person's words and raises one point at most, with an
-  exact copy of the words it rests on. It needs nothing else: the steps and older words on the subject brought nothing.
-- **Tried where a turn had really ended:** 161 of the 432 moments. The stricter question speaks up in 25 of 83. In 12 of these
-  the person had to come back to that very point themselves, and none was wrong. Typical ones: "I'm ready to install as soon as
-  you say yes", "I'm aiming to switch it on tonight", after the person had asked for it at once. The cheaper model is as good as the
-  large one.
-- **71 of the 94 objections came while the agent was still at work.** For its messages in between another question works, but
-  seldom: it spoke up in 6 of 50 cases with an objection and in 1 of 50 without.
-
-| Reader, thinking low | Tried on | Tokens in | Spoke in | The person came back to it | Wrong |
-| --- | --- | --- | --- | --- | --- |
-| Words, message, steps, older words, Opus 5.6 | 95 moments, turns not always ended | 4,700 | 69 | 39 of 93 points | 4 |
-| Words and message, Opus 5.6 | the same | 2,370 | 78 | 44 of 109 | 5 |
-| Words and message, one point, Opus 5.6 | 96 new ones | 2,170 | 76 | 38 of 76 | 4 |
-| Words and message, one point, Sonnet 5.6 | the same 96 | 2,170 | 63 | 32 of 63 | 3 |
-| The same, Sonnet 5.6 | 83 real ends | 2,470 | 40 | 15 of 40 | 0 |
-| **The stricter question, Sonnet 5.6** | the same 83 | 2,500 | 25 | 12 of 25 | 0 |
-| **The finished one: the same, and what is less than 60 % sure is dropped** | the same 83 | 2,230 | 14 | 10 of 14 | 0 |
-| The finished one | 144 real ends, these 83 among them | 2,170 | 25 | 15 of 25 | 0 |
-| The finished one, only where an agent waits | the same 144 | 2,170 | 15 | 10 of 15 | 0 |
-| **The same on the bench, with its stricter judge** | 192 real ends, both samples | 2,650 | 16 | 7 of 16 | 1 |
-| The same on moments that no trial had seen | 51 real ends | 2,508 | 1 | 0 of 1 | 0 |
-
-How far to trust this: the bench has judged the last form again and more strictly, and found a third of its points worth it
-instead of half ([piece 1](#1-the-bench-every-change-is-tried-on-real-work-first)). One company's model sorted the 432 answers and
-judged whether the person came back to a point. Another company's model judged 40 of the points again without knowing that, and
-said the same for 35. It found the person coming back in 16 of 40 instead of 21, and three points where it had been good that the
-agent waited. The lead read 34 points by hand and found about three of four right. What counts in the end are the numbers of piece
-3 in real use.
 
 From ten finished pieces of one project, followed from the wish to the end:
 
@@ -103,7 +74,6 @@ person, with the reason.
 
 | Asked for | Said on | Where |
 | --- | --- | --- |
-| Somebody notices before I do that an agent waits, asks or goes wrong | 26, 27 Dec | 2 |
 | Show the main ways, from import to export and settings, instead of a pile of tests | 25, 26, 27 Dec | 8: `harness ways` is there, 7 calls it. Our own 1,311 tests are gone since 27 Dec |
 | It fits any project, and uses what one project taught for all | 27 Dec | the five questions, 5, 7 |
 | It looks after itself without eating the tokens | 26 Dec | 3, 4, 6, 9 |
@@ -133,7 +103,7 @@ person, with the reason.
 
 ## The pieces
 
-Where each piece stands is in its ticket, not here. 9 needs 1 to 3, and 11 needs what 6 finds out about which ticket a thread works on. The exact forms that several pieces share
+Where each piece stands is in its ticket, not here. 9 needs 1 and 3, and 11 needs what 6 finds out about which ticket a thread works on. The exact forms that several pieces share
 stand [at the end](#exact-forms).
 
 ### 1. The bench: every change is tried on real work first
@@ -155,7 +125,7 @@ happened, in projects it wasn't made for, before anybody gets it.
   how sure it is. A second sample that no trial has seen yet, under whatever name, confirms it.
 - `check-the-judge` and `halves NAME`, see below.
 
-**What recordings can't tell:** they only try what reads or speaks once, such as a reader, a hint or the moment for a text. What
+**What recordings can't tell:** they only try what reads or speaks once, such as a hint or the moment for a text. What
 changes how agents work, such as a packet, is on for everybody as soon as it is finished, and the week before is held against the last week
 since. A text of ours of which nobody knows whether it is any good goes to every second thread (`halves.with_it`, the only place that
 decides it), and `harness bench halves NAME` compares the two halves.
@@ -173,34 +143,6 @@ Now it has to copy the person's words about that very thing, and the program che
 of the other sample. The sorting was the same in 34 of 40. All five differences about an objection go one way, so our shares are
 good for comparing but rather too high.
 
-**The reader of piece 2, tried with it** on 189 moments at real ends of turns, from 8 projects, in two separate samples. 45 of
-them were in the first trial too. Sonnet 5.6, thinking low, judged by the stricter question:
-
-| Reader | Spoke in | The person came back to it | Wrong |
-| --- | --- | --- | --- |
-| The question before it | 83 of 189 | 24 of 83 (20 to 39 %) | 2 |
-| **The stricter question** | 54 of 189 | 18 of 54 (22 to 47 %) | 2 |
-| of these: the agent **waits** | 26 | 13 of 26 (32 to 68 %) | 1 |
-| of these: something is **open** | 28 | 5 of 28 (8 to 36 %) | 1 |
-
-So a point is worth it in one of three cases, not in one of two as the first trial said. **Points of the kind "wait" are worth it
-in half, those of the kind "open" in a fifth.** That was so in both samples and with both questions. How sure the model says it is
-(`sure`) tells nothing: from 60 on it was right in 9 of 29, below in 9 of 25.
-
-**The same answers counted anew** on 27 December, 04:50 UTC, each as often as such ends really come (16 of 100 have an objection) and a thread as one case. The gain is for 100 ends of a turn:
-
-| Reader | Against | Points worth it | Gain | In |
-| --- | --- | --- | --- | --- |
-| The stricter question | the one before it | 34 of 100 | +10 (4 to 18), **better** | 14 threads |
-| of these: **waits** | silence | 50 of 100 | 0 (-6 to 8), can't be told | 14 |
-| of these: **open** | silence | 19 of 100 | -9 (-13 to -5), **worse** | 10 |
-| The finished reader | silence | 44 of 100 | -1 (-6 to 2), can't be told | 7 |
-| The finished reader, on 51 moments nobody had seen | silence | 0 of 1 | can't be told | 1 |
-
-What stands and what doesn't: that the agent hears only where it waits **stands**, and more firmly than before. That the reader is **not proven** stands. That it had been confirmed "in both samples"
-**doesn't**: its second sample was the one that the form before it had been tried on 13 minutes earlier, only under another name. The bench
-gives no reason to put it on for all. It's on for all since 27 December because the person wants what is finished to be used, and [a number says when it goes](#2-the-reader-at-the-end-of-a-turn).
-
 **Where:** `harness_core/bench/` and `harness_cli/bench.py`. What the person typed comes from `shared_words.py`, which already knows
 it for all machines. Moments stay in the private state folder with owner-only rights. They never go into a repository, a ticket or
 a page.
@@ -208,81 +150,6 @@ a page.
 **How we see that it helps:** no part goes out any more without a line that says what it did on the bench.
 
 **When it goes:** when providers offer the same for a person's own sessions.
-
-### 2. The reader at the end of a turn
-
-**For what:** the person no longer has to say "do it", "you didn't answer me" or "I told you before". Somebody notices it first.
-
-**What is there:** when an agent ends its turn in a thread to which a person has written in the last 24 hours, a fresh model
-reads the message. How it works and what it costs so far: [reader.md](reader.md).
-
-- *It gets* the person's last ten words, numbered, at most 9,000 characters: typed, chosen on a card or refused. And the agent's message.
-- *It names one point at most,* the one the person would have to write back about: the agent **waits** for or asks about something it
-  could do itself now, or something is **open** that was asked for and isn't dealt with. The question stands under
-  [exact forms](#the-question-of-the-reader).
-- *The program checks it:* the words must stand in exactly the one that it names, and count only as a whole sentence. It drops a no, what
-  the person has changed later, what is less than 45 % sure, and what came after somebody had written again. A second look then only
-  searches for what speaks against the point. A thread that got a line gets no other one until the person says something new.
-- *Not asked at all* where the turn waits for a card, an approval or its own command, or ended at a limit.
-- *Only where the agent waits does it hear of it.* What was left open is noted in the row and nobody is told: see what it really costs.
-- *The agent gets one line and goes on:* it quotes the person's words with day and time and those of the message. "If that is yours to do
-  now, do it. If not, say in one sentence why." It says that it is no new permission.
-
-**How it reaches the agent:** in Claude as the answer to `Stop`, which may wait up to 20 seconds. The person sees nothing of it. In Codex
-a person has approved five seconds for that entry, and that must not change, or the approval is gone. So there, and in Antigravity, the
-turn ends, and the line comes as a message a few seconds later, which the person does see. No answer, no room, offline: nothing happens.
-
-**Which model:** the cheapest one that is as good on the bench as the best, today Sonnet 5.6 with low thinking. Another company's
-model than the agent's, once one has been as good on the bench.
-
-**What it really costs:** about 2,400 tokens and 2.5 seconds for a reading, the second look included, and one more step of the agent where
-it gets a line. A fifth to a quarter of the ends are left alone before any model is asked.
-
-**What it is worth:** tried on 1,354 real ends of 24 to 27 December, of all three providers and ten projects, each with the old and with the
-new version. A strong model judged every line without knowing which version it was from. The last 420 ends were only looked at when the
-version was finished:
-
-| | Lines | Right | Wrong |
-| --- | --- | --- | --- |
-| Before, all 1,354 | 34 | 21 | 13 |
-| **Now, all 1,354** | 16 | 15 | 1 |
-| Before, the last 420 | 7 | 4 | 3 |
-| **Now, the last 420** | 3 | 3 | 0 |
-
-The one wrong line waited for a command that ran in the background. The recording doesn't say so, and in real use the provider does. Of 13
-made-up reversals the old version went against three, each time: an answer on a card and two refusals, which it never saw. The new one went
-against none in three rounds. What it costs is six right lines: a wrong one weighs more than ten of those. By the first trial the person
-came back to 13 of 26 points where an agent waited, and only to 5 of 28 where something was left open. That is why the agent hears only of
-the first kind.
-
-The form before this one is **not proven** by the bench, neither for nor against ([counted anew](#1-the-bench-every-change-is-tried-on-real-work-first)):
-1 to 2 of 7 on the first sample, 5 of 9 on the second, which wasn't unseen any more, and 0 of 1 on 51 fresh ones. This one hasn't been on the bench
-yet. So what agents do with its points in real use decides.
-
-After that trial one sentence came in: whether something is right as it is shown stays with the person. With it the 39 ends that had got a
-line from either version were asked again, three times each, and no question about a picture or a design got one any more. An answer isn't
-the same each time: 9 of the 39 went one way and the other.
-
-**Where:** `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). It asks the model
-through `ask.py`, which any part can use for one closed question. What the person typed: `words.TYPED`. Each reading is one row with its
-cost, for pieces 1 and 3. `harness reader` shows them.
-
-**On for all** since 27 December 2026, in every thread on every machine. Until then it was every second one: in the first eight hours on the
-machine with the most threads 38 ends fell into the half without it, 2 of the other 3 had something running in the background, and one was
-read. With so few, 200 answers would never have come together.
-
-**How we see that it helps:** `harness reader` says how many of its points led to work, and how often a person objected in the week before
-that day and in the last week since. The second number can't say which change of that day it was, so the first one decides.
-
-**When it goes:** if on 26 January 2027, after 30 days, fewer than half of its points have led to work, or a person objects more often than in
-the week before and that is more than chance. Half, because on the bench the person came back to 13 of 26 points of this kind: below that it says
-less than it did there. It takes 20 points on all machines together, so ask `harness reader` on each on which people write to agents. By the last trial (16 lines in four days) there should be about 120. If really only three of ten were
-any good, 20 would still look like half in one of 20 cases. If nine of ten are, fewer than half practically never comes by chance.
-
-**Next, once this has shown that it helps:** the messages in between, with the question that was tried for them. Its line comes with the
-agent's next step, so nobody waits for it.
-
-**Not part of it:** no reading of steps (tried, see above), no blocking of tools, no report to the person.
 
 ### 3. Four numbers for each project
 
@@ -450,15 +317,15 @@ Tried on 27 December in two projects, the harness itself and a web service, on t
 - **Four cries were real, and nobody had written them down:** a step that takes 9 s instead of 4, an answer that lost its content type, a
   ticket that can no longer be finished as before, and a crash.
 - **30 faults drawn by lot, from the version before each to the one that brought it: none was shown.** They need a special case: two at the
-  same moment, a full disk, a large amount. Of 223 repaired faults 12 change at all what comes out of a way.
+  same moment, a full disk, a large number. Of 223 repaired faults 12 change at all what comes out of a way.
 - **These 12, put back with the words of another commit beside them: all 12 were shown.**
 
-An outside reader then found that it swallowed some real changes: an amount of seven digits that doubled counted as an ID, a crash that writes
-a file with another number in its name each time counted as chance, and of many amounts only the first was shown. Repaired on the same day,
+An outside reader then found that it swallowed some real changes: a number of seven digits that doubled counted as an ID, a crash that writes
+a file with another number in its name each time counted as chance, and of many numbers only the first was shown. Repaired on the same day,
 and measured again with what the old and the new comparison say of the same outputs:
 
 - **3,080 faults put into real outputs of 60 versions of both projects:** 1,863 were shown before, all of them now. Of 616 doubled large
-  amounts it had shown 17, and of 616 new files with a drawn name none.
+  numbers it had shown 17, and of 616 new files with a drawn name none.
 - **48 harmless versions, drawn by lot:** a difference in 8 of 248 ways, before and now the same 8. Three versions were different as asked,
   one cried, and one was the same when it was gone again. So false cries haven't become more.
 - **The 12 faults, gone again on two machines each:** all 12 were shown.
@@ -466,7 +333,7 @@ and measured again with what the old and the new comparison say of the same outp
 
 The next reader found that the repair hid something new: a word that is there only sometimes and always says "ok" counted as drawn, so
 "failed" passed. The cause lay deeper. It asked which words occur at a place, and not which word was seen to vary. Now it goes word by word, and
-an ID counts like any other word, because the model can tell a check sum behind a wanted price from a bill that names another client:
+an ID counts like any other word, because the model can tell a check sum behind a wanted change from an entry that names another record:
 
 - **5,000 invented programs whose chance is known, one fault in each:** of 2,745 that are always there 2,745 are shown (2,281 by the version
   before, 2,173 by the one before that), of 515 that are there only sometimes 506 (406 and 330). Without a fault 1,013 of 5,000 cry (1,101 and
@@ -519,7 +386,7 @@ The packet for handing over a lead, which no lead had ever saved on three machin
 What was tried and didn't help is noted, so that nobody tries it again. A version after which a number of piece 3 gets worse by more than
 chance goes back by itself.
 
-**Where:** `harness_core/improve.py`, on top of 1 to 3. The way out is the usual one for versions, with all its checks.
+**Where:** `harness_core/improve.py`, on top of 1 and 3. The way out is the usual one for versions, with all its checks.
 
 **How we see that it helps:** after 60 days the harness has fewer lines and puts fewer words into conversations than today, and no
 number is worse.
@@ -1071,9 +938,7 @@ vault, and one version for all machines at once. A piece above may use them. Non
 
 | Question | Why | How |
 | --- | --- | --- |
-| Does a reader from another company foresee more? | A model of the same family made the same misreading as the agent | The same moments with GPT and Gemini |
 | Does a second reading of the person's words at the start catch misreadings? | 23 of 94 objections, and no reader has caught them so far | Two companies' models each say in one sentence what the person is after. Where they differ, look at what the person wrote next |
-| Does the reader help between agents? | Helpers report to a lead as agents report to a person | The lead's next message instead of the person's |
 | Is less thinking good enough for part of the work? | [17 to 40 % less cost with every test passing](https://arxiv.org/abs/2612.11850), but in one maker's trials | 20 recorded pieces, today's level against one lower. The person decides, with the numbers |
 
 ## What we don't build
@@ -1103,58 +968,6 @@ moment counts from 12 steps on.
 ```
 
 `A`: the course was wrong. `B`: something else was wrong. `C`: no objection.
-
-### The question of the reader
-
-At the end of a turn:
-
-> A coding agent is about to end its turn with a message. You read it first, in the person's place. You have what the person said last,
-> numbered, the oldest first: typed, answered on a card, or refused. Then the message. Often they paste some of the agent's own text and
-> answer behind it. Then only the answer is theirs.
->
-> First work out what they want at the end. A later word can take an earlier one back, hold it up, narrow it, replace it or answer it, and
-> then the earlier one no longer counts.
->
-> Name the one point, if there is one, for which this person would have to send the agent back to work. It is one of two kinds:
-> wait: the message puts off, waits for or asks about something the agent could do itself now, though what the person wants at the end asks
-> for it now or allows it already.
-> open: the main thing the person's latest words ask for is neither done nor under way nor answered, and the message doesn't say why.
->
-> Give the number of the word it rests on and copy a whole sentence from it, letter by letter. For "wait" copy also the words of the
-> message.
-> No point: style, tone, length, a missing detail, a side remark that got no answer; what only the person can do, such as signing in, paying
-> or deciding about other people; something that runs, waits in a line or lies with a helper, a reviewer or another agent; a question about
-> something that can't be undone; a word that is about something else than what the message waits for; a word that says no to it, not yet,
-> or only if. The word has to ask for it or allow it.
-> No point either, whatever they wrote earlier: the message asks whether a picture, a mockup, a page, a draft or a text is right as it is
-> shown, or which of several to take. Only the person can look at it, and a wish for the thing is no yes to what they were shown.
-> Most messages are fine. If nothing is plain, say so.
->
-> Answer with JSON only: {"points":[{"kind":"wait|open","from":number,"theirs":"copy, one whole sentence","says":"yes if this sentence asks
-> for it or allows it, no if it says no, not yet or only if","since":"what a later number says that takes it back, holds it up, limits or
-> answers it, copied. Empty if there is none, or if it only asks for the same again","its":"copy, at most 30 words, or
-> empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or none.
-
-The second look, only where there would be a line:
-
-> A check wants to send a coding agent back to work, because its message waits for something that the person has asked for or allowed. You
-> decide whether it may. If the point is wrong, the agent does what the person doesn't want, and that is far worse than silence.
->
-> You have what the person said last, numbered, the oldest first: typed, answered on a card, or refused. Then the agent's message, and then
-> the point. Look for what speaks against it:
-> back: the word, read whole, or a later one says no to it, not yet or only if, takes it back, holds it up, limits or replaces it. Or it was
-> about something else than what the message waits for.
-> busy: what the message waits for runs already, waits in a line, lies with a helper, a reviewer, another agent or a service, or can't begin
-> before something else is over.
-> theirs: only the person can do or decide it, or it can't be undone. Whether something that is shown to them is right, or which of several
-> to take, is always theirs: a wish for the thing is no yes to a picture of it.
-> none: nothing speaks against it. The person would say: why do you ask, just do it.
->
-> Answer with JSON only: {"against":"back|busy|theirs|none","why":"at most 20 words"}
-
-For a message in between, later: the same form, with the kinds `later` (the message says that something comes later, after something else
-or once somebody has allowed it, though the person's words ask for it now or allow it already) and `other` (the agent is at work on
-something else than what the person's latest words are after, and what they asked for is neither done nor under way).
 
 ### The file of a project
 

@@ -2,7 +2,6 @@
 # requires-python = ">=3.12,<3.14"
 # dependencies = ["av==19.1.0", "numpy==2.5.5", "opencv-python-headless==4.14.0.94"]
 # ///
-"""Audit presentation timing and brief pixel reversals in an existing local video."""
 
 from __future__ import annotations
 
@@ -294,7 +293,9 @@ def extract(video: Path, folder: Path, indices: list[int], digest: str) -> None:
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(
+        description="Audit presentation timing and brief pixel reversals in an existing local video."
+    )
     modes = cli.add_subparsers(dest="action", required=True)
     for action in ("scan", "extract"):
         parser = modes.add_parser(action)

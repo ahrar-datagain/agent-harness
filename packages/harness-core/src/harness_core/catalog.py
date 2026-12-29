@@ -154,15 +154,6 @@ def model_line(slug: str) -> str:
     return _line(slug)[0]
 
 
-def is_newer(key: str, than: str) -> bool:
-    """As `_order` has it, but of two builds of one number with a date without a year in
-    either nobody knows."""
-    (_, one, day), (_, two, other) = _line(key), _line(than)
-    if one != two or not (day and other):
-        return (one, not day) > (two, not other)
-    return len(day) == len(other) == 8 and day > other
-
-
 def _order(key: str) -> tuple[Any, ...]:
     """The one order of the versions of a line: by number, and the one without a date before
     its dated builds, because T3 moves that one along. A date without a year orders nothing."""
@@ -173,16 +164,6 @@ def _order(key: str) -> tuple[Any, ...]:
 def newest_of(keys: Iterable[str]) -> str | None:
     """The last one of these versions of one line, whether T3 lists them or not."""
     return max(keys, key=_order, default=None)
-
-
-def newest_first(keys: Iterable[str]) -> list[str]:
-    return sorted(keys, key=_order, reverse=True)
-
-
-def one_of_each(keys: Iterable[str]) -> list[str]:
-    """These versions of one line, the newest first, only the last one of each number."""
-    found = {_line(k)[1]: k for k in sorted(keys, key=_order)}
-    return list(found.values())[::-1]
 
 
 def _as_asked(name: str, asked: str) -> str:
@@ -357,17 +338,38 @@ def _error(code: str, hint: str, candidates: tuple[str, ...] = ()) -> Report:
 
 
 def _apply_effort(model: _Model, requested: str) -> str | None:
-    """A mode of the provider's own may steer helpers or add a prompt, so it is never ranked."""
+    return _level(model.efforts, requested)
+
+
+def _level(
+    offered: Collection[str], requested: str, higher: bool = False
+) -> str | None:
     tier = requested.lower()
     if tier not in _TIERS:
-        return requested if requested in model.efforts else None
-    shared = {e.lower(): e for e in model.efforts if e.lower() in _TIERS}
+        return requested if requested in offered else None
+    shared = {e.lower(): e for e in offered if e.lower() in _TIERS}
+    if higher:
+        for level in _TIERS[_TIERS.index(tier) + 1 :]:
+            if level in shared:
+                return shared[level]
     if tier in shared:
         return shared[tier]
     if not shared:
         return None
     highest = max(shared, key=_TIERS.index)
     return shared[highest] if _TIERS.index(tier) > _TIERS.index(highest) else None
+
+
+def reader_options(
+    options: Report, level: str | None, key: str, tiers: Collection[str], same: bool
+) -> Report | None:
+    requested = level or options.get(key)
+    if not requested:
+        return options
+    if not isinstance(requested, str):
+        return None
+    applied = _level(tiers, requested, same)
+    return {**options, key: applied} if applied else None
 
 
 def nearest(effort: str, offered: Collection[str]) -> str:
@@ -404,10 +406,6 @@ class Listed:
     """What T3 lists of one line on one instance. Versions go in and out by their key."""
 
     models: tuple[_Model, ...]
-    checked_at: str = ""
-
-    def __contains__(self, key: object) -> bool:
-        return any(m.key == key for m in self.models)
 
 
 @dataclass(frozen=True)
@@ -504,10 +502,11 @@ class _Provider:
         return _newest(current)
 
     def state(self, line: str) -> Line | None:
-        return self.record().lines.get((self.instance, line))
+        state = self.record().lines.get((self.instance, line))
+        return state if state and state.words else None
 
     def listed(self, line: str) -> Listed:
-        return Listed(tuple(self.lines.get(line, [])), self.checked_at or "")
+        return Listed(tuple(self.lines.get(line, [])))
 
     def _exact(self, name: str) -> _Model | None:
         """The one model that is called this, by its own name or an alias of one version."""
@@ -524,7 +523,7 @@ class _Provider:
             return lines.pop()
         return name if name in self.lines else None
 
-    def _pick(self, name: str, trial: bool = False) -> _Pick:
+    def _pick(self, name: str) -> _Pick:
         """The version in effect, by whatever name its line was asked for.
 
         Without a recorded step the newest listed one answers, as it always did.
@@ -535,10 +534,10 @@ class _Provider:
             return _Pick(name, matches, method)
         line = lines.pop()
         listed, state = self.listed(line), self.state(line)
-        if state is None or not listed.models:
+        if not state or not listed.models:
+            if method == "alias" or (method == "default" and len(matches) == 1):
+                matches, _ = _newest([m for m in listed.models if not m.legacy])
             return _Pick(line, matches, method)
-        if trial and (tried := state.tried(listed)):
-            return _Pick(line, [m for m in listed.models if m.key == tried[0]], "trial")
         served, why = state.answer(listed)
         return _Pick(line, [m for m in listed.models if m.key == served], why)
 
@@ -556,7 +555,7 @@ class _Provider:
             )
         )
 
-    def choose(self, line: str, effort: str | None, trial: bool = False) -> Report:
+    def choose(self, line: str, effort: str | None) -> Report:
         if self.problem:
             return self.problem
         exact = self._exact(line)
@@ -580,7 +579,7 @@ class _Provider:
                 "legacy": exact.legacy,
                 "current_model": current,
             }
-        pick = self._pick(line, trial)
+        pick = self._pick(line)
         matches, method = pick.models, pick.method
         if len(version_aliases) > 1:
             matches = version_aliases
@@ -608,23 +607,15 @@ class _Provider:
             "is_default": model.default,
         }
         if state := self.state(model.line):
-            listed = self.listed(model.line)
-            served, why = state.answer(listed)
             details["version"] = {
-                "in_use": served,
-                "why": why,
-                "trial": next(iter(state.tried(listed)), None),
-                "pinned": bool(state.choice and state.choice.word == "pin"),
+                "in_use": model.key,
+                "why": method,
+                "pinned": bool(
+                    method == "chosen" and state.choice and state.choice.word == "pin"
+                ),
             }
         if effort is not None:
             applied = _apply_effort(model, effort)
-            if applied is None and method == "trial":
-                rest = self.choose(line, effort)
-                if rest["ok"]:
-                    rest["warnings"].append(
-                        f"{model.slug} is on trial and does not offer the effort {effort}, so {rest['target']['model']} does this work."
-                    )
-                return rest
             if applied is None:
                 return details | _error(
                     "effort_unsupported",
@@ -828,14 +819,6 @@ class Catalog:
 
         return line_versions.load()
 
-    def again(self) -> Catalog:
-        """The same lists, read once more and all of them now. For whoever decides something
-        under a lock, and so reads none of them there."""
-        fresh = Catalog(home=self.home, max_age_hours=self.limit)
-        for instance in fresh.enabled_instances:
-            fresh._get(instance)
-        return fresh
-
     def models(self) -> list[tuple[str, str, str]]:
         """Every version that T3 lists now, with its instance and its line."""
         return [
@@ -845,6 +828,26 @@ class Catalog:
             for line, models in provider.lines.items()
             for model in models
         ]
+
+    def readers(self) -> list[Report]:
+        found: list[Report] = []
+        for instance in self.ready():
+            provider = self._get(instance)
+            lines: dict[str, list[str]] = {}
+            for line in (*provider.selectors, *provider.aliases):
+                if target := provider.choose(line, None)["target"]:
+                    lines.setdefault(target["model"], []).append(line)
+            for item in provider.by_slug.values():
+                found.append(
+                    {
+                        "providerInstanceId": instance,
+                        "model": item.slug,
+                        "lines": lines.get(item.slug, []),
+                        "effort": item.option or "",
+                        "tiers": list(item.efforts),
+                    }
+                )
+        return found
 
     def ready(self) -> list[str]:
         """The providers that T3 can start now: switched on, readable and signed in."""
@@ -879,20 +882,6 @@ class Catalog:
         """The line that a name stands for here, whichever way somebody asked for it."""
         return self._get(instance).line_of(name) or model_line(name)
 
-    def current(self, instance: str, model: str) -> str:
-        """The version in effect of a model that was copied from somewhere, not chosen. If that can't be told it is an error,
-        and never the copied name: it may be the very version that a person left."""
-        key = (instance, self.line_of(instance, model))
-        state = self.record.lines.get(key)
-        if state is None:
-            return model
-        if self._get(instance).problem and (name := state.answer(None).model):
-            return name
-        result = self.resolve(*key)
-        if result["ok"]:
-            return result["target"]["model"]
-        raise HarnessError(result["code"])
-
     @cached_property
     def effort_adders(self) -> dict[str, list[str]]:
         """The instances that answer under a name with the effort of the run at its end.
@@ -916,8 +905,6 @@ class Catalog:
         instance: str,
         line: str,
         effort: str | None = None,
-        *,
-        trial: bool = False,
     ) -> Report:
         """The choices are sorted once, for all lookups of this snapshot that fail."""
         if not valid_selector(instance, line, effort):
@@ -925,7 +912,7 @@ class Catalog:
                 "selector_invalid", "Use INSTANCE/LINE and an optional effort tier."
             )
         provider = self._get(instance)
-        result = provider.choose(line.lower(), effort, trial)
+        result = provider.choose(line.lower(), effort)
         if not result["ok"] and not provider.problem:
             result["candidates"] = provider.selectors
         return (

@@ -1,5 +1,3 @@
-"""Inspect or register the shell check for discarded work, and find the settings of each agent profile."""
-
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
@@ -36,7 +34,10 @@ def run(argv: Sequence[str]) -> int:
 
     from . import review_hooks
 
-    parser = argparse.ArgumentParser(prog="harness hooks", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness hooks",
+        description="Inspect or register the shell check for discarded work, and find the settings of each agent profile.",
+    )
     modes = parser.add_subparsers(dest="family", required=True)
     loss = modes.add_parser(
         "loss", help="Inspect or register the separate shell check for discarded work."

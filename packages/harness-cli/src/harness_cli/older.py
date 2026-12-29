@@ -1,5 +1,3 @@
-"""Known faults by ticket, and what only a person or an agent can say of one: that it is none, or where it belongs."""
-
 import argparse
 import json
 import os
@@ -142,7 +140,7 @@ def _reason(text: str) -> str:
 
 
 def run(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="harness older", description=__doc__, allow_abbrev=False)  # fmt: skip
+    parser = argparse.ArgumentParser(prog="harness older", description="Known faults by ticket, and what only a person or an agent can say of one: that it is none, or where it belongs.", allow_abbrev=False)  # fmt: skip
     verbs = ("add", "group", "no", "rule")
     first = next((word for word in argv if not word.startswith("-")), "")
     parser.add_argument("--json", action="store_true")

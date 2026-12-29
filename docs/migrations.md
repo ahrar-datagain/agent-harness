@@ -15,7 +15,7 @@ next step with a migration only the line comes that says something else.
 
 ```
 Migrations: before yours 1157 (QA) · yours 1158 > 9412 · use placeholder 9413 (free here), the lead gives the real one
-Migrations RED: 1158 is 2 different migrations, on invoice-dates, search: one takes another number
+Migrations RED: 1158 is 2 different migrations, on list-order, search: one takes another number
 ```
 
 The writer of a migration and whoever edited it hear about a clash under its number. This includes the writer of
@@ -122,7 +122,7 @@ before. Then nobody can tell whose file it is. Whoever gave the number, and whoe
 ## Take a number
 
 ```sh
-harness migration next --slug invoice_dates
+harness migration next --slug list_order
 ```
 
 **A number is taken once it was seen anywhere:** at the beginning of a file name or as a revision, on any branch, on any

@@ -101,7 +101,7 @@ def _both(config: paths.HarnessPaths, root: Path, *names: str) -> list[str]:
     found = [ways.commit_of(root, one) for one in names]
     if all(names) and not all(found):
         words = shared_get.words_of(config, names)
-        listed = who_has.listing(config, root, words)
+        listed = who_has.listing(root, words)
         shared_get.ask(config, root, listed, words, True)
         found = [ways.commit_of(root, one) for one in names]
     if not all(found):

@@ -1,8 +1,3 @@
-"""`harness live`: what of this project is live, what is ready, what is on its way, and what went back and why.
-
-`harness live go` brings out what is ready on the main line. It is called by itself as soon as a piece there has its reader's yes, so
-nobody has to type it. By hand it says yes as well to what no reader has seen, and never to what one has refused."""
-
 import argparse
 import json
 import sys
@@ -28,7 +23,10 @@ More: docs/live.md of the harness."""
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="harness live", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness live",
+        description="`harness live`: what of this project is live, what is ready, what is on its way, and what went back and why.\n\n`harness live go` brings out what is ready on the main line. It is called by itself as soon as a piece there has its reader's yes, so\nnobody has to type it. By hand it says yes as well to what no reader has seen, and never to what one has refused.",
+    )
     parser.add_argument("--workspace", type=Path, default=Path())
     parser.add_argument("--json", action="store_true")
     those = parser.add_subparsers(dest="action")

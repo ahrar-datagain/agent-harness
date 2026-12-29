@@ -76,8 +76,6 @@ class Limit(NamedTuple):
     """Whether anything is ever answered. At the end of a turn a text would make the turn go on."""
     late: bool = False
     """Whether what came too late for a step before is said here."""
-    holds: float = 0
-    """So long it waits at most if a part says that it is worth it. All others go on once that is clear."""
 
 
 SEND_ONLY: Final = "^mcp__t3-code__t3_thread_send$"
@@ -95,7 +93,7 @@ LIMITS: Final[Mapping[str, Limit]] = {
     ),
     STEP: Limit(says=True, late=True),
     "UserPromptSubmit": Limit(soon=0.02, waits=1, says=True),
-    "Stop": Limit(waits=22, hard=60, holds=20),
+    "Stop": Limit(waits=4),
     "StopFailure": Limit(waits=4),
     "SessionEnd": Limit(soon=0),
     "PostCompact": Limit(soon=0),
@@ -112,7 +110,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PostToolUse": Limit(waits=5, says=True, late=True),
         "UserPromptSubmit": Limit(soon=0.02, waits=5, says=True),
         "SessionStart": _START,
-        "Stop": Limit(soon=0, waits=5, hard=90),
+        "Stop": Limit(soon=0, waits=5),
         "PreToolUse": Limit(
             soon=14,
             waits=15,
@@ -126,7 +124,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
         "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
         "SessionStart": _START,
-        "Stop": Limit(soon=0, waits=14, hard=90),
+        "Stop": Limit(soon=0, waits=14),
         "PreToolUse": Limit(
             soon=14,
             waits=15,
@@ -145,10 +143,6 @@ STUCK_S: Final = 20
 WORKERS: Final = 3
 MOST: Final = 12
 """While all of them are busy there can be more, up to this number. So slow questions never keep a quick one waiting."""
-READ_AT_ONCE: Final = 5
-"""So many ends of turns are read at the same time, each by a worker of its own. The others go on unread."""
-DECIDES_S: Final = 0.25
-"""So long an end of a turn waits at most until it is clear whether it is read. Mostly it takes a few milliseconds."""
 CROWD: Final = 100
 """More questions than this never wait for a worker. Whoever asks then gets an empty answer."""
 _APART: Final = ("PreToolUse", "PreCompact")
@@ -221,10 +215,6 @@ class Asked:
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     looked: asyncio.Event = field(default_factory=asyncio.Event)
     """What they have just edited is known. Nothing that was checked before may be said without it."""
-    decided: asyncio.Event = field(default_factory=asyncio.Event)
-    """A part has asked for more time, or nobody needs any."""
-    held: bool = False
-    """It has that time."""
     checked: list[listener_checks.Work] = field(
         default_factory=list[listener_checks.Work]
     )
@@ -248,7 +238,7 @@ class Front:
     ) -> None:
         self.config, self.nurse = config, nurse
         self.idle = asyncio.LifoQueue[Worker]()
-        self.waiting = self.there = self.busy = self.reading = 0
+        self.waiting = self.there = self.busy = 0
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.routed = set[tuple[str, str]]()
@@ -286,12 +276,7 @@ class Front:
     def begin(self, asked: Asked) -> asyncio.Task[None]:
         job = asyncio.create_task(self.work(asked))
         self.jobs.add(job)
-
-        def over(_: object) -> None:
-            self.jobs.discard(job)
-            self.reading -= asked.held
-
-        job.add_done_callback(over)
+        job.add_done_callback(self.jobs.discard)
         return job
 
     async def work(self, asked: Asked) -> None:
@@ -312,12 +297,6 @@ class Front:
                     row: Row = json.loads(line)
                     if "ready" in row:
                         asked.ready.set()
-                        asked.decided.set()
-                        continue
-                    if "holds" in row:
-                        self.reading += not asked.held
-                        asked.held = True
-                        asked.decided.set()
                         continue
                     if "cut" in row:
                         self.costs.cut(row["cut"])
@@ -325,7 +304,6 @@ class Front:
                     if "end" in row:
                         asked.ready.set()
                         asked.looked.set()
-                        asked.decided.set()
                         self.costs.hour()["ms"] += row["end"]
                         over = True
                         if row.get("goes"):
@@ -420,8 +398,7 @@ class Front:
             n=len(body),
             since=since,
             goes_on=who in self.told.of,
-            deadline=began + (0.8 * DECIDES_S if limit.holds else limit.soon),
-            reads=self.reading < READ_AT_ONCE,
+            deadline=began + limit.soon,
         )
         window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
         if window:
@@ -432,11 +409,7 @@ class Front:
         says_checks = limit.says and event not in _APART
         if self.waiting < CROWD:
             self.begin(asked)
-            if limit.holds:
-                with suppress(TimeoutError):
-                    async with asyncio.timeout(DECIDES_S):
-                        await asked.decided.wait()
-            elif limit.soon:
+            if limit.soon:
                 with suppress(TimeoutError):
                     async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
@@ -444,10 +417,6 @@ class Front:
             if late and event in ("UserPromptSubmit", "PreInvocation") and "routed" not in asked.more and not asked.looked.is_set():  # fmt: skip
                 with suppress(TimeoutError):
                     async with asyncio.timeout(began + _NAMED_S - time.monotonic()):
-                        await asked.ready.wait()
-            if limit.holds and asked.held:
-                with suppress(TimeoutError):
-                    async with asyncio.timeout(began + limit.holds - time.monotonic()):
                         await asked.ready.wait()
             if says_checks and not asked.looked.is_set() and self.checks.holds(who):
                 with suppress(TimeoutError):
@@ -462,10 +431,8 @@ class Front:
             self.checks.count("passed_by")
         hour = self.costs.hour()
         elapsed = (time.monotonic() - began) * 1000
-        if not asked.held:
-            hour["waited"] += elapsed
-        kind = f"{event} read" if asked.held else event
-        waits = hour.setdefault("waits", {}).setdefault(kind, [0, 0.0])
+        hour["waited"] += elapsed
+        waits = hour.setdefault("waits", {}).setdefault(event, [0, 0.0])
         waits[0] += 1
         waits[1] += elapsed
         if limit.late:
@@ -477,7 +444,7 @@ class Front:
     def reply(self, asked: Asked, checked: str = "") -> bytes:
         """The one way out for everything that a hook says, on every provider."""
         texts, rest = asked.texts, asked.more
-        if not rest.pop("go_on", False) and not asked.limit.says:
+        if not asked.limit.says:
             texts, rest = [], {}
         routed = rest.pop("routed", None)
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
@@ -503,8 +470,6 @@ class Front:
             texts = [*texts, ("checks", checked)]
         if texts and asked.event not in _APART:
             if asked.who[0] and asked.gone():
-                if not asked.limit.says:
-                    return b""
                 now = time.time()
                 unread = [(now, *one) for one in texts if one[0] != said_once.CLOCK]
                 self.late[asked.who] = unread + self.late[asked.who]

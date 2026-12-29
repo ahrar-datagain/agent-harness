@@ -1,6 +1,5 @@
-"""Make private pages of changes that have gone live, on request, from the records of a project."""
-
 import argparse
+import ast
 import json
 import re
 import shutil
@@ -146,6 +145,18 @@ def records(
                 .rstrip(".")
                 + "."
             )
+        elif b"ABOUT" in body:
+            module = ast.parse(body)
+            for node in module.body:
+                match node:
+                    case ast.Assign(
+                        targets=[ast.Name(id="ABOUT")],
+                        value=ast.Constant(value=str(about)),
+                    ):
+                        scripts[at]["about"] = about
+                        break
+                    case _:
+                        continue
     files: dict[str, dict[str, set[str]]] = {}
     own = _changes(commits, versions, hands.keys(), results, files)
     pictures: Row = {}
@@ -363,7 +374,9 @@ def _send(saved: Path, stage: Path, changes: dict[str, bytes]) -> list[str]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Make private pages of changes that have gone live, on request, from the records of a project."
+    )
     parser.add_argument("project")
     parser.add_argument("commit", nargs="+")
     parser.add_argument("--releases", type=Path)

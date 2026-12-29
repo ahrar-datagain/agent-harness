@@ -55,8 +55,6 @@ class Ask(NamedTuple):
     later: list[Callable[[], str]]
     goes_on: bool = False
     """Whether this conversation still has what it was told before. Only the front knows that."""
-    holds: Callable[[], bool] = lambda: False
-    """Whoever asks waits for longer. Only at events that have time for that."""
     ready: Callable[[], None] = lambda: None
     """Whoever asks needn't wait any more."""
     cut: Callable[[str], object] = str
@@ -195,6 +193,15 @@ def _captains(ask: Ask) -> str:
             f"- {name}{description} ({threads.one_line(state)}).{doing} {destination}"
         )
     return "\n".join(lines)
+
+
+def _owner_prompt(ask: Ask) -> bool:
+    from harness_core import where_order, words
+
+    if ask.event != "SessionStart" and where_order.asked(ask.payload):
+        with unsaid.noted("captains"):
+            return words.owner_prompt(os.environ["T3CODE_THREAD_ID"])
+    return False
 
 
 def _picture(ask: Ask) -> str:
@@ -461,21 +468,6 @@ def _ended(ask: Ask) -> str:
     return ""
 
 
-def _read(ask: Ask) -> str | Row:
-    """Whether the message waits for something that the agent could do itself, or leaves open what the person wrote last."""
-    from harness_core import neighbours, reader, waiting
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
-    said = ""
-    if me and not inside and neighbours.switched_on():
-        said = reader.at_end(ask.provider, ask.payload, ask.state, me, ask.deadline, ask.holds, ask.ready)  # fmt: skip
-    if said:
-        return {"go_on": True, "hookSpecificOutput": {"additionalContext": said}}
-    ask.ready()
-    return ""
-
-
 def _released(ask: Ask) -> str:
     """What a session has claimed is free again after its end."""
     from harness_core import radar
@@ -625,9 +617,6 @@ _BEGIN: Final = (
     ("drawn", _drawn),
 )
 _END: Final = (("checks", _checks), ("turn ended", _ended))
-_STOP: Final = (_END[0], ("reader", _read), _END[1])
-"""Claude may go on because of the reader, and then its turn has not ended."""
-_LAST: Final = (*_END, ("reader", _read))
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
         "PreToolUse": (("places", _places),),
@@ -651,7 +640,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("compact", _summary),
             *_BEGIN[1:],
         ),
-        "Stop": _STOP,
+        "Stop": _END,
         "StopFailure": _END,
         "SessionEnd": (("released", _released),),
         "PreCompact": (("compact", _summary),),
@@ -668,7 +657,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         ),
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
-        "Stop": _LAST,
+        "Stop": _END,
         "PreToolUse": (("places", _places),),
         "SessionEnd": (("released", _released),),
     },
@@ -683,7 +672,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         ),
         "PostToolUse": (("checks", _checks), _SAME, *_CHANGES),
         "SessionStart": _BEGIN,
-        "Stop": _LAST,
+        "Stop": _END,
         "PreToolUse": (
             ("places", _places),
             ("leads", _leads),
@@ -797,11 +786,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     if provider == "codex":
         _names(event, payload)
 
-    def holds() -> bool:
-        if may := head.get("reads", False):
-            says({"holds": True})
-        return may
-
     def cut(at: str) -> None:
         says({"cut": at})
 
@@ -814,7 +798,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         head.get("deadline", float("inf")),
         [],
         head.get("goes_on", False),
-        holds,
         lambda: says({"ready": True}),
         cut,
     )
@@ -836,11 +819,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             continue
         text, more = _apart(said)
         if part is _captains:
-            from harness_core import where_order
-
             ask = ask._replace(routed=bool(text))
             more["routed"] = ask.routed
-            if where_order.sent(payload):
+            if ask.routed and not _owner_prompt(ask):
                 text = ""
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
@@ -850,8 +831,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             and time.monotonic() >= ask.deadline
         ):
             ask.ready()
-        if more.get("go_on"):
-            break
     if tried := head.get("looks"):
         from harness_core import improve
 
