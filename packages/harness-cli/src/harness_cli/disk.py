@@ -20,8 +20,7 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 
 _HINTS = {
-    "disk_settings_invalid": "In disk.toml, [owners] "
-    'says whose a folder is, for example "~/archive" = "Old papers". Nothing else belongs into this file. See docs/disk.md.',
+    "disk_settings_invalid": 'Use only [owners] in disk.toml. Give each folder an owner, for example "~/archive" = "Old papers".',
     "disk_clean_unknown_use": "Nothing goes, because this machine can't say which folders are in use. That needs Linux.",
     "disk_docker_silent": "Nothing goes, because Docker doesn't answer, and its containers may have some of the folders.",
     "disk_keep_unreadable": "Nothing goes, because nobody can read this line of ~/.config/janitor/keep. It has to be like `path /tmp/x 2027-01-31 who why`.",
@@ -69,6 +68,7 @@ def _parser() -> argparse.ArgumentParser:
         help="show which leftovers of tests, builds and agents in the temporary folder nobody needs any more",
         description="It looks only at folders that pytest, Go and Claude name in their own way. One stays if anybody has "
         "touched it lately, or if a program, a container, an open conversation or the keep file has it.",
+        epilog="To keep a folder through YYYY-MM-DD, add `path /tmp/x YYYY-MM-DD who why` to `~/.config/janitor/keep`.",
         allow_abbrev=False,
     )
     clean.add_argument("--apply", action="store_true", help="remove them")

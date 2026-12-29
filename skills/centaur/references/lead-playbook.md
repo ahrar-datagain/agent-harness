@@ -1,14 +1,8 @@
 # Project leads and captains
 
-**Project lead with captains.** Pass each wish, change or stop to the
-responsible captain immediately in the owner's words. Preserve any provider
-choice. Leave analysis, code, checks and writer direction to the captain.
-Answer the owner, resolve decisions across subjects and genuine escalations,
-and release only with authority.
-
-**Captain.** Own the subject and its decisions up to release. The rest of
-this playbook is yours. If the project has no captains, the project lead
-does this work.
+Project leads follow the [role instructions](../SKILL.md) and forward
+the owner's words to the subject captain immediately. Preserve any provider
+choice. The captain uses this playbook to direct the work through verification.
 
 ## Before dispatch
 

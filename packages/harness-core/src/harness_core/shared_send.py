@@ -53,6 +53,15 @@ def sign(store: Path, *, roots: Iterable[str] = shared.GOES) -> str:
     return digest(found)
 
 
+def confirmed(config: paths.HarnessPaths, store: Path, sent: Row) -> bool:
+    if not shared.goal(config):
+        return False
+    row = sent.get(str(store), {})
+    said = row.get("said", {})
+    clear = all(said.get(k) == [] for k in ("damaged", "there")) and said.get("doubt") == ""
+    return clear and row.get("sign") == sign(store)
+
+
 def visit(config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]) -> Row:
     with suppress(Again):
         return _visit(config, place, store, repos)

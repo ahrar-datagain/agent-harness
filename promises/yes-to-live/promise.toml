@@ -20,4 +20,5 @@ describes  = [
 leaves_out = """
 Machines that are away, a version that went back, and a no in the one to three minutes in which a version is being sent: that one goes out, and the no takes it back with the next.
 A no to an older version of a piece after the yes to the newer one takes nothing off (1 of 544 verdicts until 29 December).
-If a repair is refused whose original was refused as well and couldn't be taken off, only the repair comes off (0 of 547)."""
+If a repair is refused whose original was refused as well and couldn't be taken off, only the repair comes off (0 of 547).
+If a no takes a whole piece off the main line, its approved first part waits for the repair as well (never until 29 December)."""
