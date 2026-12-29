@@ -40,7 +40,7 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
    steps, and wakes you if you rest. With a GO the commit [goes onto the main line by itself](parity.md#onto-the-line).
 3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest, and lose nothing. Repair, commit, and say
-   "ready" once more. The same reader then reads only what is new.
+   "ready" once more with the `--unit` that stands there: another name is another piece. The same reader then reads only what is new.
 5. **A newer commit while the reader is still at the last one:** hand it in, and forget it. It is read after that by itself. If the last
    one gets a FIX, the newer one waits for the repair. Is it in there already? Then say "ready" once more.
 6. **Something bars its way,** a stop, three times FIX, or that nobody has to read it: hand it in all the same. It is kept, and its
