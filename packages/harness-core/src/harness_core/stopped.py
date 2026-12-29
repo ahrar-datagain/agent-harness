@@ -108,7 +108,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
     found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
     failed = {one.id: one for one in found if one.state == "failed" and one.last > now - desk.KEPT_S}
-    notices = goes_on.masked([one.id for one in found if one.state == "completed" and one.last > now - goes_on.SOON_S], now)
+    notices = goes_on.notices(state, found, now)
     failed.update((one.id, one) for one in found if one.id in notices)
     went = goes_on.gone_on(state, now)
     if not failed and not went:
