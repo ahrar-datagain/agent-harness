@@ -164,6 +164,11 @@ class Costs:
         row[1] = round(row[1] + ms, 2)
         row[2] += late
 
+    def cut(self, at: str) -> None:
+        """A look between two steps has run out of time here."""
+        cuts = self.hour().setdefault("cut", {})
+        cuts[at] = cuts.get(at, 0) + 1
+
     def save(self) -> None:
         now = time.process_time()
         if not self.changed:
@@ -180,6 +185,13 @@ def cost(state: Path) -> dict[str, Row]:
     costs = Costs(folder(state) / "costs.json")
     costs.load()
     return costs.hours
+
+
+def looks(row: Row) -> tuple[int, dict[str, int]]:
+    """How many looks between two steps an hour had, and how many of them ran out of time, by the part where they did. One that got no
+    further than the messages has done nothing else."""
+    cuts = row.get("cut", {})
+    return row["parts"].get("notices", [0])[0] + cuts.get("messages", 0), cuts
 
 
 def per_step(rows: list[Row]) -> tuple[float, float, int]:

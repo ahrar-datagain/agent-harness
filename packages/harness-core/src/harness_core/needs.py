@@ -93,6 +93,7 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
         NOTHING,
     ),
     "turn ended": NOTHING,
+    "cut off": NOTHING,
     # What somebody calls.
     "harness where": ("code that is read",),
     "harness reach": ("code that is read",),

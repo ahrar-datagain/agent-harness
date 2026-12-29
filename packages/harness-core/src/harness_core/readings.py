@@ -291,10 +291,8 @@ class Known:
         from harness_core import who_hears
 
         said: dict[str, list[Stop]] = {}
-        for one in sorted(self.stops, key=lambda one: one.when):
+        for one in sorted((one for one in self.stops if one.unit in (unit, "")), key=lambda one: one.when):  # fmt: skip
             who = self.world.now(one.who)
-            if one.unit not in (unit, ""):
-                continue
             if not one.who[1] or who == lead or one.unit and who_hears.over(self.world, who, lead):  # fmt: skip
                 said.setdefault(one.who[1] and who[1], []).append(one)
         return list(said.values())
@@ -1525,7 +1523,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         rows = db.execute(ask, (thread,)).fetchall() if db else []
     if not rows:
         return ""
-    its = known(state, desk.world(state, here), now)
+    its = known(state, desk.glimpse(state, here), now)
     by_id = {one.id: one for one in its.readings}
     texts: list[tuple[str, str, str]] = []
     for id_, state_, began, halted, task_ in rows:

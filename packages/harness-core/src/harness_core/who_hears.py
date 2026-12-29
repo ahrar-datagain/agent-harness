@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
@@ -405,11 +406,14 @@ def bring(world: World) -> None:
         if not known.reports and not known.redirected:
             return
 
+    @cache
+    def goes(sender: Address, lead: Address, asks: bool, route: str) -> Address:
+        """The same for all that one thread has written to one lead."""
+        return brought(world, sender, lead, world.at, asks, route=route)
+
     def deliver[T: (Line, Ask)](one: T) -> T:
         original = one.original or one.lead
-        to = brought(
-            world, one.sender, original, one.when, isinstance(one, Ask), route=one.route
-        )
+        to = goes(one.sender, original, isinstance(one, Ask), one.route)
         if to == one.lead:
             return one
         return one._replace(lead=to, original=original)
