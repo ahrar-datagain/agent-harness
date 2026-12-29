@@ -48,7 +48,7 @@ def group_by_repo(
     grouped: dict[Path, list[str]] = {}
     for rel in sorted(set(rel_paths)):
         full = ws / rel
-        if not include_missing and not full.exists():
+        if not include_missing and not radar.is_there(full):
             continue
         owner = ws
         for repo in repos:

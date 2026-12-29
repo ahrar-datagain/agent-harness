@@ -14,12 +14,15 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, own_changes, paths, t3_runs
 from harness_core.bench import store
 from harness_core.errors import HarnessError
 from harness_core.numbers import lines
+
+if TYPE_CHECKING:
+    from harness_core import parity
 
 type Row = dict[str, Any]
 RULE: Final = 2
@@ -187,18 +190,22 @@ class Whose:
 def _safe(folder: str) -> dict[str, Path]:
     """The repositories of a folder. One that can't be read belongs to nobody, and is named where its project is counted."""
     with suppress(HarnessError, OSError):
-        return _repositories(folder)
+        return _repositories(folder)[0]
     return {}
 
 
 @lru_cache(256)
-def _repositories(folder: str) -> dict[str, Path]:
+def _repositories(folder: str) -> tuple[dict[str, Path], dict[Path, parity.Broken]]:
+    """Those of a project by their name on every machine, and those that can't be read."""
+    from harness_core import parity
+
+    inside = [repo for repo, _ in own_changes.checkouts(Path(folder))]
+    named, broken = parity.apart(inside, own_changes.identity)
     found: dict[str, Path] = {}
-    for repo, _ in own_changes.checkouts(Path(folder)):
-        # harness: allow-loop-io the few repositories of one project
-        if name := own_changes.identity(repo):
+    for repo, name in named.items():
+        if name:
             found.setdefault(name, repo)
-    return found
+    return found, broken
 
 
 def _went_out(repo: Path, first: str, end: float) -> tuple[Row, Row]:
@@ -242,11 +249,13 @@ class _Night:
             self.first = max(self.oldest, later(self.last["until"], -AGAIN))
         self.examples = defaultdict[str, dict[str, Row]](dict)
         self.trouble = list[str]()
+        self.unread = set[str]()
+        """The repositories that a project had the last time and of which nobody can say anything now."""
 
     def kept(self, last: Mapping[str, Any], new: Mapping[str, Any]) -> Row:
-        """The older days stay as they were counted then."""
-        old = {day: row for day, row in last.items() if self.oldest <= day < self.first}
-        return dict(sorted({**old, **new}.items()))
+        """The older days stay as they were counted then, and go once they are too old."""
+        old = {day: row for day, row in last.items() if day < self.first}
+        return {day: row for day, row in sorted({**old, **new}.items()) if day >= self.oldest}  # fmt: skip
 
     def show(self, whose: str, day: str, rows: Row) -> None:
         if day > later(self.until, -_LATEST):
@@ -299,25 +308,31 @@ class _Night:
                 continue
             try:
                 # harness: allow-loop-io the projects of this machine in which somebody works
-                its = {**_repositories(folder)}
+                its, broken = _repositories(folder)
             except (HarnessError, OSError) as exc:
-                self.trouble.append(f"{title}: {_why(exc)}")
-                its = dict[str, Path]()
+                its, broken = dict[str, Path](), {Path(folder): exc}
+            self.trouble += [f"{title}: {repo.name} can't be read ({_why(why)})" for repo, why in broken.items()]  # fmt: skip
+            unread = {*before.get("repos", ())} - its.keys() if broken else set[str]()
+            self.unread |= unread
             places |= {name: at for name, at in its.items() if name not in places}
             row = {day: [*said[id_].get(day, (0, 0, 0)), used_.get(day, 0)] for day in days}  # fmt: skip
-            found[id_] = {"name": title, "repos": sorted(its) or before.get("repos", []), "days": row}  # fmt: skip
+            found[id_] = {"name": title, "repos": sorted({*its, *unread}) or before.get("repos", []), "days": row}  # fmt: skip
         return found, places
 
     def repositories(self, places: Mapping[str, Path]) -> dict[str, Row]:
-        last, found = part(self.last, "repos"), dict[str, Row]()
+        """How each of them went. Of one that can't be read what was known stays, and the next run counts what is missing."""
+        last, found = part(self.last, "repos") if self.same else {}, dict[str, Row]()
+        for name in self.unread - places.keys():
+            known = part(last, name)
+            if days := self.kept(part(known, "days"), part(known, "days")):
+                found[name] = {**known, "days": days}
         for name, repo in places.items():
-            before = part(last, name) if self.same else {}
+            before = part(last, name)
             try:
                 # harness: allow-loop-io each repository once, and after the first night only its last days
                 days, examples = _went_out(repo, self.first if before else self.oldest, self.end)  # fmt: skip
             except (HarnessError, OSError) as exc:
                 self.trouble.append(f"{repo.name}: {_why(exc)}")
-                # What was known stays, and the next run counts what is missing.
                 days, examples = part(before, "days"), dict[str, Any]()
             if days := self.kept(part(before, "days"), days):
                 found[name] = {"name": repo.name, "days": days}

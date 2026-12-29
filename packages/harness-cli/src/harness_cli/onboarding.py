@@ -747,7 +747,7 @@ def ui_policy_check(workspace: Path) -> Check:
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
     try:
-        ws = parity.checked_workspace(workspace)
+        ws, broken = parity.usable(workspace)
     except parity.UnsafeCheckout as exc:
         issue = exc.issue()
         return [
@@ -760,7 +760,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
         ]
     checks: list[Check] = []
-    repos = radar.discover_repos(ws)
+    repos = [repo for repo in radar.discover_repos(ws) if repo not in broken]
     has_root_git = (ws / ".git").exists()
     child_repos = [r for r in repos if r != ws]
     shadowed = workspace_policy.shadowed_members(ws, child_repos)
@@ -941,7 +941,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         )
 
     checks.append(_worktree_check(ws, config, project))
-    inventory = parity.leftovers_snapshot(config, ws)
+    inventory = parity.leftovers_snapshot(config, ws, shown=True)
     for repo in inventory["repos"]:
         if repo.get("line_source") == "no_remote":
             checks.append(
