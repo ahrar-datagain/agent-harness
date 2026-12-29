@@ -131,6 +131,11 @@ def _hands(state: Path, where: str, *more: object) -> list[Hand]:
         return [_hand(row) for row in db.execute(ask, more)]
 
 
+def previous_hand(state: Path, thread: str, before: float) -> float:
+    previous = _hands(state, "thread = ? AND at < ? ORDER BY at DESC LIMIT 1", thread, before)  # fmt: skip
+    return previous[0].at if previous else 0.0
+
+
 def _notes(state: Path, hand: Hand, **new: object) -> Hand:
     """Keep something new of a hand-in, and return it as it is then."""
     raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes") else value for key, value in new.items()}  # fmt: skip
@@ -204,13 +209,22 @@ def needs_name(why: str) -> bool:
     return why.startswith(_UNSURE)
 
 
+def _choices(hand: Hand) -> tuple[set[str], bool]:
+    wrote = set(hand.about["wrote"])
+    allowed = {who for who, _, _, ok in hand.about["may"] if ok} - (wrote or {hand.about["by"][0]})  # fmt: skip
+    unknown = not wrote or bool(hand.about.get("unknown"))
+    return allowed, unknown or bool(allowed) and allowed.issubset(hand.about["perhaps"])
+
+
 def unsure(hand: Hand, target: Row) -> str:
-    """Why nobody may read it whom its lead hasn't named: nobody can say who has written it, for example after a move."""
     by, model = hand.about["by"]
+    allowed, restricted = _choices(hand)
+    if not restricted:
+        return ""
+    if target.get("providerInstanceId") not in allowed:
+        return f"{_UNSURE}, so only a reader that its lead names may read it: `harness desk plan --reader TARGET --unit {shlex.quote(hand.unit)}`"  # fmt: skip
     if hand.about["wrote"] and not hand.about.get("unknown"):
         return ""
-    if target == readings.ANY:
-        return f"{_UNSURE}, so only a reader that its lead names may read it: `harness desk plan --reader TARGET`"
     named = readings.another(by, model, target)
     return named and f"{_UNSURE}, and {named}. Its lead can name another one: `harness desk plan --reader TARGET`"  # fmt: skip
 
@@ -239,8 +253,7 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Call
         got = places.reader(config, repo, prefer=prefer, wrote=no, may=may, avoid=avoid.keys(), now=now, project=hand.about["project"])  # fmt: skip
         if got.machine:
             return got
-        allowed = {who for who, _, _, ok in hand.about["may"] if ok} - (wrote or {by})
-        restricted = unknown or bool(allowed) and allowed <= set(hand.about["perhaps"])
+        allowed, restricted = _choices(hand)
         only = (named if named in allowed - barred else "") if restricted else None
         read = (allowed & {named} if restricted else allowed) - no
         ends_ = [until for (_, who), until in avoid.items() if until and who in read]

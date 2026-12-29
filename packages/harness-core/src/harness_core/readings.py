@@ -1186,13 +1186,16 @@ def _lines(repo: Path, pairs: Sequence[tuple[str, str]], files: Collection[str] 
 
 
 def _matches(piece: Piece, here: Collection[str], now: float) -> Iterable[tuple[str, t3_runs.ModelAt | None]]:  # fmt: skip
-    """Only local turns whose changes are in the hand-in. A snapshot that has gone cannot supply a name."""
-    from harness_core import calm_git
+    from harness_core import calm_git, own_changes
 
     repo = piece.folder
     lines = defaultdict[tuple[str, str], set[str]](set)
+    declarations = {"+": set[tuple[str, str]](), "-": set[tuple[str, str]]()}
     for _, path, row, place in _lines(repo, [(piece.base, piece.tip)]):
         lines[path, row].add(place)
+        if name := own_changes.definition(row):
+            declarations[row[0]].add((path, name))
+    added = declarations["+"] - declarations["-"]
     files = {path for path, _ in lines}
     turns = t3_runs.snapshots(here, files, now)
     refs = sorted({ref for _, _, a, b in turns for ref in (a, b) if ref.startswith("refs/") and not re.search(r"\s", ref)})  # fmt: skip
@@ -1201,7 +1204,12 @@ def _matches(piece: Piece, here: Collection[str], now: float) -> Iterable[tuple[
     pairs = ((th, by, ids[a], ids[b]) for th, by, a, b in turns if a in ids and b in ids)  # fmt: skip
     for group in batched(pairs, 60):
         diffs = _lines(repo, [(a, b) for _, _, a, b in group], files)
-        for i in {i for i, path, row, place in diffs if (where := lines.get((path, row))) and (not place or "" in where or place in where)}:  # fmt: skip
+        for i in {
+            i
+            for i, path, row, place in diffs
+            if (where := lines.get((path, row)))
+            and (not place or "" in where or place in where or (path, place) in added)
+        }:
             yield group[i][0], group[i][1]
 
 

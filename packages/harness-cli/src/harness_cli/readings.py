@@ -268,8 +268,8 @@ _UNSIGNED: Final = frozenset(("codex", "antigravity"))
 """Codex mostly signs nothing, and Gemini never does."""
 
 
-def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World, first: int, now: float) -> readings.Writers:  # fmt: skip
-    """A signature always counts. Git keeps the original author time across a rebase."""
+def _wrote(state: Path, piece: Piece, mine: Address, world: desk.World, first: int, now: float) -> readings.Writers:  # fmt: skip
+    repo = piece.folder
     joined = {oid for oid, commit in live.between(repo, piece.base, piece.tip).items() if len(commit.parents) > 1 and not commit.files}  # fmt: skip
     said = parity.read(repo, "log", "--format=%x00%H %at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
     names, unsigned = set[str](), dict[str, float]()
@@ -286,8 +286,10 @@ def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World, first: in
     moved = any(world.now(old) == mine for old in world.moved)
     writers = readings.Writers(names, set(), {}, False)
     try:
-        readings.helped(mine, piece, since, now, writers)
-        if moved and (not (start := t3_runs.first_start(mine[1])) or since < start):
+        previous = fresh_readers.previous_hand(state, mine[1], since)
+        start = t3_runs.first_start(mine[1]) if moved or not previous else None
+        readings.helped(mine, piece, previous or start or 0.0, now, writers)
+        if moved and (not start or since < start):
             writers.unknown = True
     except readings.broken():
         writers.unknown = True
@@ -447,7 +449,7 @@ def ready(
         raise
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])  # fmt: skip
     piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})  # fmt: skip
-    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(repo, piece, mine, its.world, first, now), may, now, mine_[-1].ticket)  # fmt: skip
+    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(state, piece, mine, its.world, first, now), may, now, mine_[-1].ticket)  # fmt: skip
     if theirs and step.reading:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
     if barred:
