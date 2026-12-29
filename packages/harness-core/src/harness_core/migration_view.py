@@ -1111,7 +1111,7 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     return in_time(said, "Migrations")
 
 
-def in_time(ask: Callable[[], str], what: str) -> str:
+def in_time(ask: Callable[[], str], what: str, limit_s: float = LIMIT_S) -> str:
     """The answer, or nothing where it goes wrong or takes too long for a hook. The time can be up in the very moment of the
     answer, and that counts all the same. Once `over` is set, a signal that arrives late does nothing, so the old handler always
     comes back."""
@@ -1127,7 +1127,7 @@ def in_time(ask: Callable[[], str], what: str) -> str:
     before = signal.signal(signal.SIGALRM, late)
     try:
         try:
-            signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
+            signal.setitimer(signal.ITIMER_REAL, limit_s)
             found = ask()
         finally:
             over = True

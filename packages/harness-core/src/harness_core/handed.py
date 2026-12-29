@@ -26,6 +26,7 @@ import zlib
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from copy import copy
 from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib import import_module
@@ -389,7 +390,7 @@ def _folder(state: Path, id_: str) -> Path:
 
 
 HOOK_S: Final = 0.1
-"""So long a hook waits for somebody else who writes. All of them together have half a second."""
+"""So long a hook waits for somebody else who writes. All of them together have `waiting.AFTER_S`."""
 
 
 @contextmanager
@@ -406,13 +407,24 @@ def reading(state: Path) -> Generator[sqlite3.Connection | None]:
         yield db if db and db.execute(ask).fetchone() else None
 
 
-def _jobs(state: Path, *, running: bool = False) -> list[Row]:
+_JOBS: Final = """SELECT * FROM handed_jobs AS its WHERE ended = 0 OR ended > ? OR NOT EXISTS (
+    SELECT 1 FROM handed_read AS r WHERE r.id = its.id AND r.thread = substr(giver, instr(giver, char(9)) + 1))"""
+_OUT: Final = f"""SELECT {", ".join(Out._fields)} FROM handed_out AS its WHERE begun > ? OR NOT EXISTS (
+    SELECT 1 FROM handed_read AS r WHERE r.id = its.id AND r.thread = its.thread)"""
+"""Without what whoever handed it out has read and what was over before a given time."""
+
+
+def _jobs(state: Path, since: float = 0, *, running: bool = False) -> list[Row]:
     with reading(state) as db:
         if db is None:
             return []
         db.row_factory = sqlite3.Row
-        ask = "SELECT * FROM handed_jobs" + (" WHERE ended = 0" if running else "")
-        rows = [dict(row) for row in db.execute(ask)]
+        ask = (
+            db.execute("SELECT * FROM handed_jobs WHERE ended = 0")
+            if running
+            else db.execute(_JOBS, (since,))
+        )
+        rows = [dict(row) for row in ask]
     for row in rows:
         row |= {"waits": 0.0, "why": ""} if row["ended"] else _room(_folder(state, row["id"]))  # fmt: skip
     return rows
@@ -422,19 +434,16 @@ type Read = list[tuple[str, str, float]]
 """What was read, by which thread of this machine, and when."""
 
 
-def _own(state: Path) -> tuple[list[Row], list[Out], list[Row], Read, dict[str, tuple[float, str]]]:  # fmt: skip
+def _own(state: Path, since: float = 0) -> tuple[list[Row], list[Out], list[Row], Read, dict[str, tuple[float, str]]]:  # fmt: skip
     with reading(state) as db:
         if db is None:
             return [], [], [], [], {}
         db.row_factory = sqlite3.Row
-        out = [
-            Out(*row)
-            for row in db.execute(f"SELECT {', '.join(Out._fields)} FROM handed_out")
-        ]
+        out = [Out(*row) for row in db.execute(_OUT, (since,))]
         home = [dict(row) for row in db.execute("SELECT * FROM handed_home")]
         read = [(id_, thread, at) for id_, thread, at in db.execute("SELECT id, thread, at FROM handed_read")]  # fmt: skip
         unreached = {row[0]: (row[1], row[2]) for row in db.execute("SELECT place, at, why FROM handed_unreached")}  # fmt: skip
-    return _jobs(state), out, home, read, unreached
+    return _jobs(state, since), out, home, read, unreached
 
 
 _SAID: Final = (
@@ -459,13 +468,13 @@ _parts: desk.Reports = {}
 _history: dict[str, tuple[Row, float, list[Turn]]] = {}
 
 
-def world(state: Path, here: str, now: float, board: desk.World | None = None) -> World:
+def world(state: Path, here: str, now: float, board: desk.World | None = None, since: float = 0) -> World:  # fmt: skip
     """What runs and what has ended, on all machines. What others have said went through the door of the list. `heard` is when a
     machine was met last, not when it last had something new to say. A part that is damaged takes nothing from the others, and
     one that was read stays as long as it and its clock are the same: a new receipt makes only the desk new. An older version
     may have only a hook for a newer turn that still runs. A different end alone can also be a late word on the same run. Of
     this machine the store itself is read. A beginning counts by our clock, as `when`, though the machine of one that still runs
-    says it by its own."""
+    says it by its own. With `since` it leaves out what was over before then and whoever handed it out has read."""
     global _parts, _history
     current: desk.Reports = {}
     history: dict[str, tuple[Row, float, list[Turn]]] = {}
@@ -506,7 +515,7 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None) -
                         for id_, thread in said.get("read", ()) if machine != here else ():  # fmt: skip
                             found.read[id_].add((machine, thread))
     _parts, _history = current, history
-    jobs, out, home, read, found.unreached = _own(state)
+    jobs, out, home, read, found.unreached = _own(state, since)
     _reads(found, read)
     found.since = found.noted.get(BEGAN, now)
     for one in home:
@@ -533,9 +542,11 @@ def glimpse(state: Path, here: str, now: float) -> World:
     """`world` for whoever only reads between two steps (`desk.kept`)."""
 
     def make() -> World:
-        """A handover on another machine changes who hears it before the desk is read anew as usual, so both are read
-        together."""
-        return world(state, here, now, desk.world(state, here, desk.HOOK_S))
+        """The picture of the desk is the one that the others of this look have. Only when somebody was last there is known better here. What
+        was over a day ago and has been read is no news, and that is nearly everything there is."""
+        board = copy(desk.glimpse(state, here))
+        board.alive = {**board.alive}
+        return world(state, here, now, board, now - OLD_S)
 
     return desk.kept(
         f"handed {here}",
@@ -612,7 +623,6 @@ def _unbound(
 
 
 def _reads(found: World, read: Read) -> None:
-    found.history = None
     for id_, thread, at in read:
         if thread:
             found.read[id_].add((found.here, thread))
@@ -1558,10 +1568,8 @@ def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]
             waits.append(left)
         elif one.by:
             lines.append((f"late:{one.id}", f"{one.name}{place} should have been through after {since(one.by)}: {stands(one, found, now)} [{one.id[:6]}]."))  # fmt: skip
-    from harness_core import handed_turns
-
-    for turn in handed_turns.history(found).pending:
-        if found.tells(turn, mine):
+    for turn in found.turns:
+        if not turn.complete and not turn.held and found.tells(turn, mine):
             machine = found.now(turn.who)[0]
             if machine != found.here and machine in found.names:
                 where[found.names[machine]].append(turn.unit)
@@ -1752,7 +1760,6 @@ def _received(
         seen(state, received, now, thread, HOOK_S, clear=clear)
         for key in received:
             found.read[key].add((found.here, thread))
-    found.history = None
     if not earlier:
         return False
     batch = (json.dumps(earlier),)

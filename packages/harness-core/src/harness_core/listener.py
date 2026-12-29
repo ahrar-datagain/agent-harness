@@ -299,6 +299,7 @@ class Front:
     async def work(self, asked: Asked) -> None:
         self.waiting += 1
         more = None
+        came = "nothing"
         if self.idle.empty() and self.there < MOST:
             more = asyncio.create_task(self.hire())
         try:
@@ -318,6 +319,9 @@ class Front:
                         self.reading += not asked.held
                         asked.held = True
                         asked.decided.set()
+                        continue
+                    if "cut" in row:
+                        self.costs.cut(row["cut"])
                         continue
                     if "end" in row:
                         asked.ready.set()
@@ -340,7 +344,8 @@ class Front:
                         and asked.limit.says
                         and asked.event not in _APART
                     )
-                    self.costs.part(row["part"], row["ms"], late)
+                    came = row["part"]
+                    self.costs.part(came, row["ms"], late)
                     if "did" in row and asked.window:
                         self.said.step(
                             asked.window, row["did"], row["failed"], len(asked.body)
@@ -372,7 +377,7 @@ class Front:
                         asked.texts += [(row["part"], row["said"])] if row["said"] else []  # fmt: skip
                         asked.more |= row["more"]
         except TimeoutError, OSError, ValueError:
-            print(f"A worker was ended at {asked.event}.", file=sys.stderr, flush=True)
+            print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)  # fmt: skip
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()

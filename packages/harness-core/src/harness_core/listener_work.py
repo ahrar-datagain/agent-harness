@@ -32,6 +32,8 @@ DEAR_SHARE: Final = 0.01
 """And if it is this part of all processors in that hour. A machine with few agents can have dear steps that cost nothing."""
 FEW: Final = 50
 """So many steps an hour needs before its number says anything."""
+CUT_SHARE: Final = 0.1
+"""If more than this part of the looks between two steps run out of time in an hour, whoever leads the harness hears of it."""
 FRESH_AFTER: Final = 2_000
 """After so many questions a worker makes room for a new one, so nothing can pile up in it."""
 LONG_MS: Final = 600_000
@@ -56,6 +58,8 @@ class Ask(NamedTuple):
     # Whoever asks waits for longer, or needn't wait any more. Only at events that have time for that.
     holds: Callable[[], bool] = lambda: False
     ready: Callable[[], None] = lambda: None
+    cut: Callable[[str], object] = str
+    """A look between two steps has run out of time at this part."""
 
 
 def calls(ask: Ask) -> Iterator[Row]:
@@ -233,9 +237,8 @@ def _waiting(ask: Ask) -> str:
     from harness_core import waiting
 
     step = ask.provider == "codex" and ask.event == "PostToolUse"
-    return waiting.at_event(
-        waiting.STEP if step else ask.event, ask.payload, ask.state, ask.later
-    )
+    event = waiting.STEP if step else ask.event
+    return waiting.at_event(event, ask.payload, ask.state, ask.later, ask.cut)
 
 
 def _notices(ask: Ask) -> str:
@@ -511,6 +514,19 @@ def _dear(ask: Ask) -> str:
     return ""
 
 
+def _cut_off(ask: Ask) -> str:
+    """Once an hour: whether many looks between two steps run out of time here. One line on one desk until they don't."""
+    from harness_core import listener_cost, neighbours, who_hears
+
+    hours = [listener_cost.looks(row) for row in [*listener_cost.cost(ask.state).values()][-2:-1]]  # fmt: skip
+    looks, cuts = hours[0] if hours else (0, {})
+    why, at = "", neighbours.name_here(ask.state) or os.uname().nodename
+    if looks >= FEW and sum(cuts.values()) > looks * CUT_SHARE:
+        why = f"On {at} more than a tenth of the looks between two steps run out of time, most of them at `{max(cuts, key=cuts.__getitem__)}`. What has come for a thread there reaches it later. See: harness listener"  # fmt: skip
+    who_hears.matter(ask.state, "listener-cut", "OUR CHECKS", why)
+    return ""
+
+
 def _unheard(ask: Ask) -> str:
     """Once an hour: whether a thread works here and its steps don't reach us. One line on one desk until they do."""
     from harness_core import neighbours, waiting, who_hears
@@ -686,6 +702,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "": {
         "Hour": (
             ("dear", _dear),
+            ("cut off", _cut_off),
             ("unheard", _unheard),
             ("known", _known),
             ("packet", _counted),
@@ -793,6 +810,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             says({"holds": True})
         return may
 
+    def cut(at: str) -> None:
+        says({"cut": at})
+
     ask = Ask(
         provider,
         event,
@@ -804,6 +824,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         head.get("goes_on", False),
         holds,
         lambda: says({"ready": True}),
+        cut,
     )
     for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _notices and not ask.later:

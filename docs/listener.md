@@ -326,6 +326,19 @@ it measures increases in waited-for child CPU between samples. Parallel work add
 Running children and separate units are excluded. Only light hosts advise after more than 60 CPU seconds,
 once per hour per thread. The most specific project path supplies the suggested command, otherwise `harness run --on auto`.
 
+## What a look between two steps reads
+
+At most every 20 seconds a step looks for all that waits for its thread. The [messages](waiting-messages.md) come first and stand in the answer.
+Everything else is read once the agent has its answer, and comes with the next step (`waiting.BESIDE`): what the owner has said, what could not be
+sent, what has come back from work that was handed out, readings, the desk, commits of others, shared memory.
+
+All of that has 4 seconds together, and nothing new begins after 2. **What had no turn comes first in the next look,** and what was cut off in the
+middle after that, so nothing that is dear keeps the others out for good. `harness listener` shows for each hour how many looks ran out of time and at
+which part. If it is more than one in ten, whoever leads the harness gets one line, until it isn't any more.
+
+Before 29 December 2026 it was half a second, every look began at the front, and nobody counted. As soon as the first parts took that long on a full
+machine, no look there reached the work that had come back. Its giver heard of it after 9 to 45 minutes instead of 15 seconds.
+
 ## What it costs can't grow unseen
 
 `listener/costs.json` keeps 48 hourly totals. They include children collected later (`background`).
