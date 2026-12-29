@@ -29,11 +29,17 @@ The first repository controls the release. Set these keys under [live]
 
     line = "main"
     repositories = [".", "../second"]
-    staging = "release.json"
     promotion = "predict"
 
 Set line and via = "../first" in each other repository. Keep all repositories
-on the same release machine. The manifest is one JSON object with a unique
+on the same release machine. Hand in all listed repositories together
+from their parent folder. Once each approved change lands, the harness
+pins those exact merges or recorded squashes. The check can confirm a safe
+return by printing a JSON object with name equal to RELEASE, commits equal
+to COMMITS and reversible set to true. Otherwise returning needs a person.
+
+For a project that supplies an explicit release file, set staging = "release.json"
+instead. The manifest is one JSON object with a unique
 name, commits (full IDs in repository order) and reversible (true only if
 returning across this release is safe, including its data changes).
 
@@ -141,8 +147,15 @@ def run(argv: Sequence[str]) -> int:
     if (how.staging or how.via) and args.action == "go" and args.lands:
         if args.unseen or args.ahead or not live.mine(config, how):
             parser.error("landing requires the release machine and no overrides")
-        landing.of(config, root).all()
+        joins = landing.of(config, root)
+        before = joins.kept.get("came_as", {})
+        joins.all()
+        if isinstance(joins, landing.Pulls) and before != joins.kept.get("came_as", {}):
+            live.begin((root / how.via).resolve())
         return 0
+    if how.via and args.action == "go" and args.by_itself and not args.ahead:
+        root = (root / how.via).resolve()
+        how = live.plan(root)
     if how.via:
         if not args.action:
             actual = live.seen(root)

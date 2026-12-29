@@ -17,7 +17,7 @@ from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
 from secrets import token_hex
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from harness_core import (
     calm_git,
@@ -103,7 +103,7 @@ class Plan(NamedTuple):
     line: str = ""
     limit_s: int = 1800
     aside: tuple[str, ...] = ()
-    staging: str = ""
+    staging: str | Literal[True] = ""
     repositories: tuple[str, ...] = ()
     promotion: str = "manual"
     via: str = ""
@@ -193,6 +193,10 @@ def read(table: Mapping[str, Any]) -> Plan:
     said = {key: str(table[key]) for key in texts if key in table and key != "limit"}
     seconds = int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
     how = Plan(**{**said, "yes": yes}, limit_s=seconds, aside=tuple(table.get("aside", ())), repositories=tuple(table.get("repositories", ())))
+    if how.repositories and not how.staging:
+        if len(how.repositories) < 2:
+            raise _wrong("repositories", "expected_a_multi_repository_hand_in_or_staging_file")
+        how = how._replace(staging=True)
     if "promotion" in table and not how.staging or how.promotion not in ("manual", "predict", "automatic"):
         raise _wrong("promotion", "expected_manual_predict_or_automatic_with_staging")
     if bool(how.staging) != bool(how.repositories) or how.staging and not all((how.put, how.seen, how.back, how.look, how.check, how.line)):
@@ -1275,14 +1279,16 @@ def mine(config: paths.HarnessPaths, how: Plan) -> bool:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    from harness_core import landing, live_setup, older
+    from harness_core import landing, live_pair, live_setup, older
 
     config, roots = paths.resolve(), older.repositories(state)
     live_setup.look(config, world, roots, now)
-    for root in {*roots.values()}:
+    ids = {root: repo for repo, root in roots.items()}
+    for root in ids:
         with suppress(HarnessError, OSError):
             if (how := _goes_live(root)) and live_setup.permitted(config, root, how, world):
-                landing.begins(config, root, now)
+                since = live_pair.since(root, how, ids, world, now) if how.staging is True or how.via else now
+                landing.begins(config, root, since)
                 if mine(config, how):
                     if how.put:
                         due(config, root, how, world, now)

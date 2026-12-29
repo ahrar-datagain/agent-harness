@@ -1,12 +1,12 @@
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from harness_core import calm_git, desk, files, landing, live, live_setup, own_changes, ways, who_read, workspace_policy
+from harness_core import calm_git, desk, files, landing, live, live_pair, live_setup, own_changes, ways, who_read, workspace_policy
 from harness_core.promotion import Release, Version
 
 type Row = dict[str, Any]
@@ -69,10 +69,32 @@ class Project:
         require(self.tasks.build and self.tasks.ways and self.how.check, "Set check, build and the everyday ways.")
         require(live_setup.permitted(go.config, go.root, go.how), live_setup.WAIT)
         self.settings = self.policy()
+        self.proposal = go.folder / "pair.json"
+
+    def bind(self, bases: Version, used: Collection[str]) -> bool:
+        if self.how.staging is not True:
+            return True
+        if self.proposal.exists():
+            saved = document(self.proposal.read_text())
+            if saved["name"] not in used and saved["policy"] == self.settings:
+                require(strings(saved, "bases", self.count) == bases, "The approved release has a different production base.")
+                return True
+        match = live_pair.choose(self.config, self.roots, self.ids, bases, self.current(), used)
+        if not match:
+            return False
+        name, commits, tips = match
+        proposal = dict(name=name, commits=commits, tips=tips, policy=self.settings, bases=bases)
+        files.atomic_write(self.proposal, json.dumps(proposal).encode())
+        return True
 
     def manifest(self) -> tuple[str, Version, bool]:
         try:
-            row = document((self.go.root / self.how.staging).read_text())
+            if self.how.staging is True:
+                row = document(self.proposal.read_text())
+                tips = strings(row, "tips", self.count)
+                require(row.get("policy") == self.settings and row.get("name") == live_pair.key(dict(zip(self.ids, tips, strict=True))), "Invalid hand-in.")
+            else:
+                row = document((self.go.root / self.how.staging).read_text())
         except OSError as exc:
             raise live.Unseen("live_manifest", "Cannot read the staging release.") from exc
         name = row.get("name")
@@ -88,9 +110,14 @@ class Project:
             lands = landing.Lands(self.config, root)
             lands.kept["watch"] = own_changes.identity(root)
             direct = set(calm_git.look(root, "rev-list", "--first-parent", pin, "--").decode().split())
+            squashes = live_pair.squashes(root, lands.kept.get("came_as", {}), direct)
             words = its.verdicts(direct)
             prior = {x.ids[0] for x in words if not x.yes and x.ids[0] in direct} - since.keys() - {base}
-            answers = who_read.answers(state, root, [*since, base, *prior], [], words, now, lets_in=True, answered=its.reads.answered())
+            targets = [*dict.fromkeys([*since, base, *prior, *squashes])]
+            answers = who_read.answers(state, root, targets, [], words, now, lets_in=True, answered=its.reads.answered())
+            for source, commit in squashes.items():
+                if commit in since and answers[commit].state == who_read.NOBODY and answers[source].state == who_read.YES:
+                    answers[commit] = answers[source]
             live.joined(lands, its, pin, since, answers)
             refused |= any(x.state in (who_read.NO, who_read.LOOK) for x in answers.values())
             approved &= all(answers[x].state == who_read.YES or len(one.parents) == 2 and not one.files for x, one in since.items())
@@ -134,7 +161,16 @@ class Project:
                 checked = live.call(how.check, root, {"COMMIT": pin, "LIVE": base}, how.limit_s, self.log)
                 require(checked.code == 0, "A member check did not pass.")
         env = {"COMMITS": json.dumps(pins), "RELEASE": name}
-        require(self.command(self.how.check, env).code == 0, "Required checks did not pass.")
+        checked = self.command(self.how.check, env)
+        require(checked.code == 0, "Required checks did not pass.")
+        if self.how.staging is True:
+            record = document(self.proposal.read_text())
+            try:
+                evidence = document(checked.text)
+                safe = evidence.get("reversible") is True and evidence.get("name") == name and evidence.get("commits") == list(pins)
+            except live.Unseen:
+                safe = False
+            files.atomic_write(self.proposal, json.dumps(record | {"reversible": safe}).encode())
         if self.file.exists():
             stored = document(self.file.read_text())
             old = release(stored, self.count)
@@ -164,5 +200,10 @@ class Project:
         result: Row = {"production": asdict(observed), "operation": operation}
         if build:
             with files.exclusive_lock(self.go.folder / "one.lock", timeout_s=0):
+                if self.how.staging is True:
+                    state = cast(Row, files.read_state(self.go.folder / "stages.json"))
+                    require(not state.get("pending") and not state.get("returning") and not state.get("alert"), "A previous release needs attention.")
+                    used = {observed.name, *state.get("rejected", ()), *(item["release"]["name"] for item in state.get("history", ()))}
+                    require(self.bind(observed.commits, used), "No complete approved hand-in has landed.")
                 result["prepared"] = asdict(self.prepare(observed.commits)[0])
         return result

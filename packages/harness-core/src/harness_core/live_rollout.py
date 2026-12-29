@@ -122,7 +122,8 @@ class Rollout(Project):
             self.alert(f"{target} command {operation} failed. Check the running release before continuing.")
         require(result == "watch", f"Awaiting a definitive observation of {target} operation {operation}.")
         if target == STAGE and intent["back"]:
-            self.save(pending=None, visit=None, prediction="", withdraw=None)
+            self.save(pending=None, visit=None, prediction="", withdraw=None, remove_stage=None, verify_stage=intent)
+            self.verify_stage()
         elif target == STAGE:
             visit = self.visit()
             require((visit.release, visit.id) == (wanted, operation), "Stale staging operation.")
@@ -134,6 +135,8 @@ class Rollout(Project):
         history: list[Row] = self.data["history"]
         wanted = release(intent["wanted"], self.count)
         if intent["back"]:
+            if not self.data.get("remove_stage"):
+                self.data["remove_stage"] = history[0]
             at = next(n for n, item in enumerate(history) if release(item["release"], self.count) == wanted)
             history = history[at:]
             history[0] = {**history[0], "proven": False, "operation": intent["operation"], "at": time.time(), "prediction": False}
@@ -174,19 +177,42 @@ class Rollout(Project):
 
         self.send(STAGE, full, visit.id, previous, check)
 
+    def verify_stage(self) -> None:
+        intent = self.data["verify_stage"]
+        wanted = release(intent["wanted"], self.count)
+        try:
+            self.healthy(STAGE, wanted, intent["operation"], tasks=True)
+        except Regression as exc:
+            self.alert(f"Staging failed after the return to {wanted.name}. Decide now. {exc.said}")
+        self.save(verify_stage=None)
+
+    def restore_stage(self) -> None:
+        removed = self.data["remove_stage"]
+        rejected = release(removed["release"], self.count)
+        observed, actual, status, _ = self.seen(STAGE)
+        require(status == "ok", "Staging has not confirmed the running release.")
+        if rejected != observed:
+            self.save(remove_stage=None)
+            return
+        self.back_on_stage(rejected, actual)
+
+    def back_on_stage(self, rejected: Release, operation: str) -> None:
+        wanted = self.running()
+
+        def check(facts: landing.Said) -> None:
+            decision = self.votes(facts, wanted.commits, wanted.commits)
+            require(decision.approved and not decision.held, "The production release cannot be restored to staging.")
+            self.observe(STAGE, rejected, operation)
+            self.observe(PRODUCTION, wanted, self.data["history"][0]["operation"])
+
+        self.send(STAGE, wanted, token_hex(16), operation, check, back=True)
+
     def withdraw(self, why: str) -> None:
         visit, wanted = self.visit(), self.running()
         self.save(withdraw=why, prediction="", rejected=list(dict.fromkeys([*self.data["rejected"], visit.release.name])))
         if self.data["safe"] is not True:
             self.alert(f"Cannot reverse the data changes on staging. Decide now. {why}")
-
-        def check(facts: landing.Said) -> None:
-            decision = self.votes(facts, wanted.commits, wanted.commits)
-            require(decision.approved and not decision.held, "The production release cannot be restored to staging.")
-            self.observe(STAGE, visit.release, visit.id)
-            self.observe(PRODUCTION, wanted, self.data["history"][0]["operation"])
-
-        self.send(STAGE, wanted, token_hex(16), visit.id, check, back=True)
+        self.back_on_stage(visit.release, visit.id)
         raise live.Unseen("live_withdrawn", f"Staging returned to {wanted.name}. {why}")
 
     def watch(self) -> None:

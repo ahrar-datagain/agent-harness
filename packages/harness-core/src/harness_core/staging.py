@@ -4,7 +4,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import cast
 
-from harness_core import calm_git, files, landing, live, neighbours, paths, promotion, who_hears, who_read
+from harness_core import calm_git, files, landing, live, live_pair, neighbours, paths, promotion, who_hears, who_read
 from harness_core.live_release import Row, release, require, strings
 from harness_core.live_rollout import PRODUCTION, STAGE, Regression, Rollout
 from harness_core.promotion import Release, Version
@@ -59,15 +59,17 @@ class Stages(Rollout):
             lands = landing.Lands(self.config, root)
             lands.kept["watch"] = self.ids[index]
             joins = lands.joins(line)
-            pins = {tip for piece in joins for tip in piece.tips} | set(direct)
+            squashes = live_pair.squashes(root, lands.kept.get("came_as", {}), set(direct))
+            pins = {tip for piece in joins for tip in piece.tips} | set(direct) | squashes.keys()
             bad = landing.refusals(self.config.state, root, line, facts, pins & tips, self.ids[index])
             if not bad:
                 continue
+            denied = {squashes[x] for x in bad if x in squashes}
             by_commit = {x.commit: x for x in joins if x.tips.intersection(bad)}
             taken = {x.back: x.commit for x in by_commit.values() if x.back}
             blocked, active = set[str](), set[str]()
             for commit in reversed(direct):
-                if commit in by_commit or commit in bad:
+                if commit in by_commit or commit in bad or commit in denied:
                     active.add(commit)
                 active.discard(taken.get(commit, ""))
                 if active:
@@ -124,6 +126,8 @@ class Stages(Rollout):
             latest["proven"] = True
             counted = promotion.predictions(self.correct(), one, matched=True) if latest["prediction"] else self.correct()
             self.save(history=history, correct=counted)
+        if self.data.get("remove_stage"):
+            self.restore_stage()
 
     def decision(self, facts: landing.Said, requested: str) -> bool:
         visit = self.visit()
@@ -180,6 +184,8 @@ class Stages(Rollout):
         previous = self.running()
         if self.data.get("pending"):
             self.reconcile()
+        if self.data.get("verify_stage"):
+            self.verify_stage()
         if why := self.data.get("withdraw"):
             self.withdraw(why)
         self.monitor()
@@ -188,6 +194,10 @@ class Stages(Rollout):
             return self.data
         if requested:
             require(self.data.get("visit") and self.visit().id == requested, "This staging visit is no longer current.")
+        used = {*self.data["rejected"], *(item["release"]["name"] for item in self.data["history"])}
+        if not self.bind(self.running().commits, used):
+            require(not requested and not self.data.get("visit"), "The pair for this visit is unavailable.")
+            return self.data
         name, pins, safe = self.manifest()
         if pins == self.running().commits:
             require(not requested, "Already running.")
@@ -232,7 +242,7 @@ def due(config: paths.HarnessPaths, root: Path, how: live.Plan, now: float) -> N
     visit: Row = data.get("visit") or {}
     until = visit.get("ways_at", 0) + promotion.QUIET
     delay = 30 if data.get("pending") or visit else 120
-    manifest = root / how.staging
+    manifest = folder / "pair.json" if how.staging is True else root / how.staging
     signs = [manifest.stat().st_mtime_ns if manifest.is_file() else 0, max((w.at for w in who_read.known(config.state, now)[0]), default=0)]
     at = before.get("at", 0)
     if before.get("signs") == signs and at <= now < at + delay and not at < until <= now:
