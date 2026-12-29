@@ -89,15 +89,12 @@ def _samples(entry: Report, result: Report) -> None:
     if not evidence:
         print("    Local evidence unavailable for this line.")
         return
-    for group, days in result["evidence_windows_days"].items():
-        scope = "all tasks" if group == "operations" else result["kind"]
-        if group == "quality" and evidence["kind_sample_size"]:
-            scope += f" n={evidence['kind_sample_size']}"
-        samples = [
-            f"{key} {s['count']}/{s['sample_size']}" if s else f"{key} unavailable"
-            for key, s in evidence[group].items()
-        ]
-        print(f"    {scope} · {days}d · " + ", ".join(samples))
+    samples = [
+        f"{key} {s['count']}/{s['sample_size']}" if s else f"{key} unavailable"
+        for key, s in evidence["operations"].items()
+    ]
+    days = result["evidence_windows_days"]["operations"]
+    print(f"    all tasks · {days}d · " + ", ".join(samples))
 
 
 def _advice(result: Report) -> None:

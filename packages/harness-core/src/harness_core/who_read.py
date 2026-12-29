@@ -93,8 +93,7 @@ def store(state: Path) -> Path:
 
 
 def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
-    """Take in what was said since the last look, and right away if a verdict has come since then: it leaves together with all that was said
-    before it. A yes counts only in an answer of one's own. In a message to somebody it can be an
+    """Take in what was said since the last look. A yes counts only in an answer of one's own. In a message to somebody it can be an
     order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is.
 
     Whatever it couldn't take in until `now`, however little, is said to all, and holds until a look has it: a no can be in there."""
@@ -102,7 +101,7 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
     with migration_view.opened(at) as db:
         kept: Row = migration_view.kept(db, "cursor") if db else {}
     before: Row = kept.get("cursor", {"at": now - older_read.WATCHED_S})
-    if 0 <= now - before["at"] < EACH_S and not at_once and not _readings(state, before["at"] + 60):  # fmt: skip
+    if 0 <= now - before["at"] < EACH_S and not at_once:
         return
     before = {**before, "at": min(before["at"], now) - ("span" not in before) * SHOWN_S}  # fmt: skip
     texts, cursor = older_read.messages(here, before, now, ("READY",))

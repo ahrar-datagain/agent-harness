@@ -87,7 +87,7 @@ def read_program(words: list[str]) -> bool:
             and (
                 (args[0] == "creds" and args[1] in ("has", "list", "status"))
                 or (args[0] == "vault" and args[1] in ("list", "read", "uses"))
-                or args[:2] == ["hooks", "status"]
+                or args[:3] == ["hooks", "loss", "status"]
             )
             or args == ["vault"]
         )

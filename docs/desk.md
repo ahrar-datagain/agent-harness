@@ -127,7 +127,8 @@ looked for, if a small one isn't there whole, or if all of it is less than ten l
 it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
 machine that can see what runs says that it is live, and none that can't takes that back.
 
-You have to have read the hand-in first if its commit can be somebody else's. It is their own only if T3 has this folder for their thread
+What goes [onto the main line by itself](parity.md#onto-the-line) with its yes leaves the desk with that. Otherwise you have to have read the hand-in first if its
+commit can be somebody else's. It is their own only if T3 has this folder for their thread
 alone, if they began before it was made there, and if nobody else has handed in the same one before. A hand-in without a new commit says
 something else, perhaps that the commit was forgotten, so it stays until you take it.
 
@@ -136,7 +137,7 @@ Between two steps you read by yourself what is new:
 | What | When |
 | --- | --- |
 | A question, somebody who is stuck, a don't | At once, as a message. If none came within a minute, at your next step |
-| What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once |
+| What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once. Where pieces go [onto the main line by themselves](parity.md#onto-the-line): only what wasn't done or is different from the order, once, in one line at your next step. All of it only once nothing has moved it for an hour, with what holds it up |
 | Reports | At the beginning of a turn, and then every 10 minutes at most |
 
 A line is short there: what is ready, how it was read, and what is missing or different. What was asked for and seen stands in
@@ -200,20 +201,16 @@ card could be read there. That a project stays on a machine by a setting is
 asked once, if agents work on it there. What this machine lacks of [what holds on every machine](everywhere.md) is there as
 well. What nobody has to do anything about, and what belongs to a provider that nobody uses
 there, is not said. It goes to whoever leads the harness. **Whoever leads its machines runs `harness desk take-over machines`
-once** and gets it instead, but for accounts, sign-ins and what only an installation puts right.
+once** and gets it instead, but for sign-ins and what only an installation puts right.
 
 **What will soon be used up is said before it stops somebody,** as one line that stays the same until it is over:
 
-- **The week of an account,** once 80 % of it is used or it ends within three hours, by the pace of the last hour, and only if
-  that is before the next week begins. Machines with the same account say it together. It is said twice at most: once more if
-  it ends within three hours and the first line had said later than that. The line goes with the week or with the last machine that
-  has the account. If one that it names has switched, it names those that are left. 80 % alone is too late: on 25 December 2026 a whole week went in nine hours. Its five hours are
-  not said, because threads [go on by themselves](#an-empty-account).
-  It is there to plan with. The owner switches accounts themselves, so nobody asks them to.
 - **The disk,** as `harness disk` says it, once it is full within five days.
 - **The file watchers** that Linux gives one user, from 80 % on and until it is less than 60 %.
 - **An AGENTS.md of which Codex or Gemini reads only a part.** They leave out the rest and tell nobody. One machine says it: the
   first by name of those on which an agent worked on the project in the last week.
+
+An account that is used up has no line of its own. Its owner takes care of it, and a lead hears of a thread that stands still because of it: [an empty account](#an-empty-account).
 
 **A machine or account that doesn't get the versions of the harness says so too,** once, until it has caught up: its name, its
 version, since when, and why the next one was refused, in the words of whoever did that. It goes to whoever leads the harness. More
@@ -426,7 +423,7 @@ Nobody switches an account or a sign-in.
 
 | Day | What happens |
 | --- | --- |
-| The lead rests | An unread hand-in wakes the lead even if they were working when it arrived. Its writer sends nothing beside it |
+| The lead rests | An unread hand-in wakes the lead even if they were working when it arrived. Its writer sends nothing beside it. One that [goes onto the main line by itself](parity.md#onto-the-line) wakes nobody, unless nothing has moved it for an hour |
 | A turn of 40 minutes | Lines at a break. Nobody gets into one long command, T3 can't either |
 | A summary | What is open is in `harness desk`, not in the conversation. At the beginning of a turn, once in an hour, the lead reads how much that is |
 | The lead or the agent has moved to another machine | The desk follows, with all that was said before |
