@@ -53,6 +53,7 @@ NEW: Final = (
     "when the commit of each reading was handed in",
     "since when a turn that hasn't begun waits for its start",
     "when a hand-in was said that a verdict has renewed",
+    "whose hand-in waits for a reader",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -557,7 +558,8 @@ def _readings(said: Any) -> Row:
         return {**its, "stops": int(bool(row["stops"])), "at": _time(row["at"])}
 
     def wait(row: Row) -> Row:
-        return {"tip": _id(row["tip"]), "why": _texts(400)(row["why"])}
+        whose = {"thread": _id(row["thread"])} if row.get("thread") else {}
+        return {**whose, "tip": _id(row["tip"]), "why": _texts(400)(row["why"])}
 
     def repository(row: Row) -> Row:
         return {

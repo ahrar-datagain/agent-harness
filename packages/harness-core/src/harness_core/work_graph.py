@@ -789,13 +789,13 @@ class Look:
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
-            elif not plan and not read and hand.tip not in self.reads.waits and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
+            elif not plan and not read and not self.reads.why_waits(who.address, hand.tip) and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
                 self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")  # fmt: skip
             else:
                 stop = self.reads.stopped(self.world.now(lead), unit) if lead else None
-                why = "readers are stopped" if stop else self.reads.waits.get(hand.tip, "") or (read.why if read else "")  # fmt: skip
+                why = "readers are stopped" if stop else self.reads.why_waits(who.address, hand.tip) or (read.why if read else "")  # fmt: skip
                 from harness_core import fresh_readers
 
                 decides = fresh_readers.needs_name(why)
