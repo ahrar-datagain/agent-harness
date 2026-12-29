@@ -51,7 +51,7 @@ def add(sub: Any) -> Mapping[str, Any]:
     how = plan.add_mutually_exclusive_group()
     how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever can begin now. Or as JSON, the target that T3's delegate_task takes")
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")
-    how.add_argument("--nobody", action="store_true", help="nobody has to read it")
+    how.add_argument("--nobody", action="store_true", help="waive review, which can let the change land even while a manual review is pending")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")
     stop = sub.add_parser(
         "stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more"
