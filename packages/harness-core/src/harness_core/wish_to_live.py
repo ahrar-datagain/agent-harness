@@ -24,6 +24,7 @@ from harness_core import (
     live,
     older,
     older_git,
+    own_changes,
     parity,
     paths,
     readings,
@@ -62,7 +63,7 @@ def _named(commit: Any) -> set[str]:
     return {*ISSUE_KEY_RE.findall(commit.title)} or {one for one in lines if ISSUE_KEY_RE.fullmatch(one)}  # fmt: skip
 
 
-def _brought(versions: Sequence[_Version], commits: _Commits) -> dict[str, _Version]:
+def first_live(versions: Sequence[_Version], commits: _Commits) -> dict[str, _Version]:
     """With which version each commit went live first."""
     found: dict[str, _Version] = {}
     for version in versions:
@@ -98,14 +99,14 @@ class _Verdict(NamedTuple):
     same: bool = True
 
 
-def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], answered: Collection[tuple[str, str]], now: float) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
+def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], answered: Collection[tuple[str, str]]) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
     """By the record that the release asks too, as it was when each commit went live: by its number, or the same change under another one.
     A no holds until its own reader takes it back, and has answered every hand-in before it. A repair can lie in a commit that names no ticket
     or another one, so it is asked for all. And those of which that record can't say it clearly."""
     found: dict[str, _Verdict] = {}
     unsure = set[str]()
     until = {one: at for one, (_, at) in brought.items()}
-    answers = who_read.answers(state, repo, [*brought], [base], heard, now, answered=answered, until=until)  # fmt: skip
+    answers = who_read.answers(state, repo, [*brought], [base], heard, None, answered=answered, until=until)  # fmt: skip
     for commit in wanted:
         answer = answers[commit]
         if word := answer.since:
@@ -251,7 +252,7 @@ def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callabl
     if not there:
         return 0.0, {}
     commits = live.between(root, there[0].old, there[-1].new)
-    brought = _brought([(one.new, one.seen_at) for one in there], commits)
+    brought = first_live([(one.new, one.seen_at) for one in there], commits)
     by: defaultdict[tuple[_Version, str], list[str]] = defaultdict(list)
     for one in commits:
         for key in filter(wants, _named(commits[one]) if one in brought else ()):
@@ -260,7 +261,7 @@ def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callabl
     if by:
         wanted = {one for its in by.values() for one in its}
         here = {id_: one for id_, one in ours.items() if one.repo == repo}
-        verdicts, unsure = _said(state, root, there[0].old, brought, wanted, said, here, answered, world.at)  # fmt: skip
+        verdicts, unsure = _said(state, root, there[0].old, brought, wanted, said, here, answered)  # fmt: skip
         more, short = _alike(root, there[-1].new, commits, brought, wanted - verdicts.keys() - unsure, here.values())  # fmt: skip
         verdicts, unsure = {**verdicts, **more}, unsure | short
         made = parity.history(root, {there[-1].new}, [there[0].old])[1]
@@ -273,7 +274,13 @@ def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callabl
     return there[0].seen_at, parts
 
 
-def of(state: Path, world: desk.World, keys: Collection[str] = ()) -> dict[str, Row]:
+def of(
+    state: Path,
+    world: desk.World,
+    keys: Collection[str] = (),
+    *,
+    repository: Path | None = None,
+) -> dict[str, Row]:
     """Each of these tickets, or without any all that a version seen here has brought. Times are seconds since 1970, and hours have
     `_h`. `known` says since when the versions of each repository are recorded here, and `gaps` which ones couldn't be read. What a
     machine that is away has told until then holds. If words of readers can be missing for any other reason, nobody can say "nobody"."""
@@ -286,7 +293,12 @@ def of(state: Path, world: desk.World, keys: Collection[str] = ()) -> dict[str, 
     reads = readings.known(state, world, world.at)
     ours = {one.id: one._replace(began=_began(world, one)) for one in reads.readings if one.state in (readings.GO, readings.FIX)}  # fmt: skip
     heard = said, whole, ours, reads.answered()
-    for repo, root in sorted(older.repositories(state).items()):
+    roots = (
+        older.repositories(state)
+        if repository is None
+        else {own_changes.identity(repository): repository}
+    )
+    for repo, root in sorted(roots.items()):
         if not (state / "live" / repo[:16] / "runs.json").exists():
             continue
         try:

@@ -171,3 +171,28 @@ What Git was asked about two commits is kept in `graph/` in the state folder of 
 compared every minute, and can be deleted at any time.
 
 `packages/harness-core/src/harness_core/work_graph.py` works it out, `project_views.py` sends it, `wish_to_live.py` adds up a ticket, and `harness_cli/graph.py` is the command.
+
+## The page of one change
+
+On the machine that saw the releases, in the repository, run
+`python -m harness_core.change_page PROJECT COMMIT` with the Python of the harness.
+Give the Colophon project key and one or more hand-in commits. It prints the HTML.
+Add `--publish` to send the pages privately to the workspace. For a separate release
+log use `--releases FILE` with its newest-first list `last`. Only entries marked
+`is live` count.
+
+The title is the sentence for people. A change with no sentence or with `nothing`
+has no page. The comparison comes from the [hand-in](desk.md), then the [main
+ways](ways.md). Each difference belongs to the smallest hand-in containing the
+commit the verdict names. A writer can explain why a change cannot be shown.
+If a machine is away, run the same command later to pick up its pictures.
+
+One site holds a project's month. Keep the generated folders under `changes/` in
+the publisher's state directory with that publisher. They hold the previous pages
+and their addresses. A correction to the title leaves the address alone. A second
+send with the same files creates no version. A new send checks the sign-in gate.
+
+For the comparison a picture pair takes precedence. Otherwise the reviewer
+supplies up to four rows about the title, each with a label and the two results.
+In their absence a writer's two texts count only if neither exceeds four lines.
+The rest stays on the ticket. A missing example says so on the page.

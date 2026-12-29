@@ -10,6 +10,7 @@ from pathlib import Path
 from invented import ENV, HOME, SHOP, git, harness, note, shop, t3
 
 from harness_core import (
+    change_page,
     live,
     neighbours,
     neighbours_look,
@@ -79,7 +80,7 @@ def hand_in(step: str, line: str, verdicts: dict[str, str]) -> None:
         git("add", ".", at=at)
         git("commit", "-qm", f"Piece {name}", at=at)
         tips[name] = commit(f"t3/{name}")
-        harness(step, "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
+        harness(step, "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "The first item is in the list." if name=="one" else "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
         now = time.time()
         rows.append({"id": f"{n:08x}", "thread": f"mcp:{name}", "unit": name.upper(), "lead": "environment-here\tmcp:lead", "repo": first, "base": commit(line), "tip": tips[name], "round": 1, "target": "{}", "own": "claudeAgent/claude-opus-5-6", "at": now, "state": said, "began": now, "ended": now, "reader": "environment-here\tmcp:reader", "model": "codex/gpt-6.3-astra", "found": json.dumps(["HIGH src/two.py:1 wrong"] if said == "fix" else [])})  # fmt: skip
     with readings.writing(config.state) as db:
@@ -95,6 +96,11 @@ while runs.read_text().strip() != commit("main") and time.monotonic() < until:
     time.sleep(0.5)
 there = [name for name, tip in tips.items() if subprocess.run(["git", "merge-base", "--is-ancestor", tip, runs.read_text().strip()], cwd=SHOP, env=ENV).returncode == 0]  # fmt: skip
 note("3-live", f"Live now: {', '.join(there) or 'nothing new'}. Files there: {', '.join(sorted(x.name for x in Path(SHOP / 'src').glob('*.py')))}")  # fmt: skip
+pages, names = change_page.records(SHOP, "SHOP")
+for site in change_page.make("SHOP", pages, names, {}).values():
+    for path, body in site.items():
+        if path.endswith(".html"):
+            note("3-change", body.decode().partition("<h1>")[2].partition("</h1>")[0])
 git("push", "-q", "origin", "main")
 hand_in("4-ready", "origin/main", {"four": "go"})
 gh = HOME / ".local/bin/gh"

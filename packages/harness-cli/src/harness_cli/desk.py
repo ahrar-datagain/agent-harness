@@ -241,13 +241,12 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
 
 def _outputs(opts: argparse.Namespace, texts: _Texts) -> tuple[str, str, list[str]]:
     """What came out before and what comes out now, and what their writer has to hear of them."""
-    if opts.before.startswith("nothing:") and not opts.now:
-        why = texts(
-            opts.before.removeprefix("nothing:"), "why it can't be shown", board.WIDTH
-        )
+    word, colon, reason = opts.before.partition(":")
+    if colon and word.strip().casefold() == board.NOTHING and not opts.now:
+        why = texts(reason, "why it can't be shown", board.WIDTH)
         return "", texts.sees(partial(board.fits, why), "") if why else "", []
     if bool(opts.before) != bool(opts.now):
-        texts.lacks("desk_one_output", f"Name both files, --before FILE and --now FILE, or neither. For what didn't exist: --before {board.NOTHING}.")  # fmt: skip
+        texts.lacks("desk_one_output", f"Name both files, --before FILE and --now FILE, or neither. For what didn't exist: --before {board.NOTHING}. If you can't show it, use --before 'nothing: WHY' alone.")  # fmt: skip
     if not opts.before or not opts.now:
         return "", "", []
     before = texts.sees(partial(board.output, opts.before, "--before"), ("", ""))

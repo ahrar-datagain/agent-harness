@@ -281,7 +281,7 @@ def _about(repo: Path, ids: Collection[str]) -> dict[str, _About]:
     return {row[0]: _About(row[1], tuple(_PICKED.findall(row[2]))) for row in rows if len(row) == 3}  # fmt: skip
 
 
-def _here(state: Path, repo: Path, ids: Collection[str], now: float) -> set[str]:
+def _here(state: Path, repo: Path, ids: Collection[str], now: float | None) -> set[str]:
     """Those that this repository has. Git looks long for one that it doesn't have, and half of what readers name is in another
     repository. So what that one has isn't asked, unless it shares some commits with this one. What was here once is asked again,
     because Git clears away what no branch has."""
@@ -298,7 +298,7 @@ def _here(state: Path, repo: Path, ids: Collection[str], now: float) -> set[str]
     return found & {*ids}
 
 
-def _patches(state: Path, repo: Path, ids: Collection[str], now: float) -> dict[str, str]:  # fmt: skip
+def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None) -> dict[str, str]:  # fmt: skip
     """What each of them changes, as Git counts it, for those that change something. That never changes, so it is asked once."""
     with migration_view.opened(store(state)) as db:
         known: dict[str, str] = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)).fetchall()) if db else {}  # fmt: skip
@@ -311,8 +311,8 @@ def _patches(state: Path, repo: Path, ids: Collection[str], now: float) -> dict[
     return {x: known[x] for x in ids if known[x]}
 
 
-def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None:
-    if found:
+def _keep(state: Path, about: str, found: Mapping[str, str], now: float | None) -> None:
+    if found and now is not None:
         with migration_view.writing(state, store(state), also=_DDL) as db:
             db.executemany("INSERT OR REPLACE INTO read_ids(about, id, said, at) VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
@@ -335,10 +335,10 @@ def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str,
     return {(low, tip) for low, tip in deep if any(below.get(end, 0) & bit[low] for end in ends_at[tip])}  # fmt: skip
 
 
-def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
+def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float | None, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
     """Who has read each of these commits, or who had by the time that `until` names for it: a repair counts if it was there by then as well.
     If nobody has named a commit, a no counts to another one with its title that isn't here: it was changed on the way to the line. A yes to
-    that one never counts for it, because nobody has read what was changed.
+    that one never counts for it, because nobody has read what was changed. With no `now` the lookup cache is only read.
     A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the answer only a reader that the harness
     has asked says yes, because only there it is known that somebody else has written it. A line that anybody can write still says no, and
     takes back a no of its own. `answered` are the readings of which one repairs the other (`readings.answered`)."""
