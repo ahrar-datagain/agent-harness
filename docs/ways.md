@@ -86,7 +86,8 @@ one changed a file the page uses, that change gets the pair. Otherwise the recor
 
 `harness ways try BASE..TIP` lays out both versions and leaves them to whoever wants to use them, above all to [the reader of a piece](readings.md).
 It prints three commands, `use old`, `use new` and `use after` (the new version on what the old one has left), and which of the main ways came out
-differently. For this repository that takes half a minute, or a whole one the first time.
+differently. For this repository that takes half a minute, or a whole one the first time. A version from before the way `real`
+goes all its ways instead, and that took two.
 
 - **Each version is built and has a home of its own.** Its code lies there with Git, and what is published there is the version before. A program with
   `start` is started by whoever uses it.

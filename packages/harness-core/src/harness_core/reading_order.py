@@ -26,7 +26,7 @@ Then use what the repair changed, and what that reaches."""
 _MORE: Final = " What in them is more than the repair you read like a finished piece."  # fmt: skip
 
 USE: Final = """\
-USE IT. `harness ways try {range}` lays out both versions and names the everyday questions that the new one answers \
+USE IT. `harness ways try {range}` lays out both versions, in up to three minutes, and names the everyday questions that the new one answers \
 differently: wanted, or broken? Then do what its people do with it, beside the version before: on what that one has left, twice in a \
 row, from another machine, on a full list, while somebody else works there. Go through all that uses what changed \
 (`harness reach --users {range}`)."""
