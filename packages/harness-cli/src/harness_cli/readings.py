@@ -18,6 +18,7 @@ from harness_core import (
     fresh_readers,
     handed,
     kept_messages,
+    landing,
     neighbours,
     older,
     own_changes,
@@ -83,8 +84,8 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
     if not commits:
         raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")
     words_, missing = who_read.known(state, now)
-    answered = readings.known(state, desk.world(state, mine[0]), now).answered()
-    found = who_read.answers(state, repo, commits, below, words_, now, answered=answered)
+    reads = readings.known(state, desk.world(state, mine[0]), now, commits)
+    found = who_read.answers(state, repo, commits, below, who_read.with_verdicts(words_, reads), now, answered=reads.answered())
     here = neighbours.name_here(state) or "this machine"
 
     def told(w: who_read.Word) -> Row:
@@ -190,14 +191,15 @@ def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:
     units = _units(opts.units)
     readings.says(state, mine, units, stops, now)
-    desk.spread(state, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
+    answered = [] if stops else _answered(state, its, mine, units, now)
+    desk.spread(state, now)
     whose = "" if mine[1] else ", whoever leads it"
     named = ", ".join(units) or ("every unit" if whose else "all your units")
     if not stops:
         still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]
-        out += _answered(state, its, mine, units, now)
+        out += answered
         if not units and (left := its.dropped_by(mine)):
             out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")
         if still:
@@ -228,21 +230,14 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
 
 
 def _answered(state: Path, its: readings.Known, lead: Address, units: Collection[str], now: float) -> list[str]:
-    said, out = "Go on, with new rounds", list[str]()
+    out = list[str]()
     for ask in its.world.of(lead)[1] if lead[1] else ():
         about = ask.kind == desk.STUCK and ask.text.startswith(readings.STOOD)
         if about and (ask.unit in units or not units):
+            said = f"Go on, with new rounds. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`."
             desk.answer(state, its.world, lead, ask.id, said, now)
-            to = its.world.now(ask.sender)
-            if held := desk.held(its.world, to):
-                out.append(f"{ask.unit} {held}")
-            elif desk.state_of(its.world, to) not in desk.WORKS:
-                wakes = desk.message(
-                    its.world,
-                    to,
-                    f'To "{ask.text}": {said}. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`.',
-                )
-                out.append(f"{ask.unit} rests. This wakes them: {wakes}")
+            if desk.state_of(its.world, its.world.now(ask.sender)) not in desk.WORKS:
+                out.append(desk.answer_comes(its.world, ask, said))
     return out
 
 
@@ -428,6 +423,9 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     theirs = step.reading and step.reading.state == readings.OPEN and readings.shared(its, step.reading, mine)
     if step.reading and not theirs:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
+    needed, merged = landing.to_read(state, its, piece) if not step.reading else (None, set[str]())
+    if needed == {}:
+        return {"why": "covered"}, ["Everything that needs a reader already has its yes."]
     barred = bool(step.why and not step.unnamed and not theirs)
     read = readings.read_before(its, mine, lead, unit, piece)
     try:
@@ -437,10 +435,12 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
         if barred:
             return {"why": step.why}, [step.why]
         raise
+    if needed and len(needed) == 1 and (files := needed.get(piece.tip)):
+        piece = piece._replace(around=((f"Read only the merge resolution with `git show --remerge-diff {piece.tip}`", files),))
     piece, missing = _pictures(piece, mine[1], changed)
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])
     piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})
-    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket)
+    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged)
 
     def reply(info: Row, lines: list[str]) -> Said:
         if missing:

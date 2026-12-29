@@ -15,6 +15,7 @@ from functools import cache, partial
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from urllib.parse import quote, urlencode, urlunsplit
 
 from harness_core import files, migration_view, neighbours, paths, t3_runs, threads
 from harness_core.errors import HarnessError
@@ -212,10 +213,30 @@ def store(state: Path) -> Path:
     return state / "words" / "all.sqlite3"
 
 
-def owner_prompt(thread: str, prompt: str) -> bool:
-    whole = prompt.strip()
+def _citation_links(body: str) -> str:
+    text, tag, extra = body.rpartition("\n\n<assistant_citations>")
+    if not tag or not extra.endswith("</assistant_citations>"):
+        return body
+    links: dict[str, str] = {}
+    try:
+        data = json.loads(extra[extra.index("[") :].removesuffix("</assistant_citations>"))
+        for entry in data:
+            citation = entry["citation"]
+            path = "/".join(quote(citation[key], safe="") for key in ("environmentId", "threadId", "messageId"))
+            fields = {key: citation[key] for key in ("text", "start", "end", "prefix", "suffix")}
+            if "comment" in citation:
+                fields["comment"] = citation["comment"]
+            query = urlencode(fields, safe="*").replace("~", "%7E")
+            url = urlunsplit(("t3-citation", "v1", path, query, ""))
+            links[entry["id"]] = f"[Assistant quote]({url})"
+    except KeyError, TypeError, ValueError:
+        return body
+    return re.sub(r"\[(assistant-quote-\d+)\]", lambda m: links.get(m[1], m[0]), text)
+
+
+def _prompt_source(whole: str) -> str:
     body = re.sub(
-        r"^<(t3_code(?:_orchestration)?_instructions)>.*?</\1>\s*",
+        r"^<t3_code_instructions>.*?</t3_code_instructions>\s*",
         "",
         whole,
         count=1,
@@ -223,6 +244,24 @@ def owner_prompt(thread: str, prompt: str) -> bool:
     )
     if body.startswith("<user_request>") and "</user_request>" in body:
         body = body.removeprefix("<user_request>").rpartition("</user_request>")[0].strip()
+    if body.startswith("Note: T3 Code stopped your previous turn because of a server error"):
+        body = body.partition("\n\nUser message:\n")[2] or body
+    body = re.split(r'\n\n\[Attached (?:image|file) "[^\n]*" is saved at: ', body, maxsplit=1)[0]
+    body = body.partition('\n\n<t3_context version="1">')[0]
+
+    def context(marker: re.Match[str]) -> str:
+        kind, label, ref = marker.groups()
+        image = "!" if kind == "Image" else ""
+        url = urlunsplit(("t3-context", "v1", f"{kind.lower()}/{ref}", "", ""))
+        return f"{image}[{label}]({url})"
+
+    body = re.sub(r"\[(Image|File): ([^\]\n;]*); ref=([a-zA-Z0-9_-]+)\]", context, body)
+    return _citation_links(body).strip()
+
+
+def owner_prompt(thread: str, prompt: str) -> bool:
+    whole = prompt.strip()
+    body = _prompt_source(whole)
     columns = {
         _RUNS: {**_COLUMNS[_RUNS], "run_id": "TEXT"},
         _ITEMS: {
@@ -259,7 +298,7 @@ def _own_errors() -> Generator[None]:
 
 
 @contextmanager
-def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
+def _writing(state: Path, wait: float = 5, reads: bool = False) -> Generator[sqlite3.Connection]:
     at = store(state)
     files.ensure_private_dir(at.parent, base=state)
     with (
@@ -269,8 +308,7 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
         files.share_sqlite(db)
         db.execute("PRAGMA synchronous=FULL")
         at.chmod(0o600)
-        db.executescript(f"BEGIN IMMEDIATE;{_DDL}")
-        try:
+        with migration_view.whole(db, at, _DDL, reads):
             if db.execute("PRAGMA user_version").fetchone()[0] < _FORM:
                 db.execute(
                     """INSERT OR IGNORE INTO listed(thread, at, until) SELECT thread, at, ? FROM words
@@ -282,10 +320,6 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
             if not db.execute("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'seen'").fetchone():
                 db.execute("ALTER TABLE notes ADD COLUMN seen TEXT NOT NULL DEFAULT ''")
             yield db
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
 
 
 @contextmanager
@@ -696,16 +730,17 @@ def _vault(t3: Any, me: str) -> Callable[[str, str], str]:
 def beside(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     with _t3() as t3:
         known = _take_in(state, t3, me, now, _STEP_S, room >= _VAULT_SAYS)
+        if known.line:
+            return known.line
         said, due = "", ""
         try:
-            left = max(0, room - len(known.line) - 2) if known.line else room
             if known.leads:
-                said = _open_ones(state, t3, known, me, now, begins, left)
-            due = _due(state, t3, me, now, left - (len(said) + 2 if said else 0), known.leads)
+                said = _open_ones(state, t3, known, me, now, begins, room)
+            due = _due(state, t3, me, now, room - (len(said) + 2 if said else 0), known.leads)
         except migration_view.Late, HarnessError, sqlite3.Error, OSError:
-            if not known.line and not said:
+            if not said:
                 raise
-    return "\n\n".join(filter(None, (known.line, said, due)))
+    return "\n\n".join(filter(None, (said, due)))
 
 
 def _promises(
@@ -807,7 +842,7 @@ def _open_ones(state: Path, t3: Any, known: _Known, me: str, now: float, begins:
             said = _reminds(db, t3, known, {me, *old}, me, now, room)
             if not said and broke <= known.shown:
                 return ""
-    with _writing(state, _STEP_S) as db:
+    with _writing(state, _STEP_S, reads=bool(said)) as db:
         db.execute(
             "UPDATE threads SET shown = max(shown, ?), told = ? WHERE thread = ?",
             (broke, now if said else known.told, me),

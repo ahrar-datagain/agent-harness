@@ -59,4 +59,4 @@ evidence and next action. Show the proposed changes with private values
 redacted. Separate generated, replayed, loaded, trusted and observed.
 Stop at preview unless installation is explicitly authorized. Keep
 unrelated entries and trust decisions intact. After an approved install,
-verify a fresh session and document how to remove just this entry.
+verify a fresh session and tell the user how to remove just this entry.

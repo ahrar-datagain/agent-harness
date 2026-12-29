@@ -133,8 +133,8 @@ def _store(state: Path) -> Path:
 
 
 @contextmanager
-def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
-    with migration_view.writing(state, _store(state), wait, also=_DDL) as db:
+def _writing(state: Path, wait: float = 5, reads: bool = False) -> Generator[sqlite3.Connection]:
+    with migration_view.writing(state, _store(state), wait, _DDL, reads) as db:
         yield db
 
 
@@ -327,8 +327,8 @@ def _lines(rows: Collection[Kept], world: desk.World, now: float) -> list[tuple[
 
 def _told(state: Path, rows: Collection[Kept], now: float, wait: float = 5) -> None:
     levels = [(_level(row, now), row.id) for row in rows]
-    with _writing(state, wait) as db:
-        db.executemany("UPDATE kept_out SET told = ? WHERE id = ?", levels)
+    with _writing(state, wait, reads=True) as db:
+        db.executemany("UPDATE kept_out SET told = max(told, ?) WHERE id = ?", levels)
 
 
 def after_sent(calls: Iterable[Mapping[str, Any]], state: Path) -> str:
@@ -360,7 +360,8 @@ def between(state: Path, thread: str, now: float, _: bool, room: int) -> str:
     rows = [row for row in _rows(state, "thread = ? AND told < 3", thread) if _level(row, now) > row.told]
     said = _twice(state, here, thread, now, room)
     if rows:
-        _alarm(state, now)
+        if at := _due(state, now):
+            neighbours.wakes_at(state, at)
         world, left, shown = desk.glimpse(state, here), room - len(said) - len(HEAD), list[Kept]()
         lines = [HEAD]
         for line, its in _lines(rows, world, now):
@@ -374,27 +375,23 @@ def between(state: Path, thread: str, now: float, _: bool, room: int) -> str:
     return said
 
 
-def _alarm(state: Path, now: float) -> None:
-    from harness_core import stopped
-
+def _due(state: Path, now: float) -> float:
     rows = _rows(state, "how = ''")
     at = [row.due if row.due > now else now + 60 for row in rows]
     at += [row.wrote + HOUR_S for row in rows if row.told < LATE and row.wrote + HOUR_S > now]
-    if at:
-        stopped.look_again(state, "kept", min(at))
+    return min(at, default=0)
 
 
-def at_look(state: Path, now: float) -> None:
+def at_look(state: Path, now: float) -> float:
     if not (here := threads.machine()):
-        return
+        return 0
     board = desk.glimpse(state, here)
     _find(state, here, [who[1] for who in board.states if who[0] == here], now, HOUR_S, looks=True)
     rows = _rows(state, "told < 3")
     if _ready(state, board, now):
         migration_view.away("from harness_core.kept_messages import goes; goes()")
     _tells(state, here, rows, now)
-    if any(row.how == OPEN for row in rows):
-        _alarm(state, now)
+    return _due(state, now) if any(row.how == OPEN for row in rows) else 0
 
 
 def _tells(state: Path, here: str, rows: Collection[Kept], now: float) -> None:
@@ -441,7 +438,8 @@ def goes() -> None:
             _goes(config, time.time())
         state, now = config.state, time.time()
         _tells(state, threads.machine(), _rows(state, "told < 3"), now)
-        _alarm(state, now)
+        if at := _due(state, now):
+            neighbours.wakes_at(state, at)
 
 
 def _goes(config: paths.HarnessPaths, now: float) -> None:
@@ -698,6 +696,6 @@ def _twice(state: Path, here: str, thread: str, now: float, room: int) -> str:
     )
     if not said or len(said) > room:
         return ""
-    with _writing(state, handed.HOOK_S) as db:
+    with _writing(state, handed.HOOK_S, reads=True) as db:
         db.executemany("UPDATE kept_given SET twice = ? WHERE id = ?", [(now, id_) for id_, _ in same])
     return said

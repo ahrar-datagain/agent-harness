@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -510,9 +511,12 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
     return result
 
 
+PATCH_UNTIL = ContextVar("patch_until", default=float("inf"))
+
+
 def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
     env = offline() | {"GIT_ALLOW_PROTOCOL": ""}
-    deadline = time.monotonic() + 120
+    deadline = min(time.monotonic() + 120, PATCH_UNTIL.get())
     with TemporaryFile() as revisions:
         revisions.write(lines(commits))
         revisions.seek(0)

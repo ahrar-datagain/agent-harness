@@ -1,21 +1,23 @@
 ---
 name: centaur
-description: "Use at task start, planning, editing, reporting, handoff and review. Project leads with captains forward wishes first. Captains, writers and reviewers check the work."
+description: "Use at task start, planning, editing, reporting, handoff and review. Project leads forward requests to captains first. Captains, writers and reviewers check the work."
 ---
 
 # Centaur
 
-**Project lead with captains** — Forward the owner's words immediately to
-the responsible captain. If the subject has none, assign a captain and
-pass on the request. Include corrections, stops and any named provider.
+**Project lead** — In every project, forward the owner's words immediately
+to the subject captain. If new work has no captain, start a visible thread
+for one first. Include corrections, stops and any named provider.
 Skip subject analysis, code, checks, provider selection and writer direction.
 Handle the owner conversation, decisions across subjects, matters captains
 cannot settle and authorized releases. Report what the captain verified.
 
 **Captain** — Own the subject through verification. Decide across pieces,
-choose providers within policy and direct writers and reviewers. Without
-captains the project lead keeps these duties. Writers decide within their
-own pieces. Apply the checks below to the work you own.
+choose providers within policy and direct writers and independent reviewers.
+Use a visible thread for each. Reserve hidden helpers for short read-only
+questions. Respect the user's authorization and host permissions for all
+starts. Writers decide within their own pieces. Apply the checks below to
+the work you own.
 
 Ask **what could change my next action?** Check it while you can still change
 course. Apply the same standard to your own work and to a teammate's handoff.
@@ -101,9 +103,9 @@ Use the [planning questions](references/hands-free.md) and [verification checks]
   it. For a repeated failure, map paths, states, races and cost before another
   patch. See [worked examples](references/examples.md) for false passes.
 - **At dispatch or handoff**, follow the [playbook](references/lead-playbook.md).
-  The captain or lead without captains checks the risky premise and combined revision. The writer
-  challenges the brief and the reviewer challenges the result. Preserve
-  the original contributor's credit.
+  The captain checks the risky premise and combined revision. The writer
+  challenges the brief and the reviewer challenges the result. Preserve the
+  original contributor's credit.
 
 ## Before reporting
 

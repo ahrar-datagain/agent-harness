@@ -1,14 +1,18 @@
 # Roles and effort
 
-The project lead forwards the owner's words to the responsible captain
-immediately. The lead handles owner contact, decisions across subjects and
-issues captains cannot settle. The lead handles authorized releases.
-Only the lead may push with the owner's authorization. Changing models leaves roles unchanged.
+In every project, including new ones, use separate visible T3 threads for
+the lead, each captain, each writer and each independent reviewer.
+Use hidden helpers only for short read-only questions. Respect stops,
+opt-outs and T3 permissions.
+
+The lead forwards the owner's words immediately to the subject captain,
+starting one first if none is assigned. The lead handles owner contact,
+decisions across subjects, issues captains cannot settle and authorized releases.
+Only the lead may push with the owner's authorization.
 
 The captain owns subject decisions, analysis, writers, provider choices and
-verification. Writers return commits and results to the captain. Without
-captains the project lead keeps those duties. The guide below applies to
-whoever directs the subject.
+verification. Writers return commits and results to the captain.
+Changing models leaves roles unchanged.
 
 When benchmark results inform a role choice, check current public
 results directly on the web at decision time. Match the task, model version,
@@ -18,9 +22,9 @@ out of searches. Project model restrictions and independent review still apply.
 
 Run trials of agents or models, which cost quota, only when the owner
 explicitly requests one. The lead runs at max and is never delegated.
-For each child, choose a capability class for the role and an effort tier for the work.
-Record the tier and the reason in both the child's title and the ticket.
-For example: `Trace duplicate messages (max: cause unknown)`.
+Choose a capability class for each role and an effort tier for the work.
+Record the tier and reason in the thread title and ticket.
+For example, `WRITER · Messages · Trace duplicates (max, cause unknown)`.
 
 ## Effort guide
 

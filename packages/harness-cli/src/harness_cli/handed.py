@@ -14,6 +14,7 @@ from harness_core import (
     desk,
     handed,
     in_hand,
+    neighbours,
     paths,
     screen,
     threads,
@@ -120,7 +121,7 @@ def _end(opts: argparse.Namespace, config: paths.HarnessPaths, _: Address, now: 
     if result == handed.HIDDEN:
         result = f"The name of its file {result}"
     id_ = handed.ends(config.state, opts.name, opts.code, said, result, now)
-    handed.tell_soon(config.state)
+    neighbours.wakes_at(config.state, now)
     return {"ok": True, "id": id_}, ["Whoever handed it out hears it now."]
 
 

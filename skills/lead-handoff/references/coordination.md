@@ -7,7 +7,7 @@ captain cannot settle or release authority.
 
 ## Inside a subject
 
-The captain directs this work. In a project without captains the lead does.
+The subject captain directs this work.
 Desk reports reach the agent's immediate lead across machines.
 
 - Answer a question from the relevant facts. Do not turn it into a new job.
@@ -47,7 +47,7 @@ the [host rules](hosts/t3-code.md).
 | I can't go on | `harness desk say --stuck "WHY"` |
 | Something the others rely on is wrong | `harness desk say --dont "WHAT"`, for a piece with `--unit` and `--to` |
 
-| As the captain or a lead without captains | Command |
+| As the captain | Command |
 | --- | --- |
 | Answer a question or lift a don't | `harness desk answer ID "..."` |
 | A line is dealt with | `harness desk take UNIT` |
