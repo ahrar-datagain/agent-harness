@@ -55,7 +55,6 @@ _UTILITY_COMMANDS = {
     "ways": ("harness_cli.ways", "run"),
     "tickets": ("harness_cli.tickets", "run"),
     "listener": ("harness_cli.listener", "run"),
-    "reader": ("harness_cli.reader", "run"),
     "memory": ("harness_cli.memory", "run"),
 }
 
@@ -123,7 +122,6 @@ def _usage() -> str:
         f"  ways        Go the main ways of this project on the old and on the new version, and say what is different (run)\n"
         f"  tickets     What a ticket would show now of the work on it, and what hasn't arrived there (show, leave, take)\n"
         f"  listener    What our own checks cost for each step of an agent, and what each of our texts costs and changes (status, texts)\n"
-        f"  reader      Ends of turns that a fresh model has read in the person's place, what it cost and what came of it\n"
         f"  where       Show the places of a program that a few words are about, with their code (--show FILE:NAME, --parts)\n"
         f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"
         f"  bench       Try a change of the harness on work that really happened, before any agent gets it (collect, label, try, check-the-judge, halves)\n"

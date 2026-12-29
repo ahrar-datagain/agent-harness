@@ -33,7 +33,7 @@ _USED: Final = f"""
 """
 
 
-FOR_ALL: Final = ("packet", "reader")
+FOR_ALL: Final = ("packet",)
 """Parts that divided the threads only for a time. By the same names both halves are the same now, and would look alike."""
 
 

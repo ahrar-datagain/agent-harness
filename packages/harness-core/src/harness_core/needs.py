@@ -83,7 +83,7 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     "scale": NOTHING,
     "checks": NOTHING,
     **dict.fromkeys(
-        "began begins captains clock commands commits compact dear improve kept known leads leftovers lessons notices others places reader"
+        "began begins captains clock commands commits compact dear improve kept known leads leftovers lessons notices others places"
         " released sent starts tickets unheard unread waiting".split(),
         NOTHING,
     ),

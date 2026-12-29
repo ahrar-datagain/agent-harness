@@ -18,15 +18,15 @@ _WHY = {
     "other trials may have used up all there are, under whatever name: new ones come with each day of work.",
     "bench_no_trial": "There is no such trial. `harness bench try PART` makes one.",
     "bench_no_since": "Say when this part was switched on: --since 2026-12-27",
-    "bench_for_all": "This part divided the threads only until 27 December 2026, so there are no halves any more. `harness reader` says what the reader has brought, before and since.",
+    "bench_for_all": "This part divided the threads only until 27 December 2026, so there are no halves any more.",
     "bench_no_answers": "There is nothing to compare: either the trial has raised no point, or nobody has written the answers yet.",
     "bench_answers_broken": "The answers aren't JSON.",
 }
 _EXAMPLES = """\
   harness bench collect                                  moments from what agents have recorded here
   harness bench label                                    what the person's next words mean, once for each moment
-  harness bench try my_reader.py:look --at end           a new part against saying nothing, first sample
-  harness bench try harness_core.reader:look --old old.py:look --second --about reader
+  harness bench try my_part.py:look --at end             a new part against saying nothing, first sample
+  harness bench try my_part.py:look --old old.py:look --second --about hint
                                                          new against old, on the sample that is kept apart
   harness bench check-the-judge                          the last trial's points for a model of another company
   harness bench check-the-judge --answers FILE           how often the two agree
@@ -216,7 +216,7 @@ def _parser() -> argparse.ArgumentParser:
     one.add_argument("--old", default="", metavar="PART", help="what it takes the place of. Without it: nothing is said")  # fmt: skip
     one.add_argument("--at", choices=("end", "between", "both"), default="both", help="only where the turn had ended, or only where the agent was still at work")  # fmt: skip
     one.add_argument("--second", action="store_true", help="the sample that is kept apart, without what any trial has seen of it before")  # fmt: skip
-    one.add_argument("--about", default="", metavar="WHAT", help="with --second: what the part is for, such as `reader`. What a trial about something else has seen may be used again")  # fmt: skip
+    one.add_argument("--about", default="", metavar="WHAT", help="with --second: what the part is for, such as `hint`. What a trial about something else has seen may be used again")  # fmt: skip
     one.add_argument("--from", dest="source", default="", metavar="PROJECT", help="the project the change comes from. It is left out")  # fmt: skip
     one.add_argument("--most", type=int, default=96, metavar="N", help="how many moments, 96 without it")  # fmt: skip
     one = command("check-the-judge", "let another company's model judge 40 again")  # fmt: skip
