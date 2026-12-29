@@ -160,6 +160,8 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
     lines_, since = _coded(text)
     for at, line, code in lines_:
         inside = code == "in"
+        if not code and line.lstrip().startswith(("For people:", "Shown:")):
+            continue
         if not code and not line.strip(" -*_="):
             gap = True
             continue
