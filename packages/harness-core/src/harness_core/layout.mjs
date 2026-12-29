@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
 const rng = s => () => { s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const area = p => { let a = 0; for (let i = 0; i < p.length; i++) { const [x, y] = p[i], [u, v] = p[(i + 1) % p.length]; a += x * v - u * y; } return a / 2; };
@@ -56,51 +59,41 @@ function place(d, W, H, damp, stretch, from, stay) {
     let thin = 0; c2.forEach(p => { if (p.length > 2) { const xs = p.map(a => a[0]), ys = p.map(a => a[1]), q = (Math.max(...xs) - Math.min(...xs)) / (Math.max(...ys) - Math.min(...ys)); thin += Math.max(0, Math.abs(Math.log(q)) - .35); } });
     let turned = 0; if (from) for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) for (const [q, v, u] of [[0, s[i].x - s[j].x, w], [1, s[i].y - s[j].y, H]]) { const was = from[i][q] - from[j][q]; if (Math.abs(was) > .18 && was * v < 0) turned += Math.abs(was) + Math.abs(v / u); }
     const cost = from ? turned + thin * .25 + off * 2 : (tot ? far / tot / Math.sqrt(all) : 0) + thin * .12 + off * 2;
-    if (!best || cost < best.cost) best = { cost, c: c2, s, off, w, turned };
+    if (!best || cost < best.cost) best = { cost, s };
   }
-  if (!stay) { best.c = settle(best.s, ROUNDS); best.off = Math.max(...best.c.map((p, i) => Math.abs(Math.abs(area(p)) / want[i] - 1))); }
-  return { cells: best.c.map(p => p.map(([x, y]) => [x * stretch, y])), at: best.s.map(a => [a.x / best.w, a.y / H]), off: best.off, turned: best.turned, land: land.map(([x, y]) => [x * stretch, y]) };
+  if (!stay) settle(best.s, ROUNDS);
+  return best.s.map(a => [a.x / w, a.y / H]);
 }
-function bend(seed, W, H, amp) {
-  const r = rng(seed), g = [];
-  const wave = (len, a, n) => { for (let i = 0; i < n; i++) { const t = r() * 6.283; g.push([Math.cos(t) / len * 6.283, Math.sin(t) / len * 6.283, r() * 6.283, a * (r() - .5) * 2, a * (r() - .5) * 2, len]); } };
-  wave(260, amp, 4); wave(110, amp * .55, 6); wave(46, amp * .3, 7); wave(22, amp * .13, 7);
-  const f = ([x, y]) => { let u = x, v = y; for (const [a, b, o, p, q] of g) { const s = Math.sin(a * x + b * y + o); u += p * s; v += q * s; } return [u, v]; };
-  const flat = (w, k) => w[5] < 40 ? .9 ** k : w[5] < 200 ? .9 ** Math.max(0, k - 12) : 1;
-  const open = k => { const h = g.map(w => [w[0], w[1], w[2], w[3] * flat(w, k), w[4] * flat(w, k)]);
-    for (let x = -20; x < W + 20; x += 8) for (let y = -20; y < H + 20; y += 8) { let ux = 1, uy = 0, vx = 0, vy = 1; for (let i = 0; i < h.length; i++) { const w = h[i], c = Math.cos(w[0] * x + w[1] * y + w[2]), p = w[3] * c, q = w[4] * c; ux += p * w[0]; uy += p * w[1]; vx += q * w[0]; vy += q * w[1]; } if (ux * vy - uy * vx <= .2) return false; } return true; };
-  if (!open(0)) { let lo = 0, hi = 40; while (hi - lo > 1) { const m = lo + hi >> 1; open(m) ? hi = m : lo = m; } for (const w of g) { const a = flat(w, hi); w[3] *= a; w[4] *= a; } }
-  return f;
-}
-const dense = (p, step) => p.flatMap((a, i) => { const b = p[(i + 1) % p.length], k = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / step)); return Array.from({ length: k }, (_, t) => [a[0] + (b[0] - a[0]) * t / k, a[1] + (b[1] - a[1]) * t / k]); });
-const inside = (p, x, y) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if (p[i][1] > y !== p[j][1] > y && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
-function room(p, maxW, best = [1.15, 2.3]) {
-  const g = 5, xs = p.map(a => a[0]), ys = p.map(a => a[1]), x0 = Math.min(...xs), y0 = Math.min(...ys), nx = Math.ceil((Math.max(...xs) - x0) / g), ny = Math.ceil((Math.max(...ys) - y0) / g);
-  const h = Array(nx).fill(0); let top = [0];
-  for (let j = 0; j < ny; j++) { for (let i = 0; i < nx; i++) h[i] = inside(p, x0 + (i + .5) * g, y0 + (j + .5) * g) ? h[i] + 1 : 0;
-    for (let i = 0; i < nx; i++) { let m = Infinity; for (let k = i; k < nx && h[k]; k++) { m = Math.min(m, h[k]); const w = (k - i + 1) * g, t = m * g, q = w / t; const v = Math.min(w, maxW) * t * (q < best[0] ? (q / best[0]) ** 1.2 : q > best[1] ? (best[1] / q) ** .7 : 1); if (v > top[0]) top = [v, x0 + i * g, y0 + (j - m + 1) * g, w, t]; } } }
-  return [top[1] + 4, top[2] + 3, top[3] - 8, top[4] - 6];
-}
-const path = p => 'M' + p.map(([x, y]) => `${+x.toFixed(1)} ${+y.toFixed(1)}`).join('L') + 'Z';
-export function neighbours(c) { const key = c.map(p => p.map(a => a.map(v => Math.round(v)))); return c.map((_, i) => c.map((_, j) => j).filter(j => j !== i && key[i].filter(a => key[j].some(b => Math.abs(a[0] - b[0]) < 2 && Math.abs(a[1] - b[1]) < 2)).length > 1)); }
 
-export function layMap(map) {
+function places(map) {
   const ids = map.parts.map(p => String(p.id)), at = new Map(ids.map((k, i) => [k, i]));
   const d = { project: String(map.project ?? ''), parts: map.parts.map(p => ({ lines: Math.max(1, +p.lines || 1) })),
     links: (map.links ?? []).map(l => ({ from: at.get(String(l.from)), to: at.get(String(l.to)), weight: +l.weight || 0 })).filter(l => l.from !== undefined && l.to !== undefined && l.from !== l.to) };
-  const seed = hash(d.project);
   const files = map.parts.map(p => (p.main_files ?? []).map(String)), of = map.places?.of;
   const was = ids.map((k, i) => { if (!of || !files[i].length) return k; let best = null; for (const [o, f] of Object.entries(of)) { const n = files[i].filter(x => f.includes(x)).length; if (n && (!best || n > best[1])) best = [o, n]; } return best?.[0]; });
   const first = was.map((k, i) => k !== undefined && was.indexOf(k) === i ? k : undefined);
   const known = key => { const p = map.places?.[key]; if (!p) return null; const has = first.map(k => k !== undefined && Array.isArray(p[k]) && p[k].length === 2 && p[k].every(Number.isFinite) ? p[k] : null); if (has.filter(Boolean).length < Math.max(2, ids.length / 2)) return null;
     return has.map((q, i) => { if (q) return q;
       const l = d.links.filter(l => l.from === i && has[l.to] || l.to === i && has[l.from]).sort((a, b) => b.weight - a.weight)[0], [x, y] = l ? has[l.from === i ? l.to : l.from] : [.5, .5], r = rng(hash(files[i][0] ?? ids[i])); return [x + (r() - .5) * .1, y + (r() - .5) * .1]; }); };
-  const one = (key, W, H, damp, stretch, amp, from, maxW, best) => {
-    const pad = amp * 2.1, stay = known(key), l = place(d, W - 2 * pad, H - 2 * pad, damp, stretch, stay ?? from, !!stay), f = bend(seed + 7, W, H, amp), warp = p => dense(p, key === 'wide' ? 7 : 6).map(f).map(([x, y]) => [x + pad, y + pad]);
-    const c = l.cells.map(warp), coast = warp(l.land), pc = ([x, y]) => [+(x / W * 100).toFixed(2), +(y / H * 100).toFixed(2)];
-    return { at: l.at, off: l.off, out: { W, H, coast: path(coast), parts: c.map(p => ({ d: path(p), mid: pc(p.length ? centre(p) : [W / 2, H / 2]), box: best.map(q => room(p, maxW, q)).map(b => [b[0] / W * 100, b[1] / H * 100, b[2] / W * 100, b[3] / H * 100].map(v => +v.toFixed(2))) })) } };
-  };
-  const wide = one('wide', 1152, 600, .8, 1.3, 11, null, 260, [[1.15, 2.3], [2, 3.2]]), tall = one('tall', 358, 640, .5, 1.12, 5, wide.at, 190, [[1, 1.8], [1.5, 2.6]]);
+  const wide = known('wide'), tall = known('tall');
+  const pad = 2 * 2.1;
+  const across = place(d, 1152 - pad * 11, 600 - pad * 11, .8, 1.3, wide, !!wide);
+  const down = place(d, 358 - pad * 5, 640 - pad * 5, .5, 1.12, tall ?? across, !!tall);
   const keep = at => Object.fromEntries(ids.map((k, i) => [k, at[i].map(v => +v.toFixed(4))]));
-  return { wide: wide.out, tall: tall.out, places: { wide: keep(wide.at), tall: keep(tall.at), of: Object.fromEntries(ids.map((k, i) => [k, files[i]])) }, off: [wide.off, tall.off] };
+  return { wide: keep(across), tall: keep(down), of: Object.fromEntries(ids.map((k, i) => [k, files[i]])) };
+}
+
+function read(name) {
+  try {
+    const body = JSON.parse(readFileSync(join(process.argv[2], name), 'utf8'));
+    if (body && typeof body === 'object' && !Array.isArray(body) && (body.format === undefined || body.format === 1)) return body;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+  }
+}
+
+const map = read('map.json');
+if (Array.isArray(map?.parts)) {
+  const parts = map.parts.filter(p => p && typeof p === 'object').map((p, id) => ({ id, ...p }));
+  if (parts.length) process.stdout.write(JSON.stringify(places({ ...map, parts, places: map.places ?? read('places.json') })));
 }
