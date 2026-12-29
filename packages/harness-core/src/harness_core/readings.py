@@ -1335,13 +1335,16 @@ def _comes(its: Known, line: desk.Line, now: float) -> bool:
 
 def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float, *, waking: bool = False) -> dict[str, str]:  # fmt: skip
     """What stands behind these lines, by their keys. Leave a sleeping lead alone while the reader or writer has the next move."""
+    from harness_core import landing
+
     ready = [line for line in lines if line.ready and line.tip]
     if not ready:
         return {}
     try:
         its = known(state, world, now, {line.tip for line in ready})
+        way = landing.on_way(state, world, ready)
         return {
-            line.key: note(its, line, now)
+            line.key: note(its, line, now) + way.get(line.key, "")
             for line in ready
             if not waking
             or (

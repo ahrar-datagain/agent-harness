@@ -27,7 +27,6 @@ from harness_core import (
     landing,
     neighbours,
     neighbours_list,
-    older,
     older_git,
     parity,
     paths,
@@ -250,7 +249,7 @@ class Look:
         self.reads = readings.known(state, world, self.now)
         self.its = {who for who in world.projects if self._ours(who)}
         self.lead = self._lead()
-        self.lands = min((landing.since(paths.resolve(state_dir=str(state)), root) for id_, root in older.repositories(state).items() if id_ in self.repos), default=float("inf"))  # fmt: skip
+        self.lands = min((x["since"] for x in landing.by_itself(state, self.repos).values()), default=float("inf"))  # fmt: skip
         self.names = task_names.names(world, self.its)
         self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}  # fmt: skip
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}  # fmt: skip

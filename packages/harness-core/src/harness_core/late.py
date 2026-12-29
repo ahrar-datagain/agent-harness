@@ -62,7 +62,7 @@ def found(config: paths.HarnessPaths) -> list[Late]:
     from harness_core import used_up, versions
 
     out: list[Late] = []
-    for part in (_timers, _hooks, _cleaners, _exchange, _silent, _helpers, _t3_command, versions.late, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
+    for part in (_timers, _hooks, _cleaners, _exchange, _silent, _helpers, _t3_command, versions.late, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
         except (HarnessError, OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, subprocess.SubprocessError) as exc:  # fmt: skip
