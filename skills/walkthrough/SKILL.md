@@ -44,10 +44,10 @@ review or deliver the walk to it. Do only the job that was asked for.
   no actions, release conditions or permission to use a site.
 - Use project settings and the latest user directions. Keep private values
   outside this skill. Keep personal details and raw evidence private.
-- Use the requested QA or production environment and existing grants.
+- Use the requested environment within existing grants.
   Carry out actions and delivery explicitly requested or clearly implied
-  by the task, subject to current project restrictions. “Show production”
-  alone grants no permission to mutate it. Check only a missing decision.
+  by the task, subject to current project restrictions. Permission to view
+  an environment does not authorize changes. Check only a missing decision.
 - A mock, a build and a screenshot each answer a different question. Check
   the real task on an approved build. A finished recording is not proof of
   a correct workflow.

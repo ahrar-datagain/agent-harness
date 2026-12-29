@@ -166,8 +166,12 @@ def run(argv: Sequence[str]) -> int:
     stop = does.add_parser("stop", help="stop the agent that a ticket has started")
     stop.add_argument("key", metavar="ABC-12")
     stop.add_argument("text", nargs="?", default="", metavar="why")
-    starts = does.add_parser("starts", help="where tickets start their agents by themselves, and how")
-    starts.add_argument("project", nargs="?", metavar="ABC")
+    starts = does.add_parser(
+        "starts",
+        help="where tickets start their agents by themselves, and how",
+        description="`starts` alone lists settings, while `starts PROJECT` enables automatic starts and can let silence approve work.",
+    )
+    starts.add_argument("project", nargs="?", metavar="PROJECT")
     starts.add_argument("--who", choices=("me", "anybody"), help="who may mark a ticket")
     starts.add_argument("--at-once", type=int, metavar="N", help="how many agents work on them at a time")
     starts.add_argument("--a-day", type=int, metavar="N", help="how many begin within a day")

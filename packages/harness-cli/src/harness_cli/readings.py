@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import time
 from collections import Counter
@@ -23,9 +24,12 @@ from harness_core import (
     parity,
     paths,
     promised,
+    radar,
     reach,
     readings,
+    receipts,
     running,
+    screen,
     threads,
     ways_found,
     who_hears,
@@ -51,7 +55,7 @@ def add(sub: Any) -> Mapping[str, Any]:
     how = plan.add_mutually_exclusive_group()
     how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever can begin now. Or as JSON, the target that T3's delegate_task takes")
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")
-    how.add_argument("--nobody", action="store_true", help="nobody has to read it")
+    how.add_argument("--nobody", action="store_true", help="waive review, which can let the change land even while a manual review is pending")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")
     stop = sub.add_parser(
         "stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more"
@@ -273,7 +277,7 @@ def looked(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
     return {}, []
 
 
-def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list[list[object]]]:
+def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list[list[object]], list[str]]:
     new = last and last.base == piece.base and last.tip in piece.older and not readings.anew(last)
     start = last.tip if new and last else piece.base
     names = _changed(repo, start, piece.tip)
@@ -314,7 +318,8 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
         ("Tests that belong to it", found["mapped_tests"]),
         ("On the ways through the program it is", _ways(repo, start, piece.tip)),
     )
-    return piece._replace(around=tuple((what, _few(names_)) for what, names_ in around)), models
+    context = tuple((what, _few(names_)) for what, names_ in around)
+    return piece._replace(around=context), models, whole
 
 
 def _ways(repo: Path, start: str, tip: str) -> list[str]:
@@ -336,6 +341,50 @@ def _alone(thread: str, repo: Path) -> bool:
     except neighbours.broken():
         return False
     return own is not None and repo.resolve().is_relative_to(own[0])
+
+
+_SCREENS: Final = tuple(".tsx .jsx .vue .svelte .astro .css .scss .html".split())
+_MOCKUP: Final = re.compile(
+    r"\bmock[ -]?ups?\b|\b(?:like|match|approved|design)\b[^\n]*?(?:https?://|\.(?:png|jpe?g|webp)\b)",
+    re.I,
+)
+_ATTACH: Final = "harness ui attach --route {} --image {} --spec-image {}"
+_EXAMPLE: Final = _ATTACH.format("ROUTE", "SCREEN.png", "MOCKUP.png")
+
+
+def _pictures(piece: Piece, thread: str, changed: Sequence[str]) -> tuple[Piece, str]:
+    if not any(name.endswith(_SCREENS) for name in changed):
+        return piece, ""
+    if not _MOCKUP.search(piece.asked):
+        order = None
+        with suppress(*readings.broken()):
+            order = threads.came(thread, "")
+        if not order or not _MOCKUP.search(order.first_text):
+            return piece, ""
+    route, shots = "ROUTE", dict[str, str]()
+    try:
+        repo = piece.folder
+        ws, config = radar.resolve_workspace(repo), paths.resolve()
+        tree = receipts.git_tree_sha_for_commit(repo, piece.tip)
+        key = receipts.canonical_repo_key(repo, ws)
+        proof = tree and receipts.latest_visual_receipt(config, ws, repo=key, tree_sha=tree)
+        if proof and proof["captures"]:
+            capture = proof["captures"][0]
+            route = capture["route"]
+            folder = receipts.visual_proof_dir(config, ws) / proof["visual_id"]
+            shots = {s["kind"]: s["path"] for s in capture["screenshots"] if (p := Path(s["path"])).resolve().parent == folder and p.is_file()}
+    except readings.broken():
+        return piece, f"Could not read this commit’s pictures. Use `{_EXAMPLE}`."
+    image, spec = shots.get("fold"), shots.get("spec")
+    if image and spec:
+        pair = (
+            ("Approved mockup on the writer’s machine", (spec,)),
+            ("Current screen on the writer’s machine", (image,)),
+        )
+        return piece._replace(around=piece.around + pair), ""
+    missing = "mockup" if image else "screen" if spec else "screen and mockup"
+    command = screen.command(_ATTACH, route, image or "SCREEN.png", spec or "MOCKUP.png")
+    return piece, f"Missing {missing} for this commit. Use `{command or _EXAMPLE}`."
 
 
 def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:
@@ -381,31 +430,43 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     barred = bool(step.why and not step.unnamed and not theirs)
     read = readings.read_before(its, mine, lead, unit, piece)
     try:
-        piece, models = _around(repo, piece, next((one for one in reversed(read) if one.state != readings.OPEN), None))
+        last = next((one for one in reversed(read) if one.state != readings.OPEN), None)
+        piece, models, changed = _around(repo, piece, last)
     except desk.No:
         if barred:
             return {"why": step.why}, [step.why]
         raise
+    piece, missing = _pictures(piece, mine[1], changed)
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])
     piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})
     fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket)
+
+    def reply(info: Row, lines: list[str]) -> Said:
+        if missing:
+            info["pictures"] = missing
+            lines.insert(0, missing)
+        return info, lines
+
     if theirs and step.reading:
-        return {"id": step.reading.id, "state": step.reading.state}, [step.why]
+        return reply({"id": step.reading.id, "state": step.reading.state}, [step.why])
     if barred:
-        return {"why": step.why}, [step.why]
+        return reply({"why": step.why}, [step.why])
     if silent := fresh_readers.silent(state, lead, mine[0], now):
-        return {"why": "silent"}, [silent]
+        return reply({"why": "silent"}, [silent])
     if step.unnamed:
-        return {"why": "unnamed"}, [
-            f"{step.why} If nobody whom they ask by hand is at it in ten minutes, they are asked whether it needs a reader. If it does, one begins by itself, and its verdict comes to you."
-        ]
+        return reply(
+            {"why": "unnamed"},
+            [
+                f"{step.why} If nobody whom they ask by hand is at it in ten minutes, they are asked whether it needs a reader. If it does, one begins by itself, and its verdict comes to you."
+            ],
+        )
     desk.spread(state, now)
     why, _ = readings.still_at(its, mine, lead, unit, piece, now)
     when = f"{why[0].upper()}{why[1:]}" if why else "The harness will ask a reader within a minute"
     out = [f"{when}. Its verdict comes to you, and there is nothing to send. Go on with what is next, or end your turn."]
     if edits := sum(state_ != "??" for _, state_ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")
-    return {"why": "begins", "reader": True}, out
+    return reply({"why": "begins", "reader": True}, out)
 
 
 def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:

@@ -435,14 +435,6 @@ def _discover_architecture_docs(workspace: Path) -> tuple[list[str], str, Path |
                     primary_rank = rk + bias
                     primary_rel = rel
                     primary_path = cand
-        docs_dir = root / "docs"
-        if docs_dir.is_dir():
-            doc_files = sorted(p for p in docs_dir.rglob("*.md") if p.is_file())[:15]
-            for df in doc_files:
-                rel = df.relative_to(ws).as_posix()
-                if rel not in seen:
-                    seen.add(rel)
-                    found.append(rel)
 
     return found[:25], primary_rel, primary_path
 
@@ -531,6 +523,7 @@ def _discover_callers_and_tests(workspace: Path, targets: Sequence[str]) -> tupl
             cmd = ["git", "-C", str(repo), "grep", "-l", "-F"]
             for stem in stems:
                 cmd.extend(["-e", stem])
+            cmd.extend(["--", ":(exclude,icase)*.md", ":(exclude,icase)*.markdown"])
             try:
                 proc = subprocess.run(
                     cmd,
@@ -753,7 +746,7 @@ def build_consult_packet(
             f"- You have full read-only access to `{ws_str}` — do NOT evaluate the diff in isolation.",
             scan_line="- You have full read-only access to `<WORKSPACE_ROOT>` — do NOT evaluate the diff in isolation.",
         )
-        _add_line("- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace.")
+        _add_line("- Inspect the full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace.")
         _add_line(
             "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security directly in code."
         )

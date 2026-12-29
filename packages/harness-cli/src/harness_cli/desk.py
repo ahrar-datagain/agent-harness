@@ -45,7 +45,7 @@ As an agent, your lead is your subject captain when one is assigned.
   harness desk say --stuck "Why"                                you can't go on
   harness desk say --dont "Don't release before ..."            it must not happen yet, or is wrong
   harness desk close ID                                         it is answered, or no longer holds
-  harness desk say --people "What it is good for"               describe a change or correct the title of the last one you handed in
+  harness desk say --people "What people can do or see now"     set or correct the title. Say 'nothing' if only agents notice it
 
 A newer line takes the place of the last one of the same unit. What is open stays open.
 
@@ -142,7 +142,7 @@ _CLAIMS = {
     "seen": "what you used, where, when, and what came out",
     "not_done": "what the order asked for that is still missing",
     "different": "what you did differently from the order and why",
-    "people": "what is new for somebody who uses it, in words that they use themselves, or 'nothing' if they notice nothing",
+    "people": "what is new for a person who uses the program, in their words, or 'nothing' if only agents notice it",
 }
 
 
@@ -207,8 +207,8 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
         texts.lacks(
             "desk_missing_claims",
             f"Missing {flags}. Fill in the empty answers. For --asked, quote the request or explain why nobody asked. "
-            f"For --people, say what is new for somebody who uses it, in words that they use themselves. "
-            f"For the other answers, and if people notice nothing, use 'nothing'.",
+            f"For --people, say {_CLAIMS['people']}. "
+            "Use 'nothing' for the other answers where it fits.",
         )
     return answers
 
@@ -252,7 +252,7 @@ def _question(state: Path, tip: str, people: str, named: str, now: float) -> str
                 return ""
     except (HarnessError, OSError, sqlite3.Error) as exc:
         return f"Handed in. Couldn't check the sentence for project words ({type(exc).__name__})."
-    return f'You used {", ".join(found)}. What can somebody who uses the program do or see now that they couldn’t before? Say it in their words with `harness desk say --people "…"{named}`.'
+    return f'You used {", ".join(found)}. What can a person who uses the program do or see now that they couldn’t before? Say it in their words with `harness desk say --people "…"{named}`. If only agents notice it, say "nothing".'
 
 
 def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -746,11 +746,16 @@ def run(argv: Sequence[str]) -> int:
         "say", allow_abbrev=False, help="tell your lead what holds", usage=_SAY, epilog=f"Every other text has at most {desk.LETTERS} letters."
     )
     say.add_argument("text", nargs="?", default="", help="what holds now, in one sentence")
-    say.add_argument("--ready", action="store_true", help="it is handed in")
+    say.add_argument(
+        "--ready", action="store_true", help="Hand in the work. Start the commit title with the ticket key to put the hand-in and review on that ticket."
+    )
     say.add_argument("--unit", default="", help=f"if not the name of this thread (at most {_UNIT} letters)")
     for name, what in _CLAIMS.items():
         also = ("--unchecked",) if name == "not_done" else ()
-        say.add_argument(f"--{name.replace('_', '-')}", *also, default="", metavar="SENTENCE", help=f"{what} (at most {_MOST[name]})")
+        hint = f"{what} (at most {_MOST[name]})"
+        if name == "people":
+            hint += ". After a requested repair, `--ready --people nothing` keeps the title and `--people nothing` alone clears it."
+        say.add_argument(f"--{name.replace('_', '-')}", *also, default="", metavar="SENTENCE", help=hint)
     say.add_argument(
         "--before",
         default="",

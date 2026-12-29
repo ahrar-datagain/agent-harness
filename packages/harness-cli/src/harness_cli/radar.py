@@ -164,10 +164,10 @@ def run_radar(argv: Sequence[str]) -> int:
         help="Our own open pull requests of this project that somebody has forgotten.",
     )
     pulls_sub = pulls_p.add_subparsers(dest="pulls_action")
-    leave_p = pulls_sub.add_parser("leave", help="Say nothing more of these. It is kept here and not on GitHub.")
+    leave_p = pulls_sub.add_parser("leave", help="Silence reminders on all machines.", description="Silence reminders on all machines without changing GitHub.")
     leave_p.add_argument("urls", nargs="+", metavar="URL")
     until = leave_p.add_mutually_exclusive_group(required=True)
-    until.add_argument("--until", metavar="YYYY-MM-DD", help="To the end of that day.")
+    until.add_argument("--until", metavar="YYYY-MM-DD", help="Through the end of that day in UTC.")
     until.add_argument("--for-good", action="store_true")
     again_p = pulls_sub.add_parser("again", help="Speak of these again.")
     again_p.add_argument("urls", nargs="+", metavar="URL")

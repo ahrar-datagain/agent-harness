@@ -2179,12 +2179,11 @@ def review_packet_workspace_headers(
 ) -> tuple[tuple[str, str], tuple[str, str]]:
     ws = workspace.resolve()
     access_raw = (
-        f"- Full read-only codebase access: `{ws}` — read surrounding source files, "
-        "architecture docs, callers, schemas, and tests rather than reviewing the diff in isolation."
+        f"- Full read-only codebase access: `{ws}` — read surrounding source files, callers, schemas, and tests rather than reviewing the diff in isolation."
     )
     access_masked = (
         "- Full read-only codebase access: `<WORKSPACE_ROOT>` — read surrounding source files, "
-        "architecture docs, callers, schemas, and tests rather than reviewing the diff in isolation."
+        "callers, schemas, and tests rather than reviewing the diff in isolation."
     )
     ws_raw = f"- Workspace: `{ws.name}` (`{ws}`)"
     ws_masked = f"- Workspace: `{ws.name}` (`<WORKSPACE_ROOT>`)"

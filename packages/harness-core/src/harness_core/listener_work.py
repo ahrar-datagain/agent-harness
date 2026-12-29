@@ -246,7 +246,7 @@ def _written(ask: Ask) -> str:
 
     if ask.provider == "antigravity":
         data = ask.payload
-        if radar.tool_failed(data) or radar.tool_failed({"tool_response": data.get("toolResponse")}):
+        if radar.tool_failed(data):
             return ""
         folder = data.get("cwd") or data["workspacePaths"][0]
         changed = radar.edited_paths(inbox.guard_input(data, True, Path(folder)))
