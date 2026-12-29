@@ -6,7 +6,7 @@ open in them, and its notes. It goes on working there, and here everything stays
 ```sh
 harness move thread --to big                           # this thread, from inside it
 harness move thread --to big --thread ADDRESS          # another thread of this machine that rests
-harness move project ~/Documents/shop --to big         # set a project up there. Can be repeated
+harness move project ~/Documents/acme --to big         # set a project up there. Can be repeated
 harness move                                           # what stands where, and what is on its way
 ```
 

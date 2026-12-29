@@ -50,6 +50,14 @@ Use UTF-8 JSON with unique keys, lowercase anonymous labels and consistent
 units. The example shows the exact shape. Omit a missing case or required
 metric to report a gap. Use no personal identifiers or secrets.
 
+Every report requires `checks.access_boundary`. Verify that the operation
+allows authorized access and denies access outside the permitted scope.
+An unrecognized check name makes the report invalid, even if it also
+contains the required check. For historical reports, use the trusted
+checker that matches their format. For a current review or release,
+collect fresh evidence and obtain new pins. Renaming a field alone
+cannot establish that the boundary was checked.
+
 - Match `operation` and `mode`. Use a separate run for another engine,
   environment or access boundary. Bind each report to the full 40 or 64
   hex revision and the SHA-256 of the approved policy's raw bytes.

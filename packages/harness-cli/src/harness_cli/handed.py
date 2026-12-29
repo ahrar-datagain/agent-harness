@@ -1,5 +1,3 @@
-"""`harness handed`: what somebody has handed out, and that its end comes back to them by itself."""
-
 import argparse
 import json
 import shlex
@@ -64,18 +62,14 @@ def _me() -> Address:
 def _clean(text: str, what: str, most: int) -> str:
     said = threads.one_line(text, most)
     if any(found.sure for found in credential_text.find(text)):
-        raise handed.No("handed_secret", f"This looks like a password or a key, in {what}. It is shown on all your machines, so leave it out.")  # fmt: skip
+        raise handed.No("handed_secret", f"This looks like a password or a key, in {what}. It is shown on all your machines, so leave it out.")
     return said
 
 
-def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
-    """Without a name it gets only those of the programs: what they are given can hold anything, and this goes to all machines.
-    The service starts elsewhere, so a folder on this machine is given in full, for the command, its result and the record. The
-    project is looked up while a worktree of it still exists, and by the folder here if the command goes to another machine,
-    because a path from there says nothing here. What usually takes longer than the limit is ended before it is late."""
+def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:
     words: list[str] = opts.command[opts.command[:1] == ["--"] :]
     if not words:
-        raise handed.No("handed_empty", "Say what is to run, after two dashes: harness handed run -- COMMAND")  # fmt: skip
+        raise handed.No("handed_empty", "Say what is to run, after two dashes: harness handed run -- COMMAND")
     command = words[0] if len(words) == 1 else shlex.join(words)
     name = opts.name
     if not name:
@@ -86,9 +80,7 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
         try:
             folder = str(Path(folder).expanduser().resolve())
         except RuntimeError as exc:
-            raise handed.No(
-                "handed_no_folder", "Cannot resolve the local job directory."
-            ) from exc
+            raise handed.No("handed_no_folder", "Cannot resolve the local job directory.") from exc
     by, usual = opts.by, ""
     counts = ""
     if opts.name:
@@ -108,8 +100,8 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
         full_speed=opts.full_speed,
     )
     where = f" on {opts.on}" if opts.on else ""
-    late = f" Usually {usual}. If it isn't through after {since(by)}, you hear that as well." if usual and by else ""  # fmt: skip
-    donts = [f"{told} To stop it: `harness handed stop {said['id'][:6]}`." for told in (desk.donts(config.state, mine[1]) if opts.on else ())]  # fmt: skip
+    late = f" Usually {usual}. If it isn't through after {since(by)}, you hear that as well." if usual and by else ""
+    donts = [f"{told} To stop it: `harness handed stop {said['id'][:6]}`." for told in (desk.donts(config.state, mine[1]) if opts.on else ())]
     return {**said, "name": name, "by": by, "donts": donts}, [
         *(f"[don't] {told}" for told in donts),
         f"{name} runs{where} and is ended after {since(opts.limit)} at the latest [{said['id'][:6]}].{late}",
@@ -117,18 +109,14 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
     ]
 
 
-def _begin(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
-    """A name that can't be pasted safely has an ID that can."""
+def _begin(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:
     name = _clean(opts.name, "the name", _NAME_LENGTH)
     id_ = handed.begins(config.state, mine, name, now)
-    end = screen.command("harness handed end {} --code $?", name) or screen.command("harness handed end {} --code $?", id_)  # fmt: skip
-    return {"ok": True, "id": id_}, [
-        f"{name} is out [{id_[:6]}]. Whoever does it says at its end, on this machine: {end}"
-    ]
+    end = screen.command("harness handed end {} --code $?", name) or screen.command("harness handed end {} --code $?", id_)
+    return {"ok": True, "id": id_}, [f"{name} is out [{id_[:6]}]. Whoever does it says at its end, on this machine: {end}"]
 
 
-def _end(opts: argparse.Namespace, config: paths.HarnessPaths, _: Address, now: float) -> Said:  # fmt: skip
-    """A script passes on whatever it has printed last. If that were refused, nobody would ever hear of its end."""
+def _end(opts: argparse.Namespace, config: paths.HarnessPaths, _: Address, now: float) -> Said:
     said, result = handed.line(opts.said), handed.line(opts.result)
     if result == handed.HIDDEN:
         result = f"The name of its file {result}"
@@ -137,21 +125,21 @@ def _end(opts: argparse.Namespace, config: paths.HarnessPaths, _: Address, now: 
     return {"ok": True, "id": id_}, ["Whoever handed it out hears it now."]
 
 
-def _stop(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
+def _stop(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:
     id_, place = handed.pick(config.state, mine, opts.name, now)
     return handed.there(config, place, {"do": "stop", "id": id_}), ["It is stopped."]
 
 
-def _show(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
+def _show(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:
     id_, place = handed.pick(config.state, mine, opts.name, now, showing=True)
     ask = {"do": "show", "id": id_, "lines": opts.lines}
     said = handed.there(config, place, ask)
     return said, said["lines"]
 
 
-def _forget(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
+def _forget(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:
     id_ = handed.forget(config.state, mine, opts.name, now)
-    return {"ok": True, "id": id_}, ["You hear no more of it. If it still runs, it goes on."]  # fmt: skip
+    return {"ok": True, "id": id_}, ["You hear no more of it. If it still runs, it goes on."]
 
 
 type _Group = tuple[Address, str, str, str, str]
@@ -163,18 +151,14 @@ def _recap(
     world: handed.World,
     state: Path,
 ) -> str:
-    """Times are compared only on the same machine. That two desks have one owner today doesn't join what they had before."""
     finished = (handed.FINISHED, handed.LEFT)
     targets = (
         handed.targets(state, [job.id for job in chain(earlier, unread)])
-        if any(job.how not in finished for job in earlier)
-        and any(job.how in finished for job in chain(earlier, unread))
+        if any(job.how not in finished for job in earlier) and any(job.how in finished for job in chain(earlier, unread))
         else {}
     )
 
     def group(job: handed.Job) -> _Group | None:
-        """Only `--name` says that two commands are the same job. A label made from the command, such as "uv run", says nothing,
-        and a name that was cut can stand for several."""
         if not job.name or (len(job.name) == _NAME_LENGTH and job.name.endswith("…")):
             return None
         sent = world.out.get(job.id)
@@ -192,14 +176,9 @@ def _recap(
             if identity not in latest or job.begun > latest[identity].begun:
                 latest[identity] = job
 
-    transfers = {
-        world.now(old): (at, world.now(new))
-        for at, old, new in sorted(world.board.heirs)
-    }
+    transfers = {world.now(old): (at, world.now(new)) for at, old, new in sorted(world.board.heirs)}
 
     def succeeded(job: handed.Job) -> bool:
-        """Both the times of handing out and those of handing over are by the giver's clock. They have to rise, even if a desk
-        comes back to whom it was."""
         if (key := group(job)) is None:
             return False
         giver = world.now(job.giver)
@@ -227,10 +206,7 @@ def _recap(
         else:
             problems.append(job)
     problems.extend(stopped)
-    parts = [
-        f"{job.name} {handed.HOW[job.how]} [{job.id[:6]}]"
-        for job in problems[: handed.SHOWN]
-    ]
+    parts = [f"{job.name} {handed.HOW[job.how]} [{job.id[:6]}]" for job in problems[: handed.SHOWN]]
     if len(problems) > handed.SHOWN:
         parts.append(f"{len(problems) - handed.SHOWN} more with problems")
     if done:
@@ -250,31 +226,23 @@ def _list(
     recent: bool = False,
     raw: bool = False,
 ) -> tuple[dict[str, Any], list[str], list[str]]:
-    """As in `handed._back`, what a substitute has read never takes the result from whoever handed it out, and whoever took over
-    has the earlier ones too. Only details count as read, because after a plain recap a successor may still be owed the
-    summary."""
     still, back, world = handed.listed(config.state, mine, now)
-    out = [
-        f"{one.name}{f' on {one.place}' if one.place else ''}: {how} [{one.id[:6]}]"
-        for one, how in still
-    ]
+    out = [f"{one.name}{f' on {one.place}' if one.place else ''}: {how} [{one.id[:6]}]" for one, how in still]
     if out:
         out = [f"Still out ({len(out)}):", *out]
     unread, earlier = list[handed.Job](), list[handed.Job]()
     for job in back:
-        if not world.told(job.id) or (
-            world.now(job.giver) == mine and not world.has_read(job.id, mine)
-        ):
+        if not world.told(job.id) or (world.now(job.giver) == mine and not world.has_read(job.id, mine)):
             unread.append(job)
         elif now - job.when < handed.OLD_S:
             earlier.append(job)
     if unread:
         out.append(f"Came back ({len(unread)}):")
-        out += [f"{since(now - job.when)} ago: {handed.ended(job, world)}" for job in unread]  # fmt: skip
+        out += [f"{since(now - job.when)} ago: {handed.ended(job, world)}" for job in unread]
     if earlier:
         if recent:
             out.append(f"Already reported in the last day ({len(earlier)}):")
-            out += [f"{since(now - job.when)} ago: {handed.ended(job, world)}" for job in earlier]  # fmt: skip
+            out += [f"{since(now - job.when)} ago: {handed.ended(job, world)}" for job in earlier]
         else:
             out.append(_recap(earlier, unread, world, config.state))
     elif back and not unread:
@@ -290,18 +258,16 @@ def _list(
 
 
 def _hooks(opts: argparse.Namespace) -> int:
-    """They run at the end of every turn. Without them everything works, ten minutes later."""
     from . import review_hooks
 
-    def entry(event: str, root: Path, is_codex: bool, acp: bool = False) -> settings.Registration:  # fmt: skip
+    def entry(event: str, root: Path, is_codex: bool, acp: bool = False) -> settings.Registration:
         return review_hooks.entry("handed", event, root, is_codex, acp)
 
-    wants = argparse.Namespace(action=opts.hook_action, agent=opts.agent, dry_run=getattr(opts, "dry_run", False))  # fmt: skip
+    wants = argparse.Namespace(action=opts.hook_action, agent=opts.agent, dry_run=getattr(opts, "dry_run", False))
     return review_hooks.manage("handed", entry, wants, paths.resolve())
 
 
 def run(argv: Sequence[str]) -> int:
-    """Whoever ends something need not be an agent. A script on the same machine does it."""
     cli = argparse.ArgumentParser(
         prog="harness handed",
         allow_abbrev=False,
@@ -310,16 +276,22 @@ def run(argv: Sequence[str]) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cli.add_argument("--json", action="store_true")
-    cli.add_argument("--recent", action="store_true", help="show each result of the last day plus unread ones")  # fmt: skip
+    cli.add_argument("--recent", action="store_true", help="show each result of the last day plus unread ones")
     sub = cli.add_subparsers(dest="action")
-    go = sub.add_parser("run", allow_abbrev=False, help="start a command, here or there")  # fmt: skip
+    go = sub.add_parser("run", allow_abbrev=False, help="start a command, here or there")
     go.add_argument("--on", default="", metavar="MACHINE", help="a name in host.toml")
     go.add_argument("--name", default="", help="what you call it")
-    go.add_argument("--in", dest="folder", default="", metavar="FOLDER", help="where it runs. Here: this folder. Elsewhere: the home folder")  # fmt: skip
-    go.add_argument("--limit", type=limit, default=float(handed.LIMIT_S), metavar="TIME", help="it is ended after so long (2h)")  # fmt: skip
-    go.add_argument("--by", type=limit, default=0.0, metavar="TIME", help="it should be through after so long. If not, you hear that once. With --name and without this, it goes by how long the last ones took")  # fmt: skip
-    go.add_argument("--result", default="", metavar="FILE", help="a file that is to be there at the end. You hear whether it is")  # fmt: skip
-    go.add_argument("--full-speed", action="store_true", help="it doesn't give way to the agents there. Only for what somebody waits for")  # fmt: skip
+    go.add_argument("--in", dest="folder", default="", metavar="FOLDER", help="where it runs. Here: this folder. Elsewhere: the home folder")
+    go.add_argument("--limit", type=limit, default=float(handed.LIMIT_S), metavar="TIME", help="it is ended after so long (2h)")
+    go.add_argument(
+        "--by",
+        type=limit,
+        default=0.0,
+        metavar="TIME",
+        help="it should be through after so long. If not, you hear that once. With --name and without this, it goes by how long the last ones took",
+    )
+    go.add_argument("--result", default="", metavar="FILE", help="a file that is to be there at the end. You hear whether it is")
+    go.add_argument("--full-speed", action="store_true", help="it doesn't give way to the agents there. Only for what somebody waits for")
     go.add_argument("command", nargs=argparse.REMAINDER)
     begin = sub.add_parser("begin", allow_abbrev=False, help="something else is out")
     begin.add_argument("name")
@@ -336,7 +308,7 @@ def run(argv: Sequence[str]) -> int:
         one.add_argument("name", metavar="NAME", help="or the beginning of its ID")
     for one in (go, begin, end, show, stop, forget):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    hooks = sub.add_parser("hooks", allow_abbrev=False, help="the end of a turn, said by the provider at once")  # fmt: skip
+    hooks = sub.add_parser("hooks", allow_abbrev=False, help="the end of a turn, said by the provider at once")
     hsub = hooks.add_subparsers(dest="hook_action", required=True)
     for name in ("show", "add", "status", "remove"):
         one = hsub.add_parser(name, allow_abbrev=False)
@@ -362,9 +334,7 @@ def run(argv: Sequence[str]) -> int:
         mine = ("", "") if opts.action == "end" else _me()
         config, now = paths.resolve(), time.time()
         if opts.action is None:
-            result, out, ids = _list(
-                config, mine, now, recent=opts.recent, raw=opts.json
-            )
+            result, out, ids = _list(config, mine, now, recent=opts.recent, raw=opts.json)
             if ids:
                 receipt = config.state, ids, now, mine[1]
         else:
@@ -375,12 +345,12 @@ def run(argv: Sequence[str]) -> int:
     except handed.No as exc:
         result, out = {"ok": False, "code": exc.code, "message": exc.said}, [exc.said]
         if exc.code == "handed_unknown":
-            its = in_hand.beside(paths.resolve().state, [opts.name], Path.cwd(), time.time())  # fmt: skip
+            its = in_hand.beside(paths.resolve().state, [opts.name], Path.cwd(), time.time())
             result |= {"ok": bool(its) and opts.action == "show", "is": its}
             out += its
     except (OSError, sqlite3.Error, HarnessError) as exc:
-        said = getattr(exc, "said", "") or f"It can't be read or written right now ({getattr(exc, 'code', type(exc).__name__)})."  # fmt: skip
-        result, out = {"ok": False, "code": "handed_unavailable", "message": said}, [said]  # fmt: skip
+        said = getattr(exc, "said", "") or f"It can't be read or written right now ({getattr(exc, 'code', type(exc).__name__)})."
+        result, out = {"ok": False, "code": "handed_unavailable", "message": said}, [said]
     text = (json.dumps(result) if opts.json else "\n".join(out)) + "\n"
     if sys.stdout.write(text) != len(text):
         raise HarnessError("handed_write_short")
