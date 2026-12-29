@@ -486,7 +486,7 @@ def _said(config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, 
 
     its = landing.said(config.state, now, since)
     missing = [why for why, _ in its.silent.values()]
-    words = its.verdicts() if how.line and not how.line.startswith(REMOTE) else its.words  # fmt: skip
+    words = its.verdicts() if how.line else its.words
     answers = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=its.reads.answered())  # fmt: skip
     if how.line and not how.line.startswith(REMOTE):
         lands = landing.Lands(config, root)

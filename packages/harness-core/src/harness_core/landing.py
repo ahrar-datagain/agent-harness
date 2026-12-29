@@ -61,7 +61,6 @@ class Said(NamedTuple):
     silent: dict[str, tuple[str, bool]]
 
     def verdicts(self) -> list[who_read.Word]:
-        """A refusal of a piece names its exact tip. A later approval still has to cover the whole repair."""
         return [w if w.yes else w._replace(ids=(w.ids[0].rpartition("..")[2],)) for w in self.words if w.yes or w.place.startswith("reading ")]  # fmt: skip
 
     def facts(self) -> tuple[object, ...]:
@@ -89,7 +88,6 @@ class Join(NamedTuple):
 
 
 def refusals(state: Path, root: Path, line: str, its: Said, tips: set[str], base: str) -> dict[str, who_read.Answer]:  # fmt: skip
-    """Only an assigned reader's verdict on the joined tip can take it off. A refusal of a later range cannot take its ancestors with it."""
     words = its.verdicts()
     wanted = tips.intersection(w.ids[0] for w in words if not w.yes)
     if not wanted:
@@ -159,9 +157,8 @@ class Lands:
         open_ = parity.outside(self.root, found, [line]) if found else {}
         there = [x for tip in found.keys() - open_ - self.out.keys() for x in found[tip]]  # fmt: skip
         desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)  # fmt: skip
-        prior = {desk.key(x.writer[1], x.unit): self.out[x.tip] for x in its.reads.readings if x.tip in self.out}  # fmt: skip
-        prior.update({x.key: self.out[x.tip] for x in world.lines if x.ready and x.tip in self.out})  # fmt: skip
-        return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].key)) for tip, lines in found.items() if tip in open_ or tip in self.out]  # fmt: skip
+        prior = {x.unit: self.out[x.tip] for x in (*its.reads.readings, *(x for x in world.lines if x.ready)) if x.tip in self.out}  # fmt: skip
+        return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].unit)) for tip, lines in found.items() if tip in open_ or tip in self.out]  # fmt: skip
 
     def held(self, its: Said, one: Piece) -> str:
         """Who holds it, or on which machine somebody may have said something that nobody knows here: one that has to do with this piece,
@@ -202,7 +199,7 @@ class Lands:
             state = read.state if read else readings.VOID
             plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
             nobody = all(x and not x.target and not x.joined for x in plans)
-            if one.prior and one.tip != one.prior.tip and self._git("merge-base", one.tip, one.prior.tip) != one.prior.tip:  # fmt: skip
+            if (prior := one.prior) and one.tip != prior.tip and (self._git("merge-base", one.tip, prior.tip) != prior.tip or self._git("merge-base", one.tip, prior.back) == prior.back):  # fmt: skip
                 one = one._replace(prior=None)
             if not one.prior and state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
                 continue
@@ -224,7 +221,10 @@ class Lands:
                 unread = [x[:9] for x, its_ in answers.items() if x in new and its_.state == who_read.NOBODY and (not nobody or others[x]) and not live.needs_nobody(self.how, new[x])]  # fmt: skip
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
                 kind = _ALONG if why else ""
-            found.append(one._replace(title=live.titled(new) or one.name, why=why, kind=kind))  # fmt: skip
+            title = live.titled(new) or one.name
+            if prior and not one.prior and any(prior.back in older_git.reverts(x.text) for x in new.values()):  # fmt: skip
+                title += f"\n\nThis reverts commit {prior.back}."
+            found.append(one._replace(title=title, why=why, kind=kind))
         return found
 
     def all(self) -> None:
@@ -245,7 +245,7 @@ class Lands:
         its = said(self.state, time.time())
         if "watch" not in self.kept:
             self.keeps(watch=line)
-        self.before, self.blocked = its.facts(), set[str]()
+        self.blocked = set[str]()
         if self._remove(its, line):
             return True
         handed, back = self.handed(its, line), cast(Row, self.kept.get("back", {}))
@@ -262,12 +262,13 @@ class Lands:
         for one in held:
             self._returns(one)
         waits = [f"{x.name}: {x.why}." for x in held] + [f"{x.name}: it was red." for x in red]  # fmt: skip
+        if self.blocked and picked and not self.blocked.difference(refusals(self.state, self.root, new, its, self.blocked, self.kept["watch"])):  # fmt: skip
+            self.keeps(waits=[f"{x.name} waits for the refused piece to come off the main line." for x in picked] + waits)  # fmt: skip
+            return False
         self.keeps(waits=[f"{x.name} is being checked for the main line." for x in picked] + waits)  # fmt: skip
         if not picked:
             self.keeps(alone=[x for x in order if x not in {y.tip for y in alone}])
             return bool(alone)
-        if self.blocked and not self.blocked.difference(refusals(self.state, self.root, new, its, self.blocked, self.kept["watch"])):  # fmt: skip
-            return False
         wrong, late = self._checked(line, new)
         if wrong and len(picked) > 1:
             self.keeps(alone=[x.tip for x in picked])
@@ -287,10 +288,9 @@ class Lands:
         return calm_git.look(self.root, *words, data=data.encode(), missing=True).decode(errors="replace").strip("\n")  # fmt: skip
 
     def joins(self, line: str) -> list[Join]:
-        """Follow each piece through every reversal on this line. Only a tree that Git reproduces gets the benefit of the check."""
         on, out = dict[str, Join](), dict[str, Join]()
         start = self.kept.get("watch", line)
-        raw = calm_git.look(self.root, "log", "--first-parent", "--reverse", "--grep=^Join ", "--grep=^This reverts commit ", "--format=%H %T %P%x00%B%x01", f"{start}..{line}", "--").decode(errors="replace")  # fmt: skip
+        raw = calm_git.look(self.root, "log", "--first-parent", "--reverse", "--format=%H %T %P%x00%B%x01", f"{start}..{line}", "--").decode(errors="replace")  # fmt: skip
         for row in raw.split("\1"):
             head, _, body = row.partition("\0")
             if not body:
@@ -300,9 +300,9 @@ class Lands:
             if not other and undo in on and self._reverse(parent, undo) == [tree]:
                 out[commit] = on.pop(undo)._replace(back=commit)
                 self.checked.add(commit)
-            if len(other) == 1 and body.startswith("Join "):
+            if len(other) == 1:
                 tip = other[0]
-                if undo in out and self._restore(parent, undo, tip) == [tree]:
+                if undo in out and (self._merged(parent, tip) if self._git("merge-base", tip, undo) == undo else self._restore(parent, undo, tip)) == [tree]:  # fmt: skip
                     prior = out.pop(undo)
                     self.checked.add(commit)
                     on[commit] = Join(commit, tip, prior.tips | {tip}, prior.commits | {commit})  # fmt: skip
@@ -315,7 +315,6 @@ class Lands:
         return refusals(self.state, self.root, line, its, tips, self.kept.get("watch", line))  # fmt: skip
 
     def _remove(self, its: Said, line: str) -> bool:
-        """Reverse a refused join before trying new work. Git records the removal even if the machine stops before the notice."""
         pieces = self.joins(line)
         self.out = {x.tip: x for x in pieces if x.back}
         no = self.refused(its, line, pieces)
@@ -330,7 +329,7 @@ class Lands:
             key = f"refused.{x.commit}"
             if x.back:
                 to = hand.sender if hand else read.writer if read else None
-                text = f"A reader said no to {unit} {x.tip[:9]}. {x.back[:9]} took it off the main line. It comes back with its reader's yes."
+                text = f"A reader said no to {unit} {x.tip[:9]}. {x.back[:9]} took it off the main line. Repair on top of {x.tip[:9]}, or if you merged the main line, run `git revert {x.back}` first. Hand it in again."
                 if who_hears.matter(self.state, key, unit, text, to=to, folder=self.root):  # fmt: skip
                     told.add(x.back)
                     self.keeps(told=sorted(told))
@@ -401,7 +400,7 @@ class Lands:
         parent, title = f"parent {one.tip}\n", f"Join {one.title}"
         if prior := one.prior:
             if one.kind == "remove":
-                parent, title = "", f"Revert join of {prior.tip}"
+                parent, title = "", f'Revert "{self._git("log", "-1", "--format=%s", prior.commit)}"'  # fmt: skip
             title += f"\n\nThis reverts commit {prior.back or prior.commit}."
         return self._git("hash-object", "-t", "commit", "-w", "--stdin", data=f"tree {tree}\nparent {line}\n{parent}author {who}\ncommitter {who}\n\n{title}\n")  # fmt: skip
 
@@ -445,7 +444,7 @@ class Lands:
                 valid = bool(self.refused(its, line, [prior]))
             else:
                 valid = tips == {x.tip for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip in tips]) if not x.why}  # fmt: skip
-            if not valid or self.before != its.facts():
+            if not valid:
                 (self.folder / _LOOKED).unlink(missing_ok=True)
                 return True, ""
             with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state), neighbours.writing(state):  # fmt: skip
@@ -524,15 +523,11 @@ class Pulls(Lands):
         return [x for x in super().handed(its, line) if x.tip not in self.kept.get("merged", []) and x.tip not in self.rejected]  # fmt: skip
 
     def _remove(self, its: Said, line: str) -> bool:
-        """Only the lead can take a merged pull request back."""
-        self.rejected.clear()
-        if any(not x.yes for x in its.verdicts()):
-            self.pulls = pulls_ask.into(self.root, self.branch) or {}
-            merged = self.kept.get("numbers", {}) | {x: p["number"] for x, p in self.pulls.items() if p["state"] == "MERGED"}  # fmt: skip
-            tips = set(who_has.commits_of(self.root, [*merged])) - {""}
-            for tip in refusals(self.state, self.root, line, its, tips, line):
-                self.rejected.add(tip)
-                who_hears.matter(self.state, f"refused.{tip}", "MAIN LINE", f"A reader said no to pull request #{merged[tip]} ({tip[:9]}), already merged into {self.branch}.", folder=self.root)  # fmt: skip
+        merged = self.kept.get("numbers", {})
+        tips = set(who_has.commits_of(self.root, [*merged])) - {""} if merged else set[str]()  # fmt: skip
+        self.rejected = set(refusals(self.state, self.root, line, its, tips, line))
+        for tip in self.rejected:
+            who_hears.matter(self.state, f"refused.{tip}", "MAIN LINE", f"A reader said no to pull request #{merged[tip]} ({tip[:9]}), already merged into {self.branch}.", folder=self.root)  # fmt: skip
         return False
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:  # fmt: skip
