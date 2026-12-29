@@ -23,6 +23,7 @@ harness since a week without geniune progress". They were right. This is what th
 | 316 changes a day reached the main line on 26 December, 17 on the 28th. 61,600 new lines lay in 15 branches, one of them repaired for days | The way out comes first |
 | Readers and writers spent days on invented cases of a project's page. The real page had shown the same old map for a day and a half, and nobody had looked | Look at the real thing first |
 | 3,982 known faults were found by agents who read code. Nine mistakes were caught by a program | A mistake becomes a check |
+| 349 readings in five days said no 138 times and brought 909 small points. Somebody held 109 grave ones against ten real days: 13 had happened. Our order to the readers said "assume that there are some until you have looked", and writers built code against each | A finding counts only if it is real |
 | 74 of our own faults are about something that couldn't be read. In 40 it was taken for "there is none", in 34 it stopped or hid everything beside it | Change the interface, not each place |
 | Of 285 faults that were repaired in ten days, a rule on the code could have seen 6. What came back: 40 times something unreadable told as "nothing", 17 times a number without its project or machine, 16 times one odd entry that stopped all the others | A main way in which everything an answer reads is unreadable once and odd once |
 | The check for loops over rows went off 105 times in those days. It was wrong 88 times, and 89 were switched off in the same commit | Each check of our own is counted, and what is mostly wrong goes |
@@ -36,7 +37,8 @@ harness since a week without geniune progress". They were right. This is what th
 2. **A mistake that a program can see becomes a check,** not a sentence in a rule file and not one more thing for a reader to think of. A check counts if it
    is red on the version before the repair and green on the one after it. If a pattern can't see the mistake, change the interface so that it can't be made.
    What is mostly wrong is cut or goes: people switch it off, and the right ones with it.
-3. **Two readings at most.** After the second no, whatever nobody objects to goes out. The rest is cut smaller or dropped.
+3. **A finding counts only if it is real:** somebody saw it while using the change on what is really there, the records show that its situation comes up, it can't be undone,
+   or it gets worse with more data. Everything else is closed and gets no line of code. Two readings at most. After the second no, whatever nobody objects to goes out.
 4. **Better than the live version is good enough.** With its reader's yes it joins the main line, goes out by itself, and comes back by itself if it is worse.
    Nobody carries it.
 5. **Small.** A piece is under 300 new lines and live within a day. If it can't be, it is several pieces.
@@ -72,17 +74,18 @@ A part stays only if all five have an answer. A new one isn't merged without the
 
 | Piece | What people notice | It is done when |
 | --- | --- | --- |
+| **The reader uses it.** Who reads a change tries it beside the version before, writes down only what is real, and names what nobody needs | Finished work no longer goes back and forth, and the code gets smaller instead of larger | At most 10 of 100 findings are made up, and it sees more of what had slipped through than before |
 | **The same merge for pull requests,** Colophon first | Nobody waits for somebody to merge there either | The first one has gone the whole way by itself |
 | **The page of a change.** One page for each ticket: the wish, before and now, the main ways, the time it took | A person can judge a change in a minute, on a phone too | The person has approved the look, and each release fills it |
-| **Unreadable once, odd once.** A main way finds out what an answer reads and takes it away | Nothing vanishes and nothing stands still because one machine was busy | It finds a third of the real faults it can reach, in under 30 seconds. If not, it isn't built |
+| **Unreadable once, odd once.** A main way finds out what an answer reads and takes it away | Nothing vanishes and nothing stands still because one machine was busy | It takes under 30 seconds and 150 lines. In the trial it found 4 of 16 old faults, and about 15 in the live version that nobody knew |
 | **The old comments,** read and settled folder by folder | The code says what it does, and the rest stands where it belongs | None is left that the rule would refuse |
 | **A long conversation begins anew** when its next repair comes, with the order and the findings | A repair costs less | After a day: how often, how many steps to the first edit, and whether such pieces come back more often |
 | **What a week delivered.** Useful changes, their time from the wish to use, and their cost | One can see whether it gets better | The numbers of two weeks stand beside each other |
 
 ## What comes after
 
-1. The functions over 200 lines.
-2. A type of its own for a number that only counts with its project or machine, if that catches the real cases.
+1. Code that is only there for cases nobody has ever had.
+2. The functions over 200 lines.
 3. **A model before the code** only where the order of events decides and where we have been wrong before. TLA+ tries every order in seconds: for merging it found that a
    change could still go out after a reader's no. For releases there is none, because in 65 of them nothing went wrong that way. [Lean](https://lean-lang.org) only for calculations that
    hardly change, such as sharing a payment among invoices, and only when a project asks for it.
