@@ -120,9 +120,6 @@ def _asked[T](
         return vault_list.changed(v, lambda: do(v, me))
 
 
-# ---- What others call -----------------------------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class Entry:
     """Something from the vault for one use. ``fields`` are values: never print one."""

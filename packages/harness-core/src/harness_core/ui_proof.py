@@ -34,6 +34,7 @@ from harness_core import (
     colophon_tickets,
     files,
     fs,
+    parity,
     paths,
     radar,
     receipts,
@@ -541,8 +542,8 @@ def analyze_ui_impact(
             )
         ]
 
-    # Normalize changed paths per repo
     by_repo: dict[Path, list[str]] = {}
+    unread: dict[Path, parity.Broken] = {}
     if raw_paths:
         for raw in raw_paths:
             norm = radar.normalize_claim_path(ws, raw)
@@ -557,8 +558,8 @@ def analyze_ui_impact(
                 except ValueError:
                     continue
     else:
-        for r in repos:
-            st = radar.git_repo_status(r, r)
+        states, unread = parity.apart(repos, lambda r: radar.git_repo_status(r, r))
+        for r, st in states.items():
             dirty = [d.path for d in st.dirty if d.path.endswith(_UI_EXTENSIONS)]
             if dirty:
                 by_repo[r] = sorted(set(dirty))
@@ -591,7 +592,6 @@ def analyze_ui_impact(
             detect_default_view_traps(js_sources, changed, repo_label=repo_label)
         )
 
-        # Index all Next.js App Router pages & layouts
         page_files: dict[str, str] = {}
         for rel in js_sources:
             fname = Path(rel).name
@@ -605,7 +605,6 @@ def analyze_ui_impact(
 
         known_files = set(js_sources) | set(changed)
         aliases = _load_ts_path_aliases(repo, ref=ref)
-        # Build reverse import graph: target_file -> set of files that import it
         rev_graph: dict[str, set[str]] = {}
         for rel, text in js_sources.items():
             if "import" not in text and "export" not in text:
@@ -627,8 +626,6 @@ def analyze_ui_impact(
             page_files.items(), key=lambda kv: ("[" in kv[1], kv[1], kv[0])
         )
 
-        # Single O(V+E) multi-source BFS seeded with all changed files at once!
-        # Continues traversing importers even after reaching a page or layout (catches page->page re-exports).
         parent: dict[str, str | None] = {}
         queue: deque[str] = deque()
         for src_file in changed:
@@ -659,8 +656,6 @@ def analyze_ui_impact(
                     }
                 )
 
-        # Collect reached layout directories during BFS in O(1), then resolve layout->page
-        # coverage in ONE O(pages * path_depth) ancestor lookup pass (eliminates O(layouts * pages) scan!).
         reached_layouts: dict[str, list[str]] = {}
         while queue:
             cur = queue.popleft()
@@ -694,6 +689,7 @@ def analyze_ui_impact(
     return {
         "workspace": str(ws),
         "ui_files_changed": sorted(set(ui_files_changed)),
+        "unread": [repo.name for repo in unread],
         "affected_routes": affected,
         "default_capture_routes": default_capture_routes,
         "dynamic_routes": dynamic_routes,
@@ -775,7 +771,6 @@ def discover_design_specs(
     unresolved_slugs: list[tuple[str, str]] = []
     covered_routes: set[str] = set()
 
-    # 1. Resolve statically configured HTTP(S) `.harness.toml` `[ui].route_specs` FIRST (zero external CLI calls!).
     for r_key, target in configured.items():
         if norm_routes and r_key not in norm_routes:
             continue
@@ -837,7 +832,6 @@ def discover_design_specs(
                     }
                 )
 
-    # 2. Ticket context URLs (`colophon context view <KEY>`)
     if ticket_key.strip() and colophon_available:
         try:
             ctx = colophon_tickets.context_view(ticket_key.strip(), binary=binary)
@@ -856,7 +850,6 @@ def discover_design_specs(
         except HarnessError:
             pass
 
-    # 3. Auto-match Colophon sites against route tokens (highest overlap first, prefer unlisted/public)
     if norm_routes and colophon_sites:
         for r in norm_routes:
             r_toks = _route_tokens(r)
@@ -867,7 +860,6 @@ def discover_design_specs(
                 s_toks = set(_TOKEN_SPLIT_RE.split(site["slug"].lower()))
                 overlap = len(r_toks.intersection(s_toks))
                 if overlap == 0:
-                    # Also match singular/plural prefix (e.g. registry vs registries)
                     for rt in r_toks:
                         stem = rt[:5] if len(rt) >= 6 else rt
                         if any(st.startswith(stem) for st in s_toks if len(st) >= 4):
@@ -907,7 +899,6 @@ def discover_design_specs(
                         }
                     )
 
-    # 4. Explicit search query (`colophon search`)
     if query.strip() and colophon_available:
         try:
             hits = colophon_tickets.search_sites(query.strip(), limit=8, binary=binary)
@@ -1504,7 +1495,11 @@ def format_ui_routes_text(
     lines = [
         f"UI Impact ({Path(str(impact.get('workspace', '.'))).name}): "
         f"{len(cast(list[Any], impact.get('ui_files_changed', [])))} UI file(s) -> "
-        f"{len(affected)} affected route(s), {len(traps)} default-view trap(s)"
+        f"{len(affected)} affected route(s), {len(traps)} default-view trap(s)",
+        *(
+            f"  NOT READ: {name}. What has changed there is missing here."
+            for name in impact.get("unread", ())
+        ),
     ]
     if affected:
         for a in affected[:20]:

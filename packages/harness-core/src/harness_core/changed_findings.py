@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import warnings
 from collections import Counter
@@ -84,6 +85,7 @@ class Comparison:
             "unscanned": self.unscanned,
             "comparison_errors": self.errors,
             "comparison_notes": self.notes,
+            "comments_can_go": sum(len(x[3]) for x in comments.can_go(self.comments)),
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
@@ -720,3 +722,27 @@ def compare(
                 f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
             )
     return result
+
+
+def tell_comments() -> None:
+    """For the listener, in the form of a project's own check: which new comments of these files the rule refuses."""
+    repo = Path.cwd()
+    files = [one.removeprefix("./") for one in sys.argv[1:]]
+    files = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
+    prior = _prior(repo, base_of(repo), files)
+    found = code_rules.scan(repo, files, [code_rules.RULES / "parts.yml"])
+    result = Comparison()
+    rows: list[Row] = []
+    with tempfile.TemporaryDirectory(prefix="comments-") as folder:
+        before = {name: Path(folder) / ref.path for name, ref in prior.items()}
+        _stage(Path(folder), prior, repo)
+        cfg = sensors.load_config(radar.resolve_workspace(repo))
+        _rule_rows(result, repo, "", comments.unhidden(repo, files, found), before, cfg)
+        for path, red in result.comments.get(repo, {}).items():
+            stood = _bare(before[path].read_text("utf-8", "replace")) if path in before else ""  # fmt: skip
+            for hit in (one.hit for one in red if not one.old):
+                lines = enumerate(hit.text.split("\n"), hit.first)
+                line = next((n for n, text in lines if _bare(text) not in stood), hit.first)  # fmt: skip
+                rows.append(dict(path=path, line=line, column=1, rule=hit.rule, message=hit.text))  # fmt: skip
+    print(json.dumps({"tools": ["comments"], "findings": rows}))
+    sys.exit(bool(rows))

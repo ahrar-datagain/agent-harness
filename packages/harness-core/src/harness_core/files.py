@@ -863,22 +863,18 @@ def share_sqlite(db: sqlite3.Connection) -> str:
     try:
         while True:
             try:
-                # harness: allow-loop-io one step of one connection, until it goes through
                 return str(db.execute("PRAGMA journal_mode=WAL").fetchone()[0])
             except sqlite3.OperationalError as error:
                 if getattr(error, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_BUSY:
                     raise
                 if allowed is None:
-                    # harness: allow-loop-io one step of one connection, until it goes through
                     allowed = int(db.execute("PRAGMA busy_timeout").fetchone()[0])
                 left = begun + allowed / 1000 - time.monotonic()
                 if left <= 0:
                     raise
             time.sleep(min(pause, left))
             pause = min(2 * pause, 0.05)
-            # The next try can also wait inside SQLite, for whoever writes just then.
             left = max(0.0, begun + allowed / 1000 - time.monotonic())
-            # harness: allow-loop-io one step of one connection, until it goes through
             db.execute(f"PRAGMA busy_timeout={int(left * 1000)}")
     finally:
         if allowed is not None:

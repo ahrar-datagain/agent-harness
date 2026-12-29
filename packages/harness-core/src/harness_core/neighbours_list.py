@@ -46,12 +46,13 @@ NEW: Final = (
     "host samples, observed helpers and activity beside the offer of room",
     "estimated extra agents or run cores and occupied intervals behind each estimate",
     "requested threads by provider, separate from running agents in machine activity",
-    "verified work, observed releases and token coverage for each project's nightly numbers",
+    "verified work, observed releases and token coverage for each project's nightly numbers, until they were taken out",
     "individual ordinary helper outcomes with the original run, launch and first observation",
     "which open faults a live commit names",
     "a helper's turn that nobody of its piece began",
     "when the commit of each reading was handed in",
     "since when a turn that hasn't begun waits for its start",
+    "since when a machine can't read what stands in its list from before",
     "when a hand-in was said that a verdict has renewed",
     "whose hand-in waits for a reader",
 )
@@ -753,7 +754,6 @@ def _whose(said: Any) -> list[str]:
 
 def _numbers(said: Row) -> Row:
     """What a machine has counted, or nothing if it hasn't yet. An example is the ID of a thread, or of one or two commits."""
-    from harness_core.numbers import result_rows
 
     def day(key: str) -> str:
         if not _DAY.fullmatch(key):
@@ -783,15 +783,11 @@ def _numbers(said: Row) -> Row:
 
     if not said.get("until"):
         return {}
-    projects = _table(said["projects"], _id, project)
-    results = result_rows.checked(said.get("results"), projects, said["until"])
     return {
         **{key: day(said[key]) for key in ("until", "since")},
-        # The first harnesses with this list say neither by which rule they count, nor since when they note what the sorting takes.
         "rule": _number(said.get("rule", 1)),
         "noted": day(said.get("noted", said["until"])),
-        "projects": projects,
-        **({"results": results} if results else {}),
+        "projects": _table(said["projects"], _id, project),
         "repos": _table(said["repos"], _id, repository),
         "examples": _table(
             said["examples"], _id, lambda one: _table(one, day, examples)
@@ -871,7 +867,7 @@ def _pieces(said: Row) -> Row:
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
-    nobody who reads the list has to doubt it."""
+    nobody who reads the list has to doubt it. What an older harness doesn't say yet may be missing."""
     try:
         if name.startswith(REPOSITORY):
             if not said.get("id"):
@@ -915,7 +911,7 @@ def plain(name: str, said: Row) -> Row:
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),
                 "trouble": _texts(120)(said["trouble"]),
-                # The first harnesses with this list do not say these.
+                "since": _table(said.get("since", {}), _id, _time),
                 "whose": _whose(said.get("whose", [])),
                 "offer": _offer(said.get("offer", {})),
                 "pulls": _pulls(said.get("pulls", {})),

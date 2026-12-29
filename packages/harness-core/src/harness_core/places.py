@@ -382,9 +382,6 @@ def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> 
         return row
 
 
-# --- which machine ----------------------------------------------------------------------------------------------------
-
-
 def used(said: Row, instance: str, model: str, now: float) -> float | None:
     """The source already resolved model and vendor scopes with the roster's rules."""
     from harness_core import limits_read, roster_advice
@@ -1541,9 +1538,6 @@ def _line(
         f" It starts {start}"
         f"{' with the named files' * files_}. Use environmentId {to} for follow-ups."
     )
-
-
-# --- what it begins from ----------------------------------------------------------------------------------------------
 
 
 def _starts(repos: Mapping[str, Path], strategy: Row, end: float) -> dict[str, str]:

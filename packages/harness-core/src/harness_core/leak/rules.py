@@ -255,8 +255,6 @@ class Ruleset:
         """Whether the caller configured a list, including an explicitly empty one."""
         return self._has_denylist
 
-    # --- what the scanners ask ---------------------------------------------------------------------------------------
-
     def looks_for(self, pattern_id: str) -> bool:
         """Whether a hit that was found by wider rules counts by these too. What could not be read always counts."""
         kind = pattern_id.partition(":")[0]
@@ -319,8 +317,6 @@ class Ruleset:
                 token_starts.add(start)
             out.append((start, end, pid))
         return out
-
-    # --- the deny-list matchers ----------------------------------------------------------------------------------------
 
     def _literal_id(
         self,

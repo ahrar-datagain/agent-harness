@@ -240,9 +240,6 @@ class _Piece(NamedTuple):
     handed: float
 
 
-# ---- Which pieces there are ---------------------------------------------------------------------------------------------
-
-
 class Look:
     """One look at everything for one project."""
 
@@ -502,8 +499,6 @@ class Look:
 
     def _recent(self, hand: _Hand) -> bool:
         return self.now - hand.when < HANDED_S
-
-    # ---- What each of them does -----------------------------------------------------------------------------------------
 
     def units(self) -> list[Unit]:
         found: list[Unit] = []
@@ -990,9 +985,6 @@ def _stands(has: Mapping[tuple[str, str], tuple[int, int]], own: Iterable[str], 
     return many >= _ENOUGH and sum(n for n, _ in its) >= _STANDS * many
 
 
-# ---- How they hang together ---------------------------------------------------------------------------------------------
-
-
 def _files(state: Path) -> neighbours_list.World | None:
     with suppress(*neighbours.broken()), neighbours.opened(state) as db:
         return neighbours_list.active(db) if db else None
@@ -1162,13 +1154,13 @@ def _first(graph: Graph, behind: Collection[Unit]) -> None:
 
 def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None) -> Graph:  # fmt: skip
     """The graph as it stands now. With `repos` the project of these repositories, else the one that is called so in T3. Who has the map of the
-    program gives the part of each file along (`of`), and then each piece says where it is."""
+    program gives the part of each file along (`of`), and then each piece says where it is. Whoever has rested for a day and never handed
+    anything in is no open piece that anybody could go on with."""
     world = world or desk.world(state, threads.machine())
     its = Look(state, world, project, repos)
     named = Counter(world.projects[who] for who in its.its)
     graph = Graph(project or next((name for name, _ in named.most_common(1)), ""), world.at)  # fmt: skip
     units = its.units()
-    # Whoever has rested for a day and never handed anything in is no open piece that anybody could go on with.
     quiet = [unit for unit in units if unit.now and unit.rests and world.at - unit.who.last > OLD_S]  # fmt: skip
     graph.silent = [unit.who for unit in quiet]
     graph.units = [unit for unit in units if unit not in quiet]
@@ -1222,7 +1214,7 @@ def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mappin
             f"An earlier reading or repair may still apply. The repository of the hand-in is unconfirmed for {_some(unsure, 8)}."
         )
     machines = {unit.who.address[0] for unit in graph.units}
-    graph.trouble += [f"{world.told.get(one, (one,))[0]}: {why}" for one in sorted(machines) if (why := world.machines.get(one))]  # fmt: skip
+    graph.trouble += [f"{world.told.get(one, (one,))[0]}: {why}" for one in sorted(machines) if (why := world.machines.get(one) or world.lost.get(one))]  # fmt: skip
     return graph
 
 
@@ -1308,9 +1300,6 @@ def _helpers(graph: Graph) -> None:
             unit.state, unit.next, unit.by = WAITS, "goes on once they are back", unit.name  # fmt: skip
             unit.rests, unit.held = False, None
             unit.why = f"its helpers work: {', '.join(names[:3])}" + (f" and {len(names) - 3} more" if len(names) > 3 else "")  # fmt: skip
-
-
-# ---- In words -----------------------------------------------------------------------------------------------------------
 
 
 _IS: Final = {
@@ -1568,9 +1557,6 @@ def still(graph: Graph, me: Address, most: int = LINES) -> list[str]:
         if len(its) > shown[cause]:
             out.append(f"  … and {len(its) - shown[cause]} more: `harness desk graph --waits --all`")  # fmt: skip
     return [*out, *tail]
-
-
-# ---- As data ------------------------------------------------------------------------------------------------------------
 
 
 def public(

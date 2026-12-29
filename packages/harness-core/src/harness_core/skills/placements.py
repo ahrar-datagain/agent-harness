@@ -483,8 +483,6 @@ class _Survey:
             _, (_, closing, _) = self.kept.popitem()
             closing.close()
 
-    # --- what the harness knows, by name -------------------------------------------------------------------------
-
     def bundle_of(self, path: Path, name: str) -> str | None:
         """The digest a path names, if it has the form of a bundle's folder for this skill.
 
@@ -541,8 +539,6 @@ class _Survey:
             and where == found.root / "skills" / name
         )
 
-    # --- what the system is asked ----------------------------------------------------------------------------------
-
     def finds(self, fd: int, folder: Path, piece: str) -> Identity | None:
         """The folder the system finds for a piece of a link's text, from the link's own folder."""
         key = (None if piece.startswith("/") else folder, piece)
@@ -589,8 +585,6 @@ class _Survey:
             return Path(os.path.realpath(path, strict=True))
         except OSError:
             return None
-
-    # --- which kind of link, and where to walk to prove it --------------------------------------------------------
 
     def by_text(
         self, written: Path, name: str, text: str, known: Sequence[Receipt]
@@ -716,8 +710,6 @@ class _Survey:
                 return False
             return self.shipped_by(release_id, name) is None
         return self.previewed(where, name)
-
-    # --- the walk without links, and the comparison through it -----------------------------------------------------
 
     def keeps(
         self, kind: Literal["tree", "home"], at: Path, root_seen: Identity | None

@@ -48,7 +48,7 @@ def group_by_repo(
     grouped: dict[Path, list[str]] = {}
     for rel in sorted(set(rel_paths)):
         full = ws / rel
-        if not include_missing and not full.exists():
+        if not include_missing and not radar.is_there(full):
             continue
         owner = ws
         for repo in repos:
@@ -330,13 +330,17 @@ def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
             continue
         paths_ = map(Path, files)
         stems = {p.parent.name if p.stem == "__init__" else p.stem for p in paths_}
+        in_git = any((folder / ".git").exists() for folder in (repo, *repo.parents))
+        if not (stems := stems - {""}) or not in_git:
+            continue
         names = f"({'|'.join(map(re.escape, sorted(stems)))})"
-        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+{names}( as [[:alnum:]_]+)?,?$"  # fmt: skip
+        called = "( as [[:alnum:]_]+)?[[:space:]]*"
+        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+([[:alnum:]_]+{called},[[:space:]]*)*{names}{called}([,)#].*)?$"  # fmt: skip
         asked = "grep", "--untracked", "-lzwE", "-e", lines[0], "-e", lines[1], "--", "*.py"  # fmt: skip
         if found := [
             *filter(None, git(repo, *asked, missing=True).decode().split("\0"))
         ]:
-            only = rf'"([\w.]+\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
+            only = rf'"([\w.]*\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
             steps.append(_run_step("still-imported", repo, ws, [*pyright, *found], timeout=90, only=only))  # fmt: skip
     return steps
 
@@ -391,14 +395,16 @@ def verify_changed(
     policy = strict_check.policy if strict_check else verify_policy.load(ws)
     grouped = strict_check.grouped if strict_check else group_by_repo(ws, targets)
     steps: list[StepResult] = []
+    deleted: list[dict[str, Any]] = []
     if fix_format:
         t_fix = time.monotonic()
         red = compare_paths(config, ws, grouped).comments
         refused = ""
         if red:
             try:
-                gone, in_files = comments.delete(red, comments_named)
-                told = f"{len(gone)} comments deleted from {in_files} files, {sum(one.old for one in gone)} of them old"  # fmt: skip
+                gone = comments.delete(red, comments_named)
+                deleted = [{"path": file.relative_to(ws).as_posix(), "line": one.hit.first, "text": one.hit.text} for file, some in gone.items() for one in reversed(some) if one.old]  # fmt: skip
+                told = f"{sum(map(len, gone.values()))} comments deleted from {len(gone)} files, {len(deleted)} of them old"  # fmt: skip
             except comments.TooMany as many:
                 told, refused = "comments", str(many)
             took = round((time.monotonic() - t_fix) * 1000.0, 1)
@@ -466,6 +472,7 @@ def verify_changed(
                 "import_gaps": gaps,
                 "workspace": str(ws),
                 "targets": targets,
+                "deleted_old_comments": [],
                 "sensor_findings": cached["sensor_findings"],
                 "steps": cached["steps"],
                 "actionable_failures": [],
@@ -725,6 +732,7 @@ def verify_changed(
         "import_gaps": gaps,
         "workspace": str(ws),
         "targets": targets,
+        "deleted_old_comments": deleted,
         "sensor_findings": finding_dicts,
         "steps": step_dicts,
         "actionable_failures": actionable,

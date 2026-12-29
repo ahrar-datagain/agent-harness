@@ -86,9 +86,6 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-# --- one line -------------------------------------------------------------------------
-
-
 class Fact(NamedTuple):
     """What a look found out about a version, and the runs that show it."""
 
@@ -277,9 +274,6 @@ def two_readings(key: Key, model: str, names: Mapping[str, bool]) -> bool:
     """A version that is called like its line, beside others. Nobody can tell which one a
     command means, and no other name of it does better."""
     return model == key[1] and model in names and len(names) > 1
-
-
-# --- the record -----------------------------------------------------------------------
 
 
 def store() -> Path:

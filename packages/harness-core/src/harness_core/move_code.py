@@ -749,9 +749,6 @@ def drop(repo: Path, area: str) -> None:
         run_git(repo, "update-ref", "--stdin", data=names + "\n")
 
 
-# --- holding still ----------------------------------------------------------------------------------------------------
-
-
 class Again(No):
     """Somebody changed something at this very moment. The whole way can be tried once more."""
 

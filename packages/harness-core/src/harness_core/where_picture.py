@@ -198,12 +198,12 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
             # harness: allow-loop-io the few repositories of one project
             moved |= _moved(repo, before, now, prefix)
 
-    def there(some: Sequence[str]) -> list[str]:
-        return sorted({file for one in some if (file := moved.get(one, one)) in size})
+    def renamed(some: Sequence[str]) -> list[str]:
+        return sorted({moved.get(file, file) for file in some})
 
     old: dict[int, Part] = {}
     for part in cast(list[Part], kept["parts"]):
-        old[part["id"]] = {**part, "files": there(part["files"]), "named": there(part["named"])}  # fmt: skip
+        old[part["id"]] = {**part, "files": renamed(part["files"]), "named": renamed(part["named"])}  # fmt: skip
     parts = {n: {*part["files"]} for n, part in old.items()}
     parts = where_parts.go_on(near, size, parts, kept["next"])
     for n, part in old.items():

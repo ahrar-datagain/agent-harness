@@ -163,9 +163,6 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
         who_hears.matter(config.state, PART, "OUR MACHINES", text[: desk.LETTERS], about="machines")  # fmt: skip
 
 
-# ---- Who reads ----------------------------------------------------------------------------------------------------------
-
-
 def readers(store: Path) -> list[Reader]:
     """All programs of this user that read this store without a break, but T3 itself and what it has started itself."""
     own = 0
@@ -213,9 +210,6 @@ def named(pid: int) -> str:
     """The program file of a process. Never what it was started with: a password can stand anywhere in that, and no rule knows all
     of them."""
     return Path(os.readlink(_PROC / str(pid) / "exe").removesuffix(" (deleted)")).name
-
-
-# ---- What is said, and the end ------------------------------------------------------------------------------------------
 
 
 def began(start: int) -> float:

@@ -13,6 +13,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -176,8 +177,11 @@ def said(one: Fault) -> tuple[str, str]:
 def read(item: Row) -> Fault | None:
     """The fault that a line of a ticket is about, or nothing if it is about something else. It has no weight if a person has renamed it and
     nothing there says any more how grave it is."""
-    title, note = f"{item.get('title') or ''}", f"{item.get('note') or ''}"
-    done, number = item.get("state") == "done", str(item["id"])
+    return _read(f"{item.get('title') or ''}", f"{item.get('note') or ''}", item.get("state") == "done", str(item["id"]))  # fmt: skip
+
+
+@lru_cache(65_536)
+def _read(title: str, note: str, done: bool, number: str) -> Fault | None:
     if first := _READING.match(note.partition("\n")[0]) or _READING.match(title):
         return Fault(digest(number)[:8], first[1], first[3], piece=first[2], done=done, item=number)  # fmt: skip
     rows = note.split("\n")
@@ -207,7 +211,6 @@ def read(item: Row) -> Fault | None:
         elif stands:
             found["how"], found["of"] = stands
         elif row.removeprefix(_GRAVE) in WEIGHTS and row.startswith(_GRAVE):
-            # What a person has put before the name says it later than this line.
             weight = weight or row.removeprefix(_GRAVE)
         elif n == 0 and head and head[2].endswith("…"):
             found["what"] = row
@@ -220,9 +223,6 @@ def read(item: Row) -> Fault | None:
 def line_id(fault: str, many: int = 0) -> str:
     """The same fault is always the same line. Colophon never takes the number of a line again that somebody has taken off."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"harness older\n{fault}" + f"\n{many}" * bool(many)))  # fmt: skip
-
-
-# ---- Which are the same ---------------------------------------------------------------------------------------------------
 
 
 def number(*of: object) -> str:
@@ -243,9 +243,6 @@ def same(a: Fault, b: Fault) -> bool:
     here, there = ((one.repo, one.path, one.place) for one in (a, b))
     near = bool(a.place) or abs(a.line - b.line) <= 40
     return bool(a.path) and here == there and near and alike(a.what, b.what)
-
-
-# ---- What this machine keeps and tells -----------------------------------------------------------------------------------
 
 
 def store(state: Path) -> Path:

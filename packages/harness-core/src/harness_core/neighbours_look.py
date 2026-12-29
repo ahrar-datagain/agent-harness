@@ -853,8 +853,9 @@ class _Look:
             broken.add("could not read which tickets the threads work on")
         if more.get("tickets") and "rests" not in more["tickets"]:
             broken.add("could not read who has stopped which threads")
+        called = state / "called"
         with suppress(OSError):
-            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in (state / "called").iterdir()}  # fmt: skip
+            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in called.iterdir()} if called.is_dir() else {}  # fmt: skip
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
@@ -1206,17 +1207,23 @@ def _say_all(
     more: Row,
     out: Row,
 ) -> bool:
-    """Put what was read into parts. True if one has changed that others should know soon."""
+    """Put what was read into parts. True if one has changed that others should know soon.
+
+    What a look could not read is missing in `more` and `out`. It stays as it was said last, and `since` has from when: the others would take
+    it for empty. A whole part that is no more is said to be empty. What the pieces have cost is compared as it stands in the list, and stays
+    here in a form that nobody takes.
+
+    Who runs or rests, how many GB are free, what was read and which step is ticked change all the time and go along with the next exchange.
+    That somebody waits for a person, a disk is too full or a text of ours is missed is a reason for one."""
     here, now = work.seen.machine, work.now
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
     before = own(db, here)
-    if "older" not in more and (last := before.get(THREADS, (0, {}))[1].get("older")):
-        more = {**more, "older": last}
-    tickets_: Row = more.get("tickets", {})
-    if tickets_ and "rests" not in tickets_:
-        known = before.get(THREADS, (0, {}))[1].get("tickets", {}).get("rests", {})
-        tickets_ = more["tickets"] = {**tickets_, "rests": known}
+    had = before.get(THREADS, (0, {}))[1]
+    if more.get("tickets"):
+        rests = had.get("tickets", {}).get("rests", {})
+        more["tickets"] = {"rests": rests, **more["tickets"]}
+    tickets_: Row = more.get("tickets", had.get("tickets", {}))
     new: dict[str, Row] = {}
     with suppress(*neighbours.broken(), TypeError, LookupError):
         of = before.get(READ, (0, {}))[1].get("of", "")
@@ -1279,6 +1286,9 @@ def _say_all(
         "trouble": "",
         **more,
     }
+    missing = had.keys() - said.keys() - {"made", "since"}
+    said |= {name: had[name] for name in missing}
+    said["since"] = {name: had["since"].get(name, now) for name in missing}
     changed = say(db, here, {**new, THREADS: said}, now)
     calm = {
         id_: {
