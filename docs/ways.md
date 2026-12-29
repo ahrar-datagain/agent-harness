@@ -35,6 +35,7 @@ cores = 2
 memory = 4                                       # GB
 limit = "10m"                                    # for the start and for each way
 needs = ["docker"]                               # what a machine has to be able to do, in small letters. Without this line any may be asked
+wait = "2m"                                      # so long for room, then they go without it. Without this line they never do
 ```
 
 - **A way does what a person does, from beginning to end,** and leaves in `$OUT` what came out: answers, files, the text of a screen.
@@ -71,6 +72,9 @@ machine there needs no checkout, no harness and nothing of what came out before,
   what the first one had. That holds also for this machine if it is the most idle one and goes them first.
 - **If no two of three others agree, they go here,** for example because the old version can't be gone on any of them. They also go here where the settings name no other machine for this project, if none
   gets room within 15 minutes, or if a version can't travel, such as one with a submodule. The first line of the answer names the machines, or why it was this one.
+- **With `wait` nobody holds up a version.** Each look waits only so long for the others and for this machine. Then the ways go here all the same, one copy after the
+  other, with the weight of any other service: also while others use the processors or the disk, or [hold the pause](room.md#let-another-project-go-first). Only memory and
+  disk space have to be free. It is said with "started without room after 2 min".
 - **A way that fails or puts out something else on one machine and not on the other stops nothing,** and the lead reads it with the version.
   That it only took longer there stays below the way.
 - **The programs of a way** are looked for in `~/.local/bin` of that machine, in its usual places, and then in `~/.cargo/bin`, `~/go/bin`
