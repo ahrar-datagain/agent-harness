@@ -50,7 +50,10 @@ def _history_removals(repo: Path, unknown: set[str]) -> set[str]:
 def classify_missing(
     ws: Path, missing: list[str], repos: list[radar.RepoStatus]
 ) -> tuple[dict[Path, set[str]], list[dict[str, Any]]]:
-    """One membership listing per checkout, including committed deletions."""
+    """One membership listing per checkout, including committed deletions. The commit where the branch began is part of it, so a
+    mapped test that is missing and that nobody named stays required, even if the index has lost it too. The status also shows
+    that a file was deleted that this branch had added first. It is only trusted after the tests that are left were listed. One
+    that is missing and wasn't named may still be in the commit, so the choice is the one of `verify`."""
     statuses = {repo.path: repo for repo in repos}
     policy = verify_policy.load(ws)
     removed: dict[Path, set[str]] = {}
@@ -66,8 +69,6 @@ def classify_missing(
                 missing_line = ""
                 args: list[str] = []
                 if not status.unborn:
-                    # Keep the fork in the inventory so an unnamed, missing mapped
-                    # test stays required even if it is gone from the index too.
                     base, missing_line = parity.deletion_base(ws, repo)
                     args.append("--with-tree=" + (base or "HEAD"))
                 listing = parity.read(repo, "ls-files", "--cached", "-v", "-z", *args)
@@ -81,8 +82,6 @@ def classify_missing(
                         hidden[name] = "skip-worktree"
                     elif tag.islower():
                         hidden[name] = "assume-unchanged"
-                # Status also proves a staged deletion of a file first added on
-                # this branch. Only trust it after listing the surviving tests.
                 prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
                 tracked.update(
                     d.path.removeprefix(prefix)
@@ -131,8 +130,6 @@ def classify_missing(
             )
         if not (proven := removed.get(repo)):
             continue
-        # A missing test outside the named removals may remain in the commit.
-        # Use the same selector as proof replay before planning the live run.
         tracked.difference_update(proven)
         sources = sorted(proven)
         selected = verify.select_tests(
@@ -164,7 +161,8 @@ def can_name(test: str) -> bool:
 
 
 def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
-    """Decode only this plan's final attempt. Missing legacy evidence needs a refresh."""
+    """Decode only this plan's final attempt. Missing legacy evidence needs a refresh. A plan that only has `selected` was
+    looked at before: no test had run. Evidence that isn't complete can't claim all of them."""
     data = step.get("execution")
     count = len(plan.tests)
     if not isinstance(data, dict) or not count:
@@ -195,7 +193,7 @@ def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
     ):
         return None
     if "selected" in execution:
-        return None  # Preflight only. No test command was observed.
+        return None
     if attempt.get("complete") is True and "observed_indexes" not in attempt:
         return set(plan.tests)
     indexes = attempt.get("observed_indexes")
@@ -205,7 +203,7 @@ def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
     if not all(type(i) is int and 0 <= i < count for i in positions):
         return None
     if len(positions) >= count:
-        return None  # Incomplete evidence cannot claim the entire selection.
+        return None
     return {plan.tests[i] for i in cast(list[int], positions)}
 
 
@@ -216,13 +214,13 @@ def _compared(plan: dict[str, Any], beside: list[str]) -> bool | None:
     names its files there once the repositories are compared. An older build ended before that.
     They have to be those that this check names itself, in `beside`. A repository whose `.git`
     goes away during the run is none of them.
+    An older build did not say what the settings of the repositories ask for.
     """
     if plan.get("scope") == "unbound":
         return False
     if plan.get("scope") == "plain":
         left = (plan.get("paths"), plan.get("path_count"))
         same = beside and left == (beside[:3], len(beside))
-        # An older build did not say what the settings of the repositories ask for.
         return True if same and "settings_issue" in plan else None
     return True if plan.get("members") and "reason" not in plan else None
 

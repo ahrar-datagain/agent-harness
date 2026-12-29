@@ -23,10 +23,8 @@ STOP_DAYS = 14
 QUALITY_DAYS = 90
 RETENTION_DAYS = 180
 MAX_SYNC_AGE = DAY
-# How long after the end of a run all of its steps are there for sure. T3 deletes those of a
-# subagent once its thread has not changed for two days (`SUBAGENT_IDLE_DAYS` in its
-# StepRetention.ts), and those of any other thread after 30. The end of a run changes it.
 STEPS_KEPT_DAYS = 2
+"""T3 surely keeps a run's steps so long after its end (`SUBAGENT_IDLE_DAYS` in its StepRetention.ts)."""
 MAX_ROWS = 50_000
 PAGE_SIZE = 1000
 VERDICTS = ("helpful", "partial", "letdown", "rejected")
@@ -95,30 +93,24 @@ INDEXES = (
 )
 # Added to a ledger from before them by the first write.
 _ADDED = ("attempt", "answered", "version", "clean_of", "broke", "broke_of")
-# The version that a run is about: the one it was asked for, if that alone answered, or if
-# T3 holds a failure and shows that nobody did. Else nothing. One addition to a name is
-# known: Antigravity puts the effort of the run at its end, in all 774 answered runs of
-# December 2026. If T3 lists a model that is called so itself, either of the two can have
-# answered. Then the version is an empty text, for good. Without a list nobody knows that, and
-# it stays open until the run is read in again.
 _LONGER = "lower(i.configured_model||'-'||i.effort)"
+"""Antigravity puts the effort of a run at the end of its name. No other addition is known."""
+# The one that was asked for, if that alone answered, or if it failed and T3 shows that nobody did.
 _VERSION = f"""CASE WHEN i.answered IN ('[]',json_array(lower(i.configured_model)))
   THEN lower(i.configured_model)
   WHEN i.answered=json_array({_LONGER}) AND i.instance IN (SELECT key FROM json_each(?1))
   THEN CASE WHEN EXISTS(SELECT 1 FROM json_each(?1) k,json_each(k.value) own
       WHERE k.key=i.instance AND own.value={_LONGER})
     THEN '' ELSE lower(i.configured_model) END END"""
-# It is settled when the run is read in. Reading an unchanged run again changes nothing,
-# whatever T3 lists then.
+"""Empty for good if T3 lists a model that is called so itself. Open without a list, till the next read."""
 _SETTLED = """CASE WHEN (runs.answered,runs.configured_model,runs.effort)
     IS (excluded.answered,excluded.configured_model,excluded.effort)
   THEN coalesce(runs.version,excluded.version) ELSE excluded.version END"""
-# What each judgment was about: the attempt, who answered it as T3 gave the names, the
-# judgment itself, and for a hand-in the kind of work. It counts only while all of that is
-# as it was. Writing one judgment never touches the other, and an older harness that
-# overwrites one leaves its text behind.
+"""It is settled when the run is read in. Reading an unchanged run again changes nothing."""
+# What a judgment was about. It counts only while all of that is as it was.
 CLEAN_OF = "coalesce(attempt,'')||' '||answered||' '||clean||' '||coalesce(kind,'')"
 BROKE_OF = "coalesce(attempt,'')||' '||answered||' '||verdict||' '||cause||' '||broke"
+"""Writing one judgment never touches the other. An older harness that overwrites one leaves its text."""
 _RULE = re.compile(r"[a-z][a-z0-9_]{1,39}")
 
 
@@ -155,7 +147,8 @@ def require_writable() -> None:
 def store(
     *, write: bool = False, create: bool = False, wait: float = 2, binding: bool = False
 ) -> Generator[sqlite3.Connection]:
-    """One transaction. `wait` is how long another session may keep this one waiting."""
+    """One transaction. `wait` is how long another session may keep this one waiting. If somebody began to create it and didn't
+    get to the end, it counts as missing."""
     path = db_path()
     if write:
         require_writable()
@@ -185,9 +178,8 @@ def store(
                 and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
             ):
                 if not create:
-                    # Somebody began to create it and did not get to the end.
                     raise HarnessError("selection_missing")
-                # executescript would commit the writer lock before initializing.
+                # `executescript` would commit first and lose the lock: https://docs.python.org/3/library/sqlite3.html#sqlite3.Cursor.executescript
                 for statement in _SCHEMA.strip().rstrip(";").split(";"):
                     # harness: allow-loop-io fixed first-use schema only
                     db.execute(statement)
@@ -278,7 +270,7 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
 
 
 def _other_time(column: str) -> str:
-    # Two builds of SQLite may read the last digit of one time differently.
+    """Two builds of SQLite may read the last digit of one time differently."""
     return f"coalesce(abs(i.{column}-r.{column})>0.0005,i.{column} IS NOT r.{column})"
 
 
@@ -302,7 +294,18 @@ def _merge(
     source: str,
     rejected: Sequence[tuple[str | None, str | None, int | None]] = (),
 ) -> bool:
-    """Store accepted rows. Say whether any of them is no longer the recorded run."""
+    """Store accepted rows. Say whether any of them is no longer the recorded run. A run belongs to one thread and was asked for
+    once. One that started and ended keeps its place, its start and what it was asked to run on, also while T3 has it waiting
+    again: evidence about it may still be on its way here. Until then T3 may change those: it settles the place of a waiting run
+    when it starts, begins a running one anew on another model, and puts a message that never reached the provider back into the
+    queue when it restarts, without its start. Any other difference means that the ID now stands for something else. A run that
+    can no longer be read shows nothing at all: what was recorded stays, and the rest of the page is stored. A page can bring a
+    run twice, as T3 returned it and as it is stored here (`_stored`). The stored one counts only where T3's was refused, could
+    not be read or did not come. T3 deletes old steps, and those can be all that showed that a model did something. So that
+    nobody answered counts only if the first reading after the end found it, while every step was still there. A later one
+    changes nothing about who answered. If that was another attempt, or a build that did not look, nobody can tell. The end
+    leaves the row of a run that waits again, and that it had one is kept. Neighbours are only looked for beside runs that
+    changed."""
     db.execute(
         """CREATE TEMP TABLE incoming AS SELECT
        value->>0 run_id,value->>1 thread_id,value->>2 ordinal,value->>3 parent_thread_id,
@@ -312,16 +315,6 @@ def _merge(
        FROM json_each(?) ORDER BY key""",
         (json.dumps(rows, separators=(",", ":")),),
     )
-    # A run belongs to one thread and was asked for once. One that started and
-    # ended keeps its place, its start and what it was asked to run on, also
-    # while T3 has it waiting again: evidence about it may still be on its way
-    # here. Until then T3 may change those: it settles the place of a waiting
-    # run when the run starts, begins a running one anew on another model, and
-    # puts a message that never reached the provider back into the queue when
-    # it restarts, without its start. Any other difference means that the ID
-    # now stands for something else. A run that can no longer be read shows
-    # nothing at all. Keep what was recorded then, and store the rest of the
-    # page.
     _note_ends(db)
     db.execute(
         f"""CREATE TEMP TABLE moved AS WITH found AS (
@@ -351,16 +344,9 @@ def _merge(
         db.execute(
             "DELETE FROM incoming WHERE rowid IN (SELECT came FROM moved WHERE swapped)"
         )
-    # A page can bring a run twice: as T3 returned it, and after that as it is stored here,
-    # to be read again (`_stored`). The stored one counts only where T3's was refused, could
-    # not be read or did not come.
     db.execute(
         "DELETE FROM incoming WHERE rowid NOT IN (SELECT min(rowid) FROM incoming GROUP BY run_id)"
     )
-    # T3 deletes old steps, and those can be all that showed that a model did something. So
-    # that nobody answered counts only if the first reading after the end found it, while
-    # every step was still there. A later one changes nothing about who answered. If that was
-    # another attempt, or a build that did not look, nobody can tell.
     db.execute(
         """UPDATE incoming SET (executed_model,line,answered)=(
           SELECT executed_model,line,answered FROM runs r
@@ -371,7 +357,6 @@ def _merge(
           completed_at>=?1,0)""",
         (now_seconds() - STEPS_KEPT_DAYS * DAY,),
     )
-    # The end leaves the row of a run that waits again. That it had one is kept.
     db.execute(
         """INSERT OR IGNORE INTO ended SELECT run_id FROM incoming i JOIN runs r USING(run_id)
         WHERE i.completed_at IS NULL AND r.started_at IS NOT NULL AND r.completed_at IS NOT NULL"""
@@ -395,7 +380,6 @@ def _merge(
               excluded.completed_at,excluded.status,excluded.stop_class,excluded.answered,excluded.attempt,{_SETTLED},excluded.parent_thread_id,excluded.workspace_hash)""",
         (json.dumps(catalog.Catalog().effort_adders), source),
     )
-    # Neighbor seeks touch only changed runs and their immediate predecessors.
     db.execute("""WITH affected(id) AS (
         SELECT run_id FROM incoming UNION
         SELECT (SELECT p.run_id FROM runs p WHERE p.thread_id=i.thread_id AND p.ordinal<i.ordinal
@@ -482,13 +466,13 @@ _RECORDED = """SELECT run_id,thread_id,ordinal,parent_thread_id,workspace_hash,i
 
 
 def _stored(db: sqlite3.Connection, runs: list[str]) -> list[tuple[Any, ...]]:
-    """Recheck runs from the names kept here, for those of which T3 says nothing that counts (`_merge`)."""
+    """Recheck runs from the names kept here, for those of which T3 says nothing that counts (`_merge`). A run without a line
+    stays without one, because the list that said so is gone."""
     rows = db.execute(
         _RECORDED
         + " WHERE run_id IN (SELECT value FROM json_each(?)) AND line IS NOT NULL",
         (json.dumps(runs),),
     )
-    # A run without a line stays without one. The list that said so is gone.
     return [
         (*row[:7], *catalog.credited(row[6], row[7]), *row[9:])
         for row in map(tuple, rows)
@@ -496,7 +480,9 @@ def _stored(db: sqlite3.Connection, runs: list[str]) -> list[tuple[Any, ...]]:
 
 
 def _whole(db: sqlite3.Connection, now: float) -> sqlite3.Row:
-    """Require the evidence itself. A recent sync is neither necessary nor sufficient."""
+    """Require the evidence itself. A recent sync is neither necessary nor sufficient. Even if both sides lost the same run, a
+    reference that is left disproves that all is there. An old empty answer may mean that T3 has deleted the steps already. It
+    can't be made anew from the saved one, as a refresh of the original file can."""
     if db.execute(
         "SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')"
     ).fetchone():
@@ -541,7 +527,6 @@ def _whole(db: sqlite3.Connection, now: float) -> sqlite3.Row:
         raise HarnessError("selection_retired")
     if db.execute("SELECT 1 FROM refused LIMIT 1").fetchone():
         raise HarnessError("selection_refused")
-    # Even if both sides lost the same run, a surviving reference disproves completeness.
     if (
         _has(db, "run_facts")
         and db.execute(
@@ -559,8 +544,6 @@ def _whole(db: sqlite3.Connection, now: float) -> sqlite3.Row:
             OR run_id IN (SELECT thread_id FROM runs)
           LIMIT 1""").fetchone():
         raise HarnessError("selection_ambiguous")
-    # An old empty answer may mean that T3 has already deleted the steps. Never
-    # reconstruct it from the saved answer as a refresh of the original file can.
     if db.execute(
         """SELECT 1 FROM runs WHERE workspace_hash IS NULL OR attempt IS NULL
           OR started_at IS NULL OR completed_at IS NULL OR requested_at<?
@@ -620,7 +603,8 @@ def reconcile(*, apply: bool = False) -> dict[str, Any]:
 def sync(*, size: int = PAGE_SIZE, extra: float = 0) -> dict[str, Any]:
     """One page of runs. After the last one the results of checks go on for `extra` seconds.
 
-    They need no other round over the runs, which costs far more than they do."""
+    They need no other round over the runs, which costs far more than they do. A source that can't be read fails on every page.
+    It is one source."""
     if size <= 0:
         raise HarnessError("selection_page_size")
     now, until = now_seconds(), selection_facts.newest_event()
@@ -635,7 +619,6 @@ def sync(*, size: int = PAGE_SIZE, extra: float = 0) -> dict[str, Any]:
         if not page:
             break
         page["facts_read"] += result["facts_read"]
-        # A source that cannot be read fails on every page. It is one source.
         page["facts_errors"] = max(page["facts_errors"], result["facts_errors"])
         result |= page
     return result
@@ -671,27 +654,26 @@ def drain(limit: float = 60, extra: float = 15) -> dict[str, Any]:
 
 
 def _record_failure(code: str, now: float) -> None:
-    """Keep the failure beside the evidence, for whoever reads that next."""
+    """Keep the failure beside the evidence, for whoever reads that next. If there is no store, or none that can be written,
+    readers say so themselves, and the caller still gets the failure."""
     try:
         with store(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS sync_failure(
               id INTEGER PRIMARY KEY CHECK(id=1),at REAL,code TEXT) STRICT""")
             db.execute("INSERT OR REPLACE INTO sync_failure VALUES(1,?,?)", (now, code))
     except HarnessError:
-        # No store, or none that can be written. Readers then report that
-        # themselves, and the caller still gets the failure of the sync.
         return
 
 
 def _last_sync(db: sqlite3.Connection, end: float) -> dict[str, Any] | None:
-    """The age is that of the last sync that read everything. One page of many is no sync."""
+    """The age is that of the last sync that read everything. One page of many is no sync. A sync that works deletes the
+    failure. An older harness leaves it, and is then later."""
     state = db.execute("SELECT * FROM state").fetchone()
     if state is None or state["synced"] is None:
         return None
     since = state["synced"]
     if state["pending"] and "complete" in state.keys():
         since = state["complete"] or since
-    # A sync that works deletes it. An older harness leaves it, and is then later.
     failure = (
         db.execute(
             "SELECT code FROM sync_failure WHERE at>=?", (state["synced"],)
@@ -722,6 +704,8 @@ def refused_runs() -> dict[str, Any]:
 
 
 def _sync(size: int, now: float, until: int) -> dict[str, Any]:
+    """A first sync that never ends is as old as its beginning. What is stored is limited before the union, so that a page never
+    reads the whole ledger. Totals can't be corrected later, so no run is retired before it is checked again."""
     health = t3_runs.status()
     if health != "ok":
         raise HarnessError("t3_run_" + health)
@@ -732,7 +716,6 @@ def _sync(size: int, now: float, until: int) -> dict[str, Any]:
         rules = t3_runs.run_rules_version()
         if not state:
             db.execute(
-                # A first sync that never ends is as old as its beginning.
                 "INSERT INTO state(id,salt,host,floor,stop_rules,complete) VALUES(1,?,?,?,?,?)",
                 (salt, host, now - STOP_DAYS * DAY, _mark(rules, None), now),
             )
@@ -761,7 +744,6 @@ def _sync(size: int, now: float, until: int) -> dict[str, Any]:
         recheck = mark != _mark(rules, state["synced"])
         resumed = mark == _mark(rules, state["synced"], pending=True)
         after = state["refresh"] if resumed or not recheck else 0
-        # Limited before the union, so that a page never reads the whole ledger.
         stored = (
             """
             UNION SELECT * FROM (SELECT rowid,run_id FROM runs
@@ -819,7 +801,6 @@ def _sync(size: int, now: float, until: int) -> dict[str, Any]:
         facts = {}
         if not pending:
             facts = selection_facts.reconcile(db, size=size, until=until)
-        # Totals cannot be corrected later. Retire no run before it is rechecked.
         pruned = 0 if unread else _prune(db, now, size)
         total, unknown = db.execute(
             """SELECT (SELECT count(*) FROM runs),count(*) FROM runs INDEXED BY pending
@@ -965,14 +946,14 @@ def stopped(db: sqlite3.Connection) -> dict[str, Any] | None:
 
     A person can still decide. The code goes into the message they get. Whoever decides
     asks once more under the lock of what the decision is written to.
+    What makes the record unreadable comes first. One that failed to be renewed, or that is only old, is still whole, and a
+    person's word may ask it for a new failure.
     """
     state = db.execute("SELECT * FROM state").fetchone()
     now = now_seconds()
     last = _last_sync(db, now)
     if state is None or last is None:
         return {"code": "no_sync"}
-    # What makes the record unreadable comes first. One that failed to be renewed, or that is
-    # only old, is still whole, and a person's word may ask it for a new failure.
     if state["synced"] > now:
         return {"code": "sync_ahead"}
     if state["pending"] or not _follows_rules(state):

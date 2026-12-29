@@ -53,7 +53,8 @@ def _events(
 
 
 def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
-    """Rotate through mutable assignments as well as immutable attempts."""
+    """Rotate through mutable assignments as well as immutable attempts. An old dispatch that names no issuer can't say which
+    run it came from."""
     with closing(files.open_sqlite(path, timeout=0.25)) as src:
         src.execute("PRAGMA trusted_schema=OFF")
         src.execute("BEGIN")
@@ -63,7 +64,6 @@ def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
             (after, size + 1),
         ).fetchall()
         columns = {r[1] for r in src.execute("PRAGMA table_info(review_dispatches)")}
-        # Legacy dispatches without a recorded issuer cannot identify the initiating run.
         issuer = "issuer_thread" if "issuer_thread" in columns else "''"
         dispatches = (
             src.execute(
@@ -122,12 +122,11 @@ def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
     return facts, max(0, boundary - 1), bool(boundary)
 
 
-# A failing test written first is good work. What counts is how the run ended.
-# Within one second a receipt goes before telemetry and a later row before an
-# earlier one.
+# A failing test written first is good work, so what counts is how the run ended.
 _SETTLE = """UPDATE runs SET verify_clean=(
     SELECT f.ok FROM run_facts f WHERE f.run_id=runs.run_id AND f.signal='verify'
     ORDER BY f.stamp DESC,f.direct DESC,f.seq DESC LIMIT 1) WHERE run_id IN """
+"""In the same second a receipt goes before telemetry, and a later row before an earlier one."""
 
 
 def columns(db: sqlite3.Connection) -> set[str]:
@@ -147,12 +146,10 @@ def settle(db: sqlite3.Connection, runs: list[str]) -> None:
 
 
 def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
-    # Times from the harness have only second precision. A boundary can
-    # cover two runs. Keep no candidate in that case. An explicit reviewer
-    # run must match the thread, and may be reported well after completion.
-    # Sweep the start/end boundaries once per touched thread. Adding and
-    # removing a rowid leaves that exact rowid whenever just one run is open.
-    # This avoids pairing every receipt with every run on a busy thread.
+    """Times of the harness are whole seconds, so one at a border can belong to two runs, and then it gets none. The run of a
+    reader has to be of that thread, and may be told long after its end. The beginnings and ends of a thread are gone through
+    once. Rowids are added and taken away, so whenever just one run is open its own is left, and not every receipt meets every
+    run of a busy thread. A check that was given to a run still at work goes to the next one, once that is known."""
     db.execute(
         """CREATE TEMP TABLE candidates AS
         WITH batch AS MATERIALIZED (
@@ -180,7 +177,6 @@ def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
         FROM matched m JOIN batch b USING(item) JOIN runs r USING(run_id)""",
         (json.dumps(facts),),
     )
-    # A check that was given to a run still at work goes to the next one, once that is known.
     left = db.execute("""SELECT f.run_id FROM candidates c JOIN run_facts f USING(signal,link)
         WHERE signal='verify' AND f.run_id<>c.run_id""").fetchall()
     db.execute("""INSERT INTO run_facts(signal,link,stamp,seq,ok,verdict,direct,run_id,attempt)
@@ -201,7 +197,8 @@ def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
 def reconcile(
     db: sqlite3.Connection, *, size: int, until: int = sys.maxsize
 ) -> dict[str, Any]:
-    """One bounded page from telemetry, up to that event, and one receipt shard per call."""
+    """One bounded page from telemetry, up to that event, and one receipt shard per call. `facts_left` are files of receipts
+    that it has not read to their end."""
     config = paths.resolve()
     event_file = telemetry.db_path(config)
     root = config.state / "receipts"
@@ -209,7 +206,7 @@ def reconcile(
         "facts_errors": 0,
         "facts_more": False,
         "facts_read": 0,
-        "facts_left": 0,  # files of receipts that this pass has not read to their end
+        "facts_left": 0,
     }
     if not event_file.exists() and not root.exists():
         return result
