@@ -729,7 +729,8 @@ def tell_comments() -> None:
     repo = Path.cwd()
     files = [one.removeprefix("./") for one in sys.argv[1:]]
     files = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
-    prior = _prior(repo, base_of(repo), files)
+    head = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True)
+    prior = _prior(repo, head.decode().strip(), files)
     found = code_rules.scan(repo, files, [code_rules.RULES / "parts.yml"])
     result = Comparison()
     rows: list[Row] = []
@@ -738,11 +739,19 @@ def tell_comments() -> None:
         _stage(Path(folder), prior, repo)
         cfg = sensors.load_config(radar.resolve_workspace(repo))
         _rule_rows(result, repo, "", comments.unhidden(repo, files, found), before, cfg)
+        taken = {id(one) for *_, gone in comments.can_go(result.comments) for one in gone}  # fmt: skip
         for path, red in result.comments.get(repo, {}).items():
             stood = _bare(before[path].read_text("utf-8", "replace")) if path in before else ""  # fmt: skip
-            for hit in (one.hit for one in red if not one.old):
+            text = (repo / path).read_text("utf-8", "replace")
+            now, near = _bare(text), ["", *text.split("\n"), ""]
+            for one in red:
+                hit, bare = one.hit, _bare(one.hit.text)
+                if now.count(bare) <= stood.count(bare):
+                    continue
                 lines = enumerate(hit.text.split("\n"), hit.first)
-                line = next((n for n, text in lines if _bare(text) not in stood), hit.first)  # fmt: skip
-                rows.append(dict(path=path, line=line, column=1, rule=hit.rule, message=hit.text))  # fmt: skip
+                line = next((n for n, words in lines if _bare(words) not in stood), hit.first)  # fmt: skip
+                rule = hit.rule if id(one) in taken else comments.STAYS
+                around = comments.flat(near[hit.first - 1 : hit.last + 2])
+                rows.append(dict(path=path, line=line, column=1, rule=rule, message=hit.text, around=around))  # fmt: skip
     print(json.dumps({"tools": ["comments"], "findings": rows}))
     sys.exit(bool(rows))

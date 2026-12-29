@@ -12,6 +12,8 @@ from typing import Final, NamedTuple
 from harness_core.code_rules import PART, Change, Hit, scan
 
 RULE: Final = "arch.comment"
+STAYS: Final = f"{RULE}, by hand"
+"""What the listener calls one that `--fix` can't take out."""
 LONGEST: Final = 100
 AT_ONCE: Final = 200
 """More are only deleted if the call names their number, so that a fault of this check is seen before it's saved."""
@@ -63,6 +65,11 @@ class Red(NamedTuple):
     hit: Hit
     old: bool
     """These words stood in the file before the change already."""
+
+
+def flat(lines: Iterable[str]) -> str:
+    """Lines as one text in which a comment is found again together with the line before and the line after it."""
+    return "".join(f"¶{' '.join(line.replace('¶', '').split())}¶" for line in lines)
 
 
 class TooMany(ValueError):

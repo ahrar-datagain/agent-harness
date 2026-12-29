@@ -489,6 +489,8 @@ class Teller:
     def _visit(self, name: str, row: Mapping[str, Any], news: str) -> None:
         """Meet one machine and write down how it went. Afterwards `back` is set: something may have happened here meanwhile
         that this machine does not know yet."""
+        from harness_core import live
+
         about: Row = {"id": "", "rest": 0.0}
         problem, began = "", time.time()
         try:
@@ -496,6 +498,7 @@ class Teller:
             problem = about["problem"]
             if new:
                 self.new.set()
+                live.hears(self.state, time.time())
         except _Myself:
             with neighbours.writing(self.state) as db:
                 _called(db, name, True)
@@ -656,10 +659,12 @@ def _answer(
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
     if not touched():
-        from harness_core import handed, stopped
+        from harness_core import handed, live, stopped
 
         stopped.tells(state, time.time())
         handed.at_look(state)
+        if new:
+            live.hears(state, time.time())
     return True
 
 
