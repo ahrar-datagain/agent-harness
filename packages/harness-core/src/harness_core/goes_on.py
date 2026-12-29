@@ -402,6 +402,9 @@ _HOLDS: Final = "no other provider gets its conversation, because that holds som
 
 def reads(title: str) -> bool:
     """Whether a thread with this title only reads what others have written."""
+    head, _, rest = title.partition(" · ")
+    if rest and head.casefold() in ("writer", "reviewer"):
+        return head.casefold() == "reviewer"
     if re.match(r"^reading [0-9a-f]{8} · ", title):
         return True
     return bool(_READS.search(title) and not _WRITES.search(title))

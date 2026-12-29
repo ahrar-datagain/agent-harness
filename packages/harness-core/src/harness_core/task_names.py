@@ -34,10 +34,17 @@ def plain(unit: str) -> str:
 def does(title: str) -> str:
     """The first description after the heading, skipping tickets and model choices."""
     heading, *parts = title.split("·")
+    if heading.strip().casefold() in ("writer", "reviewer") and parts:
+        heading = desk.heading(title)
+        parts = [part for part in parts if part.strip() != heading]
+        if not heading.isupper():
+            parts.insert(0, heading)
     if threads.TICKET.fullmatch(desk.unit_of(heading)):
         parts.insert(0, _KEYED.sub("", heading))
     for part in parts:
         text = _BRACKET.sub("", _ADDRESS.sub("", part).strip())
+        if re.fullmatch(r"round \d+", text):
+            break
         if text and not _MODEL.match(text) and not threads.TICKET.fullmatch(text):
             return threads.one_line(text)
     return ""
@@ -50,7 +57,7 @@ def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]
     second time."""
     titles = {who: world.titles.get(who, ("", 0.0))[0] for who in addresses}
     found = {
-        who: plain(desk.unit_of(_ADDRESS.sub("", title).partition("·")[0]))
+        who: plain(desk.unit_of(_ADDRESS.sub("", title)))
         for who, title in titles.items()
     }
     heads = found.copy()

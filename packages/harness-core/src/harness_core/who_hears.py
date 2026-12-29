@@ -347,7 +347,7 @@ def _tickets(world: World, who: Address, title: str) -> set[str]:
     keys: set[str] = set()
     if row and not row.get("helps") and 0 < row.get("since", 0) + shift <= world.at:
         keys.add(row["ticket"])
-    if match := threads.TICKET.match(title):
+    if match := threads.TICKET.match(desk.heading(title)):
         keys.add(match[0])
     if "(" in title:
         for part in title.split(" · "):
@@ -444,9 +444,8 @@ def _subjects(world: World, known: _Known) -> None:
         if not known.awaiting_moves.isdisjoint(repos):
             known.unassigned.add(who)
             continue
-        head, _, rest = title.partition(" · ")
-        tagged = head.casefold() == "writer"
-        subject, _ = _trailing_tickets(rest.partition(" · ")[0] if tagged else head)
+        tagged = title.partition(" · ")[0].casefold() == "writer"
+        subject, _ = _trailing_tickets(desk.heading(title))
         matched = {
             owner
             for repo in repos

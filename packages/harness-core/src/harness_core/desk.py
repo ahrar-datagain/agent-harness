@@ -1561,9 +1561,27 @@ def held(world_: World, who: Address) -> str:
     return f"{when}, and reads it once they go on. So send nothing."
 
 
+_ROLES: Final = {"writer", "reviewer", "captain", "lead"}
+
+
+def heading(title: str) -> str:
+    head, _, rest = title.partition(" · ")
+    role = head.casefold()
+    if role not in _ROLES or not rest.strip():
+        return head
+    parts = rest.split(" · ")
+    if role in ("writer", "reviewer"):
+        for part in parts:
+            if part.startswith("round "):
+                break
+            if part.isupper():
+                return part
+    return parts[0]
+
+
 def unit_of(title: str) -> str:
     """The name in front of a title, as people call the unit: ``COMBINED CHECK, no command loses …`` is COMBINED CHECK."""
-    short = title.split(" · ")[0].split(", ")[0].split(": ")[0].strip()
+    short = heading(title).split(", ")[0].split(": ")[0].strip()
     return threads.one_line(short, 60)
 
 
@@ -2767,6 +2785,9 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
     whose = dict[str, set[Address]]()
     for x in asks:
+        if x.unit.casefold() in _ROLES:
+            whose[x.id] = {found.now(x.sender)}
+            continue
         near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}  # fmt: skip
         whose[x.id] = {who for who, unit in known.items() if unit == x.unit and near & {*found.repos.get(who, ())}}  # fmt: skip
         if not whose[x.id] and known.get(found.now(x.sender), x.unit) != x.unit:
