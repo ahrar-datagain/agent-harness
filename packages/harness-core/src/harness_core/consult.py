@@ -330,13 +330,7 @@ def pick_reviewer_target(workspace: Path, actor: radar.Actor, target_paths: Sequ
             )
         ):
             continue
-        options = catalog.reader_options(
-            model.options,
-            spec.effort,
-            offer["effort"],
-            offer["tiers"],
-            model.providerInstanceId == provider,
-        )
+        options = catalog.reader_options(model.options, spec.effort, offer, model.providerInstanceId == provider)
         if options is not None:
             candidates.append(replace(model, options=options))
     issues = [f"{', '.join(names)} {why}" for why, names in unresolved.items()]
