@@ -88,6 +88,17 @@ _LATEST: Final = f"""
                WHERE x.thread_id = o.thread_id AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1),
              (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id))
 """
+
+
+def asked(row: str) -> str:
+    """Since when a turn that hasn't begun could have: since it was asked for, or since the one before it ended if that was later. Of several
+    in the queue the first counts, so no further message begins it anew."""
+    runs = f"{_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = {row}.thread_id"  # fmt: skip
+    return f"""CASE WHEN {row}.status = 'queued' THEN (SELECT x.requested_at FROM {runs} AND x.status = 'queued' ORDER BY x.ordinal LIMIT 1)
+        WHEN {row}.status IN ('preparing', 'starting') THEN max({row}.requested_at, coalesce({_json(row, "startedAt")}, ''),
+             coalesce((SELECT x.completed_at FROM {runs} AND x.ordinal < {row}.ordinal AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1), '')) END"""
+
+
 CURRENT_TURN: Final = f"""{_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
     ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}"""
 """Join one turn to each thread in o. A message behind a running turn is not another agent."""
@@ -125,7 +136,7 @@ def _which(of: str) -> str:
         FROM {_THREADS} t WHERE {of})
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
            {CURRENT_STATE}, r.requested_at, r.completed_at,
-           {started("r")}
+           {started("r")}, {asked("r")}
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
       LEFT JOIN {CURRENT_TURN}
 """
@@ -211,6 +222,7 @@ class Thread(NamedTuple):
     ticket: str
     # When its newest turn began. A message that waits in the queue has none.
     began: float = 0
+    asked: float = 0
     # A click to move the thread is still outstanding. A message can prevent that move.
     moving: bool = False
 
@@ -275,23 +287,23 @@ def _seconds(text: object) -> float:
 
 
 def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
-    name, title, project, root, _, _, updated, state, asked, ended, began = row
+    name, title, project, root, _, _, updated, state, newest, ended, began, since = row
     folder, branch, parent, kind = about
     known = TICKET.search(str(title or ""))
     return Thread(
         id=name,
         title=one_line(title),
         project=one_line(project, 80),
-        # As Git names them: on a Mac the way to a folder often leads through a link.
         root=os.path.realpath(root) if root else "",
         folder=os.path.realpath(folder) if folder else "",
         branch=one_line(branch, 200),
         parent=str(parent or ""),
         finished=kind == "subagent" and state in t3_runs.FINISHED,
         state=str(state or "new"),
-        last=max(map(_seconds, (updated, asked, ended))),
+        last=max(map(_seconds, (updated, newest, ended))),
         ticket=known[0] if known else "",
         began=_seconds(began),
+        asked=_seconds(since),
     )
 
 
@@ -443,9 +455,7 @@ def over(names: Collection[str]) -> set[str]:
         rows = db.execute(_NAMED, (asked,)).fetchall()
     some = [_thread(row, json.loads(row[4] or "[null, null, null, null]")) for row in rows]  # fmt: skip
     hang = {
-        one.id
-        for one in some
-        if stands(one.state, one.began or one.last, time.time()) == HANGS
+        one.id for one in some if stands(one.state, one.asked, time.time()) == HANGS
     }
     stopped = {name for name, rest in rests(names).items() if rest.at}
     rest = {one.id for one in put_to_rest(shut) if not one.finished}

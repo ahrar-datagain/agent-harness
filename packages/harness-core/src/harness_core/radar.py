@@ -9,6 +9,7 @@ Designed for shared-checkout multi-agent autonomy:
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -80,6 +81,7 @@ _IGNORE_SHM_PREFIXES: Final[tuple[str, ...]] = (
 
 
 if TYPE_CHECKING:
+    from harness_core import parity
     from harness_core.leak import Ruleset
 
 _DDL: Final = """
@@ -681,7 +683,40 @@ def around(workspace: Path) -> Around | None:
     return Around(main.parent, main.name + "/", (main / ".git").exists())
 
 
+def is_there(path: Path) -> bool:
+    """As `Path.exists`, but what lies in a closed folder isn't taken for deleted: that folder is refused by its name."""
+    try:
+        path.stat()
+    except FileNotFoundError, NotADirectoryError, ValueError:
+        return False
+    except OSError as exc:
+        if exc.errno in (errno.ENAMETOOLONG, errno.ELOOP):
+            return False
+        leads = Path(os.path.realpath(path))
+        raise _closed(next(filter(os.path.lexists, leads.parents))) from None
+    return True
+
+
+def _closed(folder: Path) -> HarnessError:
+    from harness_core import workspace_policy
+
+    return workspace_policy.InDoubt(folder)
+
+
+def own_children(folder: Path) -> list[tuple[Path, OSError | None]]:
+    """The repositories in a folder, and why nobody can look into one of them. One that belongs to another user and is closed to
+    this one is no checkout of this one, such as the files of a database."""
+    from harness_core import workspace_policy
+
+    return [
+        (Path(entry), error)
+        for entry, error in git_children(folder)
+        if not isinstance(error, PermissionError) or workspace_policy.is_own(entry)
+    ]
+
+
 def _child_git_repos(root: Path) -> list[Path]:
+    """Those that can be looked into. Only for the guess whose folder this is."""
     try:
         found = git_children(root)
     except OSError:
@@ -696,15 +731,25 @@ def _child_git_repos(root: Path) -> list[Path]:
 
 
 def discover_repos(workspace: Path) -> list[Path]:
-    """Return workspace itself (if git) plus any direct child git repositories."""
+    """The workspace itself, if it is a repository, and those directly in it. One that can't be looked into is among them, so
+    that whoever asks something of it names it or refuses (`parity.apart`). In a repository a closed folder is a part of it, and Git says
+    itself that it can't open that. A folder that can't be listed is refused."""
     root = workspace.resolve()
-    found: list[Path] = []
-    if (root / ".git").exists():
-        found.append(root)
-    for child in _child_git_repos(root):
-        if child not in found:
-            found.append(child)
-    return found
+    if not is_there(root):
+        return []
+    found = [root] if is_there(root / ".git") else []
+    try:
+        inside = own_children(root)
+    except NotADirectoryError:
+        return found
+    except OSError:
+        raise _closed(root) from None
+    return found + [
+        repo
+        for repo, closed in inside
+        if repo.name not in _SKIP_DIRS
+        and (not found if closed else (repo / ".git").exists())
+    ]
 
 
 def led_out(path: str) -> str:
@@ -1367,51 +1412,33 @@ def _claim_records(
     ], hints.get(viewer, ("", ""))[1]
 
 
+STATUS_S: Final = 5
+
+
 def git_repo_status(
     repo: Path, workspace: Path, *, directories: bool = False
 ) -> RepoStatus:
-    """Capture branch, worktree flag, and dirty paths for one repo."""
-    # Hooks load this module on every call. This part of it is not needed for most.
-    from harness_core.leak.repository import offline
+    """The branch of a repository, whether it is a worktree, and its changed files, without those of another repository in it.
+    Git that fails or needs longer than `STATUS_S` is an error, and never a repository without changes."""
+    from harness_core.leak import repository
 
     ws = workspace.resolve()
     rp = repo.resolve()
     is_wt = (rp / ".git").is_file()
     prefix = "" if rp == ws else rp.relative_to(ws).as_posix() + "/"
     name = rp.name if rp == ws else rp.relative_to(ws).as_posix()
+    flags = ("--porcelain=v1", "-z", "-b", "--ignore-submodules=dirty", "--no-renames")
+    untracked = "-unormal" if directories else "-uall"
+    plain = "-c", "status.submoduleSummary=false"
     try:
-        proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(rp),
-                "-c",
-                "status.submoduleSummary=false",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "-b",
-                "--ignore-submodules=dirty",
-                "--no-renames",
-                "-unormal" if directories else "-uall",
-            ],
-            capture_output=True,
-            timeout=5,
-            env=offline(),
-            check=False,
-        )
-    except OSError, subprocess.SubprocessError:
-        return RepoStatus(
-            name=name, path=rp, branch="unknown", dirty=(), is_worktree=is_wt
-        )
-    if proc.returncode != 0:
-        return RepoStatus(
-            name=name, path=rp, branch="unknown", dirty=(), is_worktree=is_wt
-        )
+        with repository.within(STATUS_S):
+            said = repository.git(rp, *plain, "status", *flags, untracked)
+    except HarnessError as exc:
+        raise HarnessError("git_status_failed", paths=[rp], detail=exc.detail) from None
     branch = "HEAD"
     unborn = False
     entries: list[DirtyEntry] = []
-    tokens = proc.stdout.split(b"\x00")
+    tokens = said.split(b"\x00")
     i = 0
     while i < len(tokens):
         raw = tokens[i]
@@ -1430,10 +1457,8 @@ def git_repo_status(
             continue
         code = text[:2]
         rel = text[3:]
-        # Renamed/copied porcelain -z records emit the original path in the next NUL token.
         if code[0] in ("R", "C") or code[1] in ("R", "C"):
             i += 1
-        # Ignore nested child git repo pointers when scanning a parent mono-workspace.
         if rel.endswith("/") and (rp / rel.rstrip("/") / ".git").exists():
             continue
         entries.append(DirtyEntry(path=prefix + rel, repo=name, code=code))
@@ -1515,17 +1540,22 @@ def scratch_warnings(
 
 def _all_repo_statuses(
     workspace: Path, *, directories: bool = False
-) -> list[RepoStatus]:
-    """Scan all discovered repos in parallel when a workspace has nested repositories."""
-    repos = discover_repos(workspace)
-    if len(repos) <= 1:
-        return [git_repo_status(r, workspace, directories=directories) for r in repos]
+) -> tuple[list[RepoStatus], dict[Path, parity.Broken]]:
+    """What has changed in each repository, up to four at the same time, and those of which nobody could say it."""
+    from harness_core import parity
 
-    def _scan(repo: Path) -> RepoStatus:
+    repos = discover_repos(workspace)
+
+    def ask(repo: Path) -> RepoStatus:
         return git_repo_status(repo, workspace, directories=directories)
 
-    with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
-        return list(pool.map(_scan, repos))
+    if len(repos) < 2:
+        found, broken = parity.apart(repos, ask)
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
+            asked = {repo: pool.submit(ask, repo) for repo in repos}
+            found, broken = parity.apart(repos, lambda repo: asked[repo].result())
+    return [*found.values()], broken
 
 
 def cached_scratch_warnings(
@@ -1974,8 +2004,10 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
     from harness_core import clash_left, workspace_policy
 
     found: dict[str, str] = {}
+    repos: list[Path] = []
     with workspace_policy.command_scope(report_warnings=False):
         try:
+            repos = discover_repos(workspace)
             found["policy"] = workspace_policy.validate(workspace)
         except HarnessError as exc:
             found["policy"] = " ".join(_policy_warning(str(exc)).split())
@@ -1986,7 +2018,7 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
                 f"What is kept for the folder around can't be read: {', '.join(unread)}."
             )
     # harness: allow-loop-io one question for each repository of the folder
-    for repo in discover_repos(workspace):
+    for repo in repos:
         found[f"clashes.{repo.name}"] = " ".join(clash_left.memories([repo]))
     return {about: text for about, text in found.items() if text}
 
@@ -2270,7 +2302,10 @@ def land_check(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation."""
+    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation.
+
+    A directly observed native-only claim can be mine. Two holders that the comparison left apart still collide, even in my own check.
+    """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
     from harness_core import routes
@@ -2313,18 +2348,20 @@ def land_check(
     missing: list[str] = []
     existing: list[str] = []
     for t in targets:
-        if (ws / t).exists():
+        if is_there(ws / t):
             existing.append(t)
         else:
             missing.append(t)
     grouped = verify_mod.group_by_repo(ws, existing)
-    repos = _all_repo_statuses(ws) if strict and missing else None
+    states = _all_repo_statuses(ws) if strict and missing else None
     missing_errors: list[dict[str, Any]] = []
     deleted: dict[Path, set[str]] = {}
-    if repos is not None:
+    if states is not None:
         from harness_core.strict_verification import classify_missing
 
-        deleted, missing_errors = classify_missing(ws, missing, repos)
+        found, unread = states
+        by_history = [RepoStatus(repo.name, repo, "", (), False) for repo in unread]
+        deleted, missing_errors = classify_missing(ws, missing, found + by_history)
         for repo in deleted:
             grouped.setdefault(repo, [])
     comparison = verify_mod.compare_paths(
@@ -2416,8 +2453,11 @@ def land_check(
             f"({consult_target['reviewer_model']}) architecture-aware review via `delegate_task`."
         ) + (f" {consult_suggestion}" if consult_suggestion else "")
 
-    if repos is None:
-        repos = _all_repo_statuses(ws)
+    repos, unread = states or _all_repo_statuses(ws)
+    comparison.notes += [
+        f"What is open in {repo.name} is not known and not counted: Git failed there or needed longer than {STATUS_S} seconds."
+        for repo in unread
+    ]
     dirty_by_path = {d.path: d for r in repos for d in r.dirty}
     target_set = set(targets)
     unrelated_dirty = sum(1 for p in dirty_by_path if p not in target_set)
@@ -2907,7 +2947,11 @@ def _recent_shell_dirty_paths(
     own_ids = actor_ids(actor)
     peer_claimed = {c.path for c in claims if c.thread_id not in own_ids}
     recent: list[tuple[float, str]] = []
-    for repo in _all_repo_statuses(ws, directories=True):
+    try:
+        repos, _ = _all_repo_statuses(ws, directories=True)
+    except HarnessError:
+        return []
+    for repo in repos:
         for entry in repo.dirty:
             if entry.path in peer_claimed:
                 continue

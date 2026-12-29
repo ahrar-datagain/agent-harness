@@ -14,6 +14,8 @@ from typing import Any, Final, cast
 
 from harness_core import (
     change_shown,
+    code_rules,
+    comments,
     gc,
     needs,
     parity,
@@ -594,7 +596,90 @@ def run_brief(argv: Sequence[str]) -> int:
     return 0
 
 
-def _print_comparison(report: dict[str, Any]) -> None:
+def _print_findings(report: dict[str, Any], named: Path | None) -> None:
+    """Few findings of a rule one by one, and first. Many of them get one line, so that all of it fits on a screen."""
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for kind in ("leak", "format", "lint", "sensor", "older"):
+        for one in report["leak_hits" if kind == "leak" else f"{kind}_findings"]:
+            rule = kind if kind in ("leak", "older") else str(one["rule"])
+            rows.setdefault(rule, []).append(one)
+            if rule == comments.RULE and not report["comments_can_go"]:
+                rows[rule][-1] = one | {"fix": comments.BY_HAND}
+    room, many = 10, list[str]()
+    for rule in sorted(rows, key=lambda rule: (rule == "older", len(rows[rule]))):
+        its = rows[rule]
+        alone = len(its) <= min(5, room)
+        room -= len(its) if alone else 0
+        says = [f" — {one['message']}\n    fix: {one['fix']}" if one.get("message") else "" for one in its]  # fmt: skip
+        if alone:
+            for one, more in zip(its, says, strict=True):
+                col = f":{one['col']}" if "col" in one else ""
+                what = f" ({one.get('rule') or one.get('pattern')})" if rule in ("leak", "older") else ""  # fmt: skip
+                print(f"  [{rule}] {one['path']}:{one['line']}{col}{what}{more}")
+            continue
+        found = [(str(one["path"]), int(one["line"])) for one in its]
+        files = sorted({path for path, _ in found})
+        said = says[0] if len({*says}) == 1 else says[0].replace(" — ", " — the first: ", 1)  # fmt: skip
+        if rule == comments.RULE:
+            said = f"\n    {comments.KEEP}\n    fix: {_comments_out(report, files, len(its), named)}"
+        many.append(f"  [{rule}] {len(its)} in {len(files)} file{'s' if len(files) > 1 else ''}: {code_rules.places(found)}{said}")  # fmt: skip
+    print("\n".join(many[:12]), end="\n" if many else "")
+    if len(many) > 12:
+        print(f"  … and {len(many) - 12} more rules: `--json` has them all")
+
+
+def _comments_out(
+    report: dict[str, Any], files: list[str], count: int, named: Path | None
+) -> str:
+    """The call that takes these comments out, with their number if it needs that, as it has to be typed here."""
+    ws, here = Path(report["workspace"]), Path.cwd()
+    at = ws if named or not here.is_relative_to(ws) else here
+    if not (going := report["comments_can_go"]):
+        return comments.BY_HAND
+    call = comments.command((os.path.relpath(ws / one, at) for one in files), going)
+    left = f" {going} of them go, the others only by hand." if going < count else ""
+    return typed_here(f"{call}{left}", ws, paths.resolve())
+
+
+def _json(report: dict[str, Any]) -> str:
+    """Each sentence once, by its rule. The findings only say where."""
+    says: dict[str, dict[str, Any]] = {}
+
+    def short(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for one in rows:
+            its = {k: one[k] for k in ("message", "fix") if k in one}
+            same = its and says.setdefault(str(one["rule"]), its) == its
+            found.append({k: v for k, v in one.items() if k not in its} if same else one)  # fmt: skip
+        return found
+
+    lists = ("sensor_findings", "older_findings", "actionable_failures")
+    brief = {k: short(v) if k in lists else v for k, v in report.items()}
+    if (receipt := report.get("receipt")) and "sensor_findings" in receipt:
+        brief["receipt"] = receipt | {"sensor_findings": short(receipt["sensor_findings"])}  # fmt: skip
+    return json.dumps({"rules": says, **brief})
+
+
+def _print_deleted(report: dict[str, Any]) -> None:
+    """The old comments that `--fix` has taken out, for whoever has never read them. At most a screen of them."""
+    old = report["deleted_old_comments"]
+    if not old:
+        return
+    print("  Old comments that are gone now. Read them. What the code can't say goes into a name, or into one line with a link:")  # fmt: skip
+    room, ws = 30, Path(report["workspace"])
+    for n, one in enumerate(old):
+        text = str(one["text"]).split("\n")
+        if (room := room - len(text)) < 0:
+            files = [str(other["path"]) for other in old[n:]]
+            for repo, its in verify.group_by_repo(ws, files).items():
+                at = () if repo == Path.cwd() else ("-C", os.path.relpath(repo))
+                call = ("git", *at, "diff", "HEAD", "--", *its)
+                print(f"    … and more: `{shlex.join(call)}`")
+            break
+        print(f"    {one['path']}:{one['line']} " + "\n      ".join(text))
+
+
+def _print_comparison(report: dict[str, Any], named: Path | None) -> None:
     print(f"  {report['older_count']} older finding(s)")
     for step in report.get("steps", []):
         if step.get("comparison") == "not compared":
@@ -603,14 +688,7 @@ def _print_comparison(report: dict[str, Any]) -> None:
         print(f"  [unverified] {error}")
     for note in report["comparison_notes"]:
         print(f"  [note] {note}")
-    for item in report["format_findings"]:
-        print(f"  [ruff-format] {item['path']}:{item['line']}")
-    for item in report["lint_findings"]:
-        print(f"  [{item['rule']}] {item['path']}:{item['line']}:{item['col']}")
-    for item in report["older_findings"]:
-        print(
-            f"  [older] {item['path']}:{item['line']} ({item.get('rule') or item.get('pattern')})"
-        )
+    _print_findings(report, named)
 
 
 def _quick_files(
@@ -743,7 +821,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             return 3
         return 0 if report["ok"] else 3
     if opts.json:
-        print(json.dumps(report))
+        print(_json(report))
     else:
         targets = cast(list[str], report["targets"])
         collisions = cast(list[dict[str, Any]], report["collisions"])
@@ -775,7 +853,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             f"{len(arch_hits)} arch sensor hit(s), "
             f"{report['unrelated_dirty_count']} unrelated dirty file(s){rcpt_tag})"
         )
-        _print_comparison(report)
+        _print_comparison(report, opts.workspace)
         print_strict_evidence(report)
         if rcpt and rcpt.get("unselected_importers") is not None:
             print(
@@ -784,15 +862,6 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
         for col in collisions:
             peers = ", ".join(p["thread_id"] for p in col["peers"])
             print(f"  [collision] {col['path']} is claimed by active peer: {peers}")
-        for hit in leaks[:10]:
-            print(
-                f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
-            )
-        for sf in arch_hits[:10]:
-            print(
-                f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
-                f"    fix: {sf['fix']}"
-            )
         for one in report["calls"]["broken"][:10]:
             what = screen.line(f"{one['method']} {one['call_path']}".strip())
             print(
@@ -973,6 +1042,8 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print(f"{inventory['count']} source file(s) with no selected tests")
             for name in inventory["unmapped"]:
                 print(f"  {name}")
+            for repo in inventory["unread"]:
+                print(f"NOT READ: {repo}. Its files are missing here.")
             print(inventory["limitations"])
         return 0
     actor = radar.current_actor()
@@ -994,7 +1065,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
 
     watchdog.remember_target(config, ws, actor)
     if opts.json:
-        print(json.dumps(report))
+        print(_json(report))
     else:
         if not report["targets"]:
             print(str(report.get("hint", "No target paths to verify.")))
@@ -1015,18 +1086,12 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print_unproved(proof)
         elif proof and proof["grade"] == "surroundings":
             print("  " + proof["message"])
-        _print_comparison(report)
-        for hit in report["leak_hits"]:
-            print(
-                f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
-            )
+        _print_comparison(report, opts.workspace)
         _print_import_gaps(report["import_gaps"], opts.no_tests)
         for fw in cast(list[str], report.get("flaky_warnings", [])):
             print(f"  [FLAKY] {fw}")
         _print_input_notes(steps)
-        for sf in arch_hits[:10]:
-            print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
-            print(f"    fix: {sf['fix']}")
+        _print_deleted(report)
         for step in steps:
             mark = step.get("status", "passed" if step["ok"] else "failed")
             runtime = f" {step['runtime']}" if step.get("runtime") else ""

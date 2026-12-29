@@ -115,9 +115,6 @@ def _all(state: Path) -> Row:
     return {name: json.loads(said) for name, said in rows}
 
 
-# ---- What a text says ---------------------------------------------------------------------------------------------------
-
-
 def _ours(found: Iterable[str], keys: Collection[str]) -> list[str]:
     """Only a ticket of a project that Colophon has. `UTF-8` and `SHA-256` look like one."""
     return list(dict.fromkeys(one for one in (x.upper() for x in found) if one.rpartition("-")[0] in keys))  # fmt: skip
@@ -166,9 +163,6 @@ def steps(text: str) -> list[tuple[str, bool]]:
         else:
             open_ = False
     return [(threads.one_line(said, _LETTERS), done) for said, done in found if said][:STEPS]  # fmt: skip
-
-
-# ---- What this machine knows of its threads -----------------------------------------------------------------------------
 
 
 def _record(thread: threads.Thread) -> tuple[str, float]:

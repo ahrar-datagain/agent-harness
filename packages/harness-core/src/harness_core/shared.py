@@ -116,9 +116,6 @@ def refused(name: str, said: Row) -> No | None:
     return _KINDS.get(str(said.get("kind")), No)(f"{name} says: {plain(said['no'])}")
 
 
-# --- names ------------------------------------------------------------------------------------------------------------
-
-
 class Name(NamedTuple):
     """What a commit is called at the place. A branch can have slashes in it, so nobody else takes such a name apart."""
 
@@ -207,9 +204,6 @@ def goes(ref: str) -> bool:
     text."""
     kind = local(ref)
     return bool(kind and named(str(Name("x", *kind))))
-
-
-# --- the way out ------------------------------------------------------------------------------------------------------
 
 
 TWO_WAYS: Final = "commits_two_ways"
@@ -350,9 +344,6 @@ def broke(line: subprocess.Popen[bytes], exc: Exception) -> str:
     return str(exc) if isinstance(exc, No) else "the line broke off"
 
 
-# --- who has come -----------------------------------------------------------------------------------------------------
-
-
 def file(config: paths.HarnessPaths, name: str) -> Path:
     return config.state / "shared" / name
 
@@ -469,9 +460,6 @@ def _leave(config: paths.HarnessPaths, name: str, there: Machine) -> None:
         line.stdout.close()
     new: files.JSON = {"hash": _hash(secret), "at": time.time()}
     change(config, _THEIRS, lambda known: {**known, name: new})
-
-
-# --- the same repository on the other machine -------------------------------------------------------------------------
 
 
 def _short(url: str) -> str:
@@ -628,12 +616,16 @@ def distances(repo: Path, other: Mapping[str, str]) -> dict[str, tuple[str, int,
 def repositories(config: paths.HarnessPaths) -> dict[Path, Path]:
     """The repositories of T3's projects here: the main checkout of each, by the folder where Git keeps it.
 
-    A project in which somebody has switched off the radar is left out, and nothing in it is read."""
+    A project in which somebody has switched off the radar is left out, and nothing in it is read. One that can't be read
+    is missing, and hides none of the others."""
     found: dict[Path, Path] = {}
     for ws in {radar.canonical_workspace(Path(at)) for _, at in threads.for_work()[0]}:
         if not ws.is_dir() or not _on(config, ws):
             continue
-        for repo in parity.members(ws):
+        repos = list[Path]()
+        with suppress(HarnessError):
+            repos = parity.members(ws)
+        for repo in repos:
             with suppress(HarnessError, OSError):
                 main = radar.repo_owner(repo) or repo
                 found.setdefault(parity.store(main).resolve(), main)

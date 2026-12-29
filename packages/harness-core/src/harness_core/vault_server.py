@@ -211,9 +211,6 @@ if [ -e "$AT/changed" ]; then $ctl restart harness-vault-server; rm "$AT/changed
 """
 
 
-# ---- On this machine and on others -----------------------------------------------------------------------------------
-
-
 class Kept(NamedTuple):
     """Where the vault of this machine lies, and whose it is."""
 
@@ -286,9 +283,6 @@ def _put(conf: paths.HarnessPaths, name: str, at: str, data: bytes, more: str = 
         raise no("server_machine_silent", machine=name)
 
 
-# ---- What the server is asked ----------------------------------------------------------------------------------------
-
-
 class Way(NamedTuple):
     """A sign-in: what the file of a machine says."""
 
@@ -349,9 +343,6 @@ def _new_way(address: str, token: str, role: str) -> Way:
     return Way(address, role, made["data"]["secret_id"])
 
 
-# ---- What lies where, and whether it may go on -----------------------------------------------------------------------
-
-
 class Lies(NamedTuple):
     """What a machine has of a vault."""
 
@@ -408,9 +399,6 @@ def may_go_on(ours: str, back: bool, copies: str, key: str, lying: Mapping[str, 
         raise no("server_other_key", machine=key)
     if key in copied or not back and keys.get(copies, ours) != ours:
         raise no("server_together", machine=key if key in copied else copies)
-
-
-# ---- Setting it up ---------------------------------------------------------------------------------------------------
 
 
 def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, back: bool = False) -> Iterator[str]:  # fmt: skip
@@ -778,9 +766,6 @@ def owner(conf: paths.HarnessPaths, name: str, password: str) -> None:
     call(here, "POST", f"auth/userpass/users/{name}", said, _opened(_kept(conf), here))
 
 
-# ---- Every five minutes ----------------------------------------------------------------------------------------------
-
-
 def tend(conf: paths.HarnessPaths, *, copy: bool = False, before: str = "") -> None:
     """Note who has used what, and send a copy away if something has changed, and once a day. One from ``before`` another version
     of the server stays beside the others of its day."""
@@ -962,9 +947,6 @@ def _use(row: Row, name: str, at: float) -> Row:
     use = {key: said.get(key, [""])[0][:200] for key in ("agent", "thread", "project", "for")}  # fmt: skip
     machine = row["auth"].get("metadata", {}).get("role_name") or row["auth"].get("display_name", "")  # fmt: skip
     return {"name": name, "machine": machine, **use, "at": at}
-
-
-# ---- How it stands ---------------------------------------------------------------------------------------------------
 
 
 def health(conf: paths.HarnessPaths) -> tuple[bool, str] | None:

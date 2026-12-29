@@ -273,9 +273,6 @@ def _queue(db: Any, thread: str) -> tuple[list[One], str]:
     return found, active
 
 
-# ---- What is kept for a thread ------------------------------------------------------------------------------------------
-
-
 def folder(state: Path) -> Path:
     # Beside it lies what the installer keeps of the hooks themselves.
     return state / "waiting/threads"
@@ -408,9 +405,6 @@ def _others(me: str, before: float) -> tuple[bool, set[str]]:
         if isinstance(its, dict | list):
             shown |= {str(run) for run in cast(Collection[object], its)}
     return alive, shown
-
-
-# ---- What is said -------------------------------------------------------------------------------------------------------
 
 
 def _call(action: str, **more: str) -> str:
@@ -915,9 +909,6 @@ def _sets(payload: Mapping[str, Any], state: Path, me: str, event: str) -> None:
             kept["set"] = {id_: at for id_, at in before.items() if now - at < OLD_S} | dict.fromkeys(to, now)  # fmt: skip
 
 
-# ---- Whoever has sent one -----------------------------------------------------------------------------------------------
-
-
 _SENT: Final = frozenset({"delivery", "threadId"})
 
 
@@ -1146,9 +1137,6 @@ def after_sent(payload: Mapping[str, Any], state: Path) -> str:
     return _in_time(lambda: _sent(payload, state, me, time.time()))
 
 
-# ---- For all machines ---------------------------------------------------------------------------------------------------
-
-
 def _kept_of(state: Path, thread: str, what: Literal["shown", "read"]) -> Row:
     """What this thread has been shown of its queue: what T3 still has there, by its turn, or all of the last weeks, by its message."""
     with suppress(OSError, ValueError, AttributeError):
@@ -1281,9 +1269,6 @@ def unread(state: Path, now: float) -> None:
     if [*of] != told:
         file.parent.mkdir(0o700, exist_ok=True)
         files.atomic_write(file, json.dumps([*of]).encode())
-
-
-# ---- The hook -----------------------------------------------------------------------------------------------------------
 
 
 def hook() -> None:

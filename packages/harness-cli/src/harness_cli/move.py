@@ -142,9 +142,6 @@ def _run(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
     return 0
 
 
-# --- one thread -----------------------------------------------------------------------------------------------------------
-
-
 def _address(text: str) -> str:
     """A thread as T3 writes it: its number, or a link to it."""
     return unquote(text.rstrip("/").rsplit("/", 1)[-1]) if "://" in text else text
@@ -387,9 +384,6 @@ def _finish(config: paths.HarnessPaths, name: str) -> None:
         return
     told = move_there.arrive({"move": move.named(name)}, cast(Any, None))
     print(f"Complete: {printable(told['folder'])}\n{move_there.hello(told)}")
-
-
-# --- projects and the look -------------------------------------------------------------------------------------------------
 
 
 def _show_project(name: str, told: Mapping[str, Any]) -> None:

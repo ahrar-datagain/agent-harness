@@ -146,9 +146,6 @@ def _begin(folder: str, *, answers: bool) -> subprocess.Popen[bytes]:
     return child
 
 
-# ---- What a person may allow on a card -------------------------------------------------------------------------------
-
-
 def question(name: str, address: str = "") -> str:
     """What a person says yes to: one more address, or without one that the site may remember the browser."""
     if address:
@@ -210,9 +207,6 @@ def _allowed(line: str, yes: bool, agent: str) -> str:
             f'The password of "{name}" may be typed at {" and ".join(now.pages)} now.'
         )
     return f'The site of "{name}" may remember the browser now.'
-
-
-# ---- A card ----------------------------------------------------------------------------------------------------------
 
 
 def card(
@@ -430,9 +424,6 @@ def _told(done: Row, agent: str) -> str:
         f'What was typed there is in the vault as "{name}", for every thread and machine, so nobody has to ask for it again.'
         f" {use}" + (f" Say what it is: {sort}." if may else "")
     )
-
-
-# ---- A message -------------------------------------------------------------------------------------------------------
 
 
 def _rank(one: credential_text.Found) -> tuple[int, int]:

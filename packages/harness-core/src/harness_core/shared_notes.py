@@ -72,9 +72,6 @@ _SHA: Final = re.compile(r"[0-9a-f]{64}")
 _CODE: Final = re.compile(r"[a-z]+(_[a-z]+)+")
 
 
-# --- at the place -----------------------------------------------------------------------------------------------------
-
-
 class Nothing(No):
     """The place did not answer before anything was asked of it. So it is certain that nothing has changed there."""
 
@@ -304,9 +301,6 @@ def reached(
         what = "has all of them" if row["of"] == now else "has an earlier state"
         out.append((name, f"{what}, {neighbours.since(time.time() - row['at'])} ago"))
     return out, stay
-
-
-# --- on every other machine -------------------------------------------------------------------------------------------
 
 
 def due(config: paths.HarnessPaths, place: Place) -> None:

@@ -1,4 +1,4 @@
-"""The four numbers and verified deliveries of each project across machines, this week against the week before.
+"""The four numbers of all machines together: one row for each project, this week against the week before, and how sure that is.
 
 Lower is better in all four. A difference counts only if days in another order would show one as large in fewer than 1 of 40 cases
 (`sure.shuffled`). Whatever could make a week look better although it isn't doesn't count: a day that one of its machines hasn't told
@@ -18,7 +18,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import files, neighbours, neighbours_list, paths, screen, threads
 from harness_core.bench import sure
 from harness_core.errors import HarnessError
-from harness_core.numbers import began, days, lines, outcomes
+from harness_core.numbers import began, days, lines
 from harness_core.numbers.days import later
 
 type Row = dict[str, Any]
@@ -131,8 +131,8 @@ _NO_NUMBER: Final = "Nothing to count in this week."
 _NO_HOURS: Final[list[int]] = [0] * (len(days.HOURS) + 1)
 _EMPTY: Final[Row] = {**dict.fromkeys(("answers", "objections", "unsorted", "tokens", "changes", "counted", "judged", "repaired"), 0), "hours": _NO_HOURS}  # fmt: skip
 """`counted` are those of the changes that a machine has told which still counts. Of the others nobody says hours or repairs."""
-type _Part = tuple[str, str, Row]
-"""What a machine has told of a project: the machine, the project's ID there, and the row."""
+_NAMED: Final = "name:"
+"""So a project without Git is found on two machines. It stands in no list of repositories."""
 
 
 @dataclass
@@ -153,8 +153,6 @@ class Project:
     """What each machine knows of the conversations that began in it (`began`)."""
     examples: list[tuple[str, str, Row]] = field(default_factory=list[tuple[str, str, Row]])  # fmt: skip
     """The machine, the day, and what stands for that day."""
-    parts: list[_Part] = field(default_factory=list[_Part])
-    """The same project can have different names and IDs on different machines."""
 
     def cases(self, key: str, end: str, many: int) -> list[tuple[str, Case]]:
         """Of so many days up to this one, those on which there was anything."""
@@ -186,16 +184,13 @@ class Machine(NamedTuple):
 type Said = Mapping[str, Machine]
 
 
-def silent(
-    config: paths.HarnessPaths, now: float, counts: Said | None = None
-) -> list[str]:
+def silent(config: paths.HarnessPaths, now: float) -> list[str]:
     """The machines that were there in the last week and have never counted: a Mac has no timer for it. What was done there is in no number."""
     with neighbours.opened(config.state) as db:
         if not db:
             return []
         rows = db.execute("SELECT id, name FROM machines WHERE heard > ?", (now - WEEK * days.DAY_S,)).fetchall()  # fmt: skip
-    if counts is None:
-        counts = everywhere(config, now)
+    counts = everywhere(config, now)
     return sorted(name for id_, name in rows if id_ not in counts)
 
 
@@ -234,46 +229,33 @@ def _answered(one: Row) -> bool:
     return any(answers or unsorted for answers, _, unsorted, _ in one["days"].values())
 
 
+type _Part = tuple[str, str, Row]
+"""What a machine has told of a project: the machine, the project's ID there, and the row."""
+
+
 def together(said: Said) -> list[Project]:
     """A project on several machines is one, known by its repositories. Answers and tokens add up. What went out is taken from the
     machine that has looked most often in the last week, because the others have seen the same changes later or not at all."""
     if not said:
         return []
-    newest, found = max(one.said["until"] for one in said.values()), list[Project]()
-    named = dict[str, Project]()
+    newest, found = max(one.said["until"] for one in said.values()), list[tuple[Project, list[_Part]]]()  # fmt: skip
     untold = {id_: _untold(one, newest) for id_, one in said.items()}
-    rows = [(id_, own, one) for id_, machine in said.items() for own, one in machine.said["projects"].items()]  # fmt: skip
+    rows = [(id_, own, one) for id_, machine in said.items() for own, one in machine.said["projects"].items() if one["repos"] or _answered(one)]  # fmt: skip
     for id_, own, one in sorted(rows, key=lambda row: (-len(row[2]["repos"]), row[:2])):
-        if repos := {*one["repos"]}:
-            its = next((row for row in found if _same(row.repos, repos)), None)
-            if not its:
-                its = Project(one["name"], repos, newest)
-                found.append(its)
-            its.repos |= repos
-        else:
-            # Without Git only the name says on two machines that it is the same project.
-            its = named.setdefault(one["name"], Project(one["name"], set(), newest))
-        its.parts.append((id_, own, one))
-        its.began.append(days.part(said[id_].said, "began", own))
-    known = list[Project]()
-    for project in (*found, *named.values()):
-        # A machine may only report a release. Its evidence belongs to the ticket, but its late days
-        # mustn't change the four numbers or the alarms of projects where nobody answered.
-        parts = [part for part in project.parts if part[2]["days"] and (part[2]["repos"] or _answered(part[2]))]  # fmt: skip
-        if (
-            not project.repos
-            and not parts
-            and not any(
-                own in (said[id_].said.get("results") or {})
-                for id_, own, _ in project.parts
-            )
-        ):
-            continue
-        known.append(project)
+        repos = {*one["repos"]} or {f"{_NAMED}{one['name']}"}
+        its = next((row for row in found if _same(row[0].repos, repos)), None)
+        if not its:
+            its = Project(one["name"], repos, newest), list[_Part]()
+            found.append(its)
+        its[0].repos |= repos
+        its[1].append((id_, own, one))
+        its[0].began.append(days.part(said[id_].said, "began", own))
+    for project, parts in found:
+        project.repos = {one for one in project.repos if not one.startswith(_NAMED)}
         _worked(project, parts, said, untold)
         for repo in sorted(project.repos):
             _out(project, repo, said, untold, newest)
-    return known
+    return [project for project, _ in found]
 
 
 def _worked(project: Project, parts: Sequence[_Part], said: Said, untold: Mapping[str, set[str]]) -> None:  # fmt: skip
@@ -485,64 +467,16 @@ def versions(config: paths.HarnessPaths) -> tuple[Path | None, list[tuple[str, f
         return at, []
 
 
-def _outcomes(project: Project, said: Said) -> Row:
-    """Keep every known token, including work on machines left out of the four numbers.
-
-    A late report can still tell us about a delivery or a withdrawal. It can't tell us the whole week.
-    """
-    first = later(project.until, 1 - 2 * WEEK)
-    reports = list[Row | None]()
-    tokens = Counter[str]()
-    missing: set[str] = set()
-    legacy: set[str] = set()
-    for id_, own, one in project.parts:
-        host = said[id_]
-        machine = host.said
-        missing.update(_untold(host, project.until))
-        results = cast(Row, machine.get("results") or {})
-        report = cast(Row | None, results.get(own))
-        if report is None:
-            legacy.update(one["days"])
-        else:
-            reports.append(report)
-        for day, row in one["days"].items():
-            if first <= day <= project.until:
-                tokens[day] += row[3]
-    return outcomes.compare(
-        reports,
-        {day: {"tokens": used} for day, used in tokens.items()},
-        project.until,
-        missing=missing,
-        legacy=legacy,
-    )
-
-
 def data(config: paths.HarnessPaths) -> dict[str, Any]:
     """All of it, for `--json` and for a page: one small record for each project."""
-    now = time.time()
-    said = everywhere(config, now)
-    quiet = silent(config, now, said)
+    said = everywhere(config, time.time())
     ends, known = gone(said), together(said)
     until = max((one.said["until"] for one in said.values()), default="")
     keys = [key for key in KINDS if ends.get(key, "9") > until]
     found: list[Row] = []
-    little, little_began, little_outcomes = set[str](), list[Row](), list[Row]()
     known.sort(key=lambda one: -sum(row["tokens"] for row in one.days.values()))
     for project in (all_(known), *known) if known else ():
-        delivery = _outcomes(project, said) if project.parts else {}
         if not shown(project):
-            if project.parts:
-                little.add(project.name)
-                if row := began.told(project.began, project.until):
-                    little_began.append({"project": project.name, **row})
-                if delivery:
-                    little_outcomes.append(
-                        {
-                            "project": project.name,
-                            "repos": sorted(project.repos),
-                            **delivery,
-                        }
-                    )
             continue
         numbers = {key: number(project, key) for key in keys if key in project.keys}
         found.append(
@@ -553,7 +487,6 @@ def data(config: paths.HarnessPaths) -> dict[str, Any]:
                     name: sorted(some) for name, some in project.missing.items() if some
                 },
                 "stopped": project.stopped,
-                # Seen too late to say when they went out, in this week.
                 "no_hours": sum(
                     row["counted"] - sum(row["hours"])
                     for day, row in project.days.items()
@@ -561,7 +494,6 @@ def data(config: paths.HarnessPaths) -> dict[str, Any]:
                 ),
                 "line": line(numbers),
                 "began": began.told(project.began, project.until),
-                "outcomes": delivery,
                 "numbers": {
                     key: {
                         **one._asdict(),
@@ -594,14 +526,16 @@ def data(config: paths.HarnessPaths) -> dict[str, Any]:
         }
         if until
         else {},  # fmt: skip
-        "little": sorted(little),
-        "little_began": little_began,
-        "little_outcomes": little_outcomes,
+        "little": sorted({project.name for project in known if not shown(project)}),
+        "little_began": [
+            {"project": project.name, **row}
+            for project in known
+            if not shown(project) and (row := began.told(project.began, project.until))
+        ],  # fmt: skip
         "sorting": sum(tokens for day, tokens in costs if day >= week),
         "sorting_before": sum(tokens for day, tokens in costs if last <= day < week),
-        # Before that day nobody noted it when somebody sorted by hand.
         "sorting_since": noted if noted > last else "",
-        "silent": quiet,
+        "silent": silent(config, time.time()),
         "older": sorted(
             one.name
             for one in said.values()
@@ -628,93 +562,11 @@ def line(numbers: Mapping[str, Number]) -> str:
     return ", ".join(said) + (f", the other {rest} {OPEN}" if rest > 1 else f", the other one {OPEN}" if rest else "")  # fmt: skip
 
 
-def _delivery(row: Row, *, detail: bool) -> str:
-    """One pair per measure, including partial observations when a total can't be given."""
-    if not row:
-        return ""
-    weeks = row["now"], row["before"]
-    states = {
-        "via_handin": "verified via desk hand-in",
-        "open": "open",
-        "unknown": "unconfirmed",
-        "failed": "failed",
-        "reopened": "reopened",
-        "withdrawn": "withdrawn",
-        "rolled_back": "rolled back",
-        "unlinked": "live revisions without an accepted match",
-        "serious": "serious misses",
-    }
-    if not detail and not any(
-        week["verified"] is not None
-        or week["accepted"] is not None
-        or week["observed_verified"]
-        or week["observed_accepted"]
-        or any(week[key] for key in states)
-        for week in weeks
-    ):
-        return ""
-
-    def show(week: Row, key: str) -> str:
-        value = week[key]
-        if value is None or (key in states and not value and "no_work" in week["gaps"]):
-            seen = week.get(f"observed_{key}")
-            return f"? ({seen:,} seen)" if seen else "?"
-        if isinstance(value, int):
-            return f"{value:,}"
-        return f"{value:,.2f}" if key == "per_day" else amount(value)
-
-    def pair(key: str) -> str:
-        return " / ".join(show(week, key) for week in weeks)
-
-    live = f"{pair('verified')} verified live"
-    if any(week["per_day"] is not None for week in weeks):
-        live += f" ({pair('per_day')} per day)"
-    fields = [live, f"{pair('accepted')} technically accepted"]
-    if any(week["observed_verified"] for week in weeks):
-        fields.append(
-            f"median delivery {pair('median_hours')} h ({pair('timed')} timed)"
-        )
-    fields.append(f"{pair('tokens')} tokens")
-    if any(week["tokens_per_verified"] is not None for week in weeks):
-        fields[-1] += f" ({pair('tokens_per_verified')} per delivery)"
-    if any(week["minimum_tokens_per_verified"] is not None for week in weeks):
-        fields[-1] += (
-            f" (at least {pair('minimum_tokens_per_verified')} per delivery from recorded usage)"
-        )
-    notes = [
-        f"{pair(key)} {name}"
-        for key, name in states.items()
-        if any(week[key] for week in weeks)
-    ]
-    labels = {
-        "legacy": "older report",
-        "no_work": "no work evidence",
-        "live": "live check",
-        "proof": "acceptance proof",
-    }
-    for when, week in zip(("this week", "before"), weeks, strict=True):
-        gaps = [
-            labels.get(gap, gap)
-            for gap in cast(list[str], week["gaps"])
-            if gap != "unlinked"
-        ]
-        if gaps:
-            notes.append(f"gaps {when} ({screen.line(', '.join(gaps))})")
-        if detail and week["token_gaps"]:
-            notes.append(
-                f"missing tokens on {screen.line(', '.join(week['token_gaps']))}"
-            )
-    if not row["comparable"]:
-        notes.append("weeks not comparable")
-    return ", ".join(fields) + (f"\n    {', '.join(notes)}" if notes else "")
-
-
-def text(found: Mapping[str, Any], *, detail: bool = False) -> str:
+def text(found: Mapping[str, Any]) -> str:
     if not found["until"]:
         return "Nothing has been counted yet. The first night does it, and `harness numbers count` does it now."
     until = found["until"]
     said = [f"The week from {date(later(until, 1 - WEEK))} to {date(until)} against the week before. Lower is better in all four."]  # fmt: skip
-    tickets = False
     for one in cast(list[Row], found["projects"]):
         said.append(f"\n{screen.name(one['project'])}: {one['line']}")
         for number_ in one["numbers"].values():
@@ -722,9 +574,6 @@ def text(found: Mapping[str, Any], *, detail: bool = False) -> str:
                 continue
             before = f"before {amount(number_['before'])}, from {number_['cases_before']:,}" if number_["before"] is not None else "no week before"  # fmt: skip
             said.append(f"  {number_['title']:<48}{amount(number_['value']):>7}  {number_['verdict']:<18}({number_['cases']:,} {number_['of']}; {before})")  # fmt: skip
-        if delivery := _delivery(one.get("outcomes", {}), detail=detail):
-            tickets = True
-            said.append(f"  Tickets  {delivery}")
         said += began.shown(one["began"])
         if one["unsorted"]:
             said.append(f"  {one['unsorted']} answers of this week aren't sorted yet, so they are in no number. A model does it each night: `harness bench label` says why it can't.")  # fmt: skip
@@ -742,26 +591,15 @@ def text(found: Mapping[str, Any], *, detail: bool = False) -> str:
     if stands := outstanding(found):
         said += ["", *stands]
     if found["little"]:
-        said.append(
-            f"\nToo few cases for the four numbers in {screen.line(', '.join(found['little']))}."
-        )
-        for one in found.get("little_outcomes", []):
-            if delivery := _delivery(one, detail=detail):
-                tickets = True
-                said.append(f"  {screen.name(one['project'])} tickets  {delivery}")
+        said.append(f"\nToo little happened in: {screen.line(', '.join(found['little']))}.")  # fmt: skip
         for one in found["little_began"]:
             said += [f"{screen.name(one['project'])}:", *began.shown(one)]
-    if tickets:
-        said.insert(
-            1,
-            "Tickets show this week / week before. ? means unknown. Only confirmed serious misses count. User acceptance and impact are unmeasured.",
-        )
     for key, day in found["goes"].items():
         if day <= until:
             said.append(f"Gone since {date(day)}, because nobody had acted on it for {GOES} days: {KINDS[key].title}.")  # fmt: skip
         elif day <= later(until, 10):
             said.append(f"Goes on {date(day)} unless somebody acts on it (`harness numbers did {key} WHAT`): {KINDS[key].title}.")  # fmt: skip
-    said.append(f"\nGit hours end at the main line. Mended ones are those of up to {date(later(until, -2))}, and about half of them had a real fault.")  # fmt: skip
+    said.append(f"\nThe hours count to the main line, not to the moment when people can use it. Mended ones are those of up to {date(later(until, -2))}, and about half of them had a real fault.")  # fmt: skip
     if found["older"]:
         said.append(f"Counted by an older rule, so what went out isn't shown from there until it has counted anew: {screen.line(', '.join(found['older']))}.")  # fmt: skip
     if found["versions"]:

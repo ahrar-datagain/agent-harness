@@ -49,7 +49,9 @@ def follow(cursor: str) -> subprocess.Popen[str]:
     return subprocess.Popen([exe, "changes", *after, "--follow", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)  # fmt: skip
 
 
-# ---- What was said ------------------------------------------------------------------------------------------------------
+def by_a_person(page: Row) -> bool:
+    """Whether somebody has done something at the screen that this page tells of. It can have a next step, so it isn't kept waiting."""
+    return any(change.get("via") == SCREEN for change in page.get("changes") or ())
 
 
 def _row(said: object) -> Row:
@@ -187,9 +189,6 @@ def heard(change: Row, projects: Collection[str], user: str = "") -> Row | None:
         "wanted": starts(change),
         "at": colophon_tickets.ticket_time(change["at"]),
     }
-
-
-# ---- How it reaches somebody --------------------------------------------------------------------------------------------
 
 
 def _message(one: Row) -> str:
