@@ -70,10 +70,10 @@ _ROW: Final = f"""
 """
 _LAST: Final = f"""
     SELECT r.thread_id, ({_ROW}), {_json("r", "providerInstanceId")}
-      FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value
+      FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = json_extract(k.value, '$[0]')
      WHERE r.status = 'failed' AND r.ordinal = (
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-            WHERE x.thread_id = r.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
+            WHERE x.thread_id = r.thread_id AND x.run_id <> json_extract(k.value, '$[1]') AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
 """
 _WHY: Final = f"""
     SELECT k.value, {goes_on.did_work("k.value")}, (
@@ -108,6 +108,8 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
     found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
     failed = {one.id: one for one in found if one.state == "failed" and one.last > now - desk.KEPT_S}
+    notices = goes_on.notices(state, found, now)
+    failed.update((one.id, one) for one in found if one.id in notices)
     went = goes_on.gone_on(state, now)
     if not failed and not went:
         return []
@@ -125,7 +127,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         return rows
     told = goes_on.said(state)
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        ended = [(thread, json.loads(row), by) for thread, row, by in db.execute(_LAST, (json.dumps([*open_]),))]
+        ended = [(thread, json.loads(row), by) for thread, row, by in db.execute(_LAST, (json.dumps([(name, notices.get(name, "")) for name in open_]),))]
     why: dict[str, str | None] = {}
     worked: set[str] = set()
     with (

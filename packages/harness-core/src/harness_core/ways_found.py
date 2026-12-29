@@ -13,6 +13,7 @@ from harness_core import (
     where,
     where_map,
     where_picture,
+    where_says,
     where_shared,
     where_steps,
     where_ways,
@@ -151,7 +152,7 @@ def _tell(
     for n, (_, way) in enumerate(ways):
         lines = [_line(m, deed, names.get(deed.doors[0].key, ""), asked) for m, deed in enumerate(way.maybe)]
         said.append("\n".join([f"Group {n}:", *lines]))
-    reply = ask.ask(_SYSTEM, "\n\n".join(said), limit_s=100)
+    reply = where_says.question(_SYSTEM, "\n\n".join(said), limit_s=100)
     why, found = reply.why, dict[int, Told | None]()
     try:
         for row in (reply.answer or {}).get("ways", []):
@@ -210,7 +211,7 @@ def _beside(all_: Sequence[Step], ways: Sequence[Way]) -> list[tuple[str, int]]:
 
 def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Mapping[str, int], made: float, *, busy: bool = False) -> Row:
     several = len(maps) > 1
-    all_, links = where_steps.steps([where_steps.Repo(one.db, one.repo, one.commit, prefix if several else "") for prefix, one in maps])
+    all_, links = where_steps.steps([where_steps.Repo(one.db, one.repo, one.commit, one.sentences, prefix if several else "") for prefix, one in maps])
     found = where_ways.ways(all_, links)
     old: list[Row] = [*kept.get("ways", []), *kept.get("none", [])]
     old = [row.copy() for row in old if row["told"]]
@@ -228,11 +229,14 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         if near:
             ids[n] = near["id"]
             told[n] = Told(near["name"], near["says"], near["keys"], names, near["pool"]) if near["keys"] else None
-    new = [(n, way) for n, way in enumerate(found) if n not in told]
+    new = [(n, way) for n, way in enumerate(found) if n not in told and all(deed.doors[0].says != "" for deed in way.maybe)]
+    left = len(found) - len(told) - len(new)
     named: Row = {}
     if new and not busy:
         more, named = _tell(project, new, names, [one.name for one in told.values() if one], _asked(all_, links))
         told |= more
+    if left:
+        named.update(waiting=left, why_not=named.get("why_not") or where_says.WAITING)
     calls = {(link.a, link.b) for link in links if link.by != where_steps.INSIDE}
     ways: list[tuple[Way, Row]] = []
     none: list[Row] = []

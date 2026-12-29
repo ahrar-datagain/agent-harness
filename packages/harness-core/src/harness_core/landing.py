@@ -128,6 +128,8 @@ def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> tuple[
         and not (len(part.parents) == 2 and live.needs_nobody(live.Plan(), part))
     }
     if not needed:
+        if live.plan(root).line.startswith(live.REMOTE) and (not (read := reads.of(piece.tip)) or read.state != readings.GO):
+            return {piece.tip: ()}, set()
         desk.note(state, [f"covered.{piece.tip}"], now)
     merged, at = set(needed), piece.tip
     while at in new:
@@ -227,6 +229,7 @@ class Lands:
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
         ours = bool(some) and is_harness(self.root)
         found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line) if some else {}
+        remote = self.how.line.startswith(live.REMOTE)
         picked = set[str]()
         for one in some:
             if all(x.key in picked for x in one.lines):
@@ -254,10 +257,12 @@ class Lands:
                 answered=answered,
             )
             no = [x[:9] for x, a in answers.items() if a.state in (who_read.NO, who_read.LOOK)]
-            unread = [x[:9] for x in new if answers[x].state == who_read.NOBODY and (not nobody or others[x]) and not live.needs_nobody(self.how, new[x])]
+            unread = [
+                x[:9] for x in new if answers[x].state == who_read.NOBODY and (not nobody or others[x]) and (remote or not live.needs_nobody(self.how, new[x]))
+            ]
             if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):
                 continue
-            if state != readings.GO and (no or unread):
+            if state != readings.GO and (no or unread or remote and not nobody):
                 continue
             who, stuck = next(((who, why) for its_ in others.values() for who, why in its_.items() if why), (None, ""))
             if who:
@@ -551,6 +556,8 @@ class Pulls(Lands):
         self.ref, self.branch = f"refs/remotes/{self.how.line}", self.how.line.removeprefix(live.REMOTE)
         self.pulls, self.at_work = dict[str, Row](), False
         self.rejected: set[str] = set()
+        self.reviewed_units: dict[str, str] = {}
+        self.again: dict[str, float] = {}
 
     def one(self) -> bool:
         self.at_work = False
@@ -564,6 +571,7 @@ class Pulls(Lands):
         return self.at_work
 
     def handed(self, its: Said, line: str) -> list[Piece]:
+        self.reviewed_units = {x.tip: desk.key(x.lead[1], x.unit) for x in its.reads.readings}
         return [x for x in super().handed(its, line) if x.tip not in self.kept.get("merged", []) and x.tip not in self.rejected]
 
     def _remove(self, its: Said, line: str) -> bool:
@@ -581,17 +589,31 @@ class Pulls(Lands):
         return False
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:
-        found = pulls_ask.into(self.root, self.branch) if pieces else {}
+        keys = self.reviewed_units | {x.tip: desk.key(x.lead[1], x.unit) for one in pieces for x in one.lines}
+        now = time.monotonic()
+        saved: dict[str, str] = self.kept.get("branches", {})
+        expected = (saved[keys[x.tip]] for x in pieces if keys[x.tip] in saved and now >= self.again.get(x.tip, 0))
+        found = pulls_ask.into(self.root, self.branch, expected) if pieces else {}
         self.pulls, later = found or {}, list[Piece]()
+        heads = {p["headRefName"]: p for p in self.pulls.values() if p["state"] == "OPEN" and p.get("headRefName")}
+        closed = {p.get("headRefName") for p in self.pulls.values()} - heads.keys()
+        branches = {key: name for key, name in saved.items() if name not in closed}
+        branches.update({keys[tip]: name for name, p in heads.items() if (tip := p["headRefOid"]) in keys})
         merged = [x.tip for x in pieces if self.pulls.get(x.tip, {}).get("state") == "MERGED"]
         came = cast(dict[str, str], self.kept.get("came_as", {})) | {x: str(cast(Row, self.pulls[x].get("mergeCommit") or {}).get("oid", "")) for x in merged}
-        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:], came_as=dict([*came.items()][-_MERGED:]))
+        self.keeps(branches=branches, merged=[*self.kept.get("merged", []), *merged][-_MERGED:], came_as=dict([*came.items()][-_MERGED:]))
         desk.landed(self.state, [x for one in pieces if one.tip in merged for x in one.lines], time.time())
+        waiting = list[Piece]()
         for one in (x for x in pieces if x.tip not in merged):
             pull = self.pulls.get(one.tip)
             why, kind = "its checks at GitHub are at work", ""
-            if not pull or pull["state"] != "OPEN":
-                why = "GitHub doesn't answer" if found is None else "no open pull request of ours ends with it"
+            if found is None:
+                why = "GitHub doesn't answer"
+            elif not pull or pull["state"] != "OPEN":
+                if now >= self.again.get(one.tip, 0):
+                    waiting.append(one)
+                    continue
+                why = "it waits for GitHub to open its pull request"
             elif pull["mergeable"] == "CONFLICTING":
                 why, kind = "its pull request clashes with today's main line", _CLASH
             else:
@@ -602,15 +624,35 @@ class Pulls(Lands):
                     why, kind = f"red at GitHub: {_some(red)}", _RED
                 self.at_work |= not red
             later.append(one._replace(why=why, kind=kind))
+        if waiting:
+            one, *rest = waiting
+            branch = branches.setdefault(keys[one.tip], f"change/{one.tip[:12]}")
+            self.keeps(branches=branches)
+            prior = heads.get(branch, {})
+            trouble, blocked = "the pull request needs a branch of its own here", False
+            if not prior.get("isCrossRepository") and branch != self.branch:
+                try:
+                    trouble, blocked = pulls_ask.publish(
+                        self.root, line, one.tip, self.branch, branch, prior.get("headRefOid", ""), lambda: self._still(line, one.tip)
+                    )
+                except HarnessError as exc:
+                    trouble = f"couldn't prepare the pull request: {exc}"
+            self.again[one.tip] = time.monotonic() + (live.AWAY_S if trouble else _PAUSE_S)
+            self.at_work |= not trouble or bool(rest)
+            later.append(one._replace(why=trouble or "its checks at GitHub are at work", kind=_RED if blocked else ""))
+            later.extend(x._replace(why="its pull request is next") for x in rest)
         return line, [], later
 
     def _checked(self, old: str, new: str) -> tuple[str, str]:
         return "", ""
 
-    def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
+    def _still(self, line: str, new: str) -> bool:
         who_read.hears(self.state, now := time.time())
         its = said(self.state, now)
-        if not any(not x.why for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip == new])):
+        return any(not x.why for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip == new]))
+
+    def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
+        if not self._still(line, new):
             return True, ""
         done = pulls_ask.squash(self.root, self.pulls[new])
         if done:

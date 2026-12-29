@@ -74,30 +74,45 @@ For a preview only, use `uv run harness setup --dry-run`.
 
 ### What to approve
 
-Check the version and which old Harness hooks, rules and programs the
-plan replaces. Keep your own rules, unrelated hooks and disabled settings
-intact. Never remove a program based on its name alone.
+Check the version, any backup location and which old Harness hooks, rules
+and programs the plan replaces. Keep personal rules, unrelated hooks and
+disabled settings intact. If you can't tell who wrote a rule, leave it in
+place and review the file. Never remove a program based on its name alone.
 
 Press **Enter** to decline or type **y** to proceed. `--yes` skips the
 question. Use it only for changes you already reviewed and approved.
 
-Setup saves the original files before changing rules or hooks. Check the
-backup location in the plan and the folder it prints afterwards, if any.
-An upgrade also prints where it kept the previous program.
+### Use the installed command
 
-Run `~/.local/bin/harness --version` and compare it with the preview.
+After setup, put the installed command first in this shell.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v harness
+harness --version
+```
+
+The path should be `~/.local/bin/harness` and the version should match
+the preview. If the path differs, use `~/.local/bin/harness` directly.
+
 Start a new agent session. If setup found no agent, open one and run
 setup again. Handle sign-ins and any Codex `/hooks` review yourself.
 Rerun setup after approval. Never paste secrets into chat.
 
+### Restore after an upgrade
+
+Setup backs up existing rule and hook files before changing them.
+In the folder printed after `Originals saved in`, `originals.json` maps
+each saved file to its original path. Compare before copying a file back
+so you keep later edits.
+
+`Keeping the previous program in` names a separate folder. Its `release.json`
+records the previous commit as `installed_revision`. Restoring the files and
+program can still leave skills linked to the newer version. If the older
+version supports setup, run `uv run harness setup --dry-run` in a clean clone
+at that commit. Review the skill changes before running `uv run harness setup`.
+
 ## Optional checks and shared rules
-
-To run checks in another repository, use the installed `harness`
-launcher if your machine has one. Otherwise, from the harness checkout, put its command on this shell’s path.
-
-```sh
-export PATH="$PWD/.venv/bin:$PATH"
-```
 
 Open your project in the same shell and run `harness brief`. For a list of commands, run `harness --help`.
 Use `harness COMMAND --help` for options.

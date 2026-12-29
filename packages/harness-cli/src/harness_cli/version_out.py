@@ -26,6 +26,7 @@ from harness_core import (
     machines,
     neighbours,
     paths,
+    pulls_ask,
     stays,
     threads,
     version_there,
@@ -270,19 +271,10 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
 
 
 def _published(root: Path, live: str, commit: str) -> str:
-    env, branch, trouble = _calm(), f"{BRANCHES}{commit[:12]}", ""
-    log = calm_git.look(root, "log", "--reverse", "--no-merges", "--format=%s%x00%b%x01", f"{live}..{commit}")
-    its = [one.strip("\n").partition("\0") for one in log.decode(errors="replace").split("\1") if one.strip()]
-    title = its[-1][0] + (f", and {len(its) - 1} more" if len(its) > 1 else "") if its else commit[:12]
-    text = "\n\n".join(f"### {title_}\n\n{body.strip()}" for title_, _, body in its)
-    try:
-        _does(["git", "push", "-q", "origin", f"{commit}:refs/heads/{branch}"], root, env, 120)
-        opens = ["gh", "pr", "create", "--base", "main", "--head", branch, "--title", title[:250], "--body", text[:60_000]]
-        done = subprocess.run(opens, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-        if done.returncode and "already exists" not in done.stderr:
-            trouble = _last((done.stderr or done.stdout).encode())
-    except (Stopped, Nobody, OSError, subprocess.SubprocessError) as exc:
-        trouble = threads.one_line(str(exc), 200)
+    trouble, blocked = pulls_ask.publish(root, live, commit, "main", f"{BRANCHES}{commit[:12]}")
+    if blocked:
+        raise Stopped(trouble)
+    env = _calm()
     _does(["git", "push", "-q", "origin", f"{commit}:refs/heads/main"], root, env)
     _does(["git", "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], root, env)
     return f"It has no pull request: {trouble}" if trouble else ""

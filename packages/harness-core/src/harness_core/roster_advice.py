@@ -321,7 +321,7 @@ def has_room(snapshot: catalog.Catalog, instance: str, model: str, below: float,
 def fallback(provider: str, unconfirmed: bool) -> str:
     if unconfirmed:
         return f"Current availability for {provider} could not be confirmed. Giving priority to a provider with a current reading."
-    return f"{provider} is unavailable for new work here."
+    return f"No eligible {provider} model was confirmed for this task."
 
 
 def _samples(counts: dict[str, int]) -> Report:
@@ -437,16 +437,25 @@ class Advice:
         )
 
     def advise(self, kind: str) -> Report:
-        from harness_core import selection, start_provider
+        from harness_core import limits_read, places, selection, start_provider
 
         order: Report = self.policy.orders[kind].copy()
-        wish = start_provider.read(paths.resolve(), self.catalog.now.timestamp())
+        now = self.catalog.now.timestamp()
+        wish = start_provider.read(paths.resolve(), now)
         warnings = [wish.warning] if wish.warning else []
-        provider = "" if kind in ("review", "evaluate") else wish.at(Path.cwd())
+        reviewing = kind in ("review", "evaluate")
+        provider = wish.at(Path.cwd()) if wish.required or not reviewing else ""
+        status: Report = {}
+        if wish.required:
+            lines = [s for s in order["lines"] if s.startswith(provider + "/")]
+            if not lines and order["source"] == "lead_working_order":
+                lines = [s for s in self.policy.orders["writer"]["lines"] if s.startswith(provider + "/")]
+            order.update(lines=lines, owner_ruling=True, source="starts.toml")
+            status = {"providers": self.catalog.ready(), **limits_read.said(self.catalog, [provider])}
         ready: set[str] = set()
         unconfirmed = False
         reserved: tuple[str, ...] = ()
-        if provider:
+        if provider and not reviewing:
             from harness_core import goes_on
 
             reserved = goes_on.reserved_for_readers()
@@ -492,7 +501,7 @@ class Advice:
                 entry["reason"] = result["code"]
                 choices = entry.pop("candidates")
                 if result["code"] == "provider_unknown":
-                    enabled_instances = choices
+                    enabled_instances = () if wish.required else choices
                 elif choices:
                     alternative_lines[instance] = choices
                 continue
@@ -514,12 +523,23 @@ class Advice:
             if instance in reserved:
                 entry["reason"] = "reserved_for_readers"
                 continue
-            if provider and self.available(instance, result):
+            if entry["capacity"] == "exhausted":
+                entry["reason"] = "exhausted"
+                continue
+            if wish.required:
+                if (
+                    self.catalog.instances.get(instance) != provider
+                    or not self.available(instance, result)
+                    or places.account(status, instance, slug, now, places.READER_LIMIT if reviewing else places.FULL)
+                ):
+                    entry["reason"] = "unavailable"
+                    continue
+            elif provider and self.available(instance, result):
                 ready.add(selector)
             elif instance == provider and instance in self.catalog.ready() and reading(self.catalog, instance, catalog.version_key(slug)) is None:
                 unconfirmed = True
-            entry["eligible"] = entry["capacity"] != "exhausted"
-            entry["reason"] = "eligible" if entry["eligible"] else "exhausted"
+            entry["eligible"] = True
+            entry["reason"] = "eligible"
         if ready:
 
             def rank(entry: Report) -> tuple[bool, bool]:
@@ -529,20 +549,22 @@ class Advice:
             order["lines"] = [e["selector"] for e in candidates]
             if candidates[0]["providerInstanceId"] == provider:
                 order.update(owner_ruling=True, source="starts.toml")
-            else:
-                warnings.append(fallback(provider, unconfirmed))
         for entry in candidates:
             if entry["eligible"]:
                 recommended = entry["selector"]
                 target = entry["target"]
                 entry["reason"] = "first_eligible"
                 break
+        if provider and target and target["providerInstanceId"] != provider:
+            warnings.append(fallback(provider, unconfirmed) if ready else f"No current reading confirms the recommended alternative to {provider}.")
         if order["review_due"]:
             warnings.append("Preference order is due for review.")
-        if kind in {"review", "evaluate"}:
+        if reviewing:
             warnings.append("Use harness consult with the files to apply the project’s review policy.")
         if target is None:
-            warnings.append("No eligible line. Inspect the candidates and refresh the provider data.")
+            warnings.append(
+                f"Wait for an eligible {provider} model." if wish.required else "No eligible line. Inspect the candidates and refresh the provider data."
+            )
         return {
             "ok": target is not None,
             "kind": kind,

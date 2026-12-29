@@ -11,7 +11,7 @@ from datetime import date
 from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
-from harness_core import disk, disk_cleaners, disk_look, paths
+from harness_core import disk, disk_cleaners, disk_look, paths, pictures
 from harness_core.errors import HarnessError
 
 __all__ = [
@@ -54,6 +54,7 @@ _PYTEST: Final = re.compile(r"pytest-\d+|garbage-[0-9a-f-]{36}")
 _GO: Final = re.compile(r"go-(build|link-?)\d+")
 _GO_TEST: Final = re.compile(r"Test[^/]*\d+")
 _STOPPED_S: Final = disk.HOUR
+_AGENT_S: Final = 3 * disk.DAY
 _SESSION: Final = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -82,6 +83,7 @@ def inside(
     until: float,
     unseen: float,
     *,
+    keep: set[str] | None = None,
     counting: set[int] | None = None,
     ends: Callable[[], bool] | None = None,
 ) -> _Inside:
@@ -136,6 +138,14 @@ def inside(
                             )
                 finally:
                     os.close(fd)
+            continue
+        if keep is not None and work and max(info.st_mtime, info.st_ctime) > until + _AGENT_S - pictures.LIFE and pictures.MEDIA.search(at):
+            while at not in keep:
+                keep.add(at)
+                size -= os.lstat(at).st_blocks * 512
+                if at == path:
+                    break
+                at = os.path.dirname(at)
             continue
         if stat.S_ISREG(info.st_mode):
             # Whoever only reads it needs it too, and Linux notes only the first reading after a change, then one a day: https://man7.org/linux/man-pages/man8/mount.8.html
@@ -401,12 +411,13 @@ def _look(
     kind: Kind,
     now: Callable[[], float],
     ask: Callable[[], _Used],
+    keep: set[str],
 ) -> tuple[Folder, tuple[str, ...]]:
     run = _run_of(path) if kind == "pytest" else ""
-    age = _STOPPED_S if run else (3 if kind == "agent" else 1) * disk.DAY
+    age = _STOPPED_S if run else _AGENT_S if kind == "agent" else disk.DAY
     try:
         unseen = 0 if run else disk.DAY
-        contents = inside(path, kind == "agent", now() - age, unseen)
+        contents = inside(path, kind == "agent", now() - age, unseen, keep=keep)
     except FileNotFoundError:
         return Folder(path, kind, 0, now(), LATELY), ()
     except OSError:
@@ -419,7 +430,7 @@ def _look(
         return Folder(path, kind, size, last, "its run goes on"), ()
     if kind == "agent":
         talked = _talked(home, os.path.basename(path))
-        age = (3 if talked else 14) * disk.DAY
+        age = _AGENT_S if talked else pictures.LIFE
         last = max(last, talked)
     if now() - last < age:
         why = LATELY
@@ -453,9 +464,10 @@ def found(
         for path, kind in _candidates(temp):
             if now() - began > limit_s:
                 return
-            folder, shut = _look(config.home, path, kind, now, ask)
+            keep: set[str] = set()
+            folder, shut = _look(config.home, path, kind, now, ask, keep)
             if apply and not folder.why:
-                folder = folder._replace(why=_remove(path, shut))
+                folder = folder._replace(why=_remove(path, shut, keep))
             yield folder
 
 
@@ -472,11 +484,18 @@ def _alone(temp: Path) -> Generator[None]:
         os.close(fd)
 
 
-def _remove(path: str, shut: Iterable[str]) -> str:
+def _remove(path: str, shut: Iterable[str], keep: set[str]) -> str:
     try:
         for one in shut:
             os.chmod(one, 0o700)
-        shutil.rmtree(path)
+        if not keep:
+            shutil.rmtree(path)
+        else:
+            for base, dirs, names, fd in os.fwalk(path, topdown=False):
+                for name in (*names, *dirs):
+                    if os.path.join(base, name) not in keep:
+                        directory = stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+                        (os.rmdir if directory else os.unlink)(name, dir_fd=fd)
     except OSError as error:
         return f"it could not be removed ({error.strerror})"
     return ""
