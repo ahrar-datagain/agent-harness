@@ -235,9 +235,11 @@ class _Board:
         in a closed ticket, so there the new name of a repository is only for whoever looks for it."""
         self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}  # fmt: skip
         names: dict[str, list[str]] = self.row["names"]
+        used = {old.repo for one in self.there.values() for old in one.now.values()}
+        labels = {name: self.label(names[name][0], name) for name in used & names.keys()}  # fmt: skip
         for one in self.there.values():
             for id_, old in one.now.items():
-                if old.repo in names and (label := self.label(names[old.repo][0], old.repo)) != old.repo:  # fmt: skip
+                if (label := labels.get(old.repo, old.repo)) != old.repo:
                     one.now[id_] = old._replace(repo=label)
                     if one.shut:
                         one.was[id_] = one.was[id_]._replace(repo=label)
