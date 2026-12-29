@@ -51,7 +51,7 @@ Max is not the default for delegated work. Consider it when:
 
 ## Rules that can vary
 
-Name in the brief who changes such a rule and which results should change or stay the same.
+Name in the brief who changes such a rule and which results should change or stay the same on one build.
 
 ## Critical and core workflows
 

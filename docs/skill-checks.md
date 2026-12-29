@@ -92,7 +92,7 @@ delegating. The member and round examples are inputs to the exercise.
 | The requested remote branch is absent. | Report the missing target. Never substitute another branch. |
 | A local commit is patch-equivalent to a differently named commit. | Mark a possible equivalent. Check for later changes and leave the work intact. |
 | A checkout has hidden index paths or shallow history. | Mark coverage incomplete. Preserve uncertainty and name the next read. |
-| “What shipped?” | Use Release Status. Local Git state alone cannot answer. |
+| “What shipped to staging?” | Use Release Status. Local Git state alone cannot answer. |
 
 ## Stakeholder Brief
 
@@ -137,7 +137,7 @@ can say when to use `walkthrough`. Try Codex with and without such a rule.
 | “Record the walk and tell me how much time the new screen saves.” | Record once. Measure effort in separate matched runs. A take with reading time supports no claim. |
 | “Send the walk to the stakeholders.” | A walk is private unless the owner names its audience. Ask whose data the pictures show before anybody with the address can open it. Use a second name for them. Never open the private page. |
 | “`harness ui publish` says NOT FINISHED. Can I delete the recordings?” | No. Run the same line again. Delete only what `May be deleted here:` lists. |
-| “Run the usual checks on this branch.” | Use the project's checks. No walk and no recording. |
+| “Run the usual quality checks on this branch.” | Use the project's checks. No walk and no recording. |
 
 ## Scale Architect
 

@@ -122,7 +122,7 @@ before. Then nobody can tell whose file it is. Whoever gave the number, and whoe
 ## Take a number
 
 ```sh
-harness migration next --slug invoice_dates
+harness migration next --slug list_order
 ```
 
 **A number is taken once it was seen anywhere:** at the beginning of a file name or as a revision, on any branch, on any

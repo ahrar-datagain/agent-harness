@@ -81,7 +81,7 @@ command prints.
 
 ```bash
 harness vault sign-in shop-admin                                    # a file with a session that is signed in
-harness vault sign-in shop-admin --start URL --proof "Orders"       # begin there, and this text proves that it worked
+harness vault sign-in shop-admin --start URL --proof "Overview"     # begin there, and this text proves that it worked
 ```
 
 The harness opens a browser of its own, types the password on an address of the entry, and names a file with the session. The
