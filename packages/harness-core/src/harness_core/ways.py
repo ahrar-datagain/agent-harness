@@ -309,15 +309,20 @@ class _Looks:
         self.told = ""
         self.wants: Wish | None = None
         self.judged: dict[tuple[str, Difference], Verdict] = {}
+        self.returned = 0
 
     def go(self, task: Task, keep: Path | None) -> None:
         found = {name: list[tuple[str, Way]]() for name in task.names}
         been = list[str]()
         open_ = [*found]
+        after = task.plans["new"]
         for turn in range(ELSEWHERE + 1):
             here = turn == ELSEWHERE
             if here and machines.HERE in been:
                 break
+            if turn and after.pictures:
+                remaining = after._replace(pictures=[name for name in after.pictures if name in open_], pairs_left=after.pairs_left - self.returned)
+                task = replace(task, plans={**task.plans, "new": remaining})
             on, ways = self._one(_part(task, open_), keep / str(turn) if keep and turn else keep, been, here)
             if self.stop.is_set():
                 return
@@ -351,6 +356,7 @@ class _Looks:
                 if task.plans["new"].pictures and not self.stop.is_set() and any(w.pictures for w in ways):
                     from harness_core import ways_pictures
 
+                    self.returned += sum(len(w.pictures) for w in ways)
                     ways_pictures.keep(back, self.config.state, picture_store(self.config, self.root), ways)
                 return on, ways
 

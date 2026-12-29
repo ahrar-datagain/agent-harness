@@ -75,6 +75,7 @@ class Plan(NamedTuple):
     needs: Sequence[str] = ()
     wait_s: float = math.inf
     pictures: Sequence[str] = ()
+    pairs_left: int = 12
 
 
 @dataclass
@@ -359,12 +360,14 @@ def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone
     if pictures and back and not place.stop.is_set():
         from harness_core import ways_pictures
 
+        left = after.pairs_left
         for way in ways:
             if way.name in pictures:
                 old = [t for t in olds if way.name in t.ways]
                 both = old + [t for t in news if way.name in t.ways]
                 if len(old) >= 2 and len(both) > len(old) and all(t.ways[way.name]["code"] == 0 for t in both):
-                    ways_pictures.compare(back, way, [t.folder / "pictures" / way.name for t in both], len(old))
+                    ways_pictures.compare(back, way, [t.folder / "pictures" / way.name for t in both], len(old), left)
+                    left -= len(way.pictures)
     return Gone(ways, (olds, news))
 
 

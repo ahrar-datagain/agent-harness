@@ -4,7 +4,7 @@ import zlib
 from collections.abc import Sequence
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from harness_core.ways_read import LARGEST
 
@@ -86,7 +86,7 @@ def _pixels(png: bytes) -> bytes:
     raise ValueError
 
 
-def _pair(dirs: list[Path], index: int, name: str, back: Path) -> dict[str, Any] | None:
+def _pair(dirs: list[Path], index: int, name: str) -> tuple[str, list[str], bytes, bytes] | None:
     descriptions = [_read(d / name) for d in dirs]
     if len(set(descriptions)) != 1 or not (meta := json.loads(descriptions[0])):
         return None
@@ -107,16 +107,11 @@ def _pair(dirs: list[Path], index: int, name: str, back: Path) -> dict[str, Any]
         return None
     if _pixels(before) == _pixels(now):
         return None
-    back.mkdir(exist_ok=True)
-    keys: list[str] = []
-    for png in (before, now):
-        key = sha256(png).hexdigest()
-        (back / f"{key}.png").write_bytes(png)
-        keys.append(key)
-    return dict(step=step, uses=cast(list[str], uses), keys=keys)
+    return step, cast(list[str], uses), before, now
 
 
-def compare(back: Path, way: Way, dirs: list[Path], index: int) -> None:
+def compare(back: Path, way: Way, dirs: list[Path], index: int, left: int) -> None:
+    omitted = 0
     try:
         if any(d.is_symlink() or d.parent.is_symlink() for d in dirs):
             raise ValueError
@@ -125,10 +120,23 @@ def compare(back: Path, way: Way, dirs: list[Path], index: int) -> None:
         if not common or any(s != common for s in steps) or any((d / "failed").exists() for d in dirs):
             way.notes.append("Some browser steps had no matching pictures.")
         for name in sorted(common):
-            if pair := _pair(dirs, index, name, back):
-                way.pictures.append(pair)
+            if not (pair := _pair(dirs, index, name)):
+                continue
+            if len(way.pictures) >= left:
+                omitted += 1
+                continue
+            step, uses, before, now = pair
+            back.mkdir(exist_ok=True)
+            keys: list[str] = []
+            for png in (before, now):
+                key = sha256(png).hexdigest()
+                (back / f"{key}.png").write_bytes(png)
+                keys.append(key)
+            way.pictures.append(dict(step=step, uses=uses, keys=keys))
     except OSError, ValueError, KeyError, TypeError, zlib.error:
         way.notes.append("Could not read the pictures of a browser step.")
+    if omitted:
+        way.notes.append(f"Skipped {omitted} changed picture {'pair' if omitted == 1 else 'pairs'} at the transfer limit.")
 
 
 def image(folder: Path, key: str) -> bytes:
