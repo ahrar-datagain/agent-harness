@@ -677,7 +677,8 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
             ask = """SELECT max(at), thread, lead FROM desk_past
                      WHERE kind IN ('ready', 'report') AND at > ? GROUP BY thread, lead"""
             found["past"] = db.execute(ask, (now - 3 * KEPT_S,)).fetchall()
-            ask = "SELECT at, thread, lead FROM desk_past WHERE kind = 'follow' AND at > ? ORDER BY at DESC"
+            ask = """SELECT at, thread, lead FROM desk_past
+                     WHERE kind IN ('follow', 'once', 'ready', 'report') AND at > ? ORDER BY at DESC"""
             found["spoke"] = db.execute(ask, (now - _EACH_S,)).fetchall()
         blind = db.execute("SELECT what FROM desk_told WHERE thread = '' AND what LIKE 'blind:%'")  # fmt: skip
         found["blind"] = [row[0].split(":", 2)[-1] for row in blind]
