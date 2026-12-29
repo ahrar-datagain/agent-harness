@@ -3,7 +3,7 @@
 From this skill folder, run `python3 -I -B scripts/compare.py` with a
 UTF-8 JSON object on standard input. Python 3.10 or later is required.
 Prepare the input from authorized evidence. Never include SQL, parameters,
-customer data, credentials or private paths. Use short anonymous labels.
+application data, credentials or private paths. Use short anonymous labels.
 
 The [synthetic example](sample.json) deliberately exceeds its illustrative
 estimate budget. Both workloads use six calls. Try the following from the

@@ -67,8 +67,8 @@ lines that changed. It says at the top whether it is complete.
 It needs the copy and a clone of the project from its server, and asks nobody. The text of a piece has the command near its top.
 
 ```sh
-harness copies back shop t3/fix --to ~/shop-fix --repo ~/shop
-harness copies back shop 1f0c22aa91d3 --to ~/shop-stash --repo ~/shop --from /mnt/copy
+harness copies back acme t3/fix --to ~/acme-fix --repo ~/acme
+harness copies back acme 1f0c22aa91d3 --to ~/acme-stash --repo ~/acme --from /mnt/copy
 ```
 
 `--repo` is the clone. Without it the project's own folder counts, as on the machine that wrote the copy. `--from` is the
@@ -203,7 +203,7 @@ not copied.
 | Where it is | What goes in |
 | --- | --- |
 | In a commit of a branch or worktree | all text in UTF-8, whatever its ending, also tables such as `csv` |
-| New, and in no commit yet, in a stash, or in an old state | programs, scripts, settings, `md` and `sql`. Reports, exports and clients' files lie there too, so `html`, `json`, `txt`, `csv` and all others stay out |
+| New, and in no commit yet, in a stash, or in an old state | programs, scripts, settings, `md` and `sql`. Reports, exports and private files lie there too, so `html`, `json`, `txt`, `csv` and all others stay out |
 | In the same places, but the commit below has the file already | all text, such as a changed `package.json` or `uv.lock`. Not `csv`, `tsv`, `jsonl`, `ndjson` and `log`: somebody may have put real rows in for a test |
 | Anywhere | never pictures, `pdf`, office files, archives, recordings, fonts and dumps |
 
@@ -237,7 +237,7 @@ the one before, so a run that is cut off leaves one whole copy. What may no long
 Versions that stay the same are linked and not written again. The folder belongs to the harness: a file that somebody else has put
 into `pieces/`, `lines/`, `old/`, `files/` or `lists/` goes away then.
 
-**The copy can hold clients' names and other private text from the code.** Only the owner's account can read its folder, and it
+**The copy can hold private names and text from the code.** Only the owner's account can read its folder, and it
 must never lie in a repository, also in one without a checkout: the command refuses that.
 
 ## Settings

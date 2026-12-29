@@ -79,7 +79,7 @@ The job must obtain the candidate revision and approved hashes independently.
 Run the checker with a time limit and propagate the exit status. A failed
 result blocks the gate, an incomplete result holds the claim, and missing
 or invalid inputs require correction. Keep any existing checks for raw
-plan evidence, application behavior and tenant isolation. The agent hooks
+plan evidence, application behavior and data isolation. The agent hooks
 do not modify CI, intercept Git pushes or certify deployment.
 
 ### GitHub Actions

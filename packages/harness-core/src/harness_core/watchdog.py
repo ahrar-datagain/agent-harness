@@ -1,11 +1,3 @@
-"""Lightweight (<20ms, zero-blocking) loop and edit-churn watchdog.
-
-Runs in PostToolUse / SessionStart / SessionEnd hooks without ever blocking a tool call:
-- Detects >=3 consecutive identical failing tool calls and emits a 2-line advisory nudge.
-- Detects >=6 repeated edits to the same file without a passing `harness verify-changed` receipt.
-- Bounded state per thread, with transient streaks cleared on SessionEnd.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,9 +16,7 @@ from harness_core.errors import HarnessError, render
 
 FAILURE_LOOP_THRESHOLD: Final = 3
 EDIT_CHURN_THRESHOLD: Final = 6
-_EDIT_TOOLS: Final[frozenset[str]] = frozenset(
-    {"Edit", "Write", "MultiEdit", "apply_patch", "write_file", "edit_file"}
-)
+_EDIT_TOOLS: Final[frozenset[str]] = frozenset({"Edit", "Write", "MultiEdit", "apply_patch", "write_file", "edit_file"})
 
 
 def thread_slot(config: paths.HarnessPaths, thread_id: str) -> Path:
@@ -35,15 +25,11 @@ def thread_slot(config: paths.HarnessPaths, thread_id: str) -> Path:
 
 
 def _stripe(slot: Path) -> Path:
-    """Only a few lock files that stay, however many short sessions come and go."""
     return slot.parent / (".slot-" + slot.stem[:2] + ".lock")
 
 
 @contextmanager
-def _locked_slot(
-    config: paths.HarnessPaths, thread_id: str
-) -> Generator[tuple[Path, dict[str, Any]]]:
-    """One serialized update per event."""
+def _locked_slot(config: paths.HarnessPaths, thread_id: str) -> Generator[tuple[Path, dict[str, Any]]]:
     slot = thread_slot(config, thread_id)
     files.ensure_private_dir(slot.parent, base=config.state)
     with files.exclusive_lock(_stripe(slot), timeout_s=0.25):
@@ -54,7 +40,6 @@ def _locked_slot(
 
 
 def write_slot(path: Path, data: dict[str, Any]) -> None:
-    """Sub-millisecond atomic rename write without fsync (for ephemeral in-session watchdog counters)."""
     payload = json.dumps(data, separators=(",", ":")).encode()
     files.atomic_write(path, payload, durable=False)
 
@@ -63,10 +48,7 @@ def _warning(exc: BaseException) -> None:
     print("warning watchdog " + render(exc), file=sys.stderr)
 
 
-def remember_target(
-    config: paths.HarnessPaths, workspace: Path, actor: radar.Actor
-) -> None:
-    """A routing hint that can't be kept never fails the command it came with."""
+def remember_target(config: paths.HarnessPaths, workspace: Path, actor: radar.Actor) -> None:
     try:
         radar.remember_message_target(config, workspace, actor)
     except (OSError, sqlite3.Error, HarnessError) as exc:
@@ -74,8 +56,6 @@ def remember_target(
 
 
 def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
-    """Only explicit GC visits other threads. Recheck age under the writer's lock. A session that ends meanwhile has taken its
-    own file away."""
     root = config.state / "radar/watchdog"
     if not root.is_dir():
         return 0
@@ -89,17 +69,11 @@ def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
         if not re.fullmatch(r"[a-f0-9]{64}\.json", path.name):
             continue
         try:
-            if (
-                not path.is_file(follow_symlinks=False)
-                or path.lstat().st_mtime >= cutoff
-            ):
+            if not path.is_file(follow_symlinks=False) or path.lstat().st_mtime >= cutoff:
                 continue
             if apply:
                 with files.exclusive_lock(_stripe(path), timeout_s=0.25):
-                    if (
-                        not path.is_file(follow_symlinks=False)
-                        or path.lstat().st_mtime >= cutoff
-                    ):
+                    if not path.is_file(follow_symlinks=False) or path.lstat().st_mtime >= cutoff:
                         continue
                     path.unlink()
             total += 1
@@ -118,7 +92,6 @@ def record_tool_event(
     failed: bool,
     now: int | None = None,
 ) -> str:
-    """Update per-thread watchdog state (<2ms) and return a 2-line advisory nudge if triggered."""
     if not tool_name:
         return ""
     ws = workspace.resolve()
@@ -149,24 +122,12 @@ def _streak(
 
     prev_fail_sig = str(cur.get("last_fail_sig", ""))
     raw_fail_cnt = cur.get("consecutive_failures")
-    prev_fail_cnt = (
-        raw_fail_cnt
-        if isinstance(raw_fail_cnt, int) and not isinstance(raw_fail_cnt, bool)
-        else 0
-    )
+    prev_fail_cnt = raw_fail_cnt if isinstance(raw_fail_cnt, int) and not isinstance(raw_fail_cnt, bool) else 0
     prev_edit_target = str(cur.get("last_edit_target", ""))
     raw_edit_cnt = cur.get("edit_streak")
-    prev_edit_cnt = (
-        raw_edit_cnt
-        if isinstance(raw_edit_cnt, int) and not isinstance(raw_edit_cnt, bool)
-        else 0
-    )
+    prev_edit_cnt = raw_edit_cnt if isinstance(raw_edit_cnt, int) and not isinstance(raw_edit_cnt, bool) else 0
     raw_edit_started = cur.get("edit_streak_started_at")
-    prev_edit_started = (
-        raw_edit_started
-        if isinstance(raw_edit_started, int) and not isinstance(raw_edit_started, bool)
-        else ts
-    )
+    prev_edit_started = raw_edit_started if isinstance(raw_edit_started, int) and not isinstance(raw_edit_started, bool) else ts
 
     fail_streak = 0
     edit_streak = 0
@@ -197,13 +158,10 @@ def _streak(
             label = f"{tool_name} ({clean_target})" if clean_target else tool_name
             nudge = (
                 f"Watchdog loop notice (advisory): {fail_streak} consecutive identical failures on {label}.\n"
-                "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a different provider via `delegate_task`."
+                "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a fresh reader via `delegate_task`."
             )
     else:
-        if (
-            edit_streak >= EDIT_CHURN_THRESHOLD
-            and edit_streak % EDIT_CHURN_THRESHOLD == 0
-        ):
+        if edit_streak >= EDIT_CHURN_THRESHOLD and edit_streak % EDIT_CHURN_THRESHOLD == 0:
             from harness_core import receipts
 
             last_pass = receipts.latest_passing_ts(config, ws, actor)

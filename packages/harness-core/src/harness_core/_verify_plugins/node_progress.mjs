@@ -1,4 +1,3 @@
-// Only runner events count as progress. Output from a noisy test does not.
 import { writeSync } from "node:fs";
 import { relative } from "node:path";
 
@@ -9,7 +8,6 @@ function send(phase, file = "") {
   writeSync(fd, JSON.stringify([phase, file]) + "\n");
 }
 
-// Node can end a worker before its file's summary comes, so `registered` keeps every file.
 export default async function* progress(source) {
   send("collection");
   const workers = new Set();

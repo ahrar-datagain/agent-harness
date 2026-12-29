@@ -1,25 +1,36 @@
-"""Somebody begins in a project of a kind that the harness has no settings for, changes one file and looks at it before the commit."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 from invented import HOME, git, harness
 
+ABOUT = "Somebody begins in a project of a kind that the harness has no settings for, changes one file and looks at it before the commit."
+
 TESTED = '{"scripts": {"test": "vitest", "lint": "eslint ."}}'
-# What lies there, and the file that is changed.
 KINDS = {
     "go": ({"go.mod": "module shop\n", "main.go": "package main\n"}, "main.go"),
-    "parts": ({f"packages/{one}/package.json": TESTED for one in ("cart", "list", "mail", "tax")} | {"packages/tax/src/tax.ts": "export const tax = 1;\n"}, "packages/tax/src/tax.ts"),
-    "rails": ({"db/migrate/20260101000000_orders.rb": "class Orders\nend\n", "app/order.rb": "class Order\nend\n", ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: bundle exec rspec\n"}, "app/order.rb"),
-    "python": ({f".github/workflows/{n}.yml": "on: push\n" for n in range(10, 60)} | {"pyproject.toml": "[tool.ruff]\nline-length = 100\n", "shop.py": "PRICE = 1\n"}, "shop.py"),
+    "parts": (
+        {f"packages/{one}/package.json": TESTED for one in ("cart", "list", "mail", "tax")} | {"packages/tax/src/tax.ts": "export const tax = 1;\n"},
+        "packages/tax/src/tax.ts",
+    ),
+    "rails": (
+        {
+            "db/migrate/20260101000000_orders.rb": "class Orders\nend\n",
+            "app/order.rb": "class Order\nend\n",
+            ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: bundle exec rspec\n",
+        },
+        "app/order.rb",
+    ),
+    "python": (
+        {f".github/workflows/{n}.yml": "on: push\n" for n in range(10, 60)} | {"pyproject.toml": "[tool.ruff]\nline-length = 100\n", "shop.py": "PRICE = 1\n"},
+        "shop.py",
+    ),
     "text": ({"README.md": "# A course\n", "week-1.md": "Read this.\n"}, "week-1.md"),
     "no-git": ({"Makefile": "test:\n\ttrue\n", "main.c": "int main(void) { return 0; }\n"}, "main.c"),
-}  # fmt: skip
+}
 MORE = {"main.go": "\nfunc main() {}\n", "shop.py": "import os\n"}
-STEPS = ("brief", "where the price of an order", "verify-changed FILE", "land-check FILE", "migration status", "migration next", "reach HEAD~1..HEAD")  # fmt: skip
+STEPS = ("brief", "where the price of an order", "verify-changed FILE", "land-check FILE", "migration status", "migration next", "reach HEAD~1..HEAD")
 
 
 def go(kind: str) -> None:
-    """Each has a folder of its own: side by side they would be one project of several repositories."""
     files, changed = KINDS[kind]
     at = HOME / "code" / kind / "shop"
     for name, text in files.items():
