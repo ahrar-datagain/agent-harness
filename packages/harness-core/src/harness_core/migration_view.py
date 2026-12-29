@@ -824,7 +824,7 @@ def away(code: str, *args: str, idle: bool = False) -> subprocess.Popen[bytes]:
     """Run this with the harness of whoever asks, in a process of its own (`processes.apart`). Nobody has to wait for it."""
     from harness_core import processes
 
-    load = f"import sys; sys.path.append(sys.argv[1]); {code}"
+    load = f"import sys, sysconfig; sys.path.extend((sys.argv[1], sysconfig.get_path('platlib'))); {code}"
     python = [sys.executable, "-I", "-S", "-B", "-c", load]
     return processes.apart([*python, str(Path(__file__).parents[1]), *args], idle=idle)
 
