@@ -46,7 +46,7 @@ class Budgets:
                 detail={
                     **over,
                     **{name + "_limit": measures[name][1] for name in over},
-                    "hint": "shorten_entry_or_split_skill",
+                    "hint": "shorten_skill",
                 },
             )
         return {k: (n, limit) for k, (n, limit) in measures.items() if n * 5 >= limit * 4}

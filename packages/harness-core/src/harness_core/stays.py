@@ -6,7 +6,6 @@ from typing import Final
 
 SETTLED_S: Final = 5
 LOOKS_S: Final = 1
-OVER_S: Final = 30
 
 
 def load(*packages: str) -> None:
@@ -35,15 +34,6 @@ def touched() -> bool:
 def exchanged() -> bool:
     now = _which()
     return bool(now) and touched() and not 0 <= time.time() - now[3] < SETTLED_S
-
-
-def settles() -> bool:
-    until = time.monotonic() + OVER_S
-    while touched() and not exchanged():
-        if time.monotonic() >= until:
-            return False
-        time.sleep(LOOKS_S)
-    return True
 
 
 def rests(seconds: float) -> None:

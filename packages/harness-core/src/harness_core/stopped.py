@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import sqlite3
 import subprocess
@@ -14,7 +13,6 @@ from typing import Final
 from harness_core import (
     credential_text,
     desk,
-    files,
     goes_on,
     landing,
     migration_view,
@@ -32,7 +30,6 @@ from harness_core.neighbours import Row
 from harness_core.threads import Address
 from harness_core.who_hears import Hears
 
-STEP_S: Final = 5
 LONG_S: Final = 20
 PHONE_S: Final = 180
 TOGETHER_S: Final = 300
@@ -252,9 +249,11 @@ def _acts_for(world: World, sender: Address, hears: Hears) -> bool:
     return world.now(by)[0] == world.here
 
 
-def tells(state: Path, now: float) -> None:
-    if stays.touched() or not (here := threads.machine()):
-        return
+def tells(state: Path, now: float) -> float:
+    if not (here := threads.machine()):
+        return 0
+    if stays.touched():
+        return now + EACH_S
     cannot = ""
     try:
         world = desk.world(state, here)
@@ -265,6 +264,7 @@ def tells(state: Path, now: float) -> None:
             cannot = _tells(state, world, now)
         else:
             cannot = "Nobody can be woken from here: T3 can't be read."
+        _answers(state, world, now)
         try:
             promised = words.wake(state, world, now)
         except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
@@ -273,17 +273,19 @@ def tells(state: Path, now: float) -> None:
         _blind(state, "look", cannot, now)
         at = _next(state, desk.world(state, here), now)
         at = min(filter(None, (at, goes, promised)), default=0)
-        if cannot:
-            at = min(at or now + EACH_S, now + EACH_S)
-        if at:
-            wakes_at(state, at)
-        else:
-            alarm(state).unlink(missing_ok=True)
+        return min(at or now + EACH_S, now + EACH_S) if cannot else at
     except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
         with suppress(OSError, sqlite3.Error, HarnessError):
             _blind(state, "look", f"Nobody can be woken from here right now ({type(exc).__name__}).", now)
-        with suppress(OSError, HarnessError):
-            wakes_at(state, now + EACH_S)
+        return now + EACH_S
+
+
+def _answers(state: Path, world: World, now: float) -> None:
+    asked = {world.now(ask.sender) for ask in world.asks if world.mark(ask.id).said and world.at - world.mark(ask.id).first < who_hears.OLD_S}
+    for who in asked:
+        if who[0] == world.here and who_hears.reach(world, who, returning=True).how == who_hears.WAKE:
+            lines = {key: text for key, text in desk.unread_answers(state, world, who) if key.startswith(desk.ANSWERED)}
+            who_hears.wake(state, world, who, lines, now, returning=True)
 
 
 def _goes_on(state: Path, world: World, now: float) -> float:
@@ -430,32 +432,10 @@ def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
 
 
 EACH_S: Final = 300
-OFF: Final = "HARNESS_DESK_ALARM"
-
-
-def look_again(state: Path, key: str, at: float, wait: float = 5) -> None:
-    with desk.writing(state, wait) as db:
-        db.execute("DELETE FROM desk_due WHERE key = ?", (key,))
-        if at:
-            db.execute("INSERT INTO desk_due(key, at) VALUES(?, ?)", (key, at))
-    if at:
-        wakes_at(state, at)
-
-
-def _asked_for(state: Path, now: float) -> list[float]:
-    with migration_view.opened(desk.store(state)) as db:
-        there = "SELECT 1 FROM sqlite_master WHERE name = 'desk_due'"
-        if db is None or not db.execute(there).fetchone():
-            return []
-        at = [row[0] for row in db.execute("SELECT at FROM desk_due")]
-    if any(one <= now for one in at):
-        with desk.writing(state) as db:
-            db.execute("DELETE FROM desk_due WHERE at <= ?", (now,))
-    return at
 
 
 def _next(state: Path, world: World, now: float) -> float:
-    at, told = _asked_for(state, now), _told(state)
+    at, told = list[float](), _told(state)
     here = [how for who, how in world.states.items() if who[0] == world.here]
     if world.machines.get(world.here) or world.here in world.unseen or any(how in desk.WORKS or how == "queued" for how in here):
         at.append(now + EACH_S)
@@ -492,48 +472,3 @@ def _next(state: Path, world: World, now: float) -> float:
         if (lead := who_hears.leads(world, who)) and lead[0] == world.here:
             at.append(world.last.get(who, 0) + desk.REST_S)
     return min((one for one in at if one > now), default=0)
-
-
-def alarm(state: Path) -> Path:
-    return desk.store(state).parent / "alarm"
-
-
-def _bed(state: Path) -> Path:
-    return desk.store(state).parent / "sleeps.lock"
-
-
-def nobody_sleeps(state: Path) -> bool:
-    try:
-        with files.exclusive_lock(_bed(state), timeout_s=0):
-            return True
-    except HarnessError:
-        return False
-
-
-def wakes_at(state: Path, at: float) -> None:
-    note, now = alarm(state), time.time()
-    files.ensure_private_dir(note.parent, base=state)
-    with suppress(FileNotFoundError):
-        if now < (sooner := note.stat().st_mtime) < at:
-            at = sooner
-    note.touch(mode=0o600)
-    os.utime(note, (at, at))
-    if os.environ.get(OFF) != "off" and nobody_sleeps(state):
-        code = "from harness_core.stopped import sleeps; sleeps(*sys.argv[2:])"
-        migration_view.away(code, str(state))
-
-
-def sleeps(folder: str) -> None:
-    state = Path(folder)
-    with suppress(HarnessError, OSError):
-        with files.exclusive_lock(_bed(state), timeout_s=0):
-            began = time.time()
-            while 0 <= time.time() - began < 3 * EACH_S:
-                if (left := alarm(state).stat().st_mtime - time.time()) <= 0:
-                    break
-                time.sleep(min(left, STEP_S))
-            if not stays.settles():
-                return
-        desk.spread(state, time.time())
-        if (at := alarm(state).stat().st_mtime) > time.time() and nobody_sleeps(state):
-            wakes_at(state, at)

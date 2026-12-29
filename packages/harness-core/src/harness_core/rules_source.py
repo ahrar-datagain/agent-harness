@@ -488,7 +488,7 @@ def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
         size = info.st_size
         counts = {"bytes": size}
         unit, limit = "bytes", ANTIGRAVITY_READS
-        fix = "Move reference material out of the instructions."
+        fix = "Shorten it."
         if file.name in CLAUDE_FILES:
             unit, limit = "lines", 200
             with file.open("rb") as lines:
