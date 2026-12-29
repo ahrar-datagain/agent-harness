@@ -154,9 +154,9 @@ def cursor(state: Path, anew: bool = False) -> str:
     return ""
 
 
-def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pages: Sequence[Row] = ()) -> dict[str, str]:  # fmt: skip
+def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pages: list[Row] | None = None) -> dict[str, str]:  # fmt: skip
     """Bring every ticket up to date that differs, or only those of these projects, and hand on what people have written: `pages` are
-    what Colophon has told since the last time. Returns what was written, for whoever wants to see it."""
+    what Colophon has told since the last time, and what was heard goes out of them. Returns what was written, for whoever wants to see it."""
     prepares(config)
     try:
         with files.exclusive_lock(store(config.state).with_suffix(".lock"), timeout_s=60 if pages else 0):  # fmt: skip
@@ -164,7 +164,9 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
             if not turn(config.state, world, now):
                 return {}
             run = Run(config, now, world)
-            run.hears(pages)
+            run.hears(pages or ())
+            if pages:
+                pages.clear()
             return run.all(only)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":

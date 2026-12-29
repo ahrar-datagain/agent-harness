@@ -66,7 +66,7 @@ class Feed:
     def runs(self, cursor: str) -> None:
         if self.program or time.monotonic() < self.rests:
             return
-        self.program = ticket_back.follow(cursor)
+        self.program, self.why = ticket_back.follow(cursor), ""
         threading.Thread(target=self._reads, args=(self.program,), daemon=True).start()
 
     def _reads(self, program: subprocess.Popen[str]) -> None:
@@ -140,9 +140,8 @@ def _stays(config: paths.HarnessPaths) -> None:
                 if not person and time.monotonic() - last < LOOKS_S:
                     continue
                 last = 0.0 if person else time.monotonic()
-                pages, held = held, []
                 with contextlib.suppress(*ticket_writer.BROKEN):
-                    ticket_writer.bring(config, time.time(), pages=pages)
+                    ticket_writer.bring(config, time.time(), pages=held)
     finally:
         feed.ends()
 

@@ -14,6 +14,8 @@ from harness_core import colophon_tickets
 LONGEST_S: Final = 20
 AGAIN_S: Final = 60
 """So long nobody starts it again after it has ended."""
+WRONG: Final = 3
+"""After so many answers in a row that say nothing it is ended, for instance because its sign-in has changed."""
 _HELLO: Final = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "agent-harness", "version": "1"}}  # fmt: skip
 
 
@@ -37,18 +39,21 @@ class Staying:
         self.one = threading.Lock()
         self.program: subprocess.Popen[str] | None = None
         self.rests = 0.0
-        self.number = 0
+        self.number = self.wrong = 0
 
     def answers(self, args: Sequence[str]) -> Any:
         """What Colophon says to this, or None if the command has to be asked."""
         if not (asked := _asked(args)):
             return None
         with self.one:
-            if not self._runs():
-                return None
-            found = self._asks("tools/call", {"name": asked[0], "arguments": asked[1]})
-        with contextlib.suppress(ValueError, LookupError):
-            return None if found.get("isError") else json.loads(found["content"][0]["text"])  # fmt: skip
+            with contextlib.suppress(LookupError, OSError, ValueError):
+                if self._runs():
+                    found = self._asks("tools/call", {"name": asked[0], "arguments": asked[1]})  # fmt: skip
+                    said, self.wrong = json.loads(found["content"][0]["text"]), 0
+                    return said
+            self.wrong += 1
+            if self.wrong >= WRONG:
+                self.ends()
         return None
 
     def _runs(self) -> bool:
@@ -62,10 +67,14 @@ class Staying:
         if not who.workspace_subdomain or not who.binary:
             return False
         self.program = subprocess.Popen([who.binary, "mcp", "--workspace", who.workspace_subdomain], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)  # fmt: skip
-        return bool(self._asks("initialize", _HELLO))
+        self.wrong = 0
+        if self._asks("initialize", _HELLO):
+            return True
+        self.ends()
+        return False
 
     def _asks(self, method: str, words: dict[str, Any]) -> dict[str, Any]:
-        """Its answer, or nothing. If none comes in time it is ended, so that a late one isn't taken for the next."""
+        """Its answer, or nothing if it is an error. If none comes in time it is ended, so that a late one isn't taken for the next."""
         program, self.number = self.program, self.number + 1
         if not program or not program.stdin or not program.stdout:
             return {}
@@ -77,9 +86,10 @@ class Staying:
             for line in program.stdout:
                 said = json.loads(line)
                 if said.get("id") == self.number:
-                    return said.get("result") or {}
-        except OSError, ValueError:
-            program.kill()
+                    found: dict[str, Any] = said.get("result") or {}
+                    return {} if found.get("isError") else found
+        except AttributeError, OSError, ValueError:
+            self.ends()
         finally:
             late.cancel()
         return {}
@@ -88,7 +98,7 @@ class Staying:
         if program := self.program:
             self.program = None
             program.kill()
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
                 program.communicate(timeout=5)
 
 
