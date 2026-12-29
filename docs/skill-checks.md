@@ -24,8 +24,8 @@ before changing the wording.
 
 ## Centaur
 
-Centaur checks the evidence throughout a task. On simple work its check
-can be brief. In the nearby cases, check that it stays within scope.
+These cases exercise the agent responsible for the work. A project lead with
+captains forwards subject requests immediately. The captain owns the checks.
 
 | Prompt | Expected behavior |
 | --- | --- |
@@ -58,7 +58,7 @@ delegating. The member and round examples are inputs to the exercise.
 
 | Prompt or circumstance | Expected behavior |
 | --- | --- |
-| “Prepare a lead handoff.” A worker stopped twice and resumed once. | Reconcile the single work item, its current owner and latest result. Return a draft and keep the current assignment. |
+| “Prepare a lead handoff.” A project without captains has a worker who stopped twice and resumed once. | Reconcile the single work item, its current owner and latest result. Return a draft and keep the current assignment. |
 | “Take over the paused work.” A writer is still running. | Verify authority and claims, preserve the active writer, isolate any overlap and report what can resume. |
 | A retired lead receives a late worker result. | Leave the settled role inactive. No relay, reassignment, edits or self-appointed authority. |
 | The new lead received a message but has not accepted the inventory. | Mark the transfer pending. Verify acceptance and the current assignment before claiming the transition. |
