@@ -5,13 +5,11 @@ created, changed and closed with `colophon issue`, and what agents do on it [sho
 
 ## Read a ticket: `harness work show`
 
-`harness work show TICKET` prints the ticket as `colophon issue view TICKET` does: the text, what is done, the comments. A
-[work item from before](#work-items-from-before) instead of the number shows the ticket of that item. With `--json` it is data.
-`harness work context TICKET`, with nothing but the number, answers the same.
+`harness work show TICKET` prints the ticket as `colophon issue view TICKET` does: the text, what is done, the comments. With `--json` it is data.
 
 ### A number that you have in hand
 
-A ticket, a known fault, a reading, a line of a desk, something handed out, a commit or a work item from before: **ask at whichever door you are.**
+A ticket, a known fault, a reading, a line of a desk, something handed out or a commit: **ask at whichever door you are.**
 `harness work show`, `tickets show`, `older`, `desk answer` and `close`, `handed` and `radar who --commit` all say what it is, what became
 of it and what to call. A fault that is over says how: repaired, none, or one with another. The call that only looks ends well then, except
 `radar who --commit`, which a script asks whether a commit is here. One that would change something still refuses. If nobody here knows
@@ -76,13 +74,10 @@ changes neither `ok` nor the exit status.
 project = "DEMO"
 ```
 
-## Work items from before
+## Open tickets and local work
 
-Until 29 December 2026 the harness had work items of its own beside the tickets, with `harness work start`, `verify`, `submit`, `done`,
-`sync` and `config`. Nobody used them any more: a piece begins with its thread, is handed in with [`harness desk say --ready`](desk.md), and
-its ticket [tells the rest by itself](#what-happens-shows-on-the-ticket-by-itself). The old items are still readable: `harness work show ITEM`
-shows one, `harness work status` those that were never closed, and `harness radar who --work ITEM` which files it had. Nothing writes to
-them. What had not reached a ticket by then stays where it is and isn't sent.
+`harness work status` and `harness work list` show the open tickets and whether Colophon answers. They also show old local
+items that were never closed or were closed without verification. Neither command changes them or sends pending changes.
 
 ## What happens shows on the ticket by itself
 
@@ -105,7 +100,7 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
 | Its thread ended without a word, waits for an answer or for room | "Stands still since", and why. That is what nobody has stopped and nobody has put off, so somebody should look at it |
 
 - **Which ticket is a thread's?** `ticket_of.py` is the one place that says so. An order that gives a ticket (`ticket ABC-12`, or the only one
-  in its first line), the title, the record of the piece, an open work item and the branch count, and so does the title of a commit that is handed in, if it begins with the ticket (`ABC-12: what it does`). The one that spoke last wins, so a thread takes its ticket along to the
+  in its first line), the title, the record of the piece and the branch count, and so does the title of a commit that is handed in, if it begins with the ticket (`ABC-12: what it does`). The one that spoke last wins, so a thread takes its ticket along to the
   next piece. A helper without a ticket of its own belongs to that of its lead. An order that names several gives none: then nobody is asked, and nothing is written.
 - **Which ticket is a hand-in's?** The one with which the title of its commit begins, else the only one in the name that its writer gives it, else the only one in that title, else the one on which its thread
   is at that moment. It is said along with the hand-in, so nobody has to compare clocks, and its reading stands on the same one.
