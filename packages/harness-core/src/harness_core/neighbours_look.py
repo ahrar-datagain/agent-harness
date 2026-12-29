@@ -85,6 +85,7 @@ from harness_core.neighbours_meet import (
     ALONE,
     ANSWER_S,
     ERRORS,
+    HURRY,
     LIFE_S,
     LIMIT_S,
     LINES,
@@ -1319,6 +1320,8 @@ def _say_all(
     )
     if last_agent < last <= now:
         last_agent = last
+    urgent = _urgent(more)
+    hurries = set(urgent) - set(migration_view.kept(db, HURRY).get(HURRY, ()))
     keep_all(
         db,
         now,
@@ -1326,10 +1329,20 @@ def _say_all(
             "ids": ids,
             "mark": mark,
             "last_agent": last_agent,
-            **({"news": now} if news else {}),
+            **({"news": now} if news or hurries else {}),
+            **({HURRY: urgent} if hurries else {}),
         },
     )
-    return news
+    return news or bool(hurries)
+
+
+def _urgent(more: Row) -> list[str]:
+    """What another machine acts on at once: the verdicts of readers, which put a piece on the main line or hold it, and what somebody has
+    stopped or asked not to do."""
+    read, asks = more.get("readings", {}), more.get("desk", {}).get("asks", ())
+    found = [f"{x['id']} {x['state']}" for x in read.get("readings", ()) if x["state"] in (readings.GO, readings.FIX)]  # fmt: skip
+    found += [f"{x['who']} {x['unit']} {x['stops']} {x['at']}" for x in read.get("stops", ())]  # fmt: skip
+    return sorted(found + [x["id"] for x in asks if x["kind"] == desk.DONT and not x["over"]])  # fmt: skip
 
 
 def reader() -> None:
