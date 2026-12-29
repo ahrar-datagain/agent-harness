@@ -26,6 +26,7 @@ from harness_core import (
     packet,
     paths,
     places,
+    places_linked,
     reading_order,
     readings,
     t3_runs,
@@ -36,6 +37,7 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.places import Place
+from harness_core.places_files import Stays
 from harness_core.readings import FIX, GO, OPEN, ORIGINAL, VOID, Known, Piece, Reading, Verdict
 from harness_core.threads import Address
 
@@ -472,7 +474,12 @@ class _Go:
     def there(self, machine: str, ask: Row) -> Row:
         place = "" if machine == self.here else self.names.get(machine)
         if place is None:
-            raise handed.No("reader_no_way", "There is no way from here to that machine.")
+            return places_linked.read(self.config, machine, ask)
+        if place and ask["do"] == "reader-begins":
+            try:
+                places_linked.check(machine)
+            except Stays as no:
+                raise handed.No("reader_no_way", str(no)) from None
         return handed.there(self.config, place, ask)
 
     def asks_all(self, hands: Collection[Hand]) -> None:
@@ -868,8 +875,9 @@ class _Go:
                 )
                 desk.spread(self.state, self.now)
             return _notes(self.state, hand, why=step.why, due=self.now + AGAIN_S, causes=causes)
-        called = neighbours.name_here(self.state) if place.machine != self.here else ""
-        if place.machine != self.here and not called:
+        limited = place.machine != self.here and place.machine not in self.names
+        called = neighbours.name_here(self.state) if place.machine != self.here and not limited else ""
+        if place.machine != self.here and not called and not limited:
             places.release(self.config, place.reservation)
             return _notes(self.state, hand, why="the reader cannot reach this machine", due=self.now + AGAIN_S, causes=causes)
         id_ = token_hex(4)
@@ -884,6 +892,8 @@ class _Go:
         also = tuple(x for x in hand.about.get("merged", ()) if x not in separate)
         if also:
             piece = piece._replace(around=(("Read these merged commits in full", also), *piece.around))
+        if limited:
+            piece = piece._replace(folder=Path("."), file="")
         text = order_.task(id_, hand.unit, piece, step, called)
         writer = self.its.world.titles.get((self.here, hand.thread), ("", 0))[0]
         title = readings.title(id_, hand.unit, step, writer)
@@ -972,6 +982,8 @@ class _Go:
                 return self.postpones(hand, WAITING)
             ask = {
                 "do": "reader-begins",
+                "repo": hand.about["piece"]["repo"],
+                "tip": hand.tip,
                 "required": required,
                 "new": its["new"],
                 "target": its["place"]["target"],

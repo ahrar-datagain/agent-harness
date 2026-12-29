@@ -206,6 +206,7 @@ def offer(
         "providers": ready,
         "links": links,
         "cores": os.cpu_count() or 1,
+        "agent_cores": machine_sample.agent_cores(),
         "fresh": roster_advice.placement_targets(catalog),
         **_taken(config),
         **listener_cost.pressure(config.state),
@@ -438,7 +439,9 @@ def place(
         return row["finished"], not same, -weight, -row["last"]
 
     lacks = [
-        f"{name} was last heard {neighbours.since(now - heard)} ago" for id_, (name, _, heard) in all_.machines.items() if id_ != here and now - heard > FRESH_S
+        f"{name} was last heard {neighbours.since(now - heard)} ago" if heard else f"{name} has not sent an offer yet"
+        for id_, (name, _, heard) in all_.machines.items()
+        if id_ != here and now - heard > FRESH_S
     ]
     for id_, of in all_.unread.items():
         lacks += [f"{_machine(all_, id_)[0]}: {why}" for why in of if not _is_apart(why, all_.whose.get((id_, why)), ids)]
@@ -566,7 +569,9 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     }
     excluded: dict[str, str] = {}
     places.current(config, all_, here)
-    peers = machines.load(config)
+    from harness_core import places_linked
+
+    peers = places_linked.routes(config, all_, ways)
     for machine in all_.machines.keys() - {here}:
         peer = peers.get(ways.get(machine, ""))
         if not peer:

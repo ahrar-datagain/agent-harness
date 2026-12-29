@@ -842,6 +842,12 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
     if row is None:
         known = ", ".join(sorted(machines.load(config))) or "none"
         raise No("handed_no_machine", f"No machine is called {place} in host.toml. There are: {known}.")
+    return exchange(row, place, ask)
+
+
+def exchange(row: Mapping[str, Any], place: str, ask: Row) -> Row:
+    from harness_core import machines
+
     reach = machines.reach(row)
     first = f"{THERE}\n" if reach.shell else ""
     try:
