@@ -19,7 +19,6 @@ from harness_core import (
     parity,
     read_words,
     readings,
-    review_replacement,
     threads,
     who_has,
 )
@@ -108,6 +107,8 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
 
 
 def _readings(state: Path, since: float) -> list[Word]:
+    from harness_core import review_replacement
+
     with migration_view.opened(readings.store(state)) as db:
         ask = "SELECT id, ended, unit, state, base, tip, reader, model FROM readings WHERE ended > ? AND state IN ('go', 'fix')"
         rows = db.execute(ask, (since - 60,)).fetchall() if db else []
@@ -130,10 +131,14 @@ def _valid(words: Sequence[Word], replacements: Mapping[str, str]) -> list[Word]
 
 
 def _retained(state: Path, words: Sequence[Word]) -> dict[str, str]:
+    from harness_core import review_replacement
+
     return review_replacement.retained(state, {w.place.removeprefix(_OURS) for w in words if _ours(w)})
 
 
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
+    from harness_core import review_replacement
+
     with migration_view.opened(store(state)) as db:
         if db is None:
             return {}
