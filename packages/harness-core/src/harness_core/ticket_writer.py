@@ -163,7 +163,7 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
             world = desk.world(config.state, threads.machine())
             if not turn(config.state, world, now):
                 return {}
-            run = Run(config, now)
+            run = Run(config, now, world)
             run.hears(pages)
             return run.all(only)
     except HarnessError as exc:
@@ -175,9 +175,9 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
 class Run:
     """One run over the tickets of all projects."""
 
-    def __init__(self, config: paths.HarnessPaths, now: float) -> None:
+    def __init__(self, config: paths.HarnessPaths, now: float, world: desk.World | None = None) -> None:  # fmt: skip
         self.config, self.state, self.now = config, config.state, now
-        self.world = desk.world(config.state, threads.machine())
+        self.world = world or desk.world(config.state, threads.machine())
         self.kept = kept(config.state)
         self.place: Row = self.kept.setdefault(_PLACE, {})
         self.rules: dict[Path, leak.Ruleset] = {}

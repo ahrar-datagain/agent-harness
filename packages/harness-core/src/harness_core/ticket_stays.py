@@ -1,8 +1,8 @@
 """The program that keeps the tickets in step with the work, on the one machine that writes them.
 
-It waits for what people do at the screen of Colophon and hands it on in the same moment, and every half minute it looks whether something
-has happened that belongs on a ticket. It ends by itself every ten minutes, so that a new harness comes to something, and what it had
-begun lies on the disk: the next one goes on from there. systemd starts it, and where there is none the regular look of the machine."""
+It waits for what people do at the screen of Colophon and hands it on in the same moment, and every minute it looks whether something
+has happened that belongs on a ticket. It ends by itself when the harness was exchanged, and after an hour. What it had begun lies on the
+disk, and the next one goes on from there. systemd starts it, and where there is none the regular look of the machine."""
 
 import contextlib
 import json
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Final
 
 from harness_core import (
+    colophon_stays,
     desk,
     files,
     migration_view,
@@ -32,9 +33,12 @@ from harness_core.neighbours import Row
 from harness_core.stays import exchanged, rests
 from harness_core.user_timer import Stays
 
-LIFE_S: Final = 600
-LOOKS_S: Final = 30
-"""So often at most it reads what all machines have told. That takes half a second of one processor."""
+LIFE_S: Final = 3600
+"""What it remembers costs half a minute of a processor to find out anew."""
+HANGS_S: Final = 720
+"""If one turn takes longer than that, it is ended."""
+LOOKS_S: Final = 60
+"""So often at most it reads what all machines have told. That takes a second of one processor."""
 ELSEWHERE_S: Final = 300
 """So long it rests on a machine that isn't the one that writes."""
 AGAIN_S: Final = 20
@@ -107,7 +111,7 @@ def _alone(config: paths.HarnessPaths, waits: float) -> Generator[None]:
 
 def stay(waits: float = 0) -> None:
     """Of several only one does it. Whoever is started by systemd waits for the one before."""
-    neighbours_meet.quietly(int(LIFE_S + waits + 120))
+    neighbours_meet.quietly(int(waits + HANGS_S))
     config = paths.resolve()
     ticket_writer.prepares(config)
     try:
@@ -123,18 +127,22 @@ def _stays(config: paths.HarnessPaths) -> None:
     if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):  # fmt: skip
         rests(ELSEWHERE_S)
         return
-    feed = Feed()
+    feed, held = Feed(), list[Row]()
     try:
-        while time.monotonic() - began < LIFE_S and not exchanged():
-            with contextlib.suppress(HarnessError, OSError):
-                feed.runs(ticket_writer.cursor(config.state, anew=feed.lost()))
-            pages = feed.waits(5)
-            if not pages and time.monotonic() - last < LOOKS_S:
-                continue
-            # What a person has just done can have a next step, and that isn't kept waiting.
-            last = time.monotonic() if not pages else 0.0
-            with contextlib.suppress(*ticket_writer.BROKEN):
-                ticket_writer.bring(config, time.time(), pages=pages)
+        with colophon_stays.staying():
+            while time.monotonic() - began < LIFE_S and not exchanged():
+                signal.alarm(HANGS_S)
+                if not feed.program:
+                    with contextlib.suppress(HarnessError, OSError):
+                        feed.runs(ticket_writer.cursor(config.state, anew=feed.lost()))
+                held += feed.waits(5)
+                person = any(map(ticket_back.by_a_person, held))
+                if not person and time.monotonic() - last < LOOKS_S:
+                    continue
+                last = 0.0 if person else time.monotonic()
+                pages, held = held, []
+                with contextlib.suppress(*ticket_writer.BROKEN):
+                    ticket_writer.bring(config, time.time(), pages=pages)
     finally:
         feed.ends()
 
