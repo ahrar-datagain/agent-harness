@@ -335,10 +335,66 @@ It was lowest in the server, 42 %.
 The files are put in order by their best two places since 27 December. On 67 other commits of five programs one of the first five files was right
 in 67 % instead of 64 %. The answer named 63 % of the changed files instead of 60 %, and 23 % of the places instead of 25 %.
 
-**What decides the order:** how well the words fit the text, the name and the path, how many of the telling words are there, whether earlier
-commits with like words changed the file, whether it was changed just now, what the places around it say, and how long it is.
-The weights were fitted on 300 changes of six programs, and each program was judged by weights that hadn't seen it. "Changed just now" is
-the strongest sign.
+### Searching without comments
+
+The map looks for words in names, paths and code. A message, a URL or a value compared by the program still counts.
+A remark or a string that stands alone as a description does not. The Python tokenizer and the script parser in
+ast-grep tell the two apart. This happens when the map reads a file, including an open edit.
+
+Earlier changes help choose the file. The map looks for similar words in commit messages and gives more weight to a
+change of a few files. A name in the question counts on its own. The strongest matches pass some of their weight to
+callers and callees once. Size counts more when choosing a function inside the file. It is measured in searchable
+words, so breaking a line in two adds nothing. A second place from the same file gets half the weight of its first.
+
+We tried the alternatives separately. On 55 descriptions of faults here, naming the functions touched by earlier
+commits with similar words won six and lost two against the old search on stripped code. Reading those patches alone
+took 6.8 seconds. Giving messages, data and commands, or names of callers and callees extra weight won no functions
+on balance. The search uses the existing file history. It asks neither a model nor a network service.
+
+We used alternating entries of the first three sets below to choose the weights. We opened the other halves once
+on 29 December 2026. The two open projects took no part in choosing the weights. The table gives all cases, with
+gains and losses against the previous search on code with comments.
+
+| Set | Questions | Changed file in five, before → after (won, lost) | Changed file in twenty | Changed function named |
+| --- | ---: | --- | --- | --- |
+| A · Harness titles, changed paths hidden for all 200 | 200 | 139 → 149 (+19, −9) | 169 → 177 (+12, −4) | — |
+| B · First sentence of a harness change description | 109 | 82 → 85 (+4, −1) | 94 → 96 (+3, −1) | 61 → 57 (+7, −11) |
+| C · Colophon titles | 60 | 55 → 52 (+1, −4) | 59 → 59 (+0, −0) | 51 → 49 (+3, −5) |
+| D · HTTPX and Vue titles | 80 | 71 → 73 (+3, −1) | 76 → 76 (+0, −0) | — |
+
+B, C and D used the code and history of the parent commit. B and C required a changed place already present there.
+We counted a function only if the answer showed its name and line range. The loss on functions in B and on both
+measures in C exceeded the target of three percentage points. In the halves held out, B named 30 of 54 functions
+against 32 and C named 24 of 30 against 25. Of 40 titles each, HTTPX found 36 in five both times and Vue went
+from 35 to 37. Both found 38 in twenty both times.
+
+**Why A needs care.** The fixed exercise keeps the program at `4a1adb6117` and compares the old code with a version
+after removing comments and formatting at 160 columns. The first pass includes the very commits being asked about.
+The second hides their changed paths but still knows later history. Each pair below counts hits in five and in twenty.
+
+| History available | Before | Old search without comments | New search (won, lost) |
+| --- | --- | --- | --- |
+| All commits | 155 / 181 | 143 / 171 | 179 (+27, −3) / 192 (+13, −2) |
+| Changed paths hidden | 139 / 169 | 126 / 161 | 149 (+19, −9) / 177 (+12, −4) |
+| Only history through each parent | 176 / 192 | — | 172 (+6, −10) / 191 (+4, −5) |
+
+The last comparison is the better guide to a new question. In its held-out half we found 85 instead of 88 in five
+and 95 in twenty both times. With this cutoff A, B and C together found 309 files in five against 313 before.
+
+After that judgment we corrected two effects of formatting. A type annotation can wrap before the equals sign,
+and adjacent strings can join. With the same weights, all 200 answers put the same 20 places in the same order at
+80 and 160 columns in both passes. The final replay gave **180 (+28, −3) / 192 (+13, −2)** with all commits and
+**150 (+19, −8) / 177 (+12, −4)** with changed paths hidden. The other rows above are the original judgments.
+
+Deleting comments and descriptions independently left the search index and links unchanged for all 13,347 places
+here and 6,555 in Colophon. On the same machine the first map took 8.70 seconds here, up from 7.75, and 4.81
+seconds in Colophon, up from 4.76. The harness map shrank from 16.8 to 12.9 MB.
+
+With an existing map and 58 changed files, 100 of 100 turn-start questions returned an answer in under one
+second. The median was 0.681 seconds and the 95th percentile was 0.828. In a separate trial with 60 changed files
+the first question took 1.67 seconds against 1.28 before. The next four took 0.44 to 0.57 seconds against 0.80 to
+0.91. A worker now keeps up to 16 MiB of parsed open files for its last checkout. The former 4 MiB allowance
+made it read most of the edits again on every question.
 
 **The links** were compared with Python's own parser, in this program and in the server. 93 and 97 % of the shown ones are right, and 98 and 99 % of
 those that are there are found. The first version went by the name alone. Then 65 % were right.
@@ -359,9 +415,8 @@ those that are there are found. The first version went by the name alone. Then 6
 nobody reads count together. Migrations, tests, test data and what comes from elsewhere don't count on either side. If more can't be read than
 can, no order gets places and no map is made for it. `harness where` still answers, because somebody has asked, and says it first.
 
-It reads Python, TypeScript and JavaScript, all through `reach.py`. Nothing on our machines reads the others for us: there is no
-ctags and no tree-sitter. A trial of 27 lines, without a new package, found 87 % of the functions in a program of 5,100 Rust files, and
-did Dart as well. So this is the price:
+It reads Python, TypeScript and JavaScript through `reach.py`. Only script files load the Python binding of ast-grep.
+An earlier trial of 27 lines found 87 % of the functions in a program of 5,100 Rust files, and did Dart as well. The trial used the following approach.
 
 - **Once, for all languages with braces** (Go, Rust, Java, Kotlin, Swift, C#, Dart, PHP, C): one shared reader of 40 to 60 lines in `reach.py`.
 - **For each of them** about five lines, which say what the head of a function looks like and how comments and quotes are written, and
