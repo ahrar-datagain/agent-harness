@@ -609,7 +609,7 @@ and not a word in any conversation. [What shows when, and whose words are whose]
 
 - *Nothing is published again and again.* Each publish makes a new version of a page, and that has already filled Colophon up once. What changes often is
   data that Colophon keeps once for each project and draws when somebody opens it: how far each piece is, the four numbers (3), what is live, the
-  map (10). A page is published only for something that is finished: a walk, a report. The board that is published today goes when that is there.
+  map (10). A page is published only for something that is finished: a walk, a report.
 - *Only one writes.* No agent edits a map, a page or the state of a ticket. One program for each project does it, from the code on the main line and from what
   the harness knows. It names the version of the ticket it has read, so it never overwrites what a person has just written. What a
   person or an agent writes themselves stands apart from what the program fills in.
@@ -621,7 +621,7 @@ and not a word in any conversation. [What shows when, and whose words are whose]
 and gets filled first. Then we see what they still miss.
 
 **Where:** `ticket_of.py` says which ticket a thread works on, `ticket_facts.py` gathers what is known, `ticket_shows.py` makes the words, `ticket_writer.py` is the one writer,
-`ticket_back.py` brings a person's words back, `ticket_starts.py` starts the agent of a marked ticket, and `ticket_stays.py` keeps it going. None of them needs `board_page.py`, `board_send.py` or `board_timer.py`, so those can go with the board.
+`ticket_back.py` brings a person's words back, `ticket_starts.py` starts the agent of a marked ticket, and `ticket_stays.py` keeps it going.
 
 **What Colophon lacks for it:** one call for the words, the steps and the status together, which would make one row in the history of what are three now. A conversation field that takes the
 number of a helper's thread, so that its link needn't stand in the text. In the history of the words, that a program wrote them.

@@ -406,7 +406,6 @@ class World:
     boards: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
-    """What each machine says for the board, and how the open threads are called and when they last worked."""
     tickets: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
