@@ -41,6 +41,8 @@ def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
     code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     if isinstance(exc, pieces.No):
         why = exc.said
+        if code == "report_permission_denied":
+            code = "PermissionError"
     elif isinstance(exc, colophon_tickets.TicketCallError) and exc.uncut:
         why = colophon_tickets.ticket_reason(exc.uncut, rules) if rules else colophon_tickets.WITHHELD
     elif isinstance(exc, (HarnessError, OSError, UnicodeError)):
@@ -105,6 +107,13 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
         raise pieces.No("piece_unfit", "; ".join(f"{key}: {why}" for key, [why] in wrong.items()) + ".")
 
 
+def read_report(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except PermissionError:
+        raise pieces.No("report_permission_denied", "Permission denied. Check that you can read the report file and access its folder.") from None
+
+
 def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | None) -> Said:
     tickets = [*dict.fromkeys(map(ticket_key, opts.tickets))]
     screen = rules or leak.Ruleset.local()
@@ -113,7 +122,7 @@ def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | N
         hits = leak.scan_text(screen, one, path="file").hits
         return "(withheld, because it holds what may not go out)" if hits else one
 
-    texts, around, wrong = pieces.findings(opts.file.read_text(encoding="utf-8-sig")) if opts.file else ([" ".join(opts.text.split())], [], [])
+    texts, around, wrong = pieces.findings(read_report(opts.file)) if opts.file else ([" ".join(opts.text.split())], [], [])
     around = [*map(shown, around)]
     left = [f"Left out: {threads.one_line(one, 90)}" for one in around]
     if wrong:
