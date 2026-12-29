@@ -30,7 +30,6 @@ The captain owns analysis, code, writers, provider choices and checks. In a proj
 
 `harness --help` lists every command. `harness COMMAND --help` shows how to call it. The list below says when.
 
-- **Before new work:** `harness work place` says [who already holds it and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place).
 - **Before you open a ticket, or when a reader's report is there:** `harness work add FILE` puts each finding [into the ticket where it belongs](docs/work-tickets.md#what-was-found-harness-work-add).
 - **Before you ask a person** for a password, a key or a fact: `harness vault list`. [They may have given it already](docs/vault.md).
 - **Before you decide something again:** `harness memory find QUESTION` with [a few related words](docs/memory.md).
@@ -38,7 +37,6 @@ The captain owns analysis, code, writers, provider choices and checks. In a proj
 - **A heavy command:** `harness run --limit TIME -- COMMAND` waits for [room on this machine](docs/room.md).
 - **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file.
 - **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
-- **Before a change of what the harness says to agents goes out:** `harness bench try` runs it [on work that really happened](docs/bench.md).
 - **To use a change beside the version before:** `harness ways try BASE..TIP` lays out both, [with a copy of what is really there](docs/ways.md#both-versions-to-use-by-hand).
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **You have mended a mistake that a program could see:** `harness older rule RULE.yml` tries [your rule on your repair](docs/code-rules.md#a-rule-out-of-a-repair).
