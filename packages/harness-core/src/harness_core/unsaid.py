@@ -1,6 +1,7 @@
 """What a part of a hook could not say or write, and why. Its agent goes on without it and can't miss it, so it is kept here. `harness doctor`
 shows it (`late`), and the hourly look tells whoever leads the harness, once."""
 
+import os
 import re
 import sqlite3
 import sys
@@ -68,15 +69,30 @@ def _place(exc: Exception) -> tuple[str, int]:
     return f"{file}:{name.partition('.<locals>')[0]}", line
 
 
+def _cause(exc: Exception) -> Exception:
+    """What SQLite itself has said, if only errors of our own stand around it."""
+    one: BaseException | None = exc
+    while isinstance(one, HarnessError):
+        one = one.__cause__ or one.__context__
+    return one if isinstance(one, sqlite3.Error) else exc
+
+
+def _reason(exc: Exception) -> str:
+    """SQLite's own words name the table and the reason, and the system has its own for a file. What SQLite quotes, and the words of any
+    other error, can be somebody's text and stay out."""
+    if isinstance(exc, sqlite3.Error):
+        return f", {_QUOTED.sub('…', str(exc))}"
+    return f", {os.strerror(exc.errno)}" if isinstance(exc, OSError) and exc.errno else ""  # fmt: skip
+
+
 def note(part: str, exc: Exception) -> None:
-    """For a place that has something else to do as well when it goes wrong. SQLite's own words name the table and the reason. What it
-    quotes, and the words of any other error, can be somebody's text and stay out. T3's own store is named by the radar, and a store in
-    which somebody else is just writing is free again by itself."""
-    kind = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-    if kind.startswith(_T3):
+    """For a place that has something else to do as well when it goes wrong. T3's own store is named by the radar, and a store in which
+    somebody else is just writing is free again by itself."""
+    if isinstance(exc, HarnessError) and exc.code.startswith(_T3):
         return
-    said = f", {_QUOTED.sub('…', str(exc))}" if isinstance(exc, sqlite3.Error) else ""
-    at, line = _place(exc)
+    exc = _cause(exc)
+    kind = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+    said, (at, line) = _reason(exc), _place(exc)
     print(f"{part} not said ({kind} in {at}, line {line}{said}).", file=sys.stderr)
     if _PASSES.search(kind + said):
         return
