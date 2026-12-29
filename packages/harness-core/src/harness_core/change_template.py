@@ -246,21 +246,23 @@ def mask(names: re.Pattern[str], aliases: dict[str, str], value: str) -> str:
     return names.sub(replace, value)
 
 
+def omitted(row: Row, why: str) -> None:
+    if why not in row.get("omitted", ""):
+        row["omitted"] = (row.get("omitted", "") + " " + why).strip()
+        print(f"{row['tip'][:12]}: {why}", file=sys.stderr)
+
+
 def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
     aliases: dict[str, str] = {}
 
-    def clean(value: str) -> str:
+    def clean(value: str, part: str = "comparison") -> str:
         value = mask(names, aliases, value)
         if value and leak.scan_text(rules, value).hits:
-            row["omitted"] = "Text with a private name or key was left out."
-            print(
-                f"{row['tip'][:12]}: a private name or key was left off the page. Tell its writer and lead.",
-                file=sys.stderr,
-            )
+            omitted(row, f"Private text in the {part} was left out.")
             return ""
         return value.replace("'", "’")
 
-    title = clean(row["shown"].people).strip()
+    title = clean(row["shown"].people, "title").strip()
     if not title.endswith("..."):
         title = title.removesuffix(".")
     if board.unnoticed(title):
@@ -268,8 +270,12 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
     wish = back = time = key = ""
     if ticket := row["ticket"]:
         asked = ticket["wish"]
-        quote = clean(asked["words"]) if asked["from"] == wish_to_live.WORDS else ""
-        name = clean(ticket["name"])
+        quote = (
+            clean(asked["words"], "owner’s request")
+            if asked["from"] == wish_to_live.WORDS
+            else ""
+        )
+        name = clean(ticket["name"], "ticket title")
         key = ticket["ticket"]
         if not re.match(
             r"Known faults that nobody has sorted yet, part \d+", name, re.I
@@ -286,6 +292,10 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
         back = f'<p class="back">Not what you meant? <a href="{ticket_back.address(key)}">Write it in {key}</a>, and whoever works on it reads it.</p>'
     shown = row["shown"]
     rows = getattr(shown, "rows", ())
+    before, now = clean(shown.before), clean(shown.now)
+    long = max(len(shown.before.splitlines()), len(shown.now.splitlines())) > 4
+    if long and ((shown.before and not before) or (shown.now and not now)):
+        row["hide_text"] = True
     comparison = f"<h2>{_EMPTY}</h2>"
     if row.get("shots"):
         example = _screen(row["shots"])
@@ -301,8 +311,7 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
                         body += _words(label, old, new)
             if body:
                 comparison = _table(body)
-        elif max(len(shown.before.splitlines()), len(shown.now.splitlines())) <= 4:
-            before, now = clean(shown.before), clean(shown.now)
+        elif not long:
             if (before or not shown.before) and (now or not shown.now):
                 own = [
                     (clean(x), clean(y))
@@ -312,14 +321,16 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
                 comparison = _texts(before, now, own)
         else:
             comparison = "<h2>There’s no short comparison for this change.</h2>"
-            if ticket:
+            if ticket and not row.get("hide_text"):
                 comparison += f'<p class="note">See the full comparison in <a href="{ticket_back.address(key)}">{key}</a>.</p>'
         example = "<section>" + comparison + "</section>"
     more = (
         _ways(
             {
-                clean(k): dict(
-                    v, about=clean(v.get("about", "")), state=clean(v["state"])
+                clean(k, "main way"): dict(
+                    v,
+                    about=clean(v.get("about", ""), "main way"),
+                    state=clean(v["state"], "main way"),
                 )
                 for k, v in row["ways"].items()
             },
