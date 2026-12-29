@@ -694,9 +694,10 @@ def is_there(path: Path) -> bool:
     except FileNotFoundError, NotADirectoryError, ValueError:
         return False
     except OSError as exc:
-        if exc.errno == errno.ENAMETOOLONG or os.path.lexists(path):
+        if exc.errno in (errno.ENAMETOOLONG, errno.ELOOP):
             return False
-        raise _closed(next(filter(os.path.lexists, path.parents))) from None
+        leads = Path(os.path.realpath(path))
+        raise _closed(next(filter(os.path.lexists, leads.parents))) from None
     return True
 
 
@@ -735,11 +736,12 @@ def _child_git_repos(root: Path) -> list[Path]:
 
 def discover_repos(workspace: Path) -> list[Path]:
     """The workspace itself, if it is a repository, and those directly in it. One that can't be looked into is among them, so
-    that whoever asks something of it names it or refuses (`parity.apart`). A folder that can't be listed is refused."""
+    that whoever asks something of it names it or refuses (`parity.apart`). In a repository a closed folder is a part of it, and Git says
+    itself that it can't open that. A folder that can't be listed is refused."""
     root = workspace.resolve()
     if not is_there(root):
         return []
-    found = [root] if (root / ".git").exists() else []
+    found = [root] if is_there(root / ".git") else []
     try:
         inside = own_children(root)
     except NotADirectoryError:
@@ -749,7 +751,8 @@ def discover_repos(workspace: Path) -> list[Path]:
     return found + [
         repo
         for repo, closed in inside
-        if repo.name not in _SKIP_DIRS and (closed or (repo / ".git").exists())
+        if repo.name not in _SKIP_DIRS
+        and (not found if closed else (repo / ".git").exists())
     ]
 
 
@@ -2008,8 +2011,10 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
     from harness_core import clash_left, workspace_policy
 
     found: dict[str, str] = {}
+    repos: list[Path] = []
     with workspace_policy.command_scope(shape_only=True, report_warnings=False):
         try:
+            repos = discover_repos(workspace)
             found["policy"] = workspace_policy.validate(workspace)
         except HarnessError as exc:
             found["policy"] = " ".join(_policy_warning(str(exc)).split())
@@ -2020,7 +2025,7 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
                 f"What is kept for the folder around can't be read: {', '.join(unread)}."
             )
     # harness: allow-loop-io one question for each repository of the folder
-    for repo in discover_repos(workspace):
+    for repo in repos:
         found[f"clashes.{repo.name}"] = " ".join(clash_left.memories([repo]))
     return {about: text for about, text in found.items() if text}
 

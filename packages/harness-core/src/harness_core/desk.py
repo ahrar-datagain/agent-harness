@@ -2445,8 +2445,8 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
         told = own_changes.published(repo, own_changes.lines_of(repo), ())[0]
         return {one.key for one in own_changes.commits(repo, ["HEAD"], told).values()}
 
-    repos = (repo for folder in folders for repo, _ in own_changes.around(Path(folder)))
-    read, unread = parity.apart(repos, new)
+    inside, closed = parity.apart(map(Path, folders), own_changes.around)
+    read, unread = parity.apart([repo for all_ in inside.values() for repo, _ in all_], new)  # fmt: skip
     has.update(*read.values())
     for part, who, keys in ((part, who, row["keys"]) for part in parts for who, row in part.said.get("people", {}).items()):  # fmt: skip
         for key in has & keys.keys():
@@ -2455,7 +2455,9 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     made = {who for _, who in first.values()}
     said, names = _fits([(f"dont:{x.id}", f"Your branch has commits of {x.unit}, and since {since(now - x.when)} somebody says: \"{x.text}\" Ask your lead how to go on (`harness desk`, {x.id}).") for x in asks if made & whose[x.id]], room)  # fmt: skip
     looked = {
-        f"looked:{x.id}" for x in asks if not unread and not made & whose[x.id]
+        f"looked:{x.id}"
+        for x in asks
+        if not (closed or unread) and not made & whose[x.id]
     } - told
     done.tell(thread, [*names, *looked])
     with suppress(sqlite3.Error, OSError, HarnessError):

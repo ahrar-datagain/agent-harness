@@ -533,13 +533,14 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
         raise No(
             f"The thread holds the lock {', '.join(held)}, and others here wait for it. Release it first."
         )
+    slots, unread = migration_giver.reserved(config, folder)
     left = [
         f"the migration number {one['revision']} stays reserved for it {where}"
-        for one in migration_giver.reserved(config, folder)
+        for one in slots
         for where in [f"on {one['machine']}" if one["machine"] else "here"]
         if one.get("owner_thread") in mine
     ]
-    return left
+    return left + [f"{repo.name} can't be read, so nobody can say whether a migration number in it stays reserved for it" for repo in unread]  # fmt: skip
 
 
 def open_items(

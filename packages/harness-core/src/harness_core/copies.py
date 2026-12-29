@@ -1532,7 +1532,8 @@ def _said(exc: Exception, was: bool) -> str:
 
 
 def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) -> None:
-    """The pieces of a repository whose folder is gone are named with the others that are gone."""
+    """The pieces of a repository whose folder is gone are named with the others that are gone. One that holds nothing goes, such as a
+    folder that was closed for a while and is no repository."""
     for child, why in places.skipped.items():
         if why == copies_pieces.UNCERTAIN:
             parent = next(
@@ -1542,7 +1543,7 @@ def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) 
                 parent["trouble"].append(why)
             elif parent is None and shown(child) not in repos:
                 repos[shown(child)] = _EMPTY | {"trouble": [why]}
-    for name, one in repos.items():
+    for name, one in [*repos.items()]:
         if name in places.main:
             continue
         at = _where(name)
@@ -1564,3 +1565,5 @@ def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) 
             since = {"since": time.time(), "reached": False}
             gone = {key: piece | since for key, piece in one["pieces"].items()}
             repos[name] = one | {"pieces": {}, "gone": one["gone"] | gone}
+        elif full and not any(one.get(key) for key in _EMPTY if key != "trouble"):
+            del repos[name]

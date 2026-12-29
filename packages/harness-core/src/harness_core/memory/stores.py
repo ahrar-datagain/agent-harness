@@ -281,6 +281,13 @@ def _moved(checkout: Path, claude: Path) -> bool:
     return False
 
 
+def _inside(workspace: Path) -> list[Path]:
+    """The checkouts in a workspace. If nobody can list them, that of the workspace itself is in doubt (`_mains`)."""
+    with contextlib.suppress(workspace_policy.InDoubt):
+        return radar.discover_repos(workspace)
+    return []
+
+
 @radar.one_look()
 def project_stores(
     config: paths.HarnessPaths,
@@ -293,7 +300,7 @@ def project_stores(
     root = _projects(config, environ)
     renamed = "renamed" if environ.get("CLAUDE_CODE_PROJECT_DIR_NAME") else ""
     canonical = radar.canonical_workspace(workspace)
-    checkouts = _mains([workspace.resolve(), *radar.discover_repos(canonical)])
+    checkouts = _mains([workspace.resolve(), *_inside(canonical)])
     owners = _Owners()
     return [
         _place(
@@ -443,11 +450,7 @@ def copy_store(config: paths.HarnessPaths, policy: MemoryPolicy | None = None) -
 def roots(workspace: Path) -> list[Path]:
     """Where a note's relative file paths are looked for: the workspace and every checkout in it."""
     canonical = radar.canonical_workspace(workspace)
-    return list(
-        dict.fromkeys(
-            [workspace.resolve(), canonical, *radar.discover_repos(canonical)]
-        )
-    )
+    return list(dict.fromkeys([workspace.resolve(), canonical, *_inside(canonical)]))
 
 
 def caller(env: Mapping[str, str] | None = None) -> str:

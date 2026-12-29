@@ -406,7 +406,7 @@ def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float)
         head += f' Until now that was "{threads.one_line(title, 60)}". Their desk stays theirs, unless you say `harness desk take-over {one[1]}{at}`.'
     if not known:
         head += f" No open thread {old[1]} is known there, so check the ID. If it is settled already, all is well."
-    return found, [head, *out]
+    return {**found, "said": head}, [head, *out]
 
 
 def _mine(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
