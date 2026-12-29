@@ -1,9 +1,10 @@
 # Lead transitions in T3 Code
 
 The active project lead with captains sends owner wishes and corrections
-straight to the responsible captain. Use the delivery steps below. Only the
-captain manages that subject's workers and providers. Without captains the
-project lead keeps those duties.
+straight to the responsible captain. For a subject nobody owns, assign a
+captain and send the owner's words immediately. Only the captain manages
+that subject's workers and providers. Without captains the project lead
+keeps those duties.
 
 - Check `t3_thread_list` for the named project, including relevant running
   work and settled predecessors. Follow the returned cursor. Use
@@ -32,6 +33,13 @@ project lead keeps those duties.
 - Retain the host's exact `link` when referring to a thread in a reply.
   Keep a pending transfer pending until both acceptance and ownership are
   confirmed. Delivery alone establishes neither.
+
+## Assigning a new subject in a project with captains
+
+The project lead can give the subject to an existing captain or start a
+new captain when authorized. Honor the owner's project choice of provider
+and include the original request in the first message. Leave the analysis
+and writer assignments to that captain.
 
 ## Children and new threads within a subject
 
