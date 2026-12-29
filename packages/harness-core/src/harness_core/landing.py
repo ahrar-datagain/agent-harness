@@ -1,9 +1,11 @@
 import json
+import re
 import subprocess
 import time
 from collections.abc import Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -11,14 +13,18 @@ from harness_core import (
     calm_git,
     desk,
     files,
+    goes_on,
     live,
     migration_view,
     neighbours,
     neighbours_list,
     older,
     older_git,
+    own_changes,
     parity,
     paths,
+    places,
+    places_linked,
     pulls_ask,
     readings,
     rules_source,
@@ -30,8 +36,10 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import is_harness
+from harness_core.places_files import Stays
 
 type Row = dict[str, Any]
+type _Approval = tuple[desk.Line, str, str, threads.Address, str]
 
 _KEPT, _LOOKED, _LOCK = "landing.json", "landing-looked.json", "landing.lock"
 _TRIES: Final = 5
@@ -51,6 +59,7 @@ class Said(NamedTuple):
     reads: readings.Known
     words: list[who_read.Word]
     silent: dict[str, tuple[str, bool]]
+    linked: frozenset[_Approval] = frozenset()
 
     def verdicts(self, direct: Collection[str] = ()) -> list[who_read.Word]:
         return [
@@ -71,6 +80,7 @@ class Said(NamedTuple):
             {(name, bool(why)) for name, why in world.machines.items()},
             bool(world.trouble),
             {(name, itself) for name, (_, itself) in self.silent.items()},
+            self.linked,
         )
 
 
@@ -105,13 +115,77 @@ class Piece(NamedTuple):
         return f"{self.lines[-1].unit if self.lines else self.title} {self.tip[:9]}"
 
 
+def _offered(r: readings.Reading, offer: Row, required: str, now: float) -> bool:
+    provider, _, model = r.model.partition("/")
+    if (required and provider != required) or (provider, model) != (r.target.get("providerInstanceId"), r.target.get("model")):
+        return False
+    if r.target.get("environmentId", r.reader[0]) != r.reader[0] or places.used(offer, provider, model, now) is None:
+        return False
+    if not any(r.repo in p["repos"] and p["id"] == r.target.get("projectId", p["id"]) for p in offer["projects"]):
+        return False
+    models = offer["fresh"].get("readers") or offer["fresh"].get("review", ())
+    return any((a["providerInstanceId"], a["model"]) == (provider, model) for a in models)
+
+
+def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], silent: Collection[str]) -> frozenset[_Approval]:
+    world = reads.world
+    missing = world.unread | world.unseen | world.lost.keys() | set(silent)
+    known = world.machines.keys() | world.listed.keys() | world.told.keys() | missing
+    pending = [(x, r) for x in world.lines if x.ready and (r := reads.of(x.tip)) and r.state == readings.GO and r.reader[0] not in known]
+    if not pending:
+        return frozenset()
+    with suppress(*readings.broken(), Stays, AttributeError):
+        with neighbours.opened(state) as db:
+            if db is None:
+                return frozenset()
+            current = neighbours_list.placement(db)
+        ways = dict[str, str]()
+        peers = places_linked.routes(paths.resolve(), current, ways)
+        required = goes_on.required()
+        reported = {(m, row["id"], row["tip"]) for m, (_, data) in world.readings.items() for row in data.get("readings", ()) if row.get("target")}
+        heard = {w._replace(at=0) for w in words if w.place.startswith("reading ") and w.at > 0}
+        by_id = {r.id: r for r in reads.readings}
+        prior = dict[str, list[readings.Reading]]()
+        for no, go in reads.answered():
+            prior.setdefault(go, []).append(by_id[no])
+
+        def confirmed(r: readings.Reading) -> bool:
+            writer = r.writer[0]
+            if not (r.handed > 0 and r.began > 0 and r.ended > 0 and r.base and re.fullmatch("[0-9a-f]{8}", r.id)):
+                return False
+            name = "" if writer == world.here else world.told[writer][0]
+            word = who_read.verdict(r.id, 0, r.unit, r.state, r.base, r.tip, r.reader, r.model, r.also)
+            return (writer, r.id, r.tip) in reported and word._replace(machine=name) in heard
+
+        found = set[_Approval]()
+        for x, r in pending:
+            machine, thread = r.reader
+            writer = x.sender[0]
+            if machine in current.unread or machine not in current.routes or not peers.get(ways.get(machine, ""), {}).get("limited"):
+                continue
+            if (r.writer, r.lead, r.unit, r.repo) != (x.sender, x.lead, x.unit, desk.repo_of(world, x)) or {writer, x.lead[0]} & missing:
+                continue
+            if not 0 <= world.at - world.listed.get(writer, 0) < neighbours.SILENT_S:
+                continue
+            before = prior.get(r.id, [])
+            original = min(before, key=lambda old: old.when, default=r)
+            if thread != readings.OURS + original.id or r.round != len(before) + 1 or not confirmed(r):
+                continue
+            if any(old.reader != r.reader or old.writer != r.writer or old.state != readings.FIX or not confirmed(old) for old in before):
+                continue
+            if _offered(r, current.offers[machine], required, world.at):
+                found.add((x, r.repo, r.id, r.reader, r.model))
+        return frozenset(found)
+    return frozenset()
+
+
 def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     world = desk.world(state, threads.machine())
     words, unheard = who_read.heard(state, now)
     refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
     reads = readings.known(state, world, now, refused | {*tips} | {x.tip for x in world.lines if x.ready and x.tip})
     silent = {x.machine: (x.why, x.itself) for x in unheard} | {name: (why, True) for name, why in world.lost.items()}
-    return Said(world, reads, who_read.with_verdicts(words, reads), silent)
+    return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent))
 
 
 def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> tuple[dict[str, tuple[str, ...]], set[str]]:
@@ -199,6 +273,10 @@ class Lands:
         self.earlier = found.keys() - latest
         return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].unit)) for tip, lines in found.items() if tip in open_ or tip in self.out]
 
+    @cached_property
+    def _repo(self) -> str:
+        return own_changes.identity(self.root)
+
     def held(self, its: Said, one: Piece) -> str:
         world, reads, read = its.world, its.reads, its.reads.of(one.tip)
         units, writers = {x.unit for x in one.lines}, {world.now(x.sender) for x in one.lines}
@@ -207,7 +285,11 @@ class Lands:
         for ask in world.asks:
             if ask.kind == desk.DONT and world.open(ask) and (ask.unit in units or writers & {world.now(ask.sender), world.now(ask.lead)}):
                 return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
-        who = {*writers, *(world.now(x.lead) for x in one.lines), *([read.reader] if read else [])}
+        who = {*writers, *(world.now(x.lead) for x in one.lines)}
+        if read and not (
+            its.linked and one.lines and all(x.tip == one.tip and (x, self._repo, read.id, read.reader, read.model) in its.linked for x in one.lines)
+        ):
+            who.add(read.reader)
         its_own = {x[0] for x in who} - {"", desk.PART}
         for machine in sorted(its_own | {x for x, (_, itself) in its.silent.items() if itself}):
             why, _ = its.silent.get(machine, ("", False))
