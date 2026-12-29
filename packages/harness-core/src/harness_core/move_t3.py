@@ -393,10 +393,13 @@ _MESSAGE: Final[Mapping[str, object]] = {
 }  # fmt: skip
 
 
-def says(thread: str, what: str, text: str, model: Mapping[str, object]) -> None:
+def says(
+    thread: str, what: str, text: str, model: Mapping[str, object], anew: str = ""
+) -> None:
     """Give a thread its next turn, with this model. It comes once, however often it is asked for: T3 keeps a receipt for each order, and
-    `what` is the number of this one. So whoever gets `Lost` asks again."""
-    with _orders("message.dispatch", _MESSAGE) as give:
+    `what` is the number of this one. So whoever gets `Lost` asks again. With `anew`, which goes along, its conversation begins anew."""
+    text, fresh = (f"{text}\n\n{anew}", {"freshContext": True}) if anew else (text, {})
+    with _orders("message.dispatch", {**_MESSAGE, **fresh}) as give:
         give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})  # fmt: skip
 
 

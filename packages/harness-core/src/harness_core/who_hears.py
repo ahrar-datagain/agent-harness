@@ -14,7 +14,7 @@ T3 or into the store."""
 import sqlite3
 import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -924,13 +924,16 @@ def _new(state: Path, world: World, whom: Address, keys: Collection[str]) -> lis
     ]
 
 
-def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = OURS, *, fresh_context: bool = False, returning: bool = False, check_reply: bool = False) -> bool | None:  # fmt: skip
+def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = OURS, *, anew: Callable[[], str] | None = None, returning: bool = False, check_reply: bool = False) -> bool | None:  # fmt: skip
     """Send somebody who rests one message with these lines, each under a key of its own. True if they have all of them.
     With `check_reply`, None means T3 may still record the message. Keep the attempt for the next look.
 
     Each key goes once to each person, so whoever takes over gets it as well. T3 is asked right before whether they still rest.
     Whether the news still holds is up to whoever has it: ask `fresh` first if it is about a thread of this machine. Only their
-    own machine wakes them. If T3 doesn't take it, it is tried again after `AGAIN_S`."""
+    own machine wakes them. If T3 doesn't take it, it is tried again after `AGAIN_S`. Last of all it asks whether a question is
+    open there, also an old one: this would be its answer, in the name of a person. T3 may have taken a message although its
+    answer got lost, and what has arrived shows that. The other machines are told at once, or one of them would wake a thread
+    again that has moved."""
     if whom[0] != world.here or not lines:
         return False
     if not (new := _new(state, world, whom, lines)):
@@ -941,24 +944,21 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
 
     if not (new := claim(state, whom[1], "woke", new, now)):
         return False
+    more = anew() if anew else ""
     asks = True
     with suppress(move_there.No):
-        # Also a question from long ago. This would be its answer, in the name of a person. So it is the last thing before
-        # the message: to claim it can take seconds.
         asks = move_there.asks(whom[1])
     if asks:
         return False
-    # Several can have one text for all of them.
     text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
     try:
-        flags = ("--fresh",) if fresh_context else ()
+        text, flags = (f"{text}\n\n{more}", ("--fresh",)) if more else (text, ())
         move_t3.t3("thread", "send", *flags, whom[1], "-", text=text, seconds=ANSWER_S)
     except move_t3.Busy:
         return False
     except move_t3.Changed:
         if not check_reply:
             return False
-        # A command result bears its own ID. T3 may have accepted it but lost the reply.
         from harness_core import kept_messages
 
         came = kept_messages.direct(world.here, whom[1], now - desk.NEAR_S)
@@ -966,7 +966,6 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
             return None
     claimed(state, whom[1], "woke", new, now)
     desk.note(state, [_woke(key, whom) for key in new], now)
-    # They may move at any moment, and the other machine must not wake them again.
     desk.spread(state, now)
     return True
 

@@ -393,6 +393,8 @@ ways one needed more.
 readers' verdicts came another way, and it happened once in 39 hours. After findings it saved about a third of a round, and with a new piece a tenth, because Claude sums up a long
 conversation itself. What it cost was worse: the harness emptied a conversation although another agent had written there since the hand-in, and the packet
 didn't hold what they had asked for. A helper forgot what its first order wanted in every commit, and another one told nobody that its repair was done.
+The owner's sentence about short and long conversations is kept since then where a piece comes back today: [with a verdict and with a reader's next
+round](readings.md#a-long-conversation-begins-anew).
 
 ### 7. Finished means live
 

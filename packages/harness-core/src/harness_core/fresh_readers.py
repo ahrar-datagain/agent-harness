@@ -17,6 +17,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -31,6 +32,7 @@ from harness_core import (
     migration_view,
     move_t3,
     neighbours,
+    packet,
     paths,
     places,
     readings,
@@ -325,7 +327,8 @@ _WHY: Final = f"""
 
 def begins(state: Path, said: Row) -> Row:
     """Begin a reader here, if there is still room, or give the next commit to one that has read a part of the piece. The same order comes
-    again if its answer was lost, and begins no second one."""
+    again if its answer was lost, and begins no second one. T3 only says that a person has begun it, so its lead is written down
+    here."""
     new, lead, goes_on_ = (
         move_t3.New(**said["new"]),
         said["lead"],
@@ -340,11 +343,10 @@ def begins(state: Path, said: Row) -> Row:
     if why := places.still(config, said["target"], now, reservation=said["reservation"]):  # fmt: skip
         return {"ok": True, "how": "refused", "why": threads.one_line(why, 200)}
     with desk.writing(state) as db:
-        # T3 only says that a person has begun it.
         db.execute("INSERT OR IGNORE INTO desk_led VALUES(?, ?, ?)", (new.thread, "\t".join(lead), now))  # fmt: skip
     try:
         if goes_on_:
-            move_t3.says(new.thread, new.order, new.text, new.model)
+            move_t3.says(new.thread, new.order, new.text, new.model, packet.along(new.thread))  # fmt: skip
             return {"ok": True, "how": "begun", "why": ""}
         first = move_t3.launch(new)
     except move_t3.Refused as no:
@@ -582,7 +584,8 @@ class _Go:
 
     def wakes(self, hands: Collection[Hand]) -> None:
         """A writer who rests is woken for the verdict of a reader that T3 doesn't know as theirs. One who works reads it between two
-        steps. What can't be said now lies on the desk, and is tried again until they have it."""
+        steps. What can't be said now lies on the desk, and is tried again until they have it. If they have moved, the machine
+        where they are now brings it to them."""
         with migration_view.opened(readings.store(self.state)) as db:
             ask = "SELECT id FROM readings WHERE told = 1 AND state IN ('go', 'fix') AND tip IN (SELECT value FROM json_each(?))"
             open_ = {row[0] for row in db.execute(ask, (json.dumps([one.tip for one in hands]),))} if db else set[str]()  # fmt: skip
@@ -590,22 +593,23 @@ class _Go:
         for one in [one for one in self.its.readings if one.id in open_ and one.reader[1].startswith(readings.OURS)]:  # fmt: skip
             to, text = self.its.world.now(one.writer), readings.heard(self.its, one)
             if to[0] != self.here:
-                # They have moved, and the machine where they are now brings it to them.
                 heard_.append(one.id)
                 continue
-            # harness: allow-loop-io the verdicts that nobody has read yet, mostly one. The same key wakes nobody twice
-            if self.tells(to, one, text):
+            again = one.state == FIX and one.round < readings.ROUNDS
+            hand = next((hand for hand in hands if again and (hand.thread, hand.tip) == (to[1], one.tip)), None)  # fmt: skip
+            anew = partial(packet.along, to[1], hand.about.get("said", hand.at), hand.about["piece"].get("file", "")) if hand else None  # fmt: skip
+            if self.tells(to, one, text, anew):
                 heard_.append(one.id)
         if heard_:
             with readings.writing(self.state) as db:
                 ask = "UPDATE readings SET told = 2 WHERE id IN (SELECT value FROM json_each(?))"
                 db.execute(ask, (json.dumps(heard_),))
 
-    def tells(self, whom: Address, one: Reading, text: str) -> bool:
+    def tells(self, whom: Address, one: Reading, text: str, anew: Callable[[], str] | None = None) -> bool:  # fmt: skip
         """Wake a writer who rests for what came of their reading. T3 puts a helper to rest, and each thread that was begun from another
         machine, as soon as its turn ends. Its reader is something it still has out, so it hears that all the same."""
         self.its.world.alive[whom] = time.time()
-        return bool(who_hears.wake(self.state, self.its.world, whom, {f"reading:{one.id}": text}, self.now, returning=True))  # fmt: skip
+        return bool(who_hears.wake(self.state, self.its.world, whom, {f"reading:{one.id}": text}, self.now, returning=True, anew=anew))  # fmt: skip
 
     # ---- One hand-in ----------------------------------------------------------------------------------------------------
 

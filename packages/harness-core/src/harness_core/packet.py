@@ -1,12 +1,18 @@
-"""What a message says that gives a helper its next piece: that it does, what it calls the piece, its ticket and the order.
+"""What a message says that gives a helper its next piece: that it does, what it calls the piece, its ticket and the order. And what goes
+along when a conversation that is too long begins anew with a verdict or the next round of a reader (`along`).
 
 Until 29 December 2026 the harness put a packet around such a message. It still lies in T3 like that, and `order_of` takes the order out."""
 
+import os
 import re
-from collections.abc import Collection
+import sqlite3
+from collections import Counter
+from collections.abc import Collection, Mapping
+from pathlib import Path
 from typing import Final
 
-from harness_core import readings, ticket_of
+from harness_core import readings, t3_runs, ticket_of, who_hears
+from harness_core.errors import HarnessError
 
 _KIND: Final = r"(?:piece|task|unit(?! tests?\b)|job|order)"
 _GIVES: Final = re.compile(
@@ -63,13 +69,13 @@ run on another machine, and what it has built still lies in T3. So one of `_HEAD
 
 
 def order_of(message: str) -> str:
-    """What somebody has written, word for word, without the packet that we have put around it."""
+    """What somebody has written, word for word, without the packet that we have put around it. If somebody has changed it in T3's queue,
+    or a version before has sent it, it ends where the packet begins."""
     if not message.startswith(_ANEW):
         return message
     first, _, its = message.partition("\n\n")
     if (told := _LONG.search(first)) and its.startswith(_BELOW, int(told[1])):
         return its[: int(told[1])]
-    # Somebody has changed it in T3's queue, or a version before has sent it.
     return _PACKETS[0].split(its, maxsplit=1)[0]
 
 
@@ -118,3 +124,82 @@ _LINK: Final = re.compile(r"\[([^\]\n]{1,300})\]\((?:t3-thread|file)://[^)\s]+\)
 def _plain(text: str) -> str:
     """What was said, without what stands in every message."""
     return _STANDING.sub("", _T3_OWN.sub("", _LINK.sub(r"\1", text))).strip()
+
+
+LONG: Final = 100_000
+_ENDS_S: Final = 120
+"""A turn that goes on for longer than this after its hand-in has begun something else."""
+_ORDER, _WORDS, _FILES = 12_000, 1_000, 12
+_T3: Final = "orchestration_v2_projection_"
+_SHAPE: Final[Mapping[str, Mapping[str, str]]] = {
+    _T3 + "threads": {"thread_id": "TEXT", "project_id": "TEXT", "payload_json": "TEXT"},
+    "projection_projects": {"project_id": "TEXT", "workspace_root": "TEXT"},
+    _T3 + "messages": dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json"), "TEXT"),
+    _T3 + "runs": {"thread_id": "TEXT", "ordinal": "INTEGER", "status": "TEXT", "completed_at": "TEXT"},
+    _T3 + "provider_threads": dict.fromkeys(("thread_id", "updated_at", "payload_json"), "TEXT"),
+    _T3 + "provider_turns": dict.fromkeys(("thread_id", "started_at", "payload_json"), "TEXT"),
+    _T3 + "subagents": dict.fromkeys(("thread_id", "status"), "TEXT"),
+    _T3 + "turn_items": dict.fromkeys(("thread_id", "type", "payload_json"), "TEXT"),
+}  # fmt: skip
+_WORKS: Final = "('pending', 'queued', 'preparing', 'starting', 'running', 'waiting')"
+_STANDS: Final = f"""
+    SELECT coalesce(json_extract(t.payload_json, '$.worktreePath'), (SELECT workspace_root FROM projection_projects p WHERE p.project_id = t.project_id), '/'),
+           coalesce((SELECT json_extract(u.payload_json, '$.tokenUsage.usedTokens') FROM {_T3}provider_turns u WHERE u.thread_id = ?1 ORDER BY u.started_at DESC LIMIT 1),
+                    (SELECT json_extract(c.payload_json, '$.contextUsage.usedTokens') FROM {_T3}provider_threads c WHERE c.thread_id = ?1 ORDER BY c.updated_at DESC LIMIT 1), 0),
+           coalesce((SELECT json_array_length(c.payload_json, '$.pendingBackgroundTasks') FROM {_T3}provider_threads c WHERE c.thread_id = ?1 ORDER BY c.updated_at DESC LIMIT 1), 0)
+             + EXISTS (SELECT 1 FROM {_T3}subagents h WHERE h.thread_id = ?1 AND h.status IN {_WORKS})
+             + EXISTS (SELECT 1 FROM {_T3}runs r WHERE r.thread_id = ?1 AND r.status IN {_WORKS}),
+           (SELECT max(r.completed_at) FROM {_T3}runs r WHERE r.thread_id = ?1),
+           (SELECT json_extract(m.payload_json, '$.text') FROM {_T3}messages m WHERE m.thread_id = ?1 AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1)
+      FROM {_T3}threads t WHERE t.thread_id = ?1
+"""
+_CAME: Final = f"""
+    SELECT m.created_at, coalesce(json_extract(m.payload_json, '$.text'), ''), coalesce(json_extract(m.payload_json, '$.creationSource'), 'web'),
+           coalesce(json_extract(m.payload_json, '$.createdBy'), 'user')
+      FROM {_T3}messages m WHERE m.thread_id = ? AND m.role = 'user' ORDER BY m.created_at
+"""
+_OPENED: Final = f"""
+    SELECT coalesce(json_extract(i.payload_json, '$.input'), json_extract(i.payload_json, '$.fileName'), '') FROM {_T3}turn_items i
+     WHERE i.thread_id = ? AND i.type IN ('command_execution', 'file_change', 'dynamic_tool')
+"""
+_FILE: Final = re.compile(r"(?<![\w/.-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")  # fmt: skip
+_GOES: Final = re.compile(r"\bcd\s+[\"']?([^\s\"';&]+)")
+
+
+def along(thread: str, handed: float = 0, record: str = "") -> str:
+    """What goes along if the conversation of this thread is too long to go on with. Empty if it goes on, also if nobody can say how long
+    it is. A writer has `handed` something in: then nobody may have written since, and nothing else may have been begun."""
+    try:
+        with t3_runs.table_reader(_SHAPE, {}, functions=("coalesce", "json_array_length", "json_extract", "max")) as db:  # fmt: skip
+            folder, tokens, busy, ended, last = db.execute(_STANDS, (thread,)).fetchone() or ("", 0, 0, "", "")  # fmt: skip
+            came = db.execute(_CAME, (thread,)).fetchall() if tokens > LONG and not busy else []  # fmt: skip
+            opened = db.execute(_OPENED, (thread,)).fetchall() if came else []
+    except OSError, sqlite3.Error, HarnessError:
+        return ""
+    if not came or any(by == "user" and source != "mcp" for _, _, source, by in came):
+        return ""
+    others = [(at, text) for at, text, source, _ in came[1:] if source == "mcp" and not text.startswith(who_hears.OURS)]  # fmt: skip
+    since = [at for at, text, _, _ in came if not text.startswith(who_hears.OURS) and readings.seconds(at) > handed]  # fmt: skip
+    if handed and (since or readings.seconds(ended) > handed + _ENDS_S):
+        return ""
+    often = Counter(name for (text,) in opened for name in _names(str(text), Path(folder)))  # fmt: skip
+    parts = {
+        "Your first order": _cut(came[0][1], _ORDER),
+        "What others have written to you since, the last of it": "\n\n".join(f"{at[11:16]} UTC: {_cut(text, _WORDS)}" for at, text in others[-5:]) if handed else "",
+        "Your last answer": _cut(last or "", _ORDER),
+        "The files that you had open most": "\n".join(f"- {name}" for name, _ in often.most_common(_FILES)),
+        "Your record": record,
+    }  # fmt: skip
+    head = f'You begin anew with this: your conversation had {tokens:,} tokens. It is still this same thread, so read there what is missing here: `t3_thread_read(threadId="{thread}")`.'
+    return "\n\n".join([head, *(f"## {name}\n\n{text}" for name, text in parts.items() if text)])  # fmt: skip
+
+
+def _cut(text: str, letters: int) -> str:
+    return text if len(text) <= letters else f"{text[:letters]} … ({len(text) - letters:,} more letters in the thread)"  # fmt: skip
+
+
+def _names(text: str, folder: Path) -> set[str]:
+    """The files of a command that are really there, as they are called from this folder."""
+    places = [folder, *(folder / os.path.expanduser(one) for one in _GOES.findall(text))]  # fmt: skip
+    there = {at for one in {*_FILE.findall(text)} for place in places if (at := place / os.path.expanduser(one)).is_file()}  # fmt: skip
+    return {str(at.relative_to(folder) if at.is_relative_to(folder) else at) for at in there}  # fmt: skip
