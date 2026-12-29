@@ -12,10 +12,9 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
   mechanical backpressure; never lock out agents or force the owner to rescue a workflow.
 - **One shared checkout, path-scoped work.** Commit and format by explicit path only
   (`git add -- <paths>`). Never `git add -A`, `git reset --hard`, or `git checkout -- .`.
-- **Verify changed paths fast.** Run `harness verify-changed <paths>` during iteration
-  and `harness land-check <paths>` before committing. Use clean `git archive` exports for
-  release gates and `harness leak scan` before pushing.
-- **No loops over rows.** Prove constant O(1) SQL / batched work at 1 vs. 1,000 items.
+- **Verify changed paths fast.** Run `harness verify-changed <paths>` during iteration.
+  Use clean `git archive` exports for release gates and `harness leak scan` before pushing.
+- **Batched calls.** Prove a constant count at 1 and 1,000 items even outside SQL.
 - **No tests to keep.** What people do every day is gone on the old and the new version beside each other: the [main ways](docs/ways.md),
   in `ways/`. Prove a change once by using it, and throw that proof away. New work of an agent or a person gets a line in a way.
 
