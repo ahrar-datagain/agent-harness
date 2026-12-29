@@ -1,5 +1,3 @@
-"""Inspect a trusted Git root without fetching or modifying its refs or index."""
-
 import argparse
 import json
 import os
@@ -22,7 +20,6 @@ except ImportError:
 def local_git(
     repo: Repository, *args: str, missing: bool = False, data: bytes = b""
 ) -> bytes:
-    """Ask Git without a lock, so nothing is written into the checkout."""
     quiet = "--no-optional-locks", "-c", "core.fsmonitor=false"
     return repo.run(*quiet, *args, missing=missing, data=data)
 
@@ -104,7 +101,6 @@ def working_files(
 
 
 def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
-    """What only one side has. Merges are left out of the matching of patches, so somebody has to look at them."""
     span = f"{target}...{head}"
     history = local_git(repo, "rev-list", "--left-right", "--parents", span, "--")
     behind: dict[str, list[str]] = {}
@@ -259,7 +255,9 @@ def inspect_checkout(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Inspect a trusted Git root without fetching or modifying its refs or index."
+    )
     parser.add_argument("--against", help="exact cached refs/remotes/... target")
     parser.add_argument(
         "--paths", action="store_true", help="include private relative paths"

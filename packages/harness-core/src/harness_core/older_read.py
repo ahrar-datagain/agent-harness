@@ -233,10 +233,10 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
                 one = one._replace(piece=piece, what=what)
             if not one.what or one.what.startswith("<"):
                 continue
-            if out or readings.real(text, f"{one.what} {one.day}"):
+            if out or readings.real(text, f"{one.what} {one.day}", True):
                 found.append(one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one)  # fmt: skip
             else:
-                wrong.append(f"“{one.what[:120]}” doesn't say how it is real: `MADE: nothing · SEEN`, `HERE 3 of 120`, `FOR GOOD` or `GROWS`. If none of them fits, leave it out.")  # fmt: skip
+                wrong.append(f"“{one.what[:120]}” doesn't say when it has hurt somebody, both times: `TWICE: <when, and where that stands>`. If the records don't show that, leave it out.")  # fmt: skip
     return Report(head, found, wrong)
 
 

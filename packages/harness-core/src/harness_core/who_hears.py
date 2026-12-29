@@ -298,7 +298,12 @@ def _awaiting_moves(world: World, known: _Known) -> set[str]:
         lead = leads(world, who)
         if not lead or lead not in known.whole:
             continue
-        left = max(world.left.get(address, 0) for address in old)
+        left = max(
+            (world.left.get(address, 0) for address in old if address in world.moved),
+            default=None,
+        )
+        if left is None:
+            continue
         room = 0 if who[0] == world.here else ROOM_S
         if left and _listed_at(world, who) >= left + room:
             continue
@@ -645,16 +650,17 @@ def names(world: World, mine: Address, to: Address) -> bool:
 
 
 def answers(world: World, mine: Address, to: Address) -> bool:
-    """Whether a report to somebody is only an answer between two writers, and names no lead: the same one has begun both, and neither leads
-    a writer. A reader that somebody has is no writer below them."""
     from harness_core.leading import reads
 
     known = _known(world)
     starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
     if starter == NOBODY or not same(world, starter, other):
         return False
+    sender, recipient = whose(world, mine), whose(world, to)
+    if recipient in known.subjects and sender not in known.subjects:
+        return False
     lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}  # fmt: skip
-    return lead.isdisjoint((whose(world, mine), whose(world, to)))
+    return lead.isdisjoint((sender, recipient))
 
 
 def default_lead(world: World, mine: Address, last: Address | None, began: Address | None) -> Address | None:  # fmt: skip

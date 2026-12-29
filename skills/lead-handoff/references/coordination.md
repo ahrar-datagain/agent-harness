@@ -62,9 +62,10 @@ the [host rules](hosts/t3-code.md).
   --type project --name SHORT-NAME --description "ONE LINE" --body-file FILE`,
   for all machines with `--scope machine`. `harness memory find QUESTION` finds it
   again.
-- Whoever reads finished work comes from another provider, and gives a first
-  view before reading the author's conclusion. The verdict comes back to the
-  writer by itself.
+- Choose a reviewer who did not write any of the piece. Start a fresh
+  conversation without waiting for another provider. The reviewer gives a
+  first view before reading the author's conclusion. The verdict comes back
+  to the writer by itself.
 - Reconcile an unknown result where it should have arrived before you repeat
   anything. Approval, delivery, applied work, review and release are separate.
 

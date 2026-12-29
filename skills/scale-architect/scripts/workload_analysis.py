@@ -1,5 +1,3 @@
-"""Check one observed workflow against independent case shapes and call budgets."""
-
 from __future__ import annotations
 
 import hashlib
@@ -227,7 +225,9 @@ def emit(action: Any) -> int:
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Check one observed workflow against independent case shapes and call budgets."
+    )
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--before", type=Path)
     args = parser.parse_args()

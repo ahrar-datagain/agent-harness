@@ -1,8 +1,3 @@
-"""Everything that an everyday answer reads is broken: each file is closed once, all of them lack something once, and once all of it comes
-from a newer version. What comes out is each answer that then breaks itself, or loses something: what is closed without a word, or what is
-still good. Nobody lists the files: Python says what an answer opens. What only an invented byte brings about stands there every time and
-is known. A new line is a new mistake."""
-
 import json
 import os
 import re
@@ -29,6 +24,8 @@ from invented import HOME, KEPT, SHOP, TREES, back, comes, day, note, put, tells
 
 import harness_cli  # noqa: E402
 from harness_core import desk, listener_work, paths, processes, stays, version_there  # noqa: E402  # fmt: skip
+
+ABOUT = "Everything that an everyday answer reads is broken: each file is closed once, all of them lack something once, and once all of it comes from a newer version."
 
 stays.load("harness_core", "harness_cli")
 processes.apart = lambda command, **_: subprocess.Popen(command if "import make" in str(command) else ["true"])  # fmt: skip

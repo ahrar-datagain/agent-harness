@@ -1,5 +1,3 @@
-"""Show the thread's edits, what small conversations cost, and manage Claude Code's compaction advice."""
-
 import argparse
 import json
 import os
@@ -203,7 +201,10 @@ def _said(root: Path, path: Path, action: str, conf: dict[str, int]) -> bool:
 
 def run(argv: Sequence[str]) -> int:
     """The thresholds are saved only once the hooks that carry them are in place."""
-    cli = argparse.ArgumentParser(prog="harness compact", description=__doc__)
+    cli = argparse.ArgumentParser(
+        prog="harness compact",
+        description="Show the thread's edits, what small conversations cost, and manage Claude Code's compaction advice.",
+    )
     modes = cli.add_subparsers(dest="action", required=True)
     modes.add_parser("files", help="Show all files this thread edited, by checkout.")
     for name in ("show", "add", "status", "remove"):

@@ -113,51 +113,42 @@ It names every hand-in of which no reader is known. If somebody was asked by han
 1. **"Is it what was asked for?"** comes first, held against the sentence of whoever asked. The answer begins with one line, `IS IT THAT: yes`, or
    what is missing, or what it is instead. If it is "no", the reader stops there, and the next commit is no repair but a new piece.
 2. **They use it.** [`harness ways try BASE..TIP`](ways.md#both-versions-to-use-by-hand) lays out both versions with a copy of what is really there. They
-   do what people do with it: on what the version before has left, twice in a row, from another machine, on a full list, while others work there.
-3. **They write down only what is real:** who loses what, where, what they had to make for it (`MADE:` a file, a setting, an edit, a name, a moment,
-   or nothing), and one of four words with its evidence. All else is left out, and a finding without such a word stops nothing and gets no line in a
-   ticket. Its reader is asked about it once. The same goes for `SEEN` if something was made for it, and for `HERE` without its two numbers.
+   do with both what people do: on what the old one has left, twice in a row, from another machine or as another client, on a full list, while others work there.
+3. **They name [what stops it](#what-may-stop-a-piece),** and leave out everything else that they find: what could happen, what could be better, what
+   takes a moment longer. One made-up case becomes the proof of the next: it gets code, and the next reader reads there that such a case exists.
+4. **They name what is too much:** a case that nobody asked for and no record shows, or a second way for the same. That
+   [goes out again](#what-goes-out-again) the same day.
 
-   | Word | What it says |
-   | --- | --- |
-   | `SEEN` | It went wrong in everyday use, on what is really there. Nothing was made for it |
-   | `HERE 3 of 120` | What was made for it is there without the reader too, 3 times in 120. They count the file, edit or moment that they made, and not what it would harm. That the code or a document provides for it is no proof |
-   | `FOR GOOD` | It can't be undone: money or a message is out, work is lost, somebody sees what isn't theirs. What people here really do leads there, and a failure on the way has happened here before |
-   | `GROWS` | It piles up here, and with ten times what lies there today it takes far longer, breaks or leaves something out. Both counts |
-
-   Of what can be undone, only what comes up here is written down. Otherwise one made-up case becomes the proof of the next: it gets code, and the
-   next reader reads there that such a case exists. They count in this project and in the try-out, and look into no other one. Whoever reads for one
-   client has nothing to do with another.
-
-4. **They name what is too much:** a case that nobody asked for and no record shows, or a second way for the same. It stands under `## TOO MUCH` with
-   the place where they looked for it, and goes out again the same day like everything that is due then.
+They count in this project and in the try-out, and look into no other one. Whoever reads for one client has nothing to do with another.
 
 **Whoever repairs does the steps of a finding first.** What doesn't happen here gets no code: the writer says what they counted in `--not-done`, and
 the reader decides. If that is all that was found, their lead hears it with `--word`.
 
 **After a repair** the reader does the steps of each earlier finding again: it is gone, still there, or not real here. Then they use what the repair
-has changed. The commits that no reader of this piece has had are named one by one. What in them is no repair is read like a finished piece.
+has changed. The commits that no reader of this piece has had are named one by one. What in them is no repair is read like a finished piece. Whoever
+goes on for another reader also gets the sentence of whoever asked: of 107 further readings on one day 26 were by somebody else.
 
 Until ten of these readings have been looked at, only this repository and Colophon have this order. The others, and whoever is asked with
-[`harness consult`](#without-a-plan-harness-consult), have the one from before, in which each finding names a day and has a weight down to LOW.
+[`harness consult`](#without-a-plan-harness-consult), have the one from before. It also asks for what is due the same day (`## SAME DAY`), names a day
+for each finding, and has a weight down to LOW.
 
 ### How it was tried
 
-On 29 December 2026 thirteen pieces that had been read before were read once more, by Codex and by Gemini, with the code and the lists of their own
-day. Every finding was judged by its steps: does it happen with what is really there?
+On 29 December 2026 thirteen pieces that had been read before were read once more, by Codex, Gemini and Claude, with the code and the lists of their
+own day. Every finding was judged by its steps: does it happen with what is really there?
 
-| | The order before | This one |
+| | The order before | The one that was tried |
 | --- | --- | --- |
-| Five that had a yes and broke something afterwards | seen in one, as due the same day | seen in all five, in four of them by both |
+| Five that had a yes and broke something afterwards | seen in one of four, as due the same day. The fifth broke by two commits that came after its reading | seen in all five |
 | Five that had come back 43 times | 6 h 17 min of reading | 7 of 10 readers say yes at once. The other three name a real fault that all 43 had let through |
-| Three whose no was right | no | no for two of them, by both. The third goes live, and both name its fault as due the same day |
-| Made up | 38 of 69 findings: Codex 26 of 34, Gemini 12 of 28, Claude none of 7 | Codex 8 of 85, Gemini 23 of 116 |
-| One reading | 9 min | Codex 9 min, Gemini 20 min |
+| Three whose no was right | no | no for two of them. The third goes live, and all name its fault |
+| Made up | 38 of 69 findings: Codex 26 of 34, Gemini 12 of 28, Claude none of 7 | Codex 8 of 85, Gemini 23 of 116, Claude none of 7 |
+| One reading | 9 min | Codex 9 min, Claude 15 min, Gemini 20 min |
 
-The findings of both are judged by one rule. For the order before it is the last reading of each of the same thirteen commits, for this one all 52
-readings of the trial. What couldn't be settled of the older ones counts as real.
+The findings of both are judged by one rule. For the order before it is the last reading of each piece, for the other one all 56 of the trial. What
+couldn't be settled of the older ones counts as real.
 
-The text changed while it was tried, because of made-up findings that had come through:
+What made them up, and what the order says against it:
 
 - The proof was that a document provides for a case that nobody here has. So real ones are counted.
 - What was counted was what it would harm, or what is only half like it: 361 of 363 files, but never the moment that it takes. So what was made is
@@ -165,36 +156,38 @@ The text changed while it was tried, because of made-up findings that had come t
 - `SEEN` stood there for something that the reader had built. So each finding says what was made for it.
 - "Count what is really here" was read as everything on the machine. So a reader looks into no other project.
 
-Once it was too strict. A reader who had named grave faults in a piece named none of them any more, because everything had to have happened already.
-What can't be undone needs only the steps that lead there.
+**The order that was tried was longer.** It also asked for what is due the same day, what can't be undone and what grows. That went out the same day
+with [the owner's decision](#what-may-stop-a-piece). The first ten real readings show whether the shorter one sees as much.
 
 ## What may stop a piece
 
-The owner decided it on 26 December 2026. **Only a real fault of the piece itself, and only if it would save something wrong, send something out, or
-show a client what isn't theirs.** That is HIGH. Nothing else is FIX, except a piece that isn't what was asked for.
+On 29 December 2026 the owner said what the harness does from now on: what somebody has asked for, what takes something out, and what repairs something
+that has hurt somebody twice. So only two things stop a piece, and either is HIGH:
 
-- **All else is MEDIUM, goes live and is repaired the same day.** Each point has one form, because [a program](#what-is-due-the-same-day) brings it to
-  its writer and into the ticket.
-- **What was there before stops nothing,** however grave. It stands under [`## OLDER`](#known-faults).
+- **It doesn't do what was asked,** and its writer doesn't say so.
+- **It breaks something that works today.** The reader has seen that with this version, on what is really there, and says on what, with which steps, and
+  what came out of both. What they made for it (`MADE:` a file, a setting, an edit, a name, a moment) has to be there without them too, and they count
+  it: `HERE 3 of 120`. That code or a document provides for it is no proof.
+
+A line with neither `MADE: nothing` and `SEEN` nor such a count stops nothing. An answer that has only such lines counts as none, and its reader is
+asked once more.
+
+- **What was there before stops nothing,** however grave. If it has hurt somebody twice, it stands under [`## OLDER`](#known-faults).
 - **Words, colours and layout** go live without a reader. The release tool of a project says from the changed files that a piece is only that, and
   never its writer.
 
-## What is due the same day
+## What goes out again
 
 ```
-## SAME DAY
-
-- MEDIUM: whoever signs in again misses the badge · `web/bell.tsx:52` · MADE: nothing · SEEN: signed out and in, the badge was gone until a reload
-
 ## TOO MUCH
 
 - MEDIUM: a sign-in without a name · `web/bell.tsx:60-71` · 0 of 4,210 sessions
 ```
 
-The weight, then who loses what, where, and how it is real. Each point becomes [a line in the ticket of the
-piece](#known-faults) within a minute or two, and whoever works there reads it once. If that ticket is closed or has no number, the point goes the way of
-an older fault. [What closes it](#when-a-line-is-over) is the commit that names it. Of `## TOO MUCH` only what a reader of the harness says becomes a
-line. The places there are lines of the commit that was read, and of anybody else's answer nobody knows which one that was.
+The case, where it stands, and where the reader has looked for it. Each point becomes [a line in the ticket of the piece](#known-faults) within a minute
+or two, and whoever works there reads it once. If that ticket is closed or has no number, the point goes the way of an older fault.
+[What closes it](#when-a-line-is-over) is the commit that names it. Only what a reader of the harness says becomes a line. The places are lines of the
+commit that was read, and of anybody else's answer nobody knows which one that was.
 
 What nobody can take out of a report comes back to its reader once, and so does a `READY` line in another form. If the reader has ended,
 it lies for a week with whoever leads the project in which they have read: whose answer or page it is, of when, and the line itself. The
@@ -256,12 +249,13 @@ above. **A yes that is missed costs a question, and a false one puts something l
 is, on which day it happens, who found it, and what became of it. Nobody writes there by hand, no agent keeps a list of their own, and no
 model has a part in it.
 
-A reader names what was there before the work under its own heading, in the same form. HIGH is what would stop a new piece:
+A reader names what was there before the work only if the records show that it has hurt somebody twice, in one line with both times. HIGH is what would
+stop a new piece:
 
 ```
 ## OLDER
 
-- HIGH: a cancelled order still counts in the total · `app/orders.py:74` · MADE: an order cancelled after the first count · HERE 12 of 4,100: so many were cancelled then
+- HIGH: a cancelled order still counts in the total · `app/orders.py:74` · TWICE: 3 December, the buyer's call in EX-12, and 17 December, EX-40
 ```
 
 The version in which they saw it is the one from which the piece began. In a file the form with a heading and the lines `Where:`, `When:` and `With:`

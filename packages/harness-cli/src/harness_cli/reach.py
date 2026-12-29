@@ -1,6 +1,3 @@
-"""`harness reach`: the places most like those that your work has changed. The rule may have to hold there as well.
-With `--users`: everything that uses what was changed."""
-
 import argparse
 import json
 import os
@@ -347,7 +344,9 @@ def run(argv: Sequence[str]) -> int:
     A time limit ends it as Ctrl-C does, so that its folder and its server go with it.
     More places than `reach.MANY` are no single piece of work: they lie on nearly every way, and nobody waits for a list that isn't shown."""
     parser = argparse.ArgumentParser(
-        prog="harness reach", description=__doc__, allow_abbrev=False
+        prog="harness reach",
+        description="`harness reach`: the places most like those that your work has changed. The rule may have to hold there as well.\nWith `--users`: everything that uses what was changed.",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "range",

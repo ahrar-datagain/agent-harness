@@ -633,11 +633,6 @@ def call(args: Sequence[str], *, stdin: str = "", timeout: int = 20) -> Any:
         raise HarnessError("colophon_answer_unreadable") from None
 
 
-def run(args: Sequence[str], *, timeout: int = 20) -> subprocess.CompletedProcess[str]:
-    """One command as the person who is signed in, for whoever wants to read its words or only whether it went well."""
-    return _run_colophon(args, timeout=timeout)
-
-
 def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
     """Read-only probe of Colophon CLI sign-in and ticket scopes. Colophon's words are cut. `WITHHELD` is ours and says what to
     do, so it stays whole."""

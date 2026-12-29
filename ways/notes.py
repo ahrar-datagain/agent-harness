@@ -1,9 +1,9 @@
-"""Somebody asks what was decided: a note is written, found, replaced and found again, and so is what was said in a conversation."""
-
 import json
 import re
 
 from invented import HOME, SHOP, harness, note, shop, t3
+
+ABOUT = "Somebody asks what was decided: a note is written, found, replaced and found again, and so is what was said in a conversation."
 
 shop()
 t3(("first", "The prices", ""))

@@ -185,7 +185,10 @@ def _rule(lines: list[str], at: int, end: int, part: str, common: Mapping[str, s
     return Rule(name, part, text, {**note, **rest}, (at, end))
 
 
-_STARTS: Final = "first for every eligible new thread and helper. Give a reason for exceptions. Leave all existing threads alone. A reviewer’s provider must have written none of the piece."  # fmt: skip
+_STARTS: Final = "first for every eligible new thread and helper. Give a reason for exceptions. Leave all existing threads alone."  # fmt: skip
+_OLD_STARTS: Final = (
+    _STARTS + " A reviewer’s provider must have written none of the piece."
+)
 
 
 def starting(config: paths.HarnessPaths) -> str:
@@ -207,7 +210,7 @@ def current(config: paths.HarnessPaths | None, text: str) -> str:
         if (
             line.startswith("- **")
             and " only.** Before " in line
-            and line.endswith(_STARTS)
+            and line.endswith((_STARTS, _OLD_STARTS))
         ):
             if start:
                 lines[i] = start
