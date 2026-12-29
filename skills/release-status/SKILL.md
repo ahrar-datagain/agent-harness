@@ -14,7 +14,7 @@ back or change a ticket as part of this check.
 Resolve the requested change, repositories, deployment units, branch,
 environments and user-visible result from the request and current project
 configuration. A service, worker, migration and UI can ship separately.
-Identify the intended customer, role or feature setting when it matters.
+Identify the intended scope, role or feature setting when it matters.
 Ask about only the missing choice that changes the answer.
 
 Read the last approved scope, candidate changes, replacements and release

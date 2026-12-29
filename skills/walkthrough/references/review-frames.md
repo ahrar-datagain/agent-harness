@@ -69,7 +69,7 @@ scanner's original digest. For example, inspect frame 36 and its neighbors.
 uv run --python 3.12 --script scripts/frame_scan.py extract "$VIDEO" "$PRIVATE/selection" --sha256 "$DIGEST" --frames 35 36 37
 ```
 
-Check one-frame wrong values, stale customer or role labels, disabled
+Check one-frame wrong values, stale account or role labels, disabled
 controls that briefly enable, double submissions, menu jumps, broken
 layouts, unpainted views, misleading success, vanishing warnings, spinners,
 focus loss and errors during handoff or reload. Compare a working control.

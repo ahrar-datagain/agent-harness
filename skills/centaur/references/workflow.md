@@ -7,7 +7,7 @@ copy or a later job. Test the alternatives before proposing a change.
 ## Trace one real case
 
 Use an authorized private environment and representative test data. Fix the
-revision, role, customer, effective settings, starting state and expected
+revision, role, scope, effective settings, starting state and expected
 result. Pick a working control that differs in one relevant respect. Use
 anonymous identifiers in the report.
 
@@ -35,12 +35,12 @@ existing video, start with inspection and skip browser selection.
 Use the project's existing walkthrough tools and venue. Confirm authority
 before starting any write. Follow a realistic entry through selection,
 confirmation, the resulting record or artifact and the next person's view.
-Compare the final state after reload. For amounts, recompute from the inputs.
+Compare the final state after reload. Recompute results from the original inputs.
 Use a representative multi-item batch as well as a single record.
 
 Exercise the relevant branches. Record when a branch could not be tested.
 
-- Bad or missing input, denied role and the boundary between two customers.
+- Bad or missing input, a denied role and isolation between data scopes.
 - Cancel before submission, interruption mid-task, retry after a known failure,
   duplicate submission and an uncertain response. Resolve an unknown result
   before any retry. Verify no partial or duplicate effects.

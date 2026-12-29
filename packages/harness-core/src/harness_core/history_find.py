@@ -1,8 +1,3 @@
-"""Find in the daily text what was said, word for word, and say how the text stands.
-
-Nothing is shown without the list of known secrets (`history_state.answer`), and every word goes through it once more, as
-whole pieces and before anything is shortened. Each answer says up to when the text goes and what could not be read."""
-
 import os
 import re
 import shutil
@@ -27,8 +22,7 @@ from harness_core.history_text import NAMELESS, Doc, Entry, changed, clock_of, l
 __all__ = ["CONTENT_NOTE", "Hit", "Page", "find", "status"]
 
 CONTENT_NOTE: Final = (
-    "This text may hold client data, and passwords somebody typed in a sentence. "
-    "Use it here. Do not copy it into tickets, commits, pages or messages."
+    "This text may hold client data, and passwords somebody typed in a sentence. Use it here. Do not copy it into tickets, commits, pages or messages."
 )
 
 
@@ -39,33 +33,23 @@ class Hit(NamedTuple):
     text: str
     line: int
     path: Path | None
-    """None for what the owner has typed: that comes from the lists of all machines."""
     where: str
     thread: str
     unread: int = 0
-    """How many entries of this source couldn't be read. A later word can be among them."""
     before: str = ""
-    """For a word of the owner: the sentence that it answers."""
     machine: str = ""
-    """For a word of the owner: on which other machine it was typed."""
 
 
 class Page(NamedTuple):
-    """``good`` is the last night that went well: what was said later is not here. ``unread`` names the sources with entries
-    that could not be read, and how many."""
-
     hits: list[Hit]
     more: bool
     good: str | None = None
     unread: Mapping[str, int] = MappingProxyType({})
     updating: bool = False
-    """A run was writing meanwhile, so some of it is newer, and what is new can have gaps not told yet."""
     asked: Sequence[str] = ()
-    """For words of the owner: how far the answer goes on each machine, in words for a person."""
 
 
 def _fold(text: str) -> str:
-    """Text as it is compared: in any case, and one letter the same however it was put together."""
     if text.isascii():
         return text.lower()
     whole = unicodedata.normalize("NFD", text).casefold()
@@ -77,21 +61,13 @@ def _flat(text: str) -> str:
 
 
 _BECOME_PLAIN: Final = "ßẞİŉſẚ\u037e\u1fef\u212aﬀﬁﬂﬃﬄﬅﬆ"
-"""Every sign beyond the plain ones of which `_fold` makes a plain letter or sign."""
 _PLAIN: Final = re.compile(r"[\x20-\x7e]+")
 _BLANK: Final = r"[\s\x1c-\x1f]+"
-"""All that `_flat` makes one blank of."""
 _FEW: Final = 200
-"""So many files are read sooner than all of them are searched once more."""
 
 
-def candidates(root: Path, files: Sequence[Path], terms: Sequence[str]) -> Iterator[Path]:  # fmt: skip
-    """Those of ``files`` that can hold all of ``terms``. It names some that do not, and misses none.
-
-    A file has the words as they were said. So ripgrep looks through all files for the longest plain part of a term, a whole
-    phrase if it is one, in any case and with any blanks, and for the few signs that a plain letter can come from. Terms
-    without a plain part are looked for here. One can be forgotten at this moment."""
-    parts = [max(map(str.strip, _PLAIN.findall(term)), key=len, default="") for term in terms]  # fmt: skip
+def candidates(root: Path, files: Sequence[Path], terms: Sequence[str]) -> Iterator[Path]:
+    parts = [max(map(str.strip, _PLAIN.findall(term)), key=len, default="") for term in terms]
     rg = shutil.which("rg")
     left: set[str] | None = None
     for part in sorted(filter(None, {*parts}), key=len, reverse=True) if rg else ():
@@ -130,9 +106,6 @@ def find(
     project: str | None = None,
     limit: int = 20,
 ) -> Page:
-    """Messages that hold every one of ``words``, newest first. A word may be a phrase; case and line breaks do not
-    matter. A thread whose title matches is one hit. ``owner`` takes only what the owner typed, on any of our machines and up
-    to some minutes ago, and needs no words."""
     terms = [term for term in map(_flat, words) if term]
     if not terms and not owner:
         raise HarnessError("history_words_missing")
@@ -145,8 +118,6 @@ def find(
 
 
 def _typed(look_for: _Search) -> Page:
-    """What the owner has typed, from the lists of all machines. As long as this one has no list, the text stands for it. A
-    thread that has moved can have the same word on both machines."""
     from harness_core import shared_words
 
     config = look_for.config
@@ -168,11 +139,7 @@ def _typed(look_for: _Search) -> Page:
         where = f"{row.project} / {row.title}"
         flat = _flat(row.text)
         same = row.at[:19], flat, row.before
-        if (
-            same in seen
-            or look_for.project not in _flat(where)
-            or any(term not in flat for term in look_for.terms)
-        ):
+        if same in seen or look_for.project not in _flat(where) or any(term not in flat for term in look_for.terms):
             continue
         seen.add(same)
         text, before = redact(row.text), redact(row.before)
@@ -194,18 +161,9 @@ class _Search(NamedTuple):
     since: date | None
 
     def page(self, state: State, known: Known) -> Page:
-        """A file can be forgotten at any moment, or by a command that ended early, and is left out then. A damaged one is still
-        text, so its place is named. The newest comes first by the moment and not by the clock, which has an hour twice when it
-        is set back. Only what is left after the hiding is a hit and is counted: whoever looks for a secret doesn't learn that
-        it still stands somewhere."""
         config, redact, since = self.config, Redactor(known), self.since
         text = Days(config.root, config.zone)
-        files = [
-            path
-            for key, days in text.walk().items()
-            for day, path in days.items()
-            if key not in state.forgotten and (since is None or day >= since)
-        ]
+        files = [path for key, days in text.walk().items() for day, path in days.items() if key not in state.forgotten and (since is None or day >= since)]
         by_day: defaultdict[date, list[Path]] = defaultdict(list)
         for path in candidates(config.root, sorted(files), self.terms):
             by_day[day_of(path)].append(path)
@@ -225,29 +183,14 @@ class _Search(NamedTuple):
                             of_day.append((0.0, path, None, None))
                     continue
                 name = label(doc)
-                if self.project not in _flat(
-                    f"{doc.about.get('project', '')} / {name}"
-                ):
+                if self.project not in _flat(f"{doc.about.get('project', '')} / {name}"):
                     continue
-                if (
-                    not self.owner
-                    and path.stem[11:] not in titles
-                    and name == doc.title != NAMELESS
-                    and self._in(name)
-                ):
+                if not self.owner and path.stem[11:] not in titles and name == doc.title != NAMELESS and self._in(name):
                     of_day.append((doc.entries[0].at.timestamp(), path, doc, None))
-                of_day += [
-                    (e.at.timestamp(), path, doc, e)
-                    for e in doc.entries
-                    if (e.who == "Owner" or not self.owner) and self._in(e.text)
-                ]
+                of_day += [(e.at.timestamp(), path, doc, e) for e in doc.entries if (e.who == "Owner" or not self.owner) and self._in(e.text)]
             for _, path, doc, e in sorted(of_day, key=lambda one: one[0], reverse=True):
                 hit = _hit(path, doc, e, redact, state)
-                if (
-                    doc is None
-                    or self._in(hit.text)
-                    and self.project in _flat(hit.where)
-                ):
+                if doc is None or self._in(hit.text) and self.project in _flat(hit.where):
                     hits.append(hit)
                     if e is None:
                         titles.add(path.stem[11:])
@@ -264,10 +207,7 @@ class _Search(NamedTuple):
         return all(term in flat for term in self.terms)
 
 
-def _hit(
-    path: Path, doc: Doc | None, e: Entry | None, redact: Redactor, state: State
-) -> Hit:
-    """One hit without secrets. ``e`` is the piece, or nothing if the title is meant."""
+def _hit(path: Path, doc: Doc | None, e: Entry | None, redact: Redactor, state: State) -> Hit:
     day = str(day_of(path))
     if doc is None:
         return Hit(day, "", "Damaged", "", 1, path, "", "")
@@ -284,8 +224,6 @@ def _hit(
 
 
 def status() -> dict[str, Any]:
-    """Where the text is, which days it covers and how the last run went, all from one look at the state. A name can be the
-    first words of a session, so it is shown only to whom an answer is, and as early."""
     config = settings()
     state, there = look(config), Days(config.root, config.zone).walk()
     days = sorted({day for files in there.values() for day in files})

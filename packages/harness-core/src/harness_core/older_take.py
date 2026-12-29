@@ -1,7 +1,3 @@
-"""What this machine has to say of known faults: what its readers have said, looked up once in Git, and which of them a live commit names.
-
-What a reader names is never dropped. If nobody finds the place, the fault still gets its line, with the place as the reader wrote it."""
-
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -41,26 +37,25 @@ MARKS: Final = (
     ".md",
 )
 KEPT_S: Final = 30 * 86_400
-_ANSWERS: Final = re.compile(
-    r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b|\W*VERDICT \w+ (?:GO|FIX) [0-9a-f]{40,64}\b)"
-)
-"""What only an answer has. An order shows the same headings, but as an example."""
+_ANSWERS: Final = re.compile(r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b|\W*VERDICT \w+ (?:GO|FIX) [0-9a-f]{40,64}\b)")
 _VERDICT: Final = re.compile(r"(?m)^\W*VERDICT (\w+) (?:GO|FIX) [0-9a-f]{40,64}\b")
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    """Take in what is new since the last look. A page can lie anywhere, so it belongs to the project of whoever wrote it. A finished report is
-    named once and never changed again, and an old one is only named to be read."""
     files.ensure_private_dir(older.store(state).parent, base=state)
     at = older.store(state).with_suffix(".lock")
     with files.exclusive_lock(at, timeout_s=0), repository.within(30):
         read: Row = older.kept(state, "read")["read"]
         new: list[Word] = []
-        said, read["cursor"] = older_read.messages(world.here, read.get("cursor", {}), now, MARKS)  # fmt: skip
+        said, read["cursor"] = older_read.messages(world.here, read.get("cursor", {}), now, MARKS)
         texts = [one for one in said if not one.first]
         pages, _ = older_read.pages(read.setdefault("pages", {}), said, world.here, now)
         roots = {one.reader: one.root for one in said if one.root}
-        texts += [Said(one.who, one.at, "", one.text, roots.get(one.who) or str(Path(one.path).parent), one.path, thread=one.who[1]) for one in pages if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)]  # fmt: skip
+        texts += [
+            Said(one.who, one.at, "", one.text, roots.get(one.who) or str(Path(one.path).parent), one.path, thread=one.who[1])
+            for one in pages
+            if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)
+        ]
         found, odd = take(state, world, texts, now)
         new += _fresh(read, found, now)
         _odd(state, world, read, odd, now)
@@ -74,9 +69,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
     older_told.places(state, world)
 
 
-def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, str]], now: float) -> None:  # fmt: skip
-    """What nobody can take goes back to its reader. If that one has ended, it lies for a week with whoever leads the project in which
-    they have read, and says whose it is, where it stands and what."""
+def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, str]], now: float) -> None:
     told: Row = read.setdefault("wrong", {})
     for key in [key for key, row in told.items() if now - row[0] > 7 * 86_400]:
         who_hears.matter(state, f"faults:report:{key}", "", "")
@@ -85,18 +78,17 @@ def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, st
         if (key := digest([one.reader, why])) in told:
             continue
         told[key] = [now]
-        if older_told.sends(state, world, one.reader, key, f"{why} Write it again in its form, under the same heading.", now):  # fmt: skip
+        if older_told.sends(state, world, one.reader, key, f"{why} Write it again in its form, under the same heading.", now):
             continue
         title = world.titles.get(world.now(one.reader), ("", 0))[0]
         with suppress(HarnessError):
             title = title or waiting.titles([one.reader[1]]).get(one.reader[1], "")
-        text = f"“{desk.unit_of(title) or 'A reader'}” has ended, and nobody could take this out of its {one.file or 'answer'} of {clock(one.at)}: {why}"  # fmt: skip
-        who_hears.matter(state, f"faults:report:{key}", "FAULTS", text[: desk.LETTERS], folder=Path(one.root) if one.root else None)  # fmt: skip
+        text = f"“{desk.unit_of(title) or 'A reader'}” has ended, and nobody could take this out of its {one.file or 'answer'} of {clock(one.at)}: {why}"
+        who_hears.matter(state, f"faults:report:{key}", "FAULTS", text[: desk.LETTERS], folder=Path(one.root) if one.root else None)
 
 
 def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
-    """Each fault once for each reader and version. The same answer often goes to several, or stands in a page as well."""
-    known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}  # fmt: skip
+    known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}
     read["said"] = known
     new: list[Word] = []
     for word in found:
@@ -107,17 +99,14 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
     return new
 
 
-def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:  # fmt: skip
-    """The words of these texts, each fault with its place in Git, and what can't be taken. That is only said of who has written it, and not
-    of who orders a report or passes it on. What is due the same day was seen in the piece itself, and the rest in the version from which
-    that began. Lines to take out are in the commit that was read, so they count only from a reader of the harness: of others nobody knows it."""
+def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:
     if not texts:
         return [], []
     repos = older.repositories(state)
-    readers: dict[threads.Address, readings.Reading] = {}
+    readers = defaultdict[threads.Address, list[readings.Reading]](list)
     known = readings.known(state, world, now).readings
     for one in sorted(known, key=lambda one: one.at):
-        readers[world.now(one.reader)] = one
+        readers[world.now(one.reader)].append(one)
     asked = {one.id for one in known}
     roots: dict[str, dict[str, Path]] = {}
     rows: list[tuple[Word, Finding, list[str]]] = []
@@ -131,25 +120,31 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
         if own and answers and (lines := read_words.odd(said.text)):
             row = threads.one_line(said.text.split("\n")[lines[0] - 1], 90)
             shown = f": “{row}”" if older_read.safe(row) else ""
-            wrong.append((said, f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`."))  # fmt: skip
-        reading = readers.get(reader)
+            wrong.append(
+                (
+                    said,
+                    f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`.",
+                )
+            )
+        its, ids = readers.get(reader, []), _VERDICT.findall(said.text)
+        reading = next((one for one in its if one.id in ids), its[-1] if its else None)
         faults = [one for one in report.faults if reading or not one.out]
         if not faults:
             continue
         options = [repo for repo in world.repos.get(reader, ()) if repo in repos]
         if said.root and not options:
             if said.root not in roots:
-                roots[said.root] = places_trip.repositories(paths.resolve(), Path(said.root))  # fmt: skip
+                roots[said.root] = places_trip.repositories(paths.resolve(), Path(said.root))
             repos |= roots[said.root]
             options = [*roots[said.root]]
-        title = desk.unit_of(world.titles.get(reader, ("", 0))[0]) or "a reader that has finished"  # fmt: skip
-        name = f"{title}, {clock(said.at)}" + f", {Path(said.file).name}" * bool(said.file)  # fmt: skip
+        title = desk.unit_of(world.titles.get(reader, ("", 0))[0]) or "a reader that has finished"
+        name = f"{title}, {clock(said.at)}" + f", {Path(said.file).name}" * bool(said.file)
         project = world.projects.get(reader, "")
         head = report.head or older_read.Heading("")
-        ends = [word.ids[-1].rpartition("..")[2] for word in read_words.said(said.text, own) if word.ids]  # fmt: skip
+        ends = [word.ids[-1].rpartition("..")[2] for word in read_words.said(said.text, own) if word.ids]
         for one in faults:
             work = reading if reading and reading.base.startswith(one.base) else None
-            seen = (work.tip if work else [*ends, ""][0]) if one.piece is not None else work.base if work else ""  # fmt: skip
+            seen = (work.tip if work else [*ends, ""][0]) if one.piece is not None else work.base if work else ""
             word = Word(
                 FOUND,
                 said.at,
@@ -160,7 +155,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                 also=one.also[:600],
                 day=one.day[:1200],
                 came=one.came,
-                piece="" if one.piece is None else one.piece or (reading.unit if reading else "") or older.NAMELESS,
+                piece="" if one.piece is None else one.piece or (reading and (reading.ticket or reading.unit)) or older.NAMELESS,
                 known=one.known[:600],
                 base=one.base or seen,
                 by=f"{name} ({one.source})" if one.source else name,
@@ -169,15 +164,13 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                 group=head.name,
                 cause=head.cause,
                 ticket=head.ticket,
-                told=any(id_ in asked for id_ in _VERDICT.findall(said.text)),
-            )  # fmt: skip
-            rows.append((word, one, [work.repo] if work and work.repo in repos else options))  # fmt: skip
+                told=any(id_ in asked for id_ in ids),
+            )
+            rows.append((word, one, [work.repo] if work and work.repo in repos else options))
     return _placed(rows, repos), wrong
 
 
-def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path]) -> list[Word]:  # fmt: skip
-    """Look up all the places together. The version that the reader names goes before the live one. A path that neither has can be one of
-    another project, so nobody says then which repository it is in, and it goes to the project of its reader."""
+def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path]) -> list[Word]:
     by = defaultdict[str, list[int]](list)
     for n, (word, _, options) in enumerate(rows):
         for repo in options if word.path else ():
@@ -188,12 +181,12 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
             root = repos[repo]
             tip = older_git.version(root).tip
             bases = sorted({rows[n][0].base for n in its} - {""})
-            full = dict(zip(bases, who_has.commits_of(root, bases), strict=True)) if bases else {}  # fmt: skip
-            there = {rev: {*older_git.names(root, rev)} for rev in {*full.values(), tip} - {""}}  # fmt: skip
+            full = dict(zip(bases, who_has.commits_of(root, bases), strict=True)) if bases else {}
+            there = {rev: {*older_git.names(root, rev)} for rev in {*full.values(), tip} - {""}}
             spots: dict[int, older_git.At] = {}
             for n in its:
                 word = rows[n][0]
-                revs = [rev for rev in dict.fromkeys((full.get(word.base, ""), tip)) if rev]  # fmt: skip
+                revs = [rev for rev in dict.fromkeys((full.get(word.base, ""), tip)) if rev]
                 hits = ((rev, older_git.named(word.path, there[rev])) for rev in revs)
                 if hit := next((hit for hit in hits if hit[1]), None):
                     spots[n] = hit
@@ -203,18 +196,18 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
                 if n not in found or (exact and not found[n][0]):
                     file = read.get((rev, path))
                     place = file.where(rows[n][0].line) if file else ""
-                    found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base  # fmt: skip
+                    found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base
     words_: list[Word] = []
     for n, (word, one, options) in enumerate(rows):
         only = options[0] if len(options) == 1 else ""
-        _, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)  # fmt: skip
+        _, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)
         if one.piece is not None:
             id_ = older.number(word.project, word.piece, word.what)
         else:
             id_ = older.number(repo, path, place or word.line, word.what)
         root = repos.get(repo)
         said = older.project(home) if (home := root or repos.get(only)) else ""
-        words_.append(word._replace(id=id_, repo=repo, name=root.name if root else "", path=path, place=place, base=base, project=said or word.project))  # fmt: skip
+        words_.append(word._replace(id=id_, repo=repo, name=root.name if root else "", path=path, place=place, base=base, project=said or word.project))
     return words_
 
 
@@ -225,14 +218,13 @@ def clock(at: float) -> str:
 
 
 def named(state: Path, world: desk.World, now: float) -> Row:
-    """Which open faults a commit on a live line names, in each repository here. Git is asked once for each new version."""
     before: Row = older.kept(state, "live")["live"].get("at", {})
     at: Row = {}
     for repo, root in older.repositories(state).items():
         with suppress(HarnessError, OSError, ValueError):
             if tip := running.of(state, root).tip:
                 had = before.get(repo) or [""]
-                at[repo] = had if had[0] == tip else [tip, older_git.repairs(root, tip, now)]  # fmt: skip
+                at[repo] = had if had[0] == tip else [tip, older_git.repairs(root, tip, now)]
     its = {id_: commit for _, found in at.values() for id_, commit in found.items()}
     open_ = {number for one in older.open_(state, world) for number in one.numbers}
     return {"at": at, "of": {id_: its[id_] for id_ in its.keys() & open_}}
