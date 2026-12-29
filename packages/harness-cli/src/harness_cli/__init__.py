@@ -42,7 +42,6 @@ _UTILITY_COMMANDS = {
     "numbers": ("harness_cli.numbers", "run"),
     "vault": ("harness_cli.vault", "run"),
     "leak": ("harness_cli.leak", "run"),
-    "scale": ("harness_cli.scale", "run"),
     "skills": ("harness_cli.skills", "run"),
     "gc": ("harness_cli.radar", "run_gc"),
     "sensors": ("harness_cli.radar", "run_sensors"),
@@ -127,7 +126,6 @@ def _usage() -> str:
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
         f"  vault       What a person has given once: passwords, keys and facts, used by name on every machine and never shown\n"
-        f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  setup       Preview and install or update this Git checkout for your account (--dry-run, --yes)\n"
         f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"

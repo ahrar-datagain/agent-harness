@@ -27,7 +27,6 @@ from harness_core import (
     places,
     rules_source,
     said_once,
-    scale,
 )
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
@@ -429,7 +428,7 @@ class Front:
             ):
                 late = [one for one in late if one[1] != "captains"]
             if asked.who in self.routed:
-                late = [one for one in late if one[1] not in said_once.HELPS and not (one[1] == "scale" and one[2].startswith(scale.PLAN))]
+                late = [one for one in late if one[1] not in said_once.HELPS]
             texts = [(part, text) for _, part, text in late] + texts
         texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]
         if asked.news[0]:
@@ -647,7 +646,10 @@ class Front:
         with suppress(OSError, ValueError, HarnessError):
             for session, agent, at, *part, text in json.loads(file.read_bytes()):
                 named = str(part[0]) if part else ""
-                self.late[session, agent].append((at, named, text))
+                if named == "same file" and isinstance(text, str):
+                    text = "\n\n".join(line for line in text.split("\n\n") if not line.startswith("Watchdog "))
+                if text and named not in ("lessons", "scale"):
+                    self.late[session, agent].append((at, named, text))
         file.unlink(missing_ok=True)
         self.server = await asyncio.start_server(self.line, sock=self.port, backlog=512)
         async with asyncio.TaskGroup() as all_:

@@ -90,9 +90,7 @@ Other work and checks can continue. Helpers skip this step.
 ## Close or resume
 
 For a subject transfer with pending `scale-architect` work, carry the operation, evidence revision,
-budget source, unresolved findings and next check. Use `harness scale
-pending` where configured in this session. A new session needs the
-handoff even if its own local reminder list is empty.
+budget source, unresolved findings and next check.
 
 For an authorized transfer, obtain the receiver's explicit acceptance
 against the same scope and revision. Verify that `harness desk take-over` has

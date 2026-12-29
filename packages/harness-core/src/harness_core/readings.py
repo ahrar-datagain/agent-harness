@@ -662,6 +662,7 @@ YOUR FIRST QUESTION, before any other: is it what was asked for, in the words of
 the writer's `Asked:` line, at the top of their `PIECE.md`, or in the ticket. If it isn't there, use \
 `harness history find --owner "a few of their words"`. Begin your answer with one line, `IS IT THAT: yes`, or instead of \
 "yes": `part of it, missing is ...`, or `no, it is ...`, or `nobody asked for it, a user gets from it ...`."""
+READY_LINE: Final = "For each piece you reviewed, end your answer with `<piece> READY yes|no <commits>`. Give all 40 characters of each commit or both ends of BASE..TIP. Keep the same piece name after repairs."
 _NOT_IT: Final = f"""\
 If it is "no", look for no faults: end with FIX and the one line `HIGH {MISSING} · {WRONG}: it is ... · \
 from the first day on`. What is missing without a word of the writer goes under `## SAME DAY`."""

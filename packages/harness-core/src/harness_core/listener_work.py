@@ -122,25 +122,21 @@ def _places(ask: Ask) -> str | Row:
     return answer
 
 
-def _lessons(ask: Ask) -> str:
-    from harness_core import paths, waiting
-    from harness_core.memory import moments
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
-    if not me or inside:
-        return ""
-    return moments.come(paths.resolve(), ask.provider, ask.payload, me, ask.later)
-
-
 def _captains(ask: Ask) -> str:
-    from harness_core import desk, neighbours, task_names, threads, waiting, who_hears
-    from harness_core.memory import moments
+    from harness_core import (
+        desk,
+        neighbours,
+        task_names,
+        threads,
+        waiting,
+        where_order,
+        who_hears,
+    )
 
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or waiting._helper(ask.payload) or not neighbours.switched_on():  # pyright: ignore[reportPrivateUsage]
         return ""
-    if not (folder := moments.folder(ask.payload)) or not (here := threads.machine()):
+    if not (folder := where_order.folder(ask.payload)) or not (here := threads.machine()):
         return ""
     mine = here, me
     if not (world := desk.for_prompt(ask.state, mine)):
@@ -168,22 +164,20 @@ def _captains(ask: Ask) -> str:
 
 
 def _owner_prompt(ask: Ask) -> bool:
-    from harness_core import words
-    from harness_core.memory import moments
+    from harness_core import where_order, words
 
-    if ask.event != "SessionStart" and (prompt := moments.asked(ask.payload)):
+    if ask.event != "SessionStart" and (prompt := where_order.asked(ask.payload)):
         with unsaid.noted("captains"):
             return words.owner_prompt(os.environ["T3CODE_THREAD_ID"], prompt)
     return False
 
 
 def _picture(ask: Ask) -> str:
-    from harness_core import neighbours, waiting, where_start
-    from harness_core.memory import moments
+    from harness_core import neighbours, waiting, where_order, where_start
 
     if waiting._helper(ask.payload) or not neighbours.switched_on():  # pyright: ignore[reportPrivateUsage]
         return ""
-    if not (folder := moments.folder(ask.payload)):
+    if not (folder := where_order.folder(ask.payload)):
         return ""
     who = str(ask.payload.get("session_id") or ask.payload.get("conversationId") or "")
     step = "PostTool" in ask.event or ask.payload.get("invocationNum")
@@ -196,11 +190,10 @@ def _picture(ask: Ask) -> str:
 
 
 def _drawn(ask: Ask) -> str:
-    from harness_core import neighbours, where_start
-    from harness_core.memory import moments
+    from harness_core import neighbours, where_order, where_start
 
     ask.ready()
-    if neighbours.switched_on() and not ask.payload.get("invocationNum") and (folder := moments.folder(ask.payload)):
+    if neighbours.switched_on() and not ask.payload.get("invocationNum") and (folder := where_order.folder(ask.payload)):
         with suppress(*neighbours.broken()):
             where_start.look(Path(folder))
     return ""
@@ -288,16 +281,6 @@ def _leads(ask: Ask) -> str:
     its = [ask.payload] if ask.event == "PreToolUse" else calls(ask) if step else ()
     begins = any(waiting.asked(call)[0].endswith(rules_lead.BEGINS) for call in its)
     return rules_lead.text(paths.resolve(), me, begins) if begins or not step else ""
-
-
-def _slow(ask: Ask) -> str:
-    from harness_core import scale
-
-    if ask.provider == "antigravity":
-        return scale.acp_context(ask.event, ask.payload, ask.state / "scale")
-    if ask.event == "UserPromptSubmit":
-        return scale.context(ask.event, ask.payload, ask.state / "scale")
-    return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))
 
 
 def _migrations(ask: Ask) -> str:
@@ -554,7 +537,6 @@ _STEP: Final = (_NEXT[0], _RULES, _SAME, *_NEXT[1:])
 _CAPTAINS: Final = ("captains", _captains)
 _PROMPT: Final = (
     _NEXT[0],
-    ("lessons", _lessons),
     _CAPTAINS,
     *_NEXT[1:],
     ("leads", _leads),
@@ -563,10 +545,8 @@ _CHANGES: Final = (
     ("migrations", _migrations),
     ("others", _others),
     ("faults", _faults),
-    ("scale", _slow),
 )
 _TURN: Final = (
-    ("scale", _slow),
     ("commits", _commits),
     ("migrations", _migrations),
     ("others", _others),
@@ -633,7 +613,6 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "antigravity": {
         "PreInvocation": (
-            ("lessons", _lessons),
             _CAPTAINS,
             _SAME,
             ("checks", _checks),
@@ -669,11 +648,9 @@ if without := {name for events in PARTS.values() for parts in events.values() fo
 
 def load() -> None:
     from harness_core import neighbours, neighbours_list, paths, stays
-    from harness_core.memory import moments
 
     stays.load()
     config = paths.resolve()
-    moments.warm(config)
     if neighbours.store(config.state).is_file():
         with unsaid.noted("captains"), neighbours.writing(config.state, 0.1) as db:
             neighbours_list.keep_roles(db, time.time())
@@ -771,7 +748,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
     for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _captains and payload.get("invocationNum"):
             continue
-        if ask.routed and part in (_picture, _where, _drawn, _slow):
+        if ask.routed and part in (_picture, _where, _drawn):
             continue
         if part is _notices and not ask.later and not head.get("news"):
             continue

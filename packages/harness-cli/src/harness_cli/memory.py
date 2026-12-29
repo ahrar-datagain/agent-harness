@@ -17,9 +17,8 @@ from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import (
     ask,
-    moments,
+    folders,
     notes,
-    notice,
     old_archive,
     policy,
     retire,
@@ -498,7 +497,7 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
 
 def _describe(folder: ask.Folder) -> dict[str, Any]:
     store, seen = folder.store, folder.notes
-    file = notice.index_file(store) if store.present else None
+    file = folders.index_file(store) if store.present else None
     past = [one for one in seen if not one.current]
     standing = [_standing(one)[0] for one in seen]
     types = [one.note.type for one in seen if one.current]
@@ -535,7 +534,7 @@ def _describe(folder: ask.Folder) -> dict[str, Any]:
             "lines": file.lines,
             "budget_bytes": notes.INDEX_BUDGET_BYTES,
             "budget_lines": notes.INDEX_BUDGET_LINES,
-            "warning": file.share >= notice.WARN_SHARE,
+            "warning": file.share >= folders.WARN_SHARE,
             "lines_to_past_notes": list(retire.pointing(store, [one.rel for one in past])),
         },
         "beside": {str(path): _count(path) for path in stores.beside(store)},
@@ -622,8 +621,6 @@ def _status(args: argparse.Namespace) -> int:
     described.append(_describe(looked))
     copy, (reached, stay) = reach.copy, _reached(reach.config, looked, screen)
     copied = _describe(ask.look(reach.config, copy)) if copy.origin else None
-    readable = [*reach.given, reach.machine, copy]
-    own = {str(store.path) for store in reach.given}
     if args.json:
         document = {
             "provider": reach.provider,
@@ -633,7 +630,6 @@ def _status(args: argparse.Namespace) -> int:
             "copy": copied,
             "reached": dict(reached),
             "policy": described[-1]["policy"],
-            "lessons": [one._asdict() for one in moments.told(reach.config, readable)],
         }
         print(json.dumps(sharing.values(document), indent=1))
         return 0
@@ -656,10 +652,6 @@ def _status(args: argparse.Namespace) -> int:
         lines.append(f"  asked {copy.origin.name} successfully: {when}")
         lines += [f"  WARNING: {said}"] if (said := _copied(copy.origin)) else []
         described.append(copied)
-    lines += [
-        f"  {one.name}{' (project)' if one.store in own else ''}: said with {one.said:,} messages that lacked it, {one.there:,} had it themselves; last {_since(one.at)} ago"
-        for one in moments.told(reach.config, readable)
-    ]
     total = sum(info["notes"] for info in described)
     if total >= MANY:
         lines.append(f"WARNING: {total:,} notes. Every question reads them all, which takes seconds at this size")
