@@ -1389,7 +1389,7 @@ def line(item: Check) -> str:
 
 
 def run(command: str, argv: Sequence[str]) -> int:
-    """Never installs or repairs a blocking `PreToolUse` hook (the inbox), also not with `--fix` or `onboard`. A workspace in
+    """Never installs or repairs a blocking `PreToolUse` hook, also not with `--fix` or `onboard`. A workspace in
     doubt has its own line already, so its checks don't say it again."""
     usage = (
         f"Usage: uv run harness {command} [--json] [--checkout PATH] [--workspace PATH] [--pin-checkout]"
