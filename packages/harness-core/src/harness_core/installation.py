@@ -133,6 +133,21 @@ def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
         return None
 
 
+def trial_store(path: Path, code: Path) -> bool:
+    config = paths.resolve()
+    if not path.resolve().is_relative_to(config.home):
+        account = paths.resolve({})
+        if account.home != config.home and _launcher_there(account):
+            config = paths.resolve({"HOME": str(account.home), "XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME", "")})
+    prefix, _, reason = launcher_prefix(config)
+    if reason == "unmanaged_launcher" and os.environ.get("XDG_DATA_HOME"):
+        config = paths.resolve({"HOME": str(config.home)})
+        prefix, _, reason = launcher_prefix(config)
+    if prefix is not None:
+        return not code.resolve().is_relative_to(prefix)
+    return managed(config, Installation(None, None, reason))
+
+
 def version_said(config: paths.HarnessPaths) -> str:
     found = installed(config)
     if found.prefix is None or runs_from_installed(config, Path(__file__)) is not True:

@@ -617,7 +617,11 @@ def open_sqlite(
         return db
 
     if write:
-        return connect(path.as_uri() + "?mode=rwc")
+        from harness_core import trial_sqlite
+
+        db = trial_sqlite.connect(path, timeout=timeout, create=True, isolation_level=isolation_level)
+        db.text_factory = stored_text
+        return db
     whole = None if may_write(path) else _settled_store(path)
     if whole is None:
         return connect(path.as_uri() + "?mode=ro")

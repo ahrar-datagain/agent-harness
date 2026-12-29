@@ -72,9 +72,8 @@ def _open_cache_db(config: paths.HarnessPaths, workspace: Path, *, write: bool =
         if write:
             files.share_sqlite(conn)
             conn.execute("PRAGMA synchronous=NORMAL")
-            conn.executescript(_CACHE_DDL)
+            conn.executescript("BEGIN IMMEDIATE;" + _CACHE_DDL)
             os.chmod(path, 0o600)
-            conn.execute("BEGIN IMMEDIATE")
         with conn:
             yield conn
     finally:

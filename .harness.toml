@@ -76,6 +76,7 @@ move = ["packages/harness-core/src/harness_core/move_there.py"]
 version = ["packages/harness-core/src/harness_core/version_there.py"]
 
 [travels.stays]
+"files.py: trial_sqlite" = "only when opening a store for writing. Both workers only read the command samples"
 "user_timer.py: installation" = "only where a service is switched on, and that is at home"
 "move_there.py: words" = "only the installed harness tells a thread where it stood"
 "harness_results.py: pytest" = "it runs inside the project's own pytest"
