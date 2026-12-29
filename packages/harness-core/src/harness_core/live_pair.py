@@ -7,7 +7,6 @@ from pathlib import Path
 from harness_core import calm_git, desk, landing, live, parity, paths, readings
 from harness_core.promotion import Version
 
-PREFIX = "live.pair."
 _PART = re.compile(r"([a-f0-9]{64})\.([a-f0-9]{40}|[a-f0-9]{64})\.([a-f0-9]{40}|[a-f0-9]{64})")
 
 
@@ -28,7 +27,7 @@ def key(parts: Mapping[str, str]) -> str:
 
 def record(state: Path, parts: Mapping[str, str], now: float) -> None:
     name = key(parts)
-    desk.note(state, [f"{PREFIX}{name}.{repo}.{tip}" for repo, tip in parts.items()], now)
+    desk.note(state, [f"{desk.PAIRED}{name}.{repo}.{tip}" for repo, tip in parts.items()], now)
     desk.spread(state, now)
 
 
@@ -52,7 +51,7 @@ def groups(world: desk.World, repos: Version) -> dict[str, dict[str, str]]:
     sets: dict[str, dict[str, str]] = {}
     when: dict[str, float] = {}
     for token, mark in world.marks.items():
-        if token.startswith(PREFIX) and (match := _PART.fullmatch(token[len(PREFIX) :])):
+        if token.startswith(desk.PAIRED) and (match := _PART.fullmatch(token[len(desk.PAIRED) :])):
             name, repo, tip = match.groups()
             sets.setdefault(name, {})[repo] = tip
             when[name] = mark.first
