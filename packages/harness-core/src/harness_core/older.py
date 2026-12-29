@@ -295,8 +295,14 @@ def told(part: Row) -> dict[str, Word]:
     found: dict[str, Word] = {}
     for key, row in part.get("out", {}).items():
         its: Row = {**row, "kind": FOUND, "told": True} if row["kind"] == "was" else row
-        found[key] = Word(**{name: its[name] for name in Word._fields if name in its})
+        word = Word(**{name: its[name] for name in Word._fields if name in its})
+        found[key] = word._replace(weight=_weighs(word.weight))
     return found
+
+
+def _weighs(said: str) -> str:
+    """A weight that only a newer harness knows is a grave one until somebody has looked. All lists are put in order by it."""
+    return said if said in WEIGHTS else GRAVE[-1]
 
 
 def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[[Any], str]], time_: Callable[[Any], float]) -> Row:  # fmt: skip
@@ -487,7 +493,7 @@ def open_(state: Path, world: desk.World) -> list[Open]:
     """All that are open: those on a ticket, and those on their way there or without a project that has tickets."""
     all_ = parts(state, world)
     first: Row = [*all_.values()][0].get("board", {})
-    found = {key: Open(key, *row) for key, row in first.get("open", {}).items()}
+    found = {key: Open(key, _weighs(row[0]), *row[1:]) for key, row in first.get("open", {}).items()}  # fmt: skip
     had = first.get("had", {})
     words = [word for part in all_.values() for key, word in told(part).items() if key not in had]  # fmt: skip
     for word in sorted(words, key=lambda word: (word.kind != FOUND, word.at)):
