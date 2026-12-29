@@ -49,6 +49,7 @@ TEXTS: Final[dict[str, Text]] = {
     "reader": Text("reader", "", "The agent goes on where it would have stopped too early", never=WORDS + "it stands in for the person's answer"),
     "left running": Text("leftovers", "", "Nobody waits for a program that was stopped", never=WORDS + "a program that was stopped"),
     "same file": Text("same file", "", "Two don't write over each other", never=GRAVE + "somebody's unsaved work"),
+    "instruction size": Text("rules", r"`.*` has [\d,]+ (lines|bytes), over the limit", "Writers shorten instructions before a provider loses the end", never=WORDS + "the result of a check"),
     "written by a program": Text("rules", "", "A change goes where it stays", never=GRAVE + "a change that is lost with the next writing"),
     "migrations": Text("migrations", "", "Two don't take the same number", r"alembic|harness migration|/versions/|/migrations?/"),
     "captains": Text("captains", "", "The project lead sends the owner's wish to the captain who handles it", never=WORDS + "the addresses for reaching the captains"),

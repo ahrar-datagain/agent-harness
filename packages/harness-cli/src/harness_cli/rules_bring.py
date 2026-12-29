@@ -37,7 +37,7 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 from harness_core.late import day
 from harness_core.processes import finish_group
-from harness_core.rules_source import LEADS, Source, Wrong
+from harness_core.rules_source import ANTIGRAVITY_READS, LEADS, Source, Wrong
 from harness_core.rules_source import digest as _sha
 from harness_core.trip import Machine
 
@@ -51,7 +51,6 @@ YOUNG_S: Final = 600
 """A program that was changed so lately waits: somebody may still be at it."""
 TRIES_S: Final = 3600
 AWAY: Final = shared.ended(255)
-ANTIGRAVITY_READS: Final = 24_000
 TOLD_S: Final = 3 * 86_400
 _KINDS: Final = {"Claude Code": "claude", "Codex": "codex"}
 _PROBLEMS: Final = (HarnessError, OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError)  # fmt: skip

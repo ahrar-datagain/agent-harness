@@ -279,11 +279,34 @@ def _same(ask: Ask) -> str:
 
 
 def _written(ask: Ask) -> str:
-    """That a file with general rules is written by a program, and where a rule belongs instead."""
-    from harness_core import paths, radar, rules_source
+    from harness_core import inbox, radar, rules_source, said_once
 
-    changed = [one for call in edits(ask) for one in radar.edited_paths(call)]
-    return rules_source.by_hand(paths.resolve(), changed) if changed else ""
+    if ask.provider == "antigravity":
+        data = ask.payload
+        if radar.tool_failed(data) or radar.tool_failed(
+            {"tool_response": data.get("toolResponse")}
+        ):
+            return ""
+        folder = data.get("cwd") or data["workspacePaths"][0]
+        changed = radar.edited_paths(inbox.guard_input(data, True, Path(folder)))
+    else:
+        changed = [
+            one
+            for call in edits(ask)
+            if not radar.tool_failed(call)
+            for one in radar.edited_paths(call)
+        ]
+    if not changed:
+        return ""
+    files = dict.fromkeys(changed)
+    warnings = [
+        f"{said_once.EVERY}{issue['message']} {issue['next']}"
+        for name in files
+        if name.endswith(".md") and (issue := rules_source.too_long(Path(name)))
+    ]
+    if ask.provider == "antigravity":
+        return _joined(warnings)
+    return _joined((rules_source.by_hand(ask.state, files), *warnings))
 
 
 def _leads(ask: Ask) -> str:
@@ -604,8 +627,9 @@ type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
 _SAME: Final = ("same file", _same)
+_RULES: Final = ("rules", _written)
 # It takes 1 ms and `_waiting` 30, and after 12 the agent goes on.
-_STEP: Final = (_NEXT[0], _SAME, *_NEXT[1:])
+_STEP: Final = (_NEXT[0], _RULES, _SAME, *_NEXT[1:])
 _CAPTAINS: Final = ("captains", _captains)
 _PROMPT: Final = (
     _NEXT[0],
@@ -615,7 +639,6 @@ _PROMPT: Final = (
     ("leads", _leads),
 )
 _CHANGES: Final = (
-    ("rules", _written),
     ("migrations", _migrations),
     ("others", _others),
     ("faults", _faults),
@@ -701,7 +724,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("leads", _leads),
             *_TURN,
         ),
-        "PostToolUse": (("checks", _checks), _SAME, *_CHANGES),
+        "PostToolUse": (_RULES, ("checks", _checks), _SAME, *_CHANGES),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
         "PreToolUse": (

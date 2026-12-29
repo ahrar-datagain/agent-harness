@@ -371,6 +371,8 @@ class Front:
                         asked.looked.set()
                     if "said" not in row:
                         continue
+                    if came == "rules" and asked.provider == "antigravity":
+                        late = True
                     if (
                         late
                         and asked.who[0]

@@ -18,6 +18,7 @@ from harness_core import (
     neighbours,
     own_changes,
     paths,
+    rules_source,
     shared,
     threads,
 )
@@ -82,17 +83,20 @@ def instructions(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
     """An AGENTS.md that is read only in part. Of the machines on which an agent worked on it lately the first by name says so.
     Gemini also reads `.agents/rules`, so for it a file that goes on there is whole."""
     here, all_ = threads.machine(), said(config)
-    reads = {"Codex": _codex_bytes(config.home), "Gemini": 24_000}
+    reads = {
+        "Codex": _codex_bytes(config.home),
+        "Gemini": rules_source.ANTIGRAVITY_READS,
+    }
     with neighbours.opened(config.state) as db:
         names = dict[str, str](db.execute("SELECT id, name FROM machines").fetchall() if db else ())  # fmt: skip
     for main in shared.repositories(config).values():
         file = main / "AGENTS.md"
         size = file.stat().st_size if file.is_file() else 0
-        goes_on = any((main / ".agents/rules").glob("*.md"))
+        goes_on = (main / rules_source.CONTINUATION).is_file()
         lack = [f"{name} reads only its first {most:,} bytes" for name, most in reads.items() if size > most and not (goes_on and name == "Gemini")]  # fmt: skip
         if not lack:
             continue
         id_ = own_changes.identity(main)
         lately = [machine for machine, row in all_.items() if any(id_ in one["repos"] and now - one["last"] < WEEK_S for one in row.get("threads", {}).values())]  # fmt: skip
         if min(lately, key=lambda one: names.get(one, one), default="") == here:
-            yield Late(f"late.instructions.{id_}", f"The AGENTS.md of {main.name} is too long: {', '.join(lack)}. No agent is told that something is missing.", "Shorten it to the rules that hold now.")  # fmt: skip
+            yield Late(f"late.instructions.{id_}", f"The AGENTS.md of {main.name} is too long: {', '.join(lack)}.", "Shorten it to the rules that hold now.")  # fmt: skip

@@ -10,6 +10,7 @@ as a whole is used for nothing. docs/shared-rules.md has the form."""
 import hashlib
 import os
 import re
+import stat
 import time
 from collections.abc import Generator, Iterable, Mapping, Set
 from contextlib import contextmanager, suppress
@@ -451,8 +452,13 @@ SOON_S, AGAIN_S = 60, 600
 
 def said(config: paths.HarnessPaths, name: str) -> dict[str, Any]:
     """`here`: what was written on this machine. `brought`: which machine has what, only where the source is."""
+    return _said(config.state, name)
+
+
+def _said(state: Path, name: str) -> dict[str, Any]:
+    file = state / f"rules/{name}.json"
     with suppress(HarnessError, OSError):
-        return cast(dict[str, Any], files.read_state(config.state / f"rules/{name}.json", default={}))  # fmt: skip
+        return cast(dict[str, Any], files.read_state(file, default={}))
     return {}
 
 
@@ -511,10 +517,54 @@ def _behind(config: paths.HarnessPaths) -> bool:
     return any(other(*one) for one in known.get("stamps", {}).items()) or any(again(row, time.time()) for row in known.get("to", {}).values())  # fmt: skip
 
 
-def by_hand(config: paths.HarnessPaths, changed: Iterable[str]) -> str:
+CLAUDE_FILES: Final = ("CLAUDE.md", "CLAUDE.local.md")
+INSTRUCTIONS: Final = (*CLAUDE_FILES, "AGENTS.md", "GEMINI.md")
+ANTIGRAVITY_READS: Final = 24_000
+AGENTS_BYTES: Final = 28 * 1024
+CONTINUATION: Final = ".agents/rules/agents-md-continued.md"
+
+
+def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
+    if file.name not in INSTRUCTIONS and not (
+        file.parts[-3:-1] == (".agents", "rules") and file.name.endswith(".md")
+    ):
+        return None
+    try:
+        info = file.stat(follow_symlinks=root is None)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        size = info.st_size
+        unit, limit = "bytes", ANTIGRAVITY_READS
+        fix = "Move reference material out of the instructions."
+        if file.name in CLAUDE_FILES:
+            unit, limit = "lines", 200
+        elif file.name == "AGENTS.md" and size > limit:
+            if size > AGENTS_BYTES or (file.parent / CONTINUATION).is_file():
+                limit = AGENTS_BYTES
+            else:
+                fix = f"Shorten it or generate `{CONTINUATION}` beside it for Antigravity."
+        counts = {"bytes": size}
+        if unit == "lines" or (root and size > limit):
+            with file.open("rb") as lines:
+                counts["lines"] = sum(1 for _ in lines)
+        if (count := counts[unit]) <= limit:
+            return None
+        path = file.relative_to(root) if root else file
+        return {
+            "path": str(path),
+            **counts,
+            f"recommended_max_{unit}": limit,
+            "message": f"`{path}` has {count:,} {unit}, over the limit of {limit:,} {unit}.",
+            "next": fix,
+        }
+    except OSError, ValueError:
+        return None
+
+
+def by_hand(state: Path, changed: Iterable[str]) -> str:
     """For whoever has just changed a file that is written from elsewhere: where the source is."""
-    here = said(config, "here")
-    ours = [one for one in dict.fromkeys(changed) if one in here.get("wrote", {})]
+    here = _said(state, "here")
+    ours = [one for one in changed if one in here.get("wrote", {})]
     if not ours:
         return ""
     rules = '`harness rules say "…"` with the person\'s own words puts a rule in its place, for every provider and machine. `harness rules why WORDS` has the reason of one'  # fmt: skip
