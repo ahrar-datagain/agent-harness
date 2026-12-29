@@ -1,4 +1,4 @@
-"""One private host ledger of the runs in T3, for which versions work here and how often a line stops."""
+"""One private host ledger of the runs in T3, for how often a line stops and why."""
 
 import json
 import os
@@ -19,7 +19,6 @@ from harness_core.errors import HarnessError
 DAY = 86400
 STOP_DAYS = 14
 RETENTION_DAYS = 180
-MAX_SYNC_AGE = DAY
 STEPS_KEPT_DAYS = 2
 """T3 surely keeps a run's steps so long after its end (`SUBAGENT_IDLE_DAYS` in its StepRetention.ts)."""
 MAX_ROWS = 50_000
@@ -63,20 +62,6 @@ PRAGMA user_version=1;
 """
 
 
-# What a version did. Every session start asks for it.
-INDEXES = (
-    (
-        "versions",
-        "instance,configured_model COLLATE NOCASE,version,completed_at,status,parent_thread_id",
-        "",
-    ),
-    (
-        "silent",
-        "instance,configured_model COLLATE NOCASE,completed_at",
-        " WHERE answered='[]' AND status='failed'",
-    ),
-    ("lines", "instance,line,completed_at", ""),
-)
 # Added to a ledger from before them by the first write.
 _ADDED = ("attempt", "answered", "version")
 _LONGER = "lower(i.configured_model||'-'||i.effort)"
@@ -661,8 +646,9 @@ def _sync(size: int, now: float) -> dict[str, Any]:
         mark = state["stop_rules"] if "stop_rules" in state.keys() else ""
         if _has(db, "sync_failure"):
             db.execute("DELETE FROM sync_failure")
-        for name, columns, where in INDEXES:
-            db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON runs({columns}){where}")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS lines ON runs(instance,line,completed_at)"
+        )
         recheck = mark != _mark(rules, state["synced"])
         resumed = mark == _mark(rules, state["synced"], pending=True)
         after = state["refresh"] if resumed or not recheck else 0
@@ -798,27 +784,3 @@ def unread_names(names: catalog.Catalog) -> dict[str, Any]:
         ],
         "unchecked": unchecked,
     }
-
-
-def stopped(db: sqlite3.Connection) -> dict[str, Any] | None:
-    """Why nothing may be decided from this record of runs by itself, or None if it may.
-
-    A person can still decide. The code goes into the message they get. Whoever decides
-    asks once more under the lock of what the decision is written to.
-    What makes the record unreadable comes first. One that failed to be renewed, or that is only old, is still whole, and a
-    person's word may ask it for a new failure.
-    """
-    state = db.execute("SELECT * FROM state").fetchone()
-    now = now_seconds()
-    last = _last_sync(db, now)
-    if state is None or last is None:
-        return {"code": "no_sync"}
-    if state["synced"] > now:
-        return {"code": "sync_ahead"}
-    if state["pending"] or not _follows_rules(state):
-        return {"code": "sync_pending", **last}
-    if last["error"]:
-        return {"code": "sync_failed", **last}
-    if last["age_seconds"] > MAX_SYNC_AGE:
-        return {"code": "sync_old", **last}
-    return None

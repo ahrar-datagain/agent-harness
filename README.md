@@ -216,7 +216,7 @@ and never keep an agent from working.
 | --- | --- |
 | `harness consult` | Picks a reviewer of another provider than the author and writes the brief: the change, its callers, the rules of the project, what was promised |
 | `harness consult --mode second-opinion` | The same for a plan or a problem nobody gets out of |
-| `harness roster` | Which models are there, how often each stopped here and why, and which version is in use. A new version is tried first, and a person can always go back |
+| `harness roster` | Which models are there, how often each stopped here and why, and which version is in use. A family follows the newest eligible version unless a person chooses one |
 
 ### Screens and walks
 
