@@ -35,7 +35,8 @@ from harness_core.leak.repository import OID
 type Row = dict[str, Any]
 type Key = tuple[str, bool]
 type Batch = tuple[str, list[str], str]
-type Object = tuple[str, str]  # Git mode and blob ID
+type Object = tuple[str, str]
+"""Git's mode, and the ID of the blob."""
 
 UNBOUND = "proof_inputs_unbound"
 CHANGED = "test_plan_changed"
@@ -65,8 +66,8 @@ def _parse_settings(
 
 
 def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
+    """Limits for silence aren't part of it: they can't change which tests and command a finished run required."""
     policy = policy.original or policy
-    # Idle limits cannot change which tests and command a finished run required.
     return _SETTINGS_VERSION + _digest(
         (
             _SETTINGS_VERSION,
@@ -80,7 +81,8 @@ def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
 def _committed_settings(
     repo: Path, path: str, revision: str, ref: str
 ) -> tuple[bytes, bytes] | None:
-    """Read the pinned blob and check that its line still names the same commit."""
+    """Read the pinned blob and check that its line still names the same commit. `cat-file` can't tell an entry that isn't there
+    from an object that can't be read, so on a miss Git walks this one path."""
     name = revision.encode("ascii") + b":" + os.fsencode(path)
     response = parity.read(
         repo,
@@ -101,8 +103,6 @@ def _committed_settings(
     ):
         raise ValueError("missing or changing settings commit")
     if entry == name + b" missing":
-        # cat-file cannot distinguish an absent entry from an unreadable
-        # object. Ask Git to walk this one path only on a miss.
         if parity.read(repo, "ls-tree", "-z", revision, "--", ":(literal)" + path):
             raise ValueError("unavailable settings object")
         return None
@@ -135,7 +135,10 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
     """Only a fallback or remote default can name the policy's starting point.
 
     A name that would, and that Git cannot read, approves nothing. What comes after it was never asked about. The same
-    where the branch that is checked out is damaged, because nobody knows what it follows."""
+    where the branch that is checked out is damaged, because nobody knows what it follows. Where any name can be missing, it can
+    be the one that would count. If the server's own line is damaged, nobody knows whether that is the one this branch follows.
+    One that Git can't read isn't in `refs`, and then nobody knows which settings are approved. A new repository has neither a
+    line nor a commit. A HEAD on no branch still has a commit, and a failed read is no empty set."""
     warned: list[str] = []
     raw = parity.read(
         repo,
@@ -166,7 +169,6 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
                 upstream, head = tracking, sha
     broken = damaged_names.ways(repo, warned, refs, decides=True)
     if damaged_names.REST in broken:
-        # Any name can be missing, also the one that would count.
         raise parity.Damaged(broken[damaged_names.REST])
 
     def default(remote: str) -> str:
@@ -188,14 +190,12 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         if upstream in (*parity.FALLBACK_LINES, origin):
             line = upstream
         elif origin == parity.REMOTE + "origin/HEAD":
-            # Nobody knows whether that is the one this branch follows.
             line = origin
     if not line and (defaults or broken):
         remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
         if len(remotes) == 1:
             line = default(parity.REMOTE + remotes[0])
     if line:
-        # One that Git cannot read is not in there. Then nobody knows which settings are approved.
         return refs, line, refs[line]
     if any(ref.startswith(parity.REMOTE) for ref in (*refs, *broken)):
         return None
@@ -203,8 +203,6 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         if local in (*refs, *broken):
             return refs, local, refs[local]
     if not head:
-        # A new repository has neither a line nor a commit. A detached
-        # HEAD still has a commit, and a failed Git read is not an empty set.
         if (
             not raw
             and not broken
@@ -220,6 +218,7 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
 
 
 def _owner_settings(root: Path) -> ApprovedSettings:
+    """It follows one redirect, and only from the committed policy on the trusted line."""
     repo = next((p for p in (root, *root.parents) if os.path.lexists(p / ".git")), None)
     if repo is None:
         return ApprovedSettings(owner=root)
@@ -231,7 +230,6 @@ def _owner_settings(root: Path) -> ApprovedSettings:
         if not revision:
             return ApprovedSettings(root, issue="unborn")
         path = (root / ".harness.toml").relative_to(repo).as_posix()
-        # One redirect, only from the committed policy on that trusted line.
         original = None
         for first in (True, False):
             entry = _committed_settings(repo, path, revision, line)
@@ -267,7 +265,9 @@ def _owner_settings(root: Path) -> ApprovedSettings:
 
 
 def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSettings]:
-    """First committed policy in rank order, once per owning folder, never a mirror."""
+    """First committed policy in rank order, once per owning folder, never a mirror. The file of a plain folder as it is now
+    comes before the one of its member. Without it the search for a committed policy goes on. A line without a settings file
+    still requires the default command, and an owner further down can still supply committed settings."""
     if not repos:
         return {}
     if workspace_policy.doubt(ws):
@@ -282,8 +282,6 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
             if root not in seen:
                 seen[root] = _owner_settings(root)
             chosen = seen[root]
-            # A real plain container's live file overrides its member. With
-            # no such file, continue looking for a committed policy.
             if chosen.issue or (
                 chosen.owner == root
                 and not chosen.revision
@@ -292,8 +290,6 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
                 result[repo] = chosen
                 break
             if chosen.revision:
-                # A line without a settings file still requires the default command.
-                # A lower-ranked owner can still supply committed settings.
                 result[repo] = chosen
             if chosen.policy:
                 try:
@@ -318,7 +314,7 @@ def _names(python: list[str], node: list[str]) -> set[str]:
 
 
 def _live_file(path: Path) -> os.stat_result | None:
-    # hash-object follows links, including links in place of a directory.
+    """`hash-object` follows links, also one in place of a folder, so there may be none."""
     if path.resolve() != path:
         raise ValueError("linked proof input")
     try:
@@ -350,7 +346,7 @@ def _index_modes(repo: Path, names: set[str]) -> dict[str, str] | None:
 
 
 def _stdin_path(name: str) -> bytes:
-    # Git's --stdin-paths accepts C-quoted names, but has no NUL mode.
+    """Git's `--stdin-paths` takes names in quotes as C has them, but has no mode with NUL."""
     raw = os.fsencode(name).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
     return b'"' + raw.replace(b"\n", b"\\n").replace(b"\r", b"\\r") + b'"\n'
 
@@ -443,11 +439,11 @@ def _plan(row: Row) -> Row:
 
 
 def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str], int]:
+    """The files of a plain folder have no Git, so none of them is what the settings of a repository beside them are about."""
     if reason == POLICY_DIRTY:
         return [".harness.toml"], 1
     plan = _plan(receipt)
     if reason == LOCAL and plan.get("scope") == "plain" and plan.get("settings_issue"):
-        # Its files have no Git, so none of them is what the settings of a repository beside them are about.
         return [".harness.toml"], 1
     if reason == LOCAL or (reason in (UNBOUND, GIT_UNAVAILABLE) and "reason" in plan):
         sample = plan.get("paths")
@@ -630,7 +626,8 @@ def observe(
     fingerprint: receipts.TreeFingerprint,
     ws: Path,
 ) -> Observation:
-    """Observe the explicit inputs independently of the wider status scan."""
+    """Observe the explicit inputs independently of the wider status scan. The sources of the runner count too, if this
+    repository supplies the runner itself."""
     observations: Observation = {}
     for repo, targets in grouped.items():
         batch = plans.get(repo, [])
@@ -640,7 +637,6 @@ def observe(
         )
         names.update(targets)
         if batch:
-            # Bind runner sources if this repository supplies the runner itself.
             for path in (
                 Path(verify_plan.__file__),
                 Path(mapped_runner.__file__),
@@ -663,7 +659,8 @@ def _local_key(
     approvals: dict[Path, ApprovedSettings],
     inputs: Observation,
 ) -> str:
-    """Bind local steps to explicit files and the requirements checked at recording."""
+    """Bind local steps to explicit files and the requirements checked at recording. A committed line without a settings file
+    still requires the default runner."""
     members: Row = {}
     for repo, approval in approvals.items():
         files = inputs[repo]
@@ -672,7 +669,6 @@ def _local_key(
         ):
             return ""
         owner = repo.relative_to(ws).as_posix()
-        # A committed line without a settings file still requires the default runner.
         requirements = (
             _effective_digest(approval.policy, owner, grouped[repo])
             if approval.policy
@@ -790,7 +786,10 @@ def record(
     *,
     check_deletions: bool,
 ) -> Row:
-    """Keep local diagnostics separate from the inputs compared at close."""
+    """Keep local diagnostics separate from the inputs compared at close. The files of a plain folder can't be compared with
+    anything, but the repositories inside still have a tree. Their paths also show that every repository of the run was compared
+    before this was written. Which tests were chosen for which source is kept, to prove that a branch ran additional ones. The
+    key of the plan binds both lists."""
     outside: set[str] = set()
     unbound: set[str] = set()
     without_tree: set[str] = set()
@@ -808,7 +807,6 @@ def record(
         if verify_inputs.without_git(repo) and all(
             p.inputs.scope == "plain" for p in batch
         ):
-            # There is nothing to compare these with. The repositories inside still have a tree.
             without_tree.update((Path(owner) / name).as_posix() for name in targets)
             continue
         if tree is None:
@@ -851,8 +849,6 @@ def record(
             content=_digest(files),
             settings=_effective_digest(policy, owner, targets),
         )
-        # Keep the association needed to prove that a branch ran additional
-        # tests for these sources. The plan key binds both lists.
         member["selected"] = {name: sorted(tests) for name, tests in choices.items()}
         member["runners"] = {kind: declaration for kind, _, declaration in batches}
         approval = approvals[repo]
@@ -894,7 +890,6 @@ def record(
             **_sample(unbound),
         }
     if without_tree:
-        # The paths also show that every repository of the run was compared before this was written.
         return {
             "version": 1,
             "scope": "plain",
@@ -951,7 +946,8 @@ def _array(value: object) -> list[Any]:
 
 
 def _precheck(row: Row, need: bool) -> str | None:
-    """Only historical rows with no current execution or scope may close as legacy."""
+    """Only historical rows with no current execution or scope may close as legacy. Without members nothing was compared,
+    whatever the rest of the plan says."""
     raw: object = row.get("steps")
     if (
         not row.get("ok")
@@ -992,7 +988,6 @@ def _precheck(row: Row, need: bool) -> str | None:
         return "" if cast(Row, plan).get("scope") == "untested" else UNBOUND
     if cast(Row, plan).get("scope") not in ("tree", "local", "moved", "unknown"):
         return UNBOUND
-    # Without them nothing was compared, whatever the rest of the plan says.
     return None if cast(Row, plan).get("members") else UNBOUND
 
 
@@ -1132,12 +1127,13 @@ def _check(
     policy: verify_policy.VerifyPolicy,
     approved: dict[Path, ApprovedSettings],
 ) -> str:
+    """A file that is gone was seen to be missing in the tree. It stays in the digest, but must not come back into the choice of
+    tests. Older receipts have no digest for each path. The same one for all settings is enough, and a missing one doesn't mean
+    that they are equal."""
     expected: list[Batch] = []
     for member in members:
         owner, tree = member["owner"], member["tree"]
         files = inventory[owner, tree]
-        # A deletion is an observed absence in the tree. It remains in the
-        # input digest, but must not be reintroduced into test selection.
         deleted = set(member["targets"]) - files.keys()
         targets = [
             name
@@ -1182,8 +1178,6 @@ def _check(
         if gap:
             return _PolicyDifference(gap)
         if authority.policy is None and not authority.issue:
-            # Older receipts predate path-scoped digests. Accept an unchanged
-            # canonical digest but do not infer equality from a missing one.
             if "settings" in member:
                 if member["settings"] != _effective_digest(
                     policy, owner, member["targets"]
@@ -1227,6 +1221,7 @@ def _check(
 
 
 def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
+    """What is missing or incomplete in Git's objects can't be replaced by the files at hand."""
     if not asks:
         return {}
     ws = ws.resolve()
@@ -1270,7 +1265,6 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
             unavailable.add(owner)
             continue
         except ValueError:
-            # Missing or incomplete object data cannot be replaced by working files.
             objects = {}
         inventory.update({(owner, tree): files for tree, files in objects.items()})
     for key, (row, members) in pending.items():
