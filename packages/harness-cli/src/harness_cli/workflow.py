@@ -16,6 +16,7 @@ from harness_core import (
     colophon_tickets,
     consult,
     context_pack,
+    desk,
     leak,
     locks,
     migration_giver,

@@ -95,7 +95,8 @@ read once:
   The list keeps the full 14 days of results for you and whoever takes over. A machine with the previous version
   can see only the last turn it knows about. A receipt from it keeps its original recipient and message ID.
 - Whoever has written or said something to its lead is not told on, also if a later report has taken the place of that one, or if
-  T3 has brought the result (`delegate_task`, `notifyOnCompletion`). A message to anybody else, such as whoever checks its
+  T3 has brought the result (`delegate_task`, `notifyOnCompletion`). What came as a message counts as read, also for whoever leads after
+  you. A message to anybody else, such as whoever checks its
   commit, is no word to the lead. Nor is one told on whose command still runs in the background, and T3 tells of its own
   children itself. A thread that has failed lies on [the desk](desk.md) as stuck,
   and one whose account is empty [goes on by itself](desk.md#an-empty-account).

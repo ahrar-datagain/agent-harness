@@ -282,16 +282,26 @@ class Known:
         return max(its, key=lambda one: (one.unit != "", one.when), default=None)
 
     def _words(self, lead: Address, unit: str) -> list[list[Stop]]:
-        """What was said of this unit at a shell, and what its lead has said, each the newest last."""
-        its = sorted(self.stops, key=lambda one: one.when)
-        its = [one for one in its if one.unit in (unit, "")]
-        shell = [one for one in its if not one.who[1]]
-        return [shell, [one for one in its if self.world.now(one.who) == lead]]
+        """What was said of this unit at a shell, by its lead, and by its name by each lead over that one, each the newest last."""
+        from harness_core import who_hears
+
+        said: dict[str, list[Stop]] = {}
+        for one in sorted(self.stops, key=lambda one: one.when):
+            who = self.world.now(one.who)
+            if one.unit not in (unit, ""):
+                continue
+            if not one.who[1] or who == lead or one.unit and who_hears.over(self.world, who, lead):  # fmt: skip
+                said.setdefault(one.who[1] and who[1], []).append(one)
+        return list(said.values())
 
     def stopped(self, lead: Address, unit: str) -> Stop | None:
-        """Nobody but whoever has stopped it lets it go on: a lead does not lift what the owner has said."""
-        last = [words[-1] for words in self._words(lead, unit) if words]
-        return next((one for one in last if one.stops), None)
+        """Nobody but whoever has stopped it lets it go on: a lead does not lift what the owner has said. A piece that was dropped by its name
+        stays so until its name is said again, whatever is said of all of them, and that goes before a stop of all."""
+        held: list[Stop] = []
+        for words in self._words(lead, unit):
+            named = next((one for one in reversed(words) if one.unit), words[-1])
+            held += [one for one in [named if named.stops else words[-1]] if one.stops]
+        return next((one for one in held if one.unit), held[0] if held else None)
 
     def renewed(self, lead: Address, unit: str, plans: bool = True) -> float:
         """Since when the rounds of a unit count: somebody has let it go on, or has named another reader for it."""
@@ -523,10 +533,8 @@ def planned(state: Path, lead: Address, units: Collection[str], target_: Row, jo
 
 
 def says(state: Path, who: Address, units: Collection[str], stops: bool, now: float) -> None:  # fmt: skip
-    """No reader begins any more, or readers may begin again. The newest word counts."""
+    """No reader begins any more, or readers may begin again. A word on all of them leaves what was said of a piece by its name."""
     with writing(state) as db:
-        if not units:
-            db.execute("DELETE FROM reading_stops WHERE who = ?", (who[1],))
         db.executemany(
             "INSERT OR REPLACE INTO reading_stops VALUES(?, ?, ?, ?)",
             [(who[1], unit, int(stops), now) for unit in units or [""]],

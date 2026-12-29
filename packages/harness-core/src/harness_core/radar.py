@@ -1087,6 +1087,7 @@ def claim_paths(
         for c in _around_for_a_hook(config, ws, ts)
         if c.path in normalized and c.thread_id not in mine
     ]
+    peers = [c for c in _let_go(peers, cutoff) if c.updated_at >= cutoff]
     holders, me = reported_claims(peers, viewer=actor.thread_id, viewer_host=contact)
     return normalized, [c for c in holders if c.thread_id != me]
 
@@ -1213,15 +1214,34 @@ def _read_claims(
     ts = int(time.time()) if now is None else now
     ask = _around_for_a_hook if for_hook else claims_from_around
     around = ask(config, ws, now=ts)
+    claims, contact = list[ClaimRecord](), ""
     with open_db(config, ws, write=False) as conn:
         cfg = effective_settings(conn)
-        if conn is None:
-            return around, cfg, ""
-        cutoff = 0 if include_expired else ts - int(cfg["lease_minutes"]) * 60
-        claims, contact = _claims_since(conn, cutoff, ts, viewer)
+        cutoff = ts - int(cfg["lease_minutes"]) * 60
+        since = 0 if include_expired else cutoff
+        if conn is not None:
+            claims, contact = _claims_since(conn, since, ts, viewer)
     here = {(c.path, c.thread_id) for c in claims}
     claims += [c for c in around if (c.path, c.thread_id) not in here]
-    return claims, cfg, contact
+    claims = _let_go(claims, cutoff)
+    return [c for c in claims if c.updated_at >= since], cfg, contact
+
+
+def _let_go(claims: list[ClaimRecord], cutoff: int) -> list[ClaimRecord]:
+    """Who has closed or stopped a thread has ended the lease of its claims, whatever time was left. In doubt it goes on."""
+    from harness_core import threads
+
+    names = {one for c in claims for one in (c.thread_id, c.message_thread_id) if one}
+    try:
+        over = threads.over(names) if names else set[str]()
+    except _UNREAD:
+        return claims
+    return [
+        replace(c, updated_at=min(c.updated_at, cutoff - 1))
+        if over & {c.thread_id, c.message_thread_id}
+        else c
+        for c in claims
+    ]
 
 
 def _claims_since(
