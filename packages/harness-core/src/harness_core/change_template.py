@@ -8,6 +8,7 @@ from html import escape
 from itertools import zip_longest
 from pathlib import Path
 from string import Template
+from textwrap import wrap
 
 from harness_core import board, leak, ticket_back, ways_go, wish_to_live, words
 from harness_core.neighbours import Row
@@ -207,6 +208,46 @@ def omitted(row: Row, why: str) -> None:
         print(f"{row['tip'][:12]}: {why}", file=sys.stderr)
 
 
+def _flowchart(source: str) -> str:
+    flow = re.fullmatch(r'flowchart TD\n  given\["([\w ,.-]+)"\] --> answer\["([\w ,.-]+)"\]', source)
+    if not flow:
+        return ""
+    top = 1
+    body = ""
+    for n, label in enumerate(flow.groups()):
+        if n:
+            body += f'<path d="M130 {top}v22m-5 -5 5 5 5 -5" stroke="currentColor" fill="none" stroke-width="1.5"/>'
+            top += 23
+        lines = [line for part in label.split(", ") for line in wrap(part, width=27)]
+        height = 18 * len(lines) + 16
+        fill = "var(--primary-soft)" if n else "var(--surface)"
+        body += f'<rect x="1" y="{top}" width="258" height="{height}" rx="4" fill="{fill}" stroke="var(--border-strong)"/>'
+        for i, line in enumerate(lines):
+            body += f'<text x="130" y="{top + 22 + i * 18}" fill="currentColor">{escape(line)}</text>'
+        top += height
+    alt = escape(f"{flow[1]}. {flow[2]}.")
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 {top + 1}" style="display:block;width:100%;max-width:20rem" font-size="14" text-anchor="middle" role="img" aria-label="{alt}" data-mermaid="{escape(source)}">{body}</svg>'
+
+
+def _models(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
+    result = ""
+    for model in row.get("models", ()):
+        text = "\n".join(model)
+        if names.search(text) or leak.scan_text(rules, text).hits:
+            row["private_model"] = True
+            continue
+        before, now = (_flowchart(f'flowchart TD\n  given["{model.given}"] --> answer["{answer}"]') for answer in (model.before, model.now))
+        if before and now:
+            result += f"""<section class="shots-section" data-model>
+<h2>{escape(model.question)}</h2>
+<p class="note">{escape(model.promise)}</p>
+<div class="shots" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))">
+<figure><figcaption>Before</figcaption>{before}</figure>
+<figure class="now"><figcaption>Now</figcaption>{now}</figure></div>
+<p class="note">Both diagrams show what the model predicts.</p></section>"""
+    return result
+
+
 def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
     aliases: dict[str, str] = {}
 
@@ -265,6 +306,10 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
             if ticket and not row.get("hide_text"):
                 comparison += f'<p class="note">See the full comparison in <a href="{ticket_back.address(key)}">{key}</a>.</p>'
         example = "<section>" + comparison + "</section>"
+    if models := _models(row, rules, names):
+        if example == f"<section><h2>{_EMPTY}</h2></section>":
+            example = ""
+        example += models
     more = (
         _ways(
             {
