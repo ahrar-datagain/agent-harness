@@ -67,8 +67,8 @@ lines that changed. It says at the top whether it is complete.
 It needs the copy and a clone of the project from its server, and asks nobody. The text of a piece has the command near its top.
 
 ```sh
-harness copies back shop t3/fix --to ~/shop-fix --repo ~/shop
-harness copies back shop 1f0c22aa91d3 --to ~/shop-stash --repo ~/shop --from /mnt/copy
+harness copies back acme t3/fix --to ~/acme-fix --repo ~/acme
+harness copies back acme 1f0c22aa91d3 --to ~/acme-stash --repo ~/acme --from /mnt/copy
 ```
 
 `--repo` is the clone. Without it the project's own folder counts, as on the machine that wrote the copy. `--from` is the

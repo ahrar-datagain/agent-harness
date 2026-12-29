@@ -1,9 +1,3 @@
-"""Look into a folder of notes without ever following a link.
-
-What the harness reads of a folder it reaches from the folder's own open handle, one name at a time. A folder or a file
-that somebody puts in place of another while a command runs is then not found. It never leads elsewhere.
-"""
-
 import contextlib
 import hashlib
 import os
@@ -19,9 +13,7 @@ from harness_core.memory import notes
 from harness_core.memory.stores import Store
 
 AREA: Final = ".harness"
-"""The harness's own corner of a folder of notes. Nothing in it is a note."""
 MARKS: Final = "retired"
-"""In that corner: one small file for each version of a note that somebody retired by name (`retire`)."""
 _MARK: Final = re.compile(r"[0-9a-f]{64}")
 
 type Signature = tuple[int, int, int, int]
@@ -32,28 +24,19 @@ class File:
     data: bytes
     info: os.stat_result
     whole: bool
-    """``data`` is all of it. Of a file over the size limit only the first bytes are kept."""
     sha: str
-    """The digest of everything in the file, whatever the size limit is."""
 
 
 @dataclass
 class Listing:
-    """What is in a folder of notes, by name. Two equal ones, with the reading between them, are one moment."""
-
     notes: dict[str, Signature] = field(default_factory=dict[str, Signature])
     marks: dict[str, int] = field(default_factory=dict[str, int])
-    """When each mark was made, in nanoseconds."""
     index: bool = False
-    """There is a hand-kept index file."""
     unopened: int = 0
-    """Credential-looking names. These files are never opened."""
     linked: int = 0
     other: int = 0
     unreadable: int = 0
-    """Folders that this user may not open."""
     moving: int = 0
-    """Names that were gone again before anybody could look."""
 
 
 def sha256(data: bytes) -> str:
@@ -61,7 +44,6 @@ def sha256(data: bytes) -> str:
 
 
 def signature(info: os.stat_result) -> Signature:
-    """What changes with every save. The change time is there because a program can set the other time back."""
     return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
 
 
@@ -75,17 +57,13 @@ def opened(store: Store) -> Generator[int]:
 
 @contextlib.contextmanager
 def below(top: int, rel: str) -> Generator[int | None]:
-    """The folder ``rel`` in an open store. ``None`` when it is not there, or is no plain folder of this user. One that
-    may not be opened raises ``PermissionError``."""
     if not rel:
         yield top
         return
     with contextlib.ExitStack() as stack:
         inside = None
         try:
-            inside = stack.enter_context(
-                _directories.steps(top, rel.split("/"), owner="user", missing="none")
-            )
+            inside = stack.enter_context(_directories.steps(top, rel.split("/"), owner="user", missing="none"))
         except _directories.Refused as refusal:
             if isinstance(refusal.error, PermissionError):
                 raise refusal.error from None
@@ -94,7 +72,6 @@ def below(top: int, rel: str) -> Generator[int | None]:
 
 @contextlib.contextmanager
 def marks(top: int) -> Generator[int]:
-    """The folder of marks in an open store. It is made where it is missing."""
     for above, name in (("", AREA), (AREA, MARKS)):
         with below(top, above) as where:
             if where is not None:
@@ -106,11 +83,7 @@ def marks(top: int) -> Generator[int]:
         yield where
 
 
-def listing(
-    top: int, closed: Callable[[str], bool] = notes.credential_named
-) -> Listing:
-    """Every note and every mark by name, with what changes when it is saved. No file is opened. `closed` says which
-    names stay away from every reader."""
+def listing(top: int, closed: Callable[[str], bool] = notes.credential_named) -> Listing:
     found = Listing()
     pending = [""]
     while pending:
@@ -168,8 +141,6 @@ def _sort(
 
 
 def read(top: int, rel: str, *, most: int, head: int = 0) -> File | None:
-    """A plain file as it stands. ``None`` when it is not there, is not a plain file, or changed while it was read. Of one
-    over ``most`` bytes only the first ``head`` are kept. One that may not be opened raises ``PermissionError``."""
     folder, _, name = rel.rpartition("/")
     with below(top, folder) as inside:
         if inside is None:

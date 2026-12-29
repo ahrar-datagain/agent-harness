@@ -1,9 +1,3 @@
-"""The service that sees the commits of a person in a shell, where no hook says anything.
-
-It is the same process that a hook starts, only that it stays. It looks every ten seconds, and every three while an agent
-works. That costs less than to begin anew once a minute. It ends by itself every ten minutes, and systemd starts it again, so
-a new harness comes to something."""
-
 from typing import Final
 
 from harness_core.user_timer import Stays

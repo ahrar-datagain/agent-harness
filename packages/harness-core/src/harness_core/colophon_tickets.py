@@ -1,10 +1,3 @@
-"""Direct Colophon CLI ticket client with leak gating and workspace project discovery.
-
-Uses the authenticated `colophon` CLI directly when signed in (zero manual `user.toml`
-ceremony), falls back gracefully when offline or unauthenticated, and never hardcodes
-private project keys or internal URLs in harness source.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -42,7 +35,6 @@ MAX_ASSIGNEE_CHARS: Final = 254
 FIELD_ID_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 _LABEL_RE: Final = re.compile(r"[^\s,]{1,64}")
 _ADDRESS_RE: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}")
-# What Colophon's client takes as a conversation: exactly these members beside `kind`.
 _CONVERSATIONS: Final = {
     "t3": {"environment_id": _ADDRESS_RE, "thread_id": _ADDRESS_RE},
     "native": {
@@ -51,11 +43,7 @@ _CONVERSATIONS: Final = {
     },
 }
 
-# Names an issue type can require that `colophon issue create` (0.20.0) has no option to send.
-UNSENDABLE_ON_CREATE: Final = frozenset(
-    {"components", "fix_versions", "affects_versions", "due", "estimate", "remaining"}
-)
-# Names every create already satisfies.
+UNSENDABLE_ON_CREATE: Final = frozenset({"components", "fix_versions", "affects_versions", "due", "estimate", "remaining"})
 _ALWAYS_PRESENT: Final = frozenset({"summary", "type", "status", "reporter"})
 REASON_MAX_CHARS: Final = 500
 _REASON_SCAN_CHARS: Final = 4000
@@ -64,23 +52,10 @@ WITHHELD: Final = (
     "(withheld: this workspace's leak rules do not allow Colophon's answer to be shown here, or could "
     "not check it. To read it, run the same colophon command yourself.)"
 )
-"""In place of an answer that isn't shown. The same everywhere, and it says what to do."""
 _ANSI_RE: Final = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 class TicketCallError(HarnessError):
-    """A ticket call that Colophon refused, or a create its own configuration shows it would refuse.
-
-    ``reason`` is Colophon's own answer after `ticket_reason` cleaned it. It stays out of ``detail``, where
-    the value-free renderer redacts free text, so a command prints it on purpose and nothing prints it by accident.
-    ``hints`` are the commands that supply what was refused, when they are known.
-
-    ``uncut`` is the same answer before it was bounded. A call that holds no workspace rules has screened
-    it with the built-in rules only, so nothing shows it as it is. A place that holds the workspace's rules
-    passes it to `ticket_reason` with them, which reads all of it and then bounds it. Everything else reads
-    ``reason``, which is never longer than it was before this field existed.
-    """
-
     reason: str = ""
     hints: tuple[str, ...] = ()
     uncut: str = ""
@@ -105,22 +80,11 @@ def _bounded(cleaned: str) -> str:
     return cleaned
 
 
-def ticket_reason(
-    text: str, ruleset: leak.Ruleset | None = None, *, hide: Sequence[str] = ()
-) -> str:
-    """Colophon's answer as one printable line: no control characters, bounded, withheld on a leak-screen hit.
-
-    The answer can echo ticket text, so it passes the same screen as outbound text before anything shows or
-    keeps it. The screen reads more than the part that is kept, so a cut cannot print half of a secret.
-    ``hide`` names values that were sent and must not be shown even when the answer repeats them.
-    A withheld answer is `WITHHELD`, the one sentence that says what to do instead.
-    """
+def ticket_reason(text: str, ruleset: leak.Ruleset | None = None, *, hide: Sequence[str] = ()) -> str:
     return _bounded(_screened(text, ruleset, hide))
 
 
 def _screened(text: str, ruleset: leak.Ruleset | None, hide: Sequence[str]) -> str:
-    """`ticket_reason` before its cut: the answer cleaned and screened, as long as the screen read it. Colour codes go first,
-    because one can stand inside a value."""
     text = _ANSI_RE.sub("", text)
     for value in hide:
         if value:
@@ -139,15 +103,7 @@ def _screened(text: str, ruleset: leak.Ruleset | None, hide: Sequence[str]) -> s
     return WITHHELD if hits else cleaned
 
 
-def workspace_reason(
-    exc: TicketCallError, workspace: Path, config: paths.HarnessPaths | None = None
-) -> str:
-    """The reason of a refused call, for a place that is given no rules (the doctor).
-
-    It loads the rules every command loads for the workspace and screens the whole answer with them. When
-    they cannot be read the answer is withheld: such a place reports on a workspace that may be broken, and
-    must neither stop nor show text that was not screened.
-    """
+def workspace_reason(exc: TicketCallError, workspace: Path, config: paths.HarnessPaths | None = None) -> str:
     if not exc.uncut:
         return ""
     try:
@@ -164,10 +120,6 @@ def _refused(
     *,
     hide: Sequence[str] = (),
 ) -> TicketCallError:
-    """The refusal as an error. Without a ruleset the built-in rules screen the answer. The error then
-    carries it twice: bounded, as ``reason``, and as long as the screen read it, as ``uncut``, for the caller
-    that holds the workspace's rules to screen whole before it shows any of it (`ticket_reason` is safe to
-    repeat)."""
     whole = _screened(proc.stderr or proc.stdout, ruleset, hide)
     return TicketCallError(code, _bounded(whole), uncut=whole)
 
@@ -178,8 +130,6 @@ def _printable(text: str) -> bool:
 
 @dataclass(frozen=True)
 class CreateFields:
-    """What a create sends besides project, summary and description. An empty member is not sent."""
-
     issue_type: str = ""
     priority: str = ""
     parent: str = ""
@@ -188,7 +138,6 @@ class CreateFields:
     fields: tuple[tuple[str, str], ...] = ()
 
     def over(self, base: CreateFields) -> CreateFields:
-        """This create with ``base`` filling what it leaves empty; a custom field is filled per id."""
         merged = dict(base.fields)
         merged.update(self.fields)
         return CreateFields(
@@ -201,7 +150,6 @@ class CreateFields:
         )
 
     def to_json(self) -> dict[str, Any]:
-        """The members that are set, as stored in a pending create or a project's defaults."""
         out: dict[str, Any] = {}
         if self.issue_type:
             out["issue_type"] = self.issue_type
@@ -219,7 +167,6 @@ class CreateFields:
 
     @classmethod
     def from_json(cls, raw: Mapping[str, Any]) -> CreateFields:
-        """Read stored members back and check them again: a stored value is input like any other."""
         labels: Any = raw.get("labels") or ()
         fields: Any = raw.get("fields") or {}
         if not isinstance(labels, (list, tuple)) or not isinstance(fields, Mapping):
@@ -230,10 +177,7 @@ class CreateFields:
             parent=str(raw.get("parent") or ""),
             assignee=str(raw.get("assignee") or ""),
             labels=[str(label) for label in cast(Sequence[Any], labels)],
-            fields=[
-                (str(key), str(value))
-                for key, value in cast(Mapping[Any, Any], fields).items()
-            ],
+            fields=[(str(key), str(value)) for key, value in cast(Mapping[Any, Any], fields).items()],
         )
 
 
@@ -246,8 +190,6 @@ def create_fields(
     labels: Sequence[str] = (),
     fields: Sequence[tuple[str, str]] = (),
 ) -> CreateFields:
-    """Check what a create is asked to carry and refuse anything outside the bounds by name, never by value. A label with a
-    comma would arrive as two, because the ticket program takes them as one value."""
     kind = issue_type.strip()
     if kind and (len(kind) > MAX_NAME_CHARS or not _printable(kind)):
         raise HarnessError("work_type_invalid", detail={"limit": MAX_NAME_CHARS})
@@ -256,31 +198,16 @@ def create_fields(
         raise HarnessError("work_priority_invalid", detail={"limit": MAX_NAME_CHARS})
     parent_key = parent.strip().upper()
     if parent_key and not ISSUE_KEY_RE.fullmatch(parent_key):
-        raise HarnessError(
-            "work_parent_invalid", detail={"reason": "expected_issue_key"}
-        )
+        raise HarnessError("work_parent_invalid", detail={"reason": "expected_issue_key"})
     person = assignee.strip()
-    if person and (
-        len(person) > MAX_ASSIGNEE_CHARS
-        or not _printable(person)
-        or any(ch.isspace() for ch in person)
-    ):
-        raise HarnessError(
-            "work_assignee_invalid", detail={"limit": MAX_ASSIGNEE_CHARS}
-        )
-    clean_labels = tuple(
-        dict.fromkeys(label.strip() for label in labels if label.strip())
-    )
+    if person and (len(person) > MAX_ASSIGNEE_CHARS or not _printable(person) or any(ch.isspace() for ch in person)):
+        raise HarnessError("work_assignee_invalid", detail={"limit": MAX_ASSIGNEE_CHARS})
+    clean_labels = tuple(dict.fromkeys(label.strip() for label in labels if label.strip()))
     if len(clean_labels) > MAX_LABELS:
-        raise HarnessError(
-            "work_labels_invalid", detail={"reason": "too_many", "limit": MAX_LABELS}
-        )
+        raise HarnessError("work_labels_invalid", detail={"reason": "too_many", "limit": MAX_LABELS})
     if any("," in label for label in clean_labels):
         raise HarnessError("work_labels_invalid", detail={"reason": "comma_in_label"})
-    if any(
-        not _LABEL_RE.fullmatch(label) or not _printable(label)
-        for label in clean_labels
-    ):
+    if any(not _LABEL_RE.fullmatch(label) or not _printable(label) for label in clean_labels):
         raise HarnessError("work_labels_invalid", detail={"reason": "bad_label"})
     if len(fields) > MAX_CREATE_FIELDS:
         raise HarnessError(
@@ -292,13 +219,9 @@ def create_fields(
         if not FIELD_ID_RE.fullmatch(name):
             raise HarnessError("work_field_invalid", detail={"reason": "bad_id"})
         if name in seen:
-            raise HarnessError(
-                "work_field_invalid", detail={"reason": "duplicate", "field": name}
-            )
+            raise HarnessError("work_field_invalid", detail={"reason": "duplicate", "field": name})
         if not value or "\x00" in value:
-            raise HarnessError(
-                "work_field_invalid", detail={"reason": "empty_value", "field": name}
-            )
+            raise HarnessError("work_field_invalid", detail={"reason": "empty_value", "field": name})
         if len(value.encode("utf-8")) > MAX_FIELD_VALUE_BYTES:
             raise HarnessError(
                 "work_field_invalid",
@@ -309,9 +232,7 @@ def create_fields(
                 },
             )
         seen[name] = value
-    return CreateFields(
-        kind, prio, parent_key, person, clean_labels, tuple(sorted(seen.items()))
-    )
+    return CreateFields(kind, prio, parent_key, person, clean_labels, tuple(sorted(seen.items())))
 
 
 def _fold(name: str) -> str:
@@ -337,18 +258,10 @@ class FieldRule:
 
 @dataclass(frozen=True)
 class ProjectRequirements:
-    """What a project's issue types require, as its configuration states it.
-
-    This mirrors Colophon's own check to tell someone what is missing before a create is sent. Colophon stays
-    the authority: a create this mirror passes can still be refused, and its reason is shown then.
-    """
-
     types: tuple[IssueTypeRule, ...]
     fields: tuple[FieldRule, ...]
 
     def type_named(self, name: str) -> IssueTypeRule | None:
-        """The type a create with this ``--type`` gets: by id, then by name; with none, the first level-0 type
-        that is not a sub-task, which is what Colophon uses."""
         wanted = name.strip()
         if not wanted:
             return next((t for t in self.types if not t.subtask and t.level == 0), None)
@@ -360,18 +273,13 @@ class ProjectRequirements:
     def field(self, name: str) -> FieldRule | None:
         return next((f for f in self.fields if f.id == name), None)
 
-    def missing(
-        self, create: CreateFields, *, has_description: bool
-    ) -> list[str] | None:
-        """The required names this create lacks, or ``None`` when its type cannot be told from here."""
+    def missing(self, create: CreateFields, *, has_description: bool) -> list[str] | None:
         kind = self.type_named(create.issue_type)
         if kind is None:
             return None
         given = {name for name, _ in create.fields}
         folded = {_fold(name) for name in given}
-        required = dict.fromkeys(
-            [*kind.required, *(f.id for f in self.fields if kind.id in f.required_for)]
-        )
+        required = dict.fromkeys([*kind.required, *(f.id for f in self.fields if kind.id in f.required_for)])
         lacking: list[str] = []
         for name in required:
             if name in _ALWAYS_PRESENT:
@@ -390,9 +298,7 @@ class ProjectRequirements:
                 absent = True
             else:
                 rule = self.field(name)
-                absent = name not in given and (
-                    rule is None or _fold(rule.name) not in folded
-                )
+                absent = name not in given and (rule is None or _fold(rule.name) not in folded)
             if absent:
                 lacking.append(name)
         return lacking
@@ -403,7 +309,6 @@ def _text(value: Any) -> str:
 
 
 def parse_project_requirements(raw: Any) -> ProjectRequirements:
-    """Read the two lists a create depends on from a project's configuration document; ignore the rest."""
     if not isinstance(raw, Mapping):
         raise HarnessError("colophon_project_config_invalid")
     doc = cast(Mapping[str, Any], raw)
@@ -421,11 +326,7 @@ def parse_project_requirements(raw: Any) -> ProjectRequirements:
                 name=_text(item.get("name")) or _text(item.get("id")),
                 level=level if isinstance(level, int) else 0,
                 subtask=item.get("subtask") is True,
-                required=tuple(
-                    name
-                    for name in cast(list[Any], item.get("required") or [])
-                    if isinstance(name, str)
-                ),
+                required=tuple(name for name in cast(list[Any], item.get("required") or []) if isinstance(name, str)),
             )
         )
     fields: list[FieldRule] = []
@@ -436,20 +337,14 @@ def parse_project_requirements(raw: Any) -> ProjectRequirements:
         if not _text(item.get("id")):
             continue
         options = tuple(
-            _text(cast(Mapping[str, Any], option).get("id"))
-            for option in cast(list[Any], item.get("options") or [])
-            if isinstance(option, Mapping)
+            _text(cast(Mapping[str, Any], option).get("id")) for option in cast(list[Any], item.get("options") or []) if isinstance(option, Mapping)
         )
         fields.append(
             FieldRule(
                 id=_text(item.get("id")),
                 name=_text(item.get("name")) or _text(item.get("id")),
                 options=tuple(option for option in options if option),
-                required_for=frozenset(
-                    name
-                    for name in cast(list[Any], item.get("required_for") or [])
-                    if isinstance(name, str)
-                ),
+                required_for=frozenset(name for name in cast(list[Any], item.get("required_for") or []) if isinstance(name, str)),
             )
         )
     if not types:
@@ -458,7 +353,6 @@ def parse_project_requirements(raw: Any) -> ProjectRequirements:
 
 
 def project_requirements(project_key: str, *, timeout: int = 12) -> ProjectRequirements:
-    """One read-only call for a project's issue types and what each requires (`colophon project export KEY`)."""
     proc = _run_colophon(["project", "export", project_key], timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_project_export_failed", proc)
@@ -487,10 +381,7 @@ class ColophonStatus:
 
 
 def _scope(exe: str, workspace: object, person: object) -> str:
-    """Workspace-key logins expose no stable principal to this CLI."""
-    if not (
-        isinstance(workspace, str) and workspace and isinstance(person, str) and person
-    ):
+    if not (isinstance(workspace, str) and workspace and isinstance(person, str) and person):
         return ""
     try:
         path = Path(exe).resolve(strict=True)
@@ -503,38 +394,19 @@ def _scope(exe: str, workspace: object, person: object) -> str:
     return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
 
 
-# Where this code was loaded from: what says whether it is the installed release.
 _CODE: Final = Path(__file__)
-PROGRAM_NOT_NAMED: Final = (
-    "this is not the installed release: it runs the ticket program only when "
-    "HARNESS_COLOPHON_BIN names it"
-)
-"""The path is never looked at, so this is the same on every machine. It names what allows a program."""
+PROGRAM_NOT_NAMED: Final = "this is not the installed release: it runs the ticket program only when HARNESS_COLOPHON_BIN names it"
 NAME_THE_PROGRAM: Final = (
-    "HARNESS_COLOPHON_BIN=\"$(sh -c 'command -v colophon || "
-    '{ echo "colophon is not on the path" >&2; false; }\')" '
-    "&& export HARNESS_COLOPHON_BIN"
+    'HARNESS_COLOPHON_BIN="$(sh -c \'command -v colophon || { echo "colophon is not on the path" >&2; false; }\')" && export HARNESS_COLOPHON_BIN'
 )
-"""For a person's shell. A new `sh` knows none of their aliases. If nothing is found, it sets nothing."""
 
 
 class _NotKept(Exception):
-    """The answer rests on something that could not be read. It is "no" for this call, and asked again."""
+    pass
 
 
 @functools.lru_cache(maxsize=32)
 def _installed_at(home: str, data_home: str, code: str) -> bool:
-    """The answer for one home, one data folder and one code file, worked out once for the process.
-
-    The first two arguments are all the answer depends on in the environment: the launcher is under the
-    home and the installation under the data folder. The paths are worked out from those two values and
-    nothing else, so no other setting can change the answer or make it fail. A bounded handful of paths
-    are looked up; nothing here grows with items, calls or history.
-
-    An answer that rests on a failure is not kept (`_NotKept`): the next call asks again. A kept answer
-    lasts as long as the process: one that was running before an installation existed, or across an
-    upgrade, keeps what it found until it ends.
-    """
     try:
         config = paths.resolve({"HOME": home, "XDG_DATA_HOME": data_home})
     except HarnessError:
@@ -547,23 +419,14 @@ def _installed_at(home: str, data_home: str, code: str) -> bool:
 
 def _is_installed_release() -> bool:
     try:
-        return _installed_at(
-            os.environ.get("HOME", ""), os.environ.get("XDG_DATA_HOME", ""), str(_CODE)
-        )
+        return _installed_at(os.environ.get("HOME", ""), os.environ.get("XDG_DATA_HOME", ""), str(_CODE))
     except _NotKept:
         return False
 
 
 def _no_program() -> tuple[str, dict[str, str]]:
-    """Why no ticket program was found: the sentence a status carries, and the same as an error's detail.
-
-    The one place that says it, for every ticket call. The installed release looked on the path and found
-    nothing there. Every other build looked nowhere, and names what allows a program on purpose.
-    """
     if _is_installed_release():
-        return "colophon CLI not found on PATH or in ~/.local/bin", {
-            "reason": "not_on_path"
-        }
+        return "colophon CLI not found on PATH or in ~/.local/bin", {"reason": "not_on_path"}
     return PROGRAM_NOT_NAMED, {
         "reason": "program_not_named",
         "name_it_with": "HARNESS_COLOPHON_BIN",
@@ -571,13 +434,6 @@ def _no_program() -> tuple[str, dict[str, str]]:
 
 
 def resolve_binary(explicit: str | None = None) -> str | None:
-    """The ticket program to run, or ``None`` when there is none to run.
-
-    It is the one that is named: by the argument, or by ``HARNESS_COLOPHON_BIN``. Only the installed release
-    also looks for ``colophon`` on the path. A checkout, an export of a tree and a wheel in a test or CI
-    environment never find it by themselves, so a test, a probe and CI answer alike on every machine: as
-    where the program is not installed. Naming it costs nothing; the other answer is kept for the process.
-    """
     if explicit:
         return explicit
     env_bin = os.environ.get("HARNESS_COLOPHON_BIN", "").strip()
@@ -617,11 +473,9 @@ def _run_colophon(
 
 
 stays: Callable[[Sequence[str], str], Any] | None = None
-"""Who is asked first, where a process keeps a program for it (`colophon_stays`)."""
 
 
 def call(args: Sequence[str], *, stdin: str = "", timeout: int = 20) -> Any:
-    """One call that Colophon answers with JSON. A refusal raises `TicketCallError` with its reason."""
     if stays and (said := stays(args, stdin)) is not None:
         return said
     proc = _run_colophon(args, stdin_text=stdin, timeout=timeout)
@@ -634,8 +488,6 @@ def call(args: Sequence[str], *, stdin: str = "", timeout: int = 20) -> Any:
 
 
 def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
-    """Read-only probe of Colophon CLI sign-in and ticket scopes. Colophon's words are cut. `WITHHELD` is ours and says what to
-    do, so it stays whole."""
     exe = resolve_binary(binary)
     if not exe:
         return ColophonStatus(
@@ -686,11 +538,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
     ws = cast(dict[str, Any], typed.get("workspace") or {})
     person = cast(dict[str, Any], typed.get("person") or {})
     raw_scopes: Any = typed.get("scopes") or []
-    scopes = (
-        tuple(str(s) for s in cast(list[Any], raw_scopes) if isinstance(s, str))
-        if isinstance(raw_scopes, list)
-        else ()
-    )
+    scopes = tuple(str(s) for s in cast(list[Any], raw_scopes) if isinstance(s, str)) if isinstance(raw_scopes, list) else ()
     tickets_ok = "tickets" in scopes or isinstance(typed.get("tickets"), dict)
     return ColophonStatus(
         available=True,
@@ -706,14 +554,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
     )
 
 
-def list_projects(
-    *, binary: str | None = None, timeout: int = 10
-) -> list[dict[str, str]]:
-    """List accessible Colophon projects (handles both JSON and tabular CLI output).
-
-    A refused listing raises `TicketCallError` with Colophon's reason; it is never an empty list.
-    A line of the table is `KEY   role   Name`.
-    """
+def list_projects(*, binary: str | None = None, timeout: int = 10) -> list[dict[str, str]]:
     proc = _run_colophon(["project", "list"], binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_project_list_failed", proc)
@@ -761,7 +602,6 @@ def list_projects(
 
 
 def read_workspace_config(workspace: Path) -> dict[str, Any]:
-    """Read optional workspace work/colophon config from `.harness.toml` or `.harness-work.json`."""
     raw, path = workspace_policy.section_with_source(workspace, "work")
     if path is not None:
         for key, value in raw.items():
@@ -771,9 +611,7 @@ def read_workspace_config(workspace: Path) -> dict[str, Any]:
                     workspace_policy.section_key(workspace, "work", key),
                     "unknown_key",
                 )
-            if not isinstance(value, str) or not PROJECT_KEY_RE.fullmatch(
-                value.strip().upper()
-            ):
+            if not isinstance(value, str) or not PROJECT_KEY_RE.fullmatch(value.strip().upper()):
                 raise workspace_policy.invalid(
                     path.name,
                     workspace_policy.section_key(workspace, "work", key),
@@ -785,8 +623,6 @@ def read_workspace_config(workspace: Path) -> dict[str, Any]:
 
 
 def project_named(names: Sequence[str], projects: Sequence[Mapping[str, str]]) -> str:
-    """The one project whose key, or every word of whose name, stands in one of these names. Empty for none, and for several:
-    one word in common is no proof. A name can also be written as one word, as in `AgentHarness`."""
 
     def said(text: str) -> list[str]:
         return [word for word in _TOKEN_SPLIT_RE.split(text.lower()) if word]
@@ -797,7 +633,7 @@ def project_named(names: Sequence[str], projects: Sequence[Mapping[str, str]]) -
         for project in projects:
             key, called = (str(project.get(x, "")).strip() for x in ("key", "name"))
             own = said(called)
-            if key and (key.lower() in there or (own and ({*own} <= there or "".join(own) in there))):  # fmt: skip
+            if key and (key.lower() in there or (own and ({*own} <= there or "".join(own) in there))):
                 found.add(key.upper())
     return found.pop() if len(found) == 1 else ""
 
@@ -809,7 +645,6 @@ def discover_project(
     saved: str = "",
     projects: Sequence[Mapping[str, str]] = (),
 ) -> tuple[str, str]:
-    """Resolve Colophon project key via explicit flag > `.harness.toml` > saved DB > name auto-match."""
     if explicit.strip():
         return explicit.strip().upper(), "flag"
     ws_cfg = read_workspace_config(workspace)
@@ -831,8 +666,6 @@ def ensure_no_leaks(
     fields: Sequence[tuple[str, str]],
     ruleset: leak.Ruleset | None = None,
 ) -> None:
-    """Block any outbound Colophon write containing secrets or private denylist hits. The error names the field and the rule,
-    never the text that was found."""
     rs = leak.Ruleset.local() if ruleset is None else ruleset
     all_hits: list[dict[str, Any]] = []
     for label, text in fields:
@@ -867,13 +700,8 @@ def list_issues(
     binary: str | None = None,
     timeout: int = 15,
 ) -> list[dict[str, Any]]:
-    """Read-only listing of Colophon issues for a project.
-
-    A refused listing raises `TicketCallError` with Colophon's reason; it is never an empty list.
-    The project is a part of the question: `--project` is no option of this call, and Colophon would list every project.
-    """
     asked = tql.strip() or f"project = {project_key}"
-    args = ["issue", "list", asked, "--limit", str(max(1, min(200, limit))), "--json"]  # fmt: skip
+    args = ["issue", "list", asked, "--limit", str(max(1, min(200, limit))), "--json"]
     proc = _run_colophon(args, binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_issue_list_failed", proc)
@@ -882,19 +710,11 @@ def list_issues(
     except ValueError:
         return []
     if isinstance(raw, list):
-        return [
-            cast(dict[str, Any], item)
-            for item in cast(list[Any], raw)
-            if isinstance(item, dict)
-        ]
+        return [cast(dict[str, Any], item) for item in cast(list[Any], raw) if isinstance(item, dict)]
     if isinstance(raw, dict):
         items = cast(dict[str, Any], raw).get("issues", [])
         if isinstance(items, list):
-            return [
-                cast(dict[str, Any], item)
-                for item in cast(list[Any], items)
-                if isinstance(item, dict)
-            ]
+            return [cast(dict[str, Any], item) for item in cast(list[Any], items) if isinstance(item, dict)]
     return []
 
 
@@ -903,10 +723,6 @@ def view_issue(
     *,
     timeout: int = 12,
 ) -> dict[str, Any] | None:
-    """Read-only view of a single Colophon issue.
-
-    A refused read raises `TicketCallError` with Colophon's reason; ``None`` only means the answer was not an issue.
-    """
     proc = _run_colophon(["issue", "view", issue_key, "--json"], timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_issue_view_failed", proc)
@@ -918,7 +734,6 @@ def view_issue(
 
 
 def issue_text(issue_key: str, *, as_json: bool = False) -> str:
-    """The ticket as Colophon shows it to a person, or its JSON. Nothing is read out of it or left out."""
     proc = _run_colophon(["issue", "view", issue_key, *["--json"][: int(as_json)]])
     if proc.returncode != 0:
         raise _refused("colophon_issue_view_failed", proc)
@@ -933,28 +748,17 @@ def ticket_time(value: str) -> float:
 
 
 def takes_conversation(ref: Mapping[str, Any]) -> bool:
-    """Whether Colophon's client takes this conversation. With any other it refuses the whole command.
-
-    The number of a delegated T3 thread has a `%` in it and can be too long.
-    """
     members = _CONVERSATIONS.get(str(ref.get("kind")))
     if members and ref["kind"] == "native" and "device" in ref:
         members = {**members, "device": _ADDRESS_RE}
     return (
         members is not None
         and set(ref) == {"kind", *members}
-        and all(
-            isinstance(ref[name], str) and rule.fullmatch(ref[name])
-            for name, rule in members.items()
-        )
+        and all(isinstance(ref[name], str) and rule.fullmatch(ref[name]) for name, rule in members.items())
     )
 
 
 def service_address() -> str:
-    """Where Colophon answers. Only a build that is not installed may be pointed at a stand-in, on this machine.
-
-    Whoever answers there is given a key, so anything else that is named stops the call.
-    """
     named = os.environ.get("COLOPHON_API", "").rstrip("/")
     if named in ("", _SERVICE):
         return _SERVICE
@@ -973,13 +777,6 @@ def publish_folder(
     timeout: int,
     stopping: Stopping,
 ) -> subprocess.CompletedProcess[str]:
-    """Send a folder as one site, with a key of the caller's, and without one as the person who is signed in. No ``visibility`` keeps
-    the site's access, and no ``name`` its name.
-
-    The program packs the folder beside it, not in the machine's temporary folder: if it is killed, its
-    archive goes with the private copy it was made from.
-    `--name=` is one word, because the program takes a name that starts with dashes for a flag of its own.
-    """
     args = ["publish", str(folder), "--slug", slug, *[f"--name={name}"] * bool(name)]
     if visibility:
         args.extend(["--visibility", visibility])
@@ -989,17 +786,8 @@ def publish_folder(
     return _run_colophon(args, timeout=timeout, env=env, stopping=stopping)
 
 
-def storage(
-    args: Sequence[str], workspace: str, *, stopping: Stopping, timeout: int = 300
-) -> subprocess.CompletedProcess[str]:
-    """One `colophon storage` command as the person who is signed in, held to one workspace.
-
-    A connected bucket belongs to a person, so the program refuses a key for it. The list of connections
-    alone was seen to take over 45 seconds.
-    """
-    env = {
-        name: value for name, value in os.environ.items() if name != "COLOPHON_TOKEN"
-    }
+def storage(args: Sequence[str], workspace: str, *, stopping: Stopping, timeout: int = 300) -> subprocess.CompletedProcess[str]:
+    env = {name: value for name, value in os.environ.items() if name != "COLOPHON_TOKEN"}
     return _run_colophon(
         ["storage", *args, "--workspace-id", workspace, "--json"],
         timeout=timeout,
@@ -1013,7 +801,6 @@ def list_sites(
     binary: str | None = None,
     timeout: int = 12,
 ) -> list[dict[str, str]]:
-    """List published sites/prototypes in the signed-in Colophon workspace (read-only)."""
     proc = _run_colophon(["list"], binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_list_sites_failed", proc)
@@ -1041,7 +828,6 @@ def search_sites(
     binary: str | None = None,
     timeout: int = 12,
 ) -> list[dict[str, str]]:
-    """Search live Colophon sites for matching design specs or walkthroughs (read-only)."""
     clean_q = query.strip()
     if not clean_q:
         return []
@@ -1079,7 +865,6 @@ def context_view(
     binary: str | None = None,
     timeout: int = 12,
 ) -> dict[str, Any]:
-    """Read structured Colophon issue context and any referenced design/prototype URLs."""
     proc = _run_colophon(["context", "view", issue_key], binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_context_view_failed", proc)

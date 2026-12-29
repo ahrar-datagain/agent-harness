@@ -1,4 +1,3 @@
-# What the harness needs to know of a file to judge its comments. None of it is a fault by itself: docs/code-rules.md.
 {id: part.comment, language: python, rule: {kind: comment}}
 ---
 {id: part.comment, language: go, rule: {kind: comment}}

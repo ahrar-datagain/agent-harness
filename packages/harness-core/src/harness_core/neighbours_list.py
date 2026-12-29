@@ -1,8 +1,3 @@
-"""The list of who changes what on all machines, as it is kept on each of them, and who changes the same place.
-
-What a machine says of itself is in parts, each with a number that only grows. `neighbours_look` writes those of this
-machine, `neighbours_meet` brings those of the others, and nobody here asks Git, T3 or another machine."""
-
 import hashlib
 import json
 import os
@@ -23,9 +18,7 @@ from harness_core.neighbours import APART, CLASH, CROWD, READY, Row, address
 from harness_core.threads import Address
 
 SAME_S: Final = 60
-"""Two times that travelled apart from each other are the same if they are not further apart than this."""
 TALK_S: Final = 1800
-"""Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
 NEW: Final = (
     "how each machine counts its days, and since when it notes what the sorting takes",
@@ -60,69 +53,38 @@ NEW: Final = (
     "the writer targets each machine offers for new work",
     "which models and efforts a caller can keep for new work",
 )
-"""One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
-two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
 DOOR: Final = 17 + len(NEW)
-"""Which form `plain` knows.
-
-
-A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
-door that it went through, and one that has a gap is asked for again wherever somebody has it without. Without a door it is
-from a time when nobody counted."""
 HANDED: Final = "handed"
-"""The same as `handed.PART`, which a hook need not load for this."""
 REPOSITORY: Final = "repo:"
 READ: Final = "read"
 READ_BEFORE: Final = "read-before"
-"""What readers have said, today and before. Only whoever asks for it reads these two. See `who_read`."""
 NUMBERS: Final = "numbers"
-"""What each day has brought in each project (`numbers.days`). It is new once a night, and what `numbers.began` counts once an hour. Only whoever asks for it reads it."""
 TEXTS: Final = "texts"
-"""What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
 PACKETS: Final = "packets"
-"""Until 29 December 2026 each machine said here what its emptied conversations had cost. An older one still does. It isn't taken in here, so nobody gets it from this machine."""
 SMALL: Final = 1 / 10
-"""What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
-two hours that was so for 273."""
 FEW: Final = 3
-"""Two that change one function are told all the same, if no more threads than these change it. What more of them change is
-a large screen or a helper of many tests, as real lists show."""
 MOST: Final = 20
-"""How many parts of a machine are kept in mind that did not get through the door."""
 _NO_PART: Final = "no such part"
-"""Only another version of the harness knows a part of this name. Nothing here needs it, so nothing is missing either."""
 LARGEST: Final = 1 << 25
-"""How much a part or an answer may be when it is unpacked. A thousand threads need about a third of it."""
 _LINK: Final = "t3-thread:" + "//v2/"
-"""In two parts: the check before a push would take it whole for the address of a real thread."""
 ODD: Final = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError)
-"""What comes of a part that has another form than anybody thought of."""
 AGAIN_S: Final = 3600
-"""After so long a part that did not fit is tried again. The harness may be a newer one by then."""
 LATEST: Final = 1e11
-"""No time is as late as this, in seconds."""
 GOES_ON: Final = ", the last ones go on"
-"""How a line about settings ends that could not be read. Nothing is missing then."""
 SETTINGS: Final = "the settings of "
-"""How such a line begins, and no other one. A long line is cut at its end."""
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _DAY: Final = re.compile(r"\d{4}-\d\d-\d\d", re.ASCII)
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 _ENDS: Final = re.compile(r"[0-9a-f]{7,40}(\.\.[0-9a-f]{7,40})?")
-_PULL: Final = re.compile(
-    r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII
-)
+_PULL: Final = re.compile(r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII)
 
 
 class Part(NamedTuple):
-    """One part of what a machine says."""
-
     machine: str
     name: str
     number: int
     shift: float
-    """The difference between its clock and ours."""
     said: Row
 
 
@@ -139,7 +101,6 @@ def digest(value: object) -> str:
 
 
 def keep(db: Any, now: float, **said: object) -> None:
-    """Remember things of this machine, by their names."""
     keep_all(db, now, said)
 
 
@@ -151,9 +112,8 @@ def keep_all(db: Any, now: float, said: Mapping[str, object]) -> None:
 
 
 def woke(db: Any, heard: Mapping[str, float], now: float) -> None:
-    """Since when each machine is heard without a gap. Whoever has slept gets time to catch up (`versions`)."""
     known = dict(db.execute("SELECT id, heard FROM machines"))
-    new = {id_: at for id_, at in heard.items() if at - known.get(id_, 0.0) > neighbours.SILENT_S}  # fmt: skip
+    new = {id_: at for id_, at in heard.items() if at - known.get(id_, 0.0) > neighbours.SILENT_S}
     if new:
         last = migration_view.kept(db, "awake").get("awake", {})
         keep(db, now, awake={id_: at for id_, at in last.items() if id_ in known} | new)
@@ -166,7 +126,6 @@ def files_beside(state: Path) -> Path:
 
 
 def unpacked(packed: bytes) -> Any:
-    """What was packed, as long as it is not far more than anybody here says."""
     one = zlib.decompressobj()
     raw = one.decompress(packed, LARGEST)
     if one.unconsumed_tail or not one.eof:
@@ -188,12 +147,7 @@ def _id_or_none(said: object) -> str:
 
 
 def _time(said: object) -> float:
-    """Two of them can be added up and shown as a day. That leaves out what is no number as well."""
-    if (
-        isinstance(said, bool)
-        or not isinstance(said, int | float)
-        or not -LATEST < said < LATEST
-    ):
+    if isinstance(said, bool) or not isinstance(said, int | float) or not -LATEST < said < LATEST:
         raise ValueError("no time")
     return said
 
@@ -204,9 +158,7 @@ def _number(said: object) -> int:
     return said
 
 
-def _table[T](
-    said: object, key: Callable[[str], str], one: Callable[[Any], T]
-) -> dict[str, T]:
+def _table[T](said: object, key: Callable[[str], str], one: Callable[[Any], T]) -> dict[str, T]:
     if not isinstance(said, dict):
         raise ValueError("no table")
     return {key(name): one(value) for name, value in cast(Row, said).items()}
@@ -223,7 +175,6 @@ def _texts(most: int) -> Callable[[Any], str]:
 
 
 def _addresses(said: str) -> str:
-    """IDs behind each other, as they stand for a thread, or for who has written to whom."""
     return "\t".join(map(_id, said.split("\t")))
 
 
@@ -242,10 +193,7 @@ def _made(said: Any) -> list[Any]:
 
 def _person(said: Row) -> Row:
     return {
-        "ranges": [
-            [_id_or_none(key), _texts(400)(path), _time(at), _number(a), _number(b)]
-            for key, path, at, a, b in said.get("ranges", ())
-        ],
+        "ranges": [[_id_or_none(key), _texts(400)(path), _time(at), _number(a), _number(b)] for key, path, at, a, b in said.get("ranges", ())],
         "keys": _table(said["keys"], _id, _made),
         "loose": _table(said["loose"], _texts(400), _places),
     }
@@ -267,7 +215,6 @@ def _thread(said: Row) -> Row:
 
 
 def _rested(said: Any) -> list[Any]:
-    """How the last turn ended of a thread that T3 has settled by itself, whether it is a child that is done, and since when."""
     state, finished, last = said
     return [_texts(160)(state), int(bool(finished)), _time(last)]
 
@@ -278,20 +225,16 @@ def _rested_info(said: Any) -> list[Any]:
 
 
 def _still(said: Any) -> list[Any]:
-    """Of a thread that rests: whether something of its own wakes it, and its last words. See `threads.ends`."""
     wakes, words = said
     return [int(bool(wakes)), _texts(240)(words)]
 
 
 def _ref(said: object) -> str:
-    """What a branch is called: nothing that could be an option or a sentence."""
     fits = isinstance(said, str) and _REF.fullmatch(said) and ".." not in said
     return str(said) if fits else ""
 
 
 def _offer(said: Any) -> Row:
-    """What a machine has for new work. In another form it says nothing: the threads there count all the same. An older harness
-    doesn't say `cores` and what follows. Then nobody is put there without having named it."""
     from harness_core import machine_share
 
     def project(one: Row) -> Row:
@@ -320,13 +263,9 @@ def _offer(said: Any) -> Row:
             **{k: _time(said[k]) for k in ("t3_main", "t3_at") if k in said},
             **({"t3_wal": _number(said["t3_wal"])} if "t3_wal" in said else {}),
             **{key: bool(said.get(key)) for key in ("takes", "last")},
-            "used": _table(
-                said.get("used", {}), _id, partial(_table, key=_id, one=limit)
-            ),
+            "used": _table(said.get("used", {}), _id, partial(_table, key=_id, one=limit)),
             "read": _table(said.get("read", {}), _id, _time),
-            "capacity": _table(
-                said.get("capacity", {}), _id, partial(_table, key=_id, one=measured)
-            ),
+            "capacity": _table(said.get("capacity", {}), _id, partial(_table, key=_id, one=measured)),
             "reader_slots": _number(said.get("reader_slots", 0)),
             "fresh": _fresh_targets(said.get("fresh", {})),
             **machine_share.clean(said),
@@ -335,7 +274,6 @@ def _offer(said: Any) -> Row:
 
 
 def _fresh_targets(said: Row) -> Row:
-    """A fresh start may use only options in a well-formed advertised selection."""
     if not said:
         return {}
     from harness_core import readings
@@ -385,7 +323,6 @@ def _pull(said: Row) -> Row:
 
 
 def _those[T](said: object, one: Callable[[Any], T]) -> list[T]:
-    """Those that have the right form. A newer harness may say something more in one of them, and all others count."""
     found: list[T] = []
     for value in _list(said, lambda value: value):
         with suppress(*ODD):
@@ -394,7 +331,6 @@ def _those[T](said: object, one: Callable[[Any], T]) -> list[T]:
 
 
 def _pulls(said: Any) -> Row:
-    """The forgotten pull requests that a machine knows. In another form it says nothing of them, and all else counts."""
     with suppress(*ODD):
         return {
             "of": _those(said["of"], _pull),
@@ -407,7 +343,6 @@ def _pulls(said: Any) -> Row:
 
 
 def _left(said: Any) -> Row:
-    """Which pull requests somebody has said to leave alone: until when, and when that was said."""
 
     def one(row: Any) -> tuple[str, list[float]]:
         url, (until, at) = row
@@ -419,8 +354,6 @@ def _left(said: Any) -> Row:
 
 
 def _waits(said: Any) -> Row:
-    """How many messages wait for a thread in T3's queue, since when, and whether they are held. And which threads are
-    shown them at every step. An older harness doesn't say `left`."""
 
     def one(row: Any) -> tuple[str, list[Any]]:
         id_, (n, at, held) = row
@@ -437,12 +370,11 @@ def _waits(said: Any) -> Row:
 
 
 def _desk(said: Any) -> Row:
-    """What agents have said to their leads, and what the leads have done with it. See `desk`."""
 
     from harness_core.desk import LETTERS
 
     def literal(value: object) -> str:
-        return value if isinstance(value, str) and len(value) <= LETTERS and value.isprintable() else ""  # fmt: skip
+        return value if isinstance(value, str) and len(value) <= LETTERS and value.isprintable() else ""
 
     def route(row: Row) -> Row:
         from harness_core.desk import FOLLOW, ONCE
@@ -464,11 +396,7 @@ def _desk(said: Any) -> Row:
             **{key: _texts(400)(row[key]) for key in ("text", "file")},
             **{"branch": _ref(row["branch"]), "tip": _id_or_none(row["tip"])},
             **{"ready": int(bool(row["ready"])), "at": _time(row["at"])},
-            **(
-                {"said": _time(row["said"])}
-                if 0 < (row.get("said") or 0) < row["at"]
-                else {}
-            ),
+            **({"said": _time(row["said"])} if 0 < (row.get("said") or 0) < row["at"] else {}),
         }
 
     def ask(row: Row) -> Row:
@@ -532,8 +460,6 @@ def _desk(said: Any) -> Row:
 
 
 def _readings(said: Any) -> Row:
-    """Which commits readers have, whom the leads have named, and what is stopped. See `readings`. A machine with an older harness doesn't
-    say when a reader ended, whom it was given to and when the commit was handed in, and nothing of hand-ins without a reader."""
 
     def one(row: Row) -> Row:
         from harness_core.readings import FOUND, STATES, target_from
@@ -563,7 +489,7 @@ def _readings(said: Any) -> Row:
 
         its = {key: _texts(160)(row[key]) for key in ("unit", "joined")}
         target = target_from(row["target"])
-        return {**its, "lead": _id(row["lead"]), "target": target, "at": _time(row["at"])}  # fmt: skip
+        return {**its, "lead": _id(row["lead"]), "target": target, "at": _time(row["at"])}
 
     def stop(row: Row) -> Row:
         its = {"who": _id_or_none(row["who"]), "unit": _texts(160)(row["unit"])}
@@ -593,7 +519,6 @@ def _readings(said: Any) -> Row:
 
 
 def plain_jobs(said: Any) -> list[Row]:
-    """What runs on a machine because somebody has handed it out, and how it ended. See `handed`."""
 
     def job(row: Row) -> Row:
         from harness_core.handed import HOW, ID, KINDS
@@ -626,11 +551,10 @@ def _commits(said: object) -> str:
 
 
 def said_of(row: Any) -> list[Any]:
-    """One word of a reader, as it lies in `who_read`."""
     place, line, nth, unit, yes, ids, at, who, model = row
     about = _texts(400)(place), _number(line), _number(nth), _texts(60)(unit)
     whose = _addresses(who) if who.strip() else ""
-    return [*about, int(bool(yes)), text(_list(json.loads(ids), _commits)), _time(at), whose, _texts(120)(model)]  # fmt: skip
+    return [*about, int(bool(yes)), text(_list(json.loads(ids), _commits)), _time(at), whose, _texts(120)(model)]
 
 
 def _pair(both: Any) -> list[str]:
@@ -639,7 +563,6 @@ def _pair(both: Any) -> list[str]:
 
 
 def _words(said: Any) -> Row:
-    """How much of what the owner has said is open in a thread. Numbers and what the project is called. See `words`."""
 
     def one(both: Any) -> tuple[str, list[Any]]:
         id_, (*many, since_, project) = both
@@ -652,20 +575,15 @@ def _words(said: Any) -> Row:
 
 
 def _board(said: Any) -> Row:
-    """The descriptions and examples for people. See `board`. An older harness says nothing of it. What
-    nobody here understands is no reason to believe that there is nothing."""
     from harness_core import board
 
     form = board.Forms(_id, _time, _texts(160), _those)
     with suppress(*ODD):
         return board.plain(said, form)
-    return (
-        {"unread": "it says its part in a form that isn't known here"} if said else {}
-    )
+    return {"unread": "it says its part in a form that isn't known here"} if said else {}
 
 
 def _linked(said: Any) -> Row:
-    """Which threads belong to a pull request, by its address, and since when it is over."""
 
     def one(way: Any) -> list[str]:
         who, kind = way
@@ -686,31 +604,27 @@ def _linked(said: Any) -> Row:
 
 
 def which_versions(said: Any) -> Row:
-    """Which version each account of a machine has, and which are out (`versions`). In another form it says nothing. One that
-    says nothing at all is from before this. That is another thing than one that has nothing to say."""
 
     def one(row: Row) -> Row:
         times = {key: _time(row[key]) for key in ("since", "seen", "back")}
-        return {"has": _id(row["has"]), "why": _texts(120)(row["why"]), "id": _id_or_none(row.get("id", "")), **times}  # fmt: skip
+        return {"has": _id(row["has"]), "why": _texts(120)(row["why"]), "id": _id_or_none(row.get("id", "")), **times}
 
     def out(row: Any) -> list[Any]:
         version, at, gone = row
         return [_id(version), _time(at), bool(gone)]
 
     with suppress(*ODD):
-        return {"of": _table(said["of"], _texts(60), one), "out": _list(said["out"], out)}  # fmt: skip
+        return {"of": _table(said["of"], _texts(60), one), "out": _list(said["out"], out)}
     return {}
 
 
 def _whose(said: Any) -> list[str]:
-    """Of which repository each line of `unread` is. What does not say it can be of any."""
     with suppress(*ODD):
         return _list(said, _id_or_none)
     return []
 
 
 def _numbers(said: Row) -> Row:
-    """What a machine has counted, or nothing if it hasn't yet. An example is the ID of a thread, or of one or two commits."""
 
     def day(key: str) -> str:
         if not _DAY.fullmatch(key):
@@ -723,16 +637,16 @@ def _numbers(said: Row) -> Row:
 
     def project(row: Row) -> Row:
         rows = _table(row["days"], day, lambda one: [*map(_number, one)])
-        return {"name": _texts(80)(row["name"]), "repos": _ids(row["repos"]), "days": rows}  # fmt: skip
+        return {"name": _texts(80)(row["name"]), "repos": _ids(row["repos"]), "days": rows}
 
     def repository(row: Row) -> Row:
         return {"name": _texts(80)(row["name"]), "days": _table(row["days"], day, went)}
 
     def examples(rows: Any) -> dict[str, Any]:
-        return _table(rows, _id, lambda some: _list(some, lambda one: [*map(_id_or_none, one)]))  # fmt: skip
+        return _table(rows, _id, lambda some: _list(some, lambda one: [*map(_id_or_none, one)]))
 
     def began(rows: Any) -> dict[str, Any]:
-        return _table(rows, day, lambda some: _list(some, lambda one: [*map(_number, one)]))  # fmt: skip
+        return _table(rows, day, lambda some: _list(some, lambda one: [*map(_number, one)]))
 
     def acted(row: Any) -> list[Any]:
         at, what = row
@@ -746,9 +660,7 @@ def _numbers(said: Row) -> Row:
         "noted": day(said.get("noted", said["until"])),
         "projects": _table(said["projects"], _id, project),
         "repos": _table(said["repos"], _id, repository),
-        "examples": _table(
-            said["examples"], _id, lambda one: _table(one, day, examples)
-        ),  # fmt: skip
+        "examples": _table(said["examples"], _id, lambda one: _table(one, day, examples)),
         "spent": _table(said["spent"], day, _number),
         "acted": _table(said["acted"], _id, acted),
         "began": _table(said.get("began", {}), _id, began),
@@ -756,7 +668,6 @@ def _numbers(said: Row) -> Row:
 
 
 def _tried(said: Row) -> Row:
-    """How often a machine has said each of our texts, what came of the one that is being tried, and what was decided last."""
     name = _texts(40)
 
     def day(key: str) -> str:
@@ -777,12 +688,12 @@ def _tried(said: Row) -> Row:
 
     def found(row: Any) -> list[Any]:
         says, why, at, with_, without, words = row
-        return [name(says), _texts(80)(why), _time(at), numbers(2)(with_), numbers(2)(without), _number(words)]  # fmt: skip
+        return [name(says), _texts(80)(why), _time(at), numbers(2)(with_), numbers(2)(without), _number(words)]
 
     def decided(row: Row) -> Row:
         if not row:
             return {}
-        return {"at": _time(row["at"]), "trial": trial(row["trial"]), "found": _table(row["found"], name, found)}  # fmt: skip
+        return {"at": _time(row["at"]), "trial": trial(row["trial"]), "found": _table(row["found"], name, found)}
 
     if not said:
         return {}
@@ -796,9 +707,6 @@ def _tried(said: Row) -> Row:
 
 
 def plain(name: str, said: Row) -> Row:
-    """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
-    number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
-    nobody who reads the list has to doubt it. What an older harness doesn't say yet may be missing."""
     try:
         if name.startswith(REPOSITORY):
             if not said.get("id"):
@@ -859,7 +767,6 @@ def plain(name: str, said: Row) -> Row:
 
 
 def given_to(said: Any) -> list[Any]:
-    """Who has a matter of the owner that came here with a thread. A harness from before doesn't say it."""
     if not said:
         return []
     machine, thread, called, at, began = said
@@ -867,7 +774,6 @@ def given_to(said: Any) -> list[Any]:
 
 
 def _tickets(said: Any) -> Row:
-    """In another form it says nothing: the threads there count all the same."""
     from harness_core import ticket_of
 
     with suppress(*ODD):
@@ -884,8 +790,6 @@ def _older(said: Row) -> Row:
 
 
 def greeting(said: Row) -> Row:
-    """The same door for what a machine says when it comes: who it is, and which parts it has. `gaps` says which of them have
-    one. An older version doesn't say it."""
 
     def machine(one: Row) -> Row:
         heard = max(0.0, _time(one["heard"]))
@@ -897,21 +801,14 @@ def greeting(said: Row) -> Row:
             "id": _id_or_none(said["id"]),
             "name": _texts(60)(said["name"]),
             "machines": _table(said["machines"], _id, machine),
-            "gaps": _table(
-                said.get("gaps", {}), _id, partial(_table, key=_id, one=_number)
-            ),
+            "gaps": _table(said.get("gaps", {}), _id, partial(_table, key=_id, one=_number)),
         }
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
 
 
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
-    """Keep the parts that somebody has brought and that are newer, or the same with fewer gaps. One that does not get
-    through the door is left out, and said of its machine, unless only a newer harness knows it (`_NO_PART`). True if there was
-    anything. Nobody else writes in between: whoever writes here has the only lock."""
-    refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get(
-        "refused", {}
-    )
+    refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get("refused", {})
     before = text(refused)
     new: list[tuple[str, str, int, float, bytes]] = []
     for row in cast(list[Any], rows) if isinstance(rows, list) else []:
@@ -938,9 +835,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             if len(bad) < MOST:
                 bad[threads.one_line(name, 80)] = why
     has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
-    better = [
-        row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
-    ]
+    better = [row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))]
     db.executemany(
         """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
@@ -954,7 +849,6 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
 
 
 def own(db: Any, machine: str) -> dict[str, tuple[int, Row]]:
-    """What this machine has said of itself, with the number of each part."""
     asked = "SELECT name, number, said FROM parts WHERE machine = ?"
     rows = db.execute(asked, (machine,)).fetchall()
     return {name: (number, _known(name, packed)[0]) for name, number, packed in rows}
@@ -966,7 +860,6 @@ def packed(said: Row, made: float, door: int = DOOR) -> bytes:
 
 @lru_cache(512)
 def door_of(said: bytes) -> int:
-    """The oldest door that a part went through on its way. Whatever that one does not know is missing in it."""
     try:
         return _number(unpacked(said).get("door", 0))
     except (*ODD, zlib.error):
@@ -974,30 +867,18 @@ def door_of(said: bytes) -> int:
 
 
 def renews(db: Any, machine: str) -> None:
-    """What this machine says of itself has come by no way at all. So it has the door of now, whichever version has written it
-    down here, and keeps its number. What only the new version knows comes with its next look, and then the number is new."""
     ask = "SELECT name, said FROM parts WHERE machine = ?"
-    old = [row for row in db.execute(ask, (machine,)).fetchall() if door_of(row[1]) < DOOR]  # fmt: skip
-    rows = [(packed(said, said["made"]), machine, name) for name, raw in old for said, why in [_known(name, raw)] if not why]  # fmt: skip
+    old = [row for row in db.execute(ask, (machine,)).fetchall() if door_of(row[1]) < DOOR]
+    rows = [(packed(said, said["made"]), machine, name) for name, raw in old for said, why in [_known(name, raw)] if not why]
     db.executemany("UPDATE parts SET said = ? WHERE machine = ? AND name = ?", rows)
 
 
 def doors(db: Any) -> list[tuple[str, str, int, int]]:
-    """Every part that is kept, with its number and its door."""
     rows = db.execute("SELECT machine, name, number, said FROM parts").fetchall()
-    return [
-        (machine, name, number, door_of(said)) for machine, name, number, said in rows
-    ]
+    return [(machine, name, number, door_of(said)) for machine, name, number, said in rows]
 
 
-def say(
-    db: Any, machine: str, said: Mapping[str, Row], now: float, first: int = 0
-) -> set[str]:
-    """Keep parts of what this machine says, each with a new number if it is not what it said last. Those are returned.
-
-    The `first` number of a part comes from the clock, so that it counts more than what was said before a list was lost.
-    Whoever knows less than was known then gives 1. So a new list begins above all that an older one here has given, unless the
-    clock was set back. For that see `_goes_on` in `neighbours_meet`."""
+def say(db: Any, machine: str, said: Mapping[str, Row], now: float, first: int = 0) -> set[str]:
     before = own(db, machine)
     rows: list[tuple[str, str, int, float, bytes]] = []
     for name, one in said.items():
@@ -1026,48 +907,31 @@ def keep_roles(db: Any, now: float, received: Sequence[str] = ()) -> None:
             OR (k.said ->> 'at') IS NOT p.at
             OR p.machine IN (SELECT value FROM json_each(?)))"""
     changes: Row = {}
-    for machine, number, at, raw in db.execute(
-        missing, (json.dumps(received),)
-    ).fetchall():
+    for machine, number, at, raw in db.execute(missing, (json.dumps(received),)).fetchall():
         one, why = _known(THREADS, raw)
         if why:
             continue
-        roles = {
-            key: one[key]
-            for key in ("made", "threads", "moved", "moving", "trouble", "unread")
-        }
+        roles = {key: one[key] for key in ("made", "threads", "moved", "moving", "trouble", "unread")}
         roles["number"], roles["at"] = number, at
         roles["heard"] = {}
         roles["waits"] = {"held": one["waits"].get("held", ())}
         own = one["desk"]
         targets = {
             *one["moved"].values(),
-            *(
-                to
-                for old, to, _ in own.get("heirs", ())
-                if not old.startswith(desk.LED)
-            ),
+            *(to for old, to, _ in own.get("heirs", ()) if not old.startswith(desk.LED)),
         }
         changes["leaders:" + machine] = {
             "number": number,
             "at": at,
             "to": sorted(targets),
         }
-        candidates = {
-            name
-            for name, row in one["threads"].items()
-            if row["title"].casefold().startswith("captain")
-        }
+        candidates = {name for name, row in one["threads"].items() if row["title"].casefold().startswith("captain")}
         roles["candidates"] = sorted(candidates)
         candidates.update(one["moved"])
         lines = [line for line in own.get("lines", ()) if line["thread"] in candidates]
         keys = {desk.key(line["thread"], line["unit"]) for line in lines}
         roles["desk"] = {
-            "led": {
-                name: by
-                for name, by in own.get("led", {}).items()
-                if name in candidates
-            },
+            "led": {name: by for name, by in own.get("led", {}).items() if name in candidates},
             "heirs": own.get("heirs", ()),
             "left": own.get("left", {}),
             "lines": lines,
@@ -1080,9 +944,6 @@ def keep_roles(db: Any, now: float, received: Sequence[str] = ()) -> None:
 
 @lru_cache(4096)
 def _known(name: str, said: bytes) -> tuple[Row, str]:
-    """A part as it is kept, or why nobody can use it. It goes through the door again: an older harness may have let in
-    what this one does not. The same part is read again and again by a process that stays, and hardly ever is one new.
-    Nobody changes it."""
     try:
         raw = unpacked(said)
         return {**plain(name, raw), "made": _time(raw["made"])}, ""
@@ -1091,8 +952,6 @@ def _known(name: str, said: bytes) -> tuple[Row, str]:
 
 
 def _read(db: Any, *names: str) -> tuple[list[Part], dict[str, dict[str, str]]]:
-    """What every machine says, and by machine the parts that nobody can use, with the reason. Without names all but what
-    readers have said, because that is much and hardly anybody asks for it."""
     good: list[Part] = []
     bad: dict[str, dict[str, str]] = {}
     for machine, name, number, at, raw in db.execute(
@@ -1115,68 +974,34 @@ def parts(db: Any, *names: str) -> list[Part]:
 
 @dataclass
 class World:
-    """What all machines say, by our clock."""
-
     machines: dict[str, tuple[str, float, float]]
-    """The name of each machine, since when it is known here, and when it was last heard."""
     people: dict[Address, Row] = field(default_factory=dict[Address, Row])
     moved: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    heard: dict[tuple[Address, Address], float] = field(
-        default_factory=dict[tuple[Address, Address], float]
-    )
+    heard: dict[tuple[Address, Address], float] = field(default_factory=dict[tuple[Address, Address], float])
     names: dict[str, str] = field(default_factory=dict[str, str])
-    changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(
-        default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]]
-    )
-    """By repository and file: who changes which place, and when last."""
-    ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(
-        default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]]
-    )
+    changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]])
+    ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]])
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
-    """By machine: what it has for new work."""
     pulls: dict[str, Row] = field(default_factory=dict[str, Row])
-    """Our forgotten pull requests by their address, as they were seen last."""
-    linked: dict[str, list[list[str]]] = field(
-        default_factory=dict[str, list[list[str]]]
-    )
-    """By address: who has linked each."""
+    linked: dict[str, list[list[str]]] = field(default_factory=dict[str, list[list[str]]])
     over: dict[str, float] = field(default_factory=dict[str, float])
-    """By address: since when it is over."""
-    left: dict[str, tuple[float, float]] = field(
-        default_factory=dict[str, tuple[float, float]]
-    )
+    left: dict[str, tuple[float, float]] = field(default_factory=dict[str, tuple[float, float]])
     holds: dict[str, int] = field(default_factory=dict[str, int])
-    """By repository: how many are on hold."""
     covered: dict[str, float] = field(default_factory=dict[str, float])
-    """By repository: when it was asked for last."""
     lacks: dict[str, str] = field(default_factory=dict[str, str])
-    """By repository: why it can't be asked for."""
     more: int = 0
-    waits: dict[Address, tuple[int, float, bool, bool]] = field(
-        default_factory=dict[Address, tuple[int, float, bool, bool]]
-    )
-    """How many wait in T3's queue, since when, if held, and if one leads back to a provider it has left."""
+    waits: dict[Address, tuple[int, float, bool, bool]] = field(default_factory=dict[Address, tuple[int, float, bool, bool]])
     full: dict[str, str] = field(default_factory=dict[str, str])
-    """By machine: why its disk is too full now, or nothing."""
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    """What a machine could not read, and why it knows no threads."""
-    whose: dict[tuple[str, str], set[str]] = field(
-        default_factory=dict[tuple[str, str], set[str]]
-    )
-    """By machine and line of `unread`: the repositories, an empty one if unknown. Two can have one name."""
+    whose: dict[tuple[str, str], set[str]] = field(default_factory=dict[tuple[str, str], set[str]])
     odd: list[list[Any]] = field(default_factory=list[list[Any]])
-    """The parts that did not fit, if any were found just now: machine, name, number and the reason."""
 
-    def add(
-        self, id_: str, path: str, who: Address, places: Mapping[str, float]
-    ) -> None:
+    def add(self, id_: str, path: str, who: Address, places: Mapping[str, float]) -> None:
         for place, when in places.items():
             at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
             at[place] = max(at.get(place, 0.0), when)
 
     def add_pulls(self, name: str, shift: float, all_: Row) -> None:
-        """Whatever was said last of an address counts, on whichever machine. A machine can see a pull request of which it has
-        no checkout, and another one that has it knows the repository."""
         said, linked = all_.get("pulls", {}), all_.get("linked", {})
         for url, (until, at) in all_.get("left", {}).items():
             new = at + shift, until
@@ -1201,12 +1026,10 @@ class World:
 
 
 def active(db: Any) -> World:
-    """Who changes each function, without computing all the pairs of overlapping edits."""
     return _world({}, parts(db))
 
 
 def _by_our_clock(offer: Row, shift: float) -> Row:
-    """T3 checked on the peer's clock. Reset times come from the provider. Cached rows stay untouched."""
     from harness_core import machine_share
 
     offer = machine_share.shifted(offer, shift)
@@ -1221,14 +1044,12 @@ def _by_our_clock(offer: Row, shift: float) -> Row:
 
 
 def _by_now(row: Row, shift: float, now: float) -> Row:
-    """A thread by our clock, and whether it hangs. An older harness doesn't say since when its turn waits."""
     last, since = row["last"] + shift, row.get("asked") or row.get("began", 0)
     state = threads.stands(row["state"], since + shift if since else last, now)
     return {**row, "last": last, "state": state}
 
 
 def placement(db: Any) -> World:
-    """Only offers and active threads. Starting work needs no repository history or overlap search."""
     rows = db.execute("SELECT id, name, first, heard FROM machines")
     known = World({m: (name, first, heard) for m, name, first, heard in rows})
     reports, bad = _read(db, THREADS)
@@ -1237,19 +1058,11 @@ def placement(db: Any) -> World:
     for part in reports:
         if part.machine in known.machines:
             known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
-            known.people.update(
-                ((part.machine, who), _by_now(row, part.shift, now))
-                for who, row in part.said["threads"].items()
-            )
+            known.people.update(((part.machine, who), _by_now(row, part.shift, now)) for who, row in part.said["threads"].items())
     return known
 
 
 def world(db: Any, here: str) -> tuple[World, Found]:
-    """What all machines say together, and what the threads of this one share with whom.
-
-    A part that nobody can use is left out and named, and all others count. So whatever comes from another machine, and
-    whatever nobody has thought of in it, the rest goes on. Which part it is only trying can say: each on top of those that fit.
-    That is much, but once for each of them."""
     asked = "SELECT id, name, first, heard FROM machines"
     machines = {id_: (name, a, b) for id_, name, a, b in db.execute(asked).fetchall()}
     rows, bad = _read(db)
@@ -1285,16 +1098,12 @@ def world(db: Any, here: str) -> tuple[World, Found]:
         all_, found = used(fits)
         all_.odd = odd["of"]
     for machine, of in bad.items():
-        why = (
-            f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
-        )
+        why = f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
         all_.unread.setdefault(machine, []).append(why)
     return all_, found
 
 
-def _world(
-    machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part]
-) -> World:
+def _world(machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part]) -> World:
     all_, now = World({**machines}), time.time()
     repos: list[tuple[str, float, Row]] = []
     for machine, name, _, shift, said in rows:
@@ -1353,10 +1162,7 @@ def _world(
     return all_
 
 
-def _same(
-    by: Mapping[Address, Mapping[str, float]], here: str
-) -> Iterable[tuple[str, list[Address]]]:
-    """Each place that several change, one of them here. Where one names no place, the file is the place."""
+def _same(by: Mapping[Address, Mapping[str, float]], here: str) -> Iterable[tuple[str, list[Address]]]:
     named = {who: [place for place in places if place] for who, places in by.items()}
     if whole := [who for who, places in named.items() if not places]:
         yield "", [*by]
@@ -1375,8 +1181,6 @@ def _meets(whole: Collection[Address], one: Address, other: Address) -> bool:
 
 
 class Shared(NamedTuple):
-    """One thing that two threads change, or one with many others: when each of the two last did, and what it is."""
-
     mine: float
     theirs: float
     people: int
@@ -1387,8 +1191,6 @@ type Found = dict[tuple[str, str, str], Shared]
 
 
 def overlaps(all_: World, here: str) -> Found:
-    """What each thread of this machine shares with whom. Two that name their functions share the file only through somebody
-    else. Even a crowd that edits one file has no second migration under its number."""
     found: Found = {}
 
     def add(
@@ -1447,19 +1249,10 @@ def _differ(names: Mapping[Address, str], one: Address, other: Address) -> bool:
 
 
 def _begins(me: Address, peer: Address, mine: float, theirs: float) -> bool:
-    """Which of two writes to the other: the one whose change made them meet, because it is at work right now. Both
-    machines find the same, so not both write and not both wait."""
     return mine > theirs if abs(mine - theirs) > SAME_S else me < peer
 
 
 def _real(all_: World, found: Found, here: str) -> dict[tuple[str, str, str], bool]:
-    """What is told, because somebody has to do something with it. All else that two threads share is only listed.
-
-    True is much of what one of them changes, or one number for two migrations: then all that they share is told, and one
-    of the two is asked to write. False is one function that both change. Nobody knows whether their lines meet, so each
-    is told, and no time decides it: two machines never have quite the same ones. Of the first three such threads the one
-    that had finished long before was the first to write. Where the whole file is the place, all that they do in it is
-    shared."""
     size: dict[Address, int] = defaultdict(int)
     for by in all_.changes.values():
         for who, places in by.items():
@@ -1473,25 +1266,15 @@ def _real(all_: World, found: Found, here: str) -> dict[tuple[str, str, str], bo
                 whole = 1 if place else len(by.get(who, ()))
                 number = neighbours.numbered(one.said)
                 shared[me, peer][n] += LARGEST if number else whole
-    much = {
-        (me, peer)
-        for (me, peer), (mine, theirs) in shared.items()
-        if mine >= SMALL * size[here, me] or theirs >= SMALL * size[address(peer)]
-    }
+    much = {(me, peer) for (me, peer), (mine, theirs) in shared.items() if mine >= SMALL * size[here, me] or theirs >= SMALL * size[address(peer)]}
     return {
         (me, peer, thing): (me, peer) in much
         for (me, peer, thing), one in found.items()
-        if (me, peer) in much
-        or peer
-        and one.said["place"]
-        and one.people <= FEW
-        and not all_.people[here, me]["finished"]
+        if (me, peer) in much or peer and one.said["place"] and one.people <= FEW and not all_.people[here, me]["finished"]
     }
 
 
 class _Told(NamedTuple):
-    """What is known of one line: see `told` in `neighbours`. `asked` is what `_of_lines` says, as text."""
-
     began: float
     last: float = 0.0
     at: float | None = 0.0
@@ -1506,25 +1289,18 @@ class _Told(NamedTuple):
         return text({**thing, **more, "asked": json.loads(self.asked or "[]")})
 
     def kind(self) -> int:
-        """What was read, what lies ready, what is new and was too small so far, and what was there before."""
         if not self.at:
             return int(self.at is None)
         return 2 if self.at < 0 else 3
 
 
 def _one_of(lines: Sequence[_Told]) -> _Told:
-    """What is known of one thing with one thread, if it stands there under several addresses of that thread.
-
-    The highest kind counts, and with it all that belongs to its notice. So nothing that nobody has read takes the place of
-    what was read. To have been in touch without a notice is no answer to one, and a warning that nobody has read is still
-    to be told."""
     if len(lines) == 1:
         return lines[0]
     top = max(one.kind() for one in lines)
     its = [one for one in lines if one.kind() == top]
 
     def answer(one: _Told) -> tuple[bool, int, list[float], str]:
-        """Git's latest one, of the highest kind for which it was asked. When it was given is the last of its times."""
         asked = json.loads(one.asked or "[]")
         return bool(asked), one.kind(), asked[::-1], one.lines
 
@@ -1543,9 +1319,6 @@ def _one_of(lines: Sequence[_Told]) -> _Told:
 
 
 class Ask(NamedTuple):
-    """Whether the lines of two threads clash at one place of a file, before the first of them is told of it. With the
-    times at which the two changed it, so that an answer is not taken for a later one, and when it was answered last."""
-
     key: tuple[str, str, str]
     times: list[float]
     last: float
@@ -1556,30 +1329,12 @@ class Ask(NamedTuple):
 
 
 class Asked(NamedTuple):
-    """What a comparison wants to know of Git, on which machine and at which time."""
-
     here: str = ""
     now: float = 0.0
     asks: Sequence[Ask] = ()
 
 
 def compare(db: Any, state: Path, here: str, now: float) -> Asked:
-    """Write down for each thread of this machine what it shares with others, and what it has not been told yet.
-
-    Of two that both work here Git can say whether their lines clash. What is to be asked comes back, and until all of a
-    pair is answered nothing changes for it. `neighbours_clash.settle` asks and compares again. What is over is by far the most
-    after a few days, so it is only read if it begins again, and then under each address that the thread has had. A line that is
-    touched here is touched as a whole. The latest come first, because only the first few are named in one reading. For one
-    number for two migrations no line has to be known. Nobody could have said anything before both machines knew of each other.
-    Whoever was told something else hears it once more if their lines begin to clash or it is much only now, because so far
-    nobody was asked to write. Not if they have talked since. It begins when it is told, and until then it is only listed. Once
-    they have talked about it, it stays settled, because T3's messages are read only for a day, and nobody asks Git any more. If
-    they talked before this began, it may have been about something else: then it is said once they have not talked for a while
-    and one of them changes it again. Both machines have the same times of the talk and of the edits, whichever of them hears
-    what first. A time that has only travelled another way is no new one. What lies ready stays there, whatever becomes of it:
-    the other one may have been told. That no pull request is forgotten is an answer too. What is over stands under the new
-    address as well, and is remembered for a while, because it may only be gone for a moment. Of a full disk each machine knows
-    itself whether somebody there has heard it, and else says nothing (`disk_said.alarm`)."""
     all_, found = world(db, here)
     if all_.odd:
         keep(db, now, odd={"at": now, "of": all_.odd})
@@ -1595,8 +1350,6 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     known = set[tuple[str, str, str]]()
 
     def knows(rows_: Iterable[Any]) -> None:
-        """What lay ready for somebody and is gone was read. `left` has the lines that stand under an address that the thread no
-        longer has, and what they say."""
         for me, peer, thing, began, latest, at, *more, said in rows_:
             if at == READY and neighbours.slot(me) not in lying:
                 at = now
@@ -1610,11 +1363,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     earlier: dict[str, list[str]] = defaultdict(list)
     for was_ in all_.moved:
         earlier[join(threads.follow(all_.moved, was_))].append(join(was_))
-    every = {
-        (me, at, thing)
-        for me, to, thing in found.keys() | under.keys()
-        for at in (to, *earlier.get(to, ()))
-    }
+    every = {(me, at, thing) for me, to, thing in found.keys() | under.keys() for at in (to, *earlier.get(to, ()))}
     knows(db.execute(back, (text([*(every - known)]),)).fetchall())
     old = {key: _one_of(lines) for key, lines in under.items()}
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", [*left])
@@ -1639,9 +1388,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
             if key in old:
                 rows.append((*key, *was[:4], was.said(said)))
             continue
-        base = max(
-            since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
-        )
+        base = max(since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0)
         latest = max(mine, theirs)
         again = latest > max(base, last + SAME_S)
         lines, asked = lines_.get(key, ("", []))
@@ -1723,10 +1470,6 @@ def _of_lines(
     old: Mapping[tuple[str, str, str], _Told],
     now: float,
 ) -> tuple[dict[tuple[str, str, str], tuple[str, list[float]]], list[Ask]]:
-    """What Git has said of the lines of two that work here, with the two times of their changes and its own. And what is
-    to be asked: each place once a minute, if somebody has changed it since. What is only listed is told if it clashes, to
-    whoever can still do something. So a talk settles only what was told, and not what began after it. The latest come first, as
-    they are told."""
     said = migration_view.kept(db, "clash").get("clash", {})
     lines: dict[tuple[str, str, str], tuple[str, list[float]]] = {}
     asks: list[Ask] = []
@@ -1735,12 +1478,7 @@ def _of_lines(
         if not peer or address(peer)[0] != here:
             continue
         was = old.get(key, _Told(now))
-        if (
-            was.settled == 1
-            and was.at
-            or key not in real
-            and all_.people[here, me]["finished"]
-        ):
+        if was.settled == 1 and was.at or key not in real and all_.people[here, me]["finished"]:
             continue
         asked: list[float] = json.loads(was.asked or "[]")
         answer = was.lines
@@ -1771,7 +1509,6 @@ def _named(
 
 
 def _about(all_: World, who: Address) -> Row:
-    """What is said about a thread in a line."""
     row = all_.people[who]
     name, _, heard = all_.machines.get(who[0], (who[0], 0.0, 0.0))
     above = all_.people.get((who[0], row["parent"]))
@@ -1783,8 +1520,6 @@ def _about(all_: World, who: Address) -> Row:
 
 
 def listing(state: Path, ws: Path | None, now: float) -> Row:
-    """Every open thread on every machine, with what it changes. With a workspace only those that work in its
-    repositories. `trouble` says why there is none."""
     inside = [str(git) for _, git in own_changes.around(ws)] if ws else []
     try:
         with neighbours.opened(state) as db:
@@ -1804,11 +1539,7 @@ def listing(state: Path, ws: Path | None, now: float) -> Row:
     for who, row in all_.people.items():
         if ws and not ids & {*row["repos"]}:
             continue
-        mine = {
-            all_.names[id_]: files_
-            for id_, files_ in changes[who].items()
-            if not ws or id_ in ids
-        }
+        mine = {all_.names[id_]: files_ for id_, files_ in changes[who].items() if not ws or id_ in ids}
         rows.append(
             {
                 **{"environment": who[0], "thread": who[1], **_about(all_, who)},
@@ -1835,8 +1566,7 @@ def _migrations(changes: Mapping[str, Mapping[str, Any]]) -> set[str]:
         path.rpartition("/")[2]
         for files_ in changes.values()
         for path in files_
-        if path.endswith(".py")
-        and path.rpartition("/")[0].endswith(migration_view.FOLDERS)
+        if path.endswith(".py") and path.rpartition("/")[0].endswith(migration_view.FOLDERS)
     }
     if not found:
         return found
@@ -1846,14 +1576,9 @@ def _migrations(changes: Mapping[str, Mapping[str, Any]]) -> set[str]:
 
 
 def holding(found: Row, ws: Path, path: str) -> list[Row]:
-    """The threads of a `listing` that change a file, named from the workspace, and where in it. Of a repository in another one
-    the inner one has the file."""
     folder, name = os.path.split(os.path.normpath(ws.resolve() / path))
     at = os.path.join(os.path.realpath(folder), name)
-    inside = [
-        (checkout.name, threads.one_line(os.path.relpath(at, checkout), 400))
-        for checkout, _ in own_changes.around(ws)
-    ]
+    inside = [(checkout.name, threads.one_line(os.path.relpath(at, checkout), 400)) for checkout, _ in own_changes.around(ws)]
     inside = [(name, inner) for name, inner in inside if not inner.startswith("..")]
     name, inner = min(inside, key=lambda one: len(one[1]), default=("", ""))
     return [
@@ -1865,7 +1590,6 @@ def holding(found: Row, ws: Path, path: str) -> list[Row]:
 
 
 def lines_of(found: Row, now: float) -> list[str]:
-    """The list for whoever reads it in a terminal."""
     out = [found["trouble"]] if found["trouble"] else []
     for machine in found["machines"]:
         rows = [row for row in found["threads"] if row["environment"] == machine["id"]]
@@ -1876,14 +1600,8 @@ def lines_of(found: Row, now: float) -> list[str]:
             said = [
                 neighbours.state_of(row, now),
                 f"{len(files_)} files" if files_ else "",
-                f"migrations {', '.join(row['migrations'])}"
-                if row["migrations"]
-                else "",
-                neighbours.send(row["environment"], row["thread"], row["state"])
-                if not row["finished"]
-                else "",
+                f"migrations {', '.join(row['migrations'])}" if row["migrations"] else "",
+                neighbours.send(row["environment"], row["thread"], row["state"]) if not row["finished"] else "",
             ]
-            out.append(
-                f"  * {neighbours.called(row)} · " + " · ".join(filter(None, said))
-            )
+            out.append(f"  * {neighbours.called(row)} · " + " · ".join(filter(None, said)))
     return out
