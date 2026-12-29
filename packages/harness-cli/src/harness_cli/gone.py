@@ -12,9 +12,10 @@ from typing import Final, cast
 _GONE: Final[dict[tuple[str, ...], str]] = {
     ("ux",): "`harness ux` is gone: walk the page as the `walkthrough` skill says, and put the walk on Colophon with "
     "`harness ui publish FOLDER`.",
-    ("land",): "`harness land` is gone: check the change with `harness land-check PATHS`, bring it onto the line with "
-    "`git merge --ff-only`, and close its item with `harness work done ITEM --sha COMMIT`.",
-    ("work", "land"): "`harness work land` is gone: `git merge --ff-only` brings a change onto the line, and its ticket hears of it by itself.",
+    ("land",): "`harness land` is gone: check the change with `harness land-check PATHS` and hand it in with `harness desk "
+    "say --ready`. Once its reader has said yes it goes onto the line by itself.",
+    ("work", "land"): "`harness work land` is gone: hand your commit in with `harness desk say --ready`. Once its reader has said yes it "
+    "goes onto the line by itself, and its ticket hears of it.",
     ("work", "start"): "`harness work start` is gone: `harness work place \"WHAT IT IS\" --files PATH` says who has it already, "
     "`colophon issue create` opens a ticket, and what you do on it shows there by itself.",
     ("work", "verify"): "`harness work verify` is gone: `harness verify-changed PATHS` checks what you changed.",

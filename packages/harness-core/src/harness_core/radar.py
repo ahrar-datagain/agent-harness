@@ -1993,8 +1993,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
 def _policy_warning(error: str) -> str:
     return (
         f"Warning — invalid workspace policy. {error}\n"
-        "Correct the policy before continuing. Until then, landing, consult, "
-        "UI, work submit and work done will refuse to run."
+        "Correct the policy before continuing. Until then, landing, consult and "
+        "UI will refuse to run."
     )
 
 

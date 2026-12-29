@@ -62,6 +62,8 @@ _THREAD: Final = re.compile(r"(?:mcp|thread|node):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){
 """How T3 numbers a thread. What a part of the harness says itself has the name of that part there (`who_hears.matter`)."""
 OF_TICKETS: Final = ("ticket:", "start:")
 """How the sender of a matter about one ticket begins (`ticket_back`, `ticket_starts`). The program behind it reads the answer itself."""
+LANDS: Final = "landing:"
+"""The same of a piece that has its yes and can't go onto the main line (`landing`). It lies with its writer."""
 NOTICED: Final = "harness:noticed:"
 """One writer per machine. A mark is keyed by sender and unit, without the machine. These reports expire with
 the last complaint, however old the first telling is."""

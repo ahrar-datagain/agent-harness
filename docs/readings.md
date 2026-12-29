@@ -37,7 +37,7 @@ leave it alone. Another machine hears it with the next exchange, usually within 
 1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and its five sentences.
 2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the reader begins within a minute,
    whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
-   steps, and wakes you if you rest.
+   steps, and wakes you if you rest. With a GO the commit [goes onto the main line by itself](parity.md#onto-the-line).
 3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest, and lose nothing. Repair, commit, and say
    "ready" once more. The same reader then reads only what is new.
@@ -179,8 +179,10 @@ above. **A yes that is missed costs a question, and a false one puts something l
 - **It counts for the commits that it names,** for each one in a range, and for the same change under another ID. A range has to begin
   below its end, and what was merged into it has its own reader. What was changed while it was laid is for a person. A piece that is
   named by its last commit alone leaves the others open.
-- **A no ends only with a later yes of the same reader:** to the same commits, or to the same piece, word for word, if its repair lies on
-  top and all that this yes names is in the version. So name the old commits again beside the new ones. Whoever passes a no on has said
+- **Only a verdict of a reader whom the harness has asked lets a commit in,** onto the main line and out. There it is known that somebody of another
+  provider has read it. This command also shows the lines that anybody can write.
+- **A no ends only with a later yes of the same reader,** or of the one whom the harness has put in their place and given its points: to the same commits, or to the same
+  piece, word for word, if its repair lies on top and all that this yes names is in the version. So name the old commits again beside the new ones. Whoever passes a no on has said
   it too.
 - **If a yes and a no stand against each other, a person looks.** Both are shown with their places.
 - **"Read by nobody" is only said if every machine could be asked.** Otherwise it is "not known", with the machine and since when.
