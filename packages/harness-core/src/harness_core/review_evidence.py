@@ -70,12 +70,19 @@ def _entry(weight: str, what: str, path: str, line: int) -> str:
     return digest([weight, threads.one_line(older.cut(what, 120)), path, line])
 
 
+def recorded(found: list[str], expected: str) -> bool:
+    if digest(found) == expected:
+        return True
+    historical = [f"{level} {threads.one_line(body, 200)}" for level, _, body in (line.partition(" ") for line in found)]
+    return digest(historical) == expected
+
+
 def agrees(order: Order, id_: str, answer: str) -> bool:
     votes = re.findall(r"VERDICT ([a-f0-9]{8}) (GO|FIX) ([a-f0-9]{40,64})", answer.replace("*", "").replace("`", ""))
     if votes != [(id_, order.state.upper(), order.tip)]:
         return False
-    verdict = readings.verdict(answer, id_, order.tip)
-    return verdict.state == order.state and digest(verdict.found) == order.findings
+    verdict = readings.verdict(answer, id_, order.tip, complete=True)
+    return verdict.state == order.state and recorded(verdict.found, order.findings)
 
 
 def _matches(order: Order, project: str, answer: str, wanted: Mapping[str, str]) -> list[str]:

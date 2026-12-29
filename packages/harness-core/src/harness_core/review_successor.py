@@ -25,6 +25,7 @@ from harness_core import (
     parity,
     paths,
     readings,
+    review_evidence,
     review_repairs,
     t3_runs,
     threads,
@@ -260,8 +261,8 @@ def closed(names: Mapping[str, str]) -> dict[str, str]:
 def evidence(old: Reading, answer: str) -> str:
     if not answer:
         return ""
-    said = readings.verdict(answer, old.id, old.tip)
-    return answer if said.state == FIX and said.found == old.found else ""
+    said = readings.verdict(answer, old.id, old.tip, complete=True)
+    return answer if said.state == FIX and review_evidence.recorded(said.found, neighbours_list.digest(old.found)) else ""
 
 
 def resolve(

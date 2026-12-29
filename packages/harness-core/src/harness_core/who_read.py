@@ -19,6 +19,7 @@ from harness_core import (
     parity,
     read_words,
     readings,
+    review_replacement,
     threads,
     who_has,
 )
@@ -111,9 +112,11 @@ def _readings(state: Path, since: float) -> list[Word]:
         ask = "SELECT id, ended, unit, state, base, tip, reader, model FROM readings WHERE ended > ? AND state IN ('go', 'fix')"
         rows = db.execute(ask, (since - 60,)).fetchall() if db else []
         orders = readings.orders(db, [x[0] for x in rows]) if db else {}
+    replacements = review_replacement.retained(state, [row[0] for row in rows])
     return [
         verdict(id_, at, unit, said, base, tip, neighbours.address(reader), model, orders.get(id_, (0, "", ()))[2])
         for id_, at, unit, said, base, tip, reader, model in rows
+        if said != readings.GO or replacements.get(id_) != "invalid"
     ]
 
 
@@ -122,15 +125,25 @@ def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, rea
     return Word(f"{_OURS}{id_}", 1, 0, unit[: read_words.UNIT], state == readings.GO, ids, at, reader, model.replace("/", " ", 1))
 
 
+def _valid(words: Sequence[Word], replacements: Mapping[str, str]) -> list[Word]:
+    return [w for w in words if not w.yes or not _ours(w) or replacements.get(w.place.removeprefix(_OURS)) != "invalid"]
+
+
+def _retained(state: Path, words: Sequence[Word]) -> dict[str, str]:
+    return review_replacement.retained(state, {w.place.removeprefix(_OURS) for w in words if _ours(w)})
+
+
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
     with migration_view.opened(store(state)) as db:
         if db is None:
             return {}
         kept, midnight = migration_view.kept(db, "of", "why"), now // DAY * DAY
         why = str(kept.get("why", ""))
-        if of == (of := f"{midnight:.0f} {kept.get('of', 0)} {why}".strip()):
+        ids = {row[0].removeprefix(_OURS) for row in db.execute("SELECT place FROM read_words WHERE place GLOB 'reading *'")}
+        replacements = review_replacement.retained(state, ids)
+        if of == (of := f"{midnight:.0f} {kept.get('of', 0)} {neighbours_list.digest(replacements)} {why}".strip()):
             return {}
-        rows = [_word(row) for row in db.execute(_WORDS)]
+        rows = _valid([_word(row) for row in db.execute(_WORDS)], replacements)
     said: dict[bool, list[Any]] = {True: [], False: []}
     for w in rows:
         w = w if older_read.safe(w.unit) else w._replace(unit="")
@@ -161,12 +174,17 @@ def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
     return words, [f"{one.name}: {one.why}" for one in silent]
 
 
+def validated(words: Sequence[Word], reads: readings.Known) -> list[Word]:
+    return _valid(words, {r.id: r.replacement for r in reads.readings if r.replacement == "invalid"})
+
+
 def with_verdicts(words: Sequence[Word], reads: readings.Known) -> list[Word]:
+    words = validated(words, reads)
     there = {x.place for x in words}
     its = (
         verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model, x.also)
         for x in reads.readings
-        if x.state in (readings.GO, readings.FIX)
+        if x.state == readings.FIX or x.state == readings.GO and x.replacement != "invalid"
     )
     separate = reads.separate() | {w.ids[0].rpartition("..")[2] for w in words if _ours(w) and w.ids}
     all_ = sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)
@@ -185,6 +203,7 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
     with migration_view.opened(store(state)) as db:
         kept: Row = migration_view.kept(db, "cursor", "why") if db else {}
         words += [_word(row) for row in db.execute(_WORDS)] if db else []
+    words = _valid(words, _retained(state, words))
     last = kept.get("cursor", {}).get("at", 0.0)
     if why := kept.get("why") or ("" if now - last < LATE_S else f"it has not looked since {clock(last)}" if last else "it has never looked"):
         missing.append(Silent(here, "this machine", why, itself=True))

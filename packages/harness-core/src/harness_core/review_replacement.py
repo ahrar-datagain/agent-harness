@@ -264,3 +264,37 @@ def verify(db: sqlite3.Connection, rows: Collection[Row]) -> None:
         ):
             one["replacement"] = grant["fix"]
             one["receipt"] = digest(grant)
+
+
+def retained(state: Path, ids: Collection[str]) -> dict[str, str]:
+    if not ids:
+        return {}
+    keys = json.dumps(sorted(ids))
+    with migration_view.opened(readings.store(state)) as db:
+        if not db:
+            return {}
+        result: dict[str, str] = {}
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='reading_starts'").fetchone():
+            sql = """SELECT reading FROM json_each(?) k CROSS JOIN reading_starts
+                       ON reading=k.value WHERE source GLOB 'replacement:*'"""
+            result = {key: "invalid" for (key,) in db.execute(sql, (keys,))}
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='readings'").fetchone():
+            return result
+        query = """SELECT r.* FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value WHERE r.own GLOB 'replacement:*'"""
+        cursor = db.cursor()
+        cursor.row_factory = sqlite3.Row
+        rows: list[Row] = [dict(row) for row in cursor.execute(query, (keys,))]
+        for row in rows:
+            row["target"] = json.loads(row["target"])
+        verify(db, rows)
+    result.update({row["id"]: row["replacement"] if row["state"] == GO else "invalid" for row in rows})
+    return result
+
+
+def expire(db: sqlite3.Connection, before: float) -> None:
+    query = """DELETE FROM readings WHERE at < ?1 AND id NOT IN (
+        SELECT json_extract(substr(s.source, ?2), '$.fix')
+          FROM reading_starts s JOIN readings r ON r.id=s.reading AND r.tip=s.tip
+         WHERE r.at >= ?1 AND r.own GLOB 'replacement:*' AND s.source GLOB 'replacement:*'
+           AND json_valid(substr(s.source, ?2)) AND json_type(substr(s.source, ?2), '$.fix')='text')"""
+    db.execute(query, (before, len(_PREFIX) + 1))

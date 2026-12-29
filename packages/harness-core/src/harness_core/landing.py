@@ -71,7 +71,7 @@ class Said(NamedTuple):
     def verdicts(self, direct: Collection[str] = ()) -> list[who_read.Word]:
         return [
             w if w.yes or w.ids[0].rpartition("..")[2] in direct else w._replace(ids=(w.ids[0].rpartition("..")[2],))
-            for w in self.words
+            for w in who_read.validated(self.words, self.reads)
             if w.yes or w.place.startswith("reading ")
         ]
 

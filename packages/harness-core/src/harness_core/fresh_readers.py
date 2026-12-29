@@ -142,7 +142,11 @@ def keeps(
                  about = json_set(excluded.about, '$.order', reading_hands.about -> '$.order'), over = 0, due = 0""",
             (mine[1], piece.tip, unit, "\t".join(lead), now, json.dumps(about)),
         )
-        db.execute("DELETE FROM reading_hands WHERE at < ?", (now - KEPT_S,))
+        db.execute(
+            """DELETE FROM reading_hands WHERE at < ?1 AND (thread,tip) NOT IN (
+                SELECT thread,tip FROM readings WHERE at >= ?1 AND own GLOB 'replacement:*')""",
+            (now - KEPT_S,),
+        )
 
 
 def _piece(hand: Hand) -> Piece:
@@ -1254,7 +1258,7 @@ class _Go:
                     *(f"{machine}\t{its['new']['thread']}", model, because),
                 ),
             )
-            db.execute("DELETE FROM readings WHERE at < ?", (self.now - KEPT_S,))
+            review_replacement.expire(db, self.now - KEPT_S)
             db.execute("DELETE FROM reading_findings WHERE at < ?", (self.now - KEPT_S,))
             db.execute(
                 """UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ?,

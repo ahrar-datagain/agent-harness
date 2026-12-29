@@ -225,6 +225,8 @@ class Known:
         return self.tips.get((tip, writer))
 
     def add(self, one: Reading) -> None:
+        if one.state == GO and one.replacement == "invalid":
+            one = one._replace(state=VOID, why=UNKNOWN)
         self.readings.append(one)
         rank = (VOID, OPEN, GO, FIX).index
         for whose in (None, one.writer):
@@ -295,10 +297,17 @@ class Known:
     def answered(self) -> set[tuple[str, str]]:
         now, given = self.world.now, dict[str, set[str]]()
         before = defaultdict[tuple[str, str, Address], list[Reading]](list)
-        its = [one for one in self.readings if one.state in (GO, FIX) and one.ended]
+        its = [one for one in self.readings if one.state in (GO, FIX) and one.ended and not (one.state == GO and one.replacement == "invalid")]
+        counts = Counter(one.id for one in its)
+        prior = {one.id: one for one in its if counts[one.id] == 1}
         for one in sorted(its, key=lambda one: one.when):
             there = before[one.repo, one.unit, now(one.lead)]
-            last = next((x for x in reversed(there) if x.ended <= one.when), None)
+            if one.replacement:
+                last = prior.get(one.replacement)
+                if not last or last.ended > one.when or last.repo != one.repo or last.writer[0] != one.writer[0] or last.id not in given:
+                    last = None
+            else:
+                last = next((x for x in reversed(there) if x.ended <= one.when), None)
             given[one.id] = {last.id, *given[last.id]} if last and last.state == FIX else set()
             there.append(one)
         return {(no, one.id) for one in its if one.state == GO for no in given[one.id]}
@@ -1043,7 +1052,7 @@ def _for_people(lines: list[str]) -> board.Shown:
     return board.Shown(people, rows=tuple(rows))
 
 
-def verdict(answer: str, id_: str, tip: str) -> Verdict:
+def verdict(answer: str, id_: str, tip: str, *, complete: bool = False) -> Verdict:
     rows = [re.sub(r"[`*]", "", line).strip(" \t_>#-") for line in answer.splitlines()]
     hits = [(n, hit) for n, row in enumerate(rows) if (hit := _VERDICT.fullmatch(row))]
     hits = [(n, hit) for n, hit in hits if hit[1] == id_]
@@ -1060,7 +1069,7 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
         return Verdict(VOID, [], NAMELESS)
     return Verdict(
         GO if hit[2] == "GO" and not open_ else FIX,
-        open_[:FOUND],
+        open_ if complete else open_[:FOUND],
         _beside(answer),
         shown=_for_people(answer.splitlines()[:at]),
     )
