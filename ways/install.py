@@ -23,6 +23,6 @@ site = next(place.glob("lib/python*/site-packages"))
 kept = sorted(str(one.relative_to(site)) for one in site.rglob("harness*/**/*") if one.is_file() and one.suffix not in (".pyc", ".py"))  # fmt: skip
 (OUT / "files.txt").write_text("\n".join(one for one in kept if ".dist-info" not in one) + "\n")  # fmt: skip
 shop()
-for words in ("--help", "brief", "skills list", "memory status", "leak scan --tree", "machines", "ways"):  # fmt: skip
+for words in ("--help", "brief", "skills inventory", "memory status", "leak scan --tree", "machines", "ways"):  # fmt: skip
     done = subprocess.run([str(place / "bin/harness"), *words.split()], cwd=SHOP, env=ENV, capture_output=True, text=True, timeout=90)  # fmt: skip
     note("answers", f"$ harness {words}\n{done.stdout}{done.stderr}[{done.returncode}]\n")  # fmt: skip

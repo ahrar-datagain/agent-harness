@@ -1159,9 +1159,9 @@ be missing: then the harness does nothing there.
 
 ```toml
 [live]
-put  = "make deploy"                              # puts live what is on the main line
+put  = "git push production $COMMIT:refs/heads/main"
 seen = "curl -fsS https://example.org/version"    # prints the commit that is live
-back = "make rollback"
+back = "git push -f production $LIVE:refs/heads/main"
 look = "make look"                                # says what is wrong there. The others: docs/live.md
 yes  = "nobody"                                   # or "lead" or "person"
 
