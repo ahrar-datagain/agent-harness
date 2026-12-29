@@ -396,26 +396,6 @@ def asks(thread: str) -> bool:
     return bool(rows)
 
 
-def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
-    thread, text = job["thread"], job["text"]
-    if thread.startswith("-") or not text.startswith(HARNESS):
-        raise No("This is no message from the harness to a thread.")
-    if asks(thread):
-        raise No("it waits for an answer from a person")
-    try:
-        done = subprocess.run(
-            [t3_program(), "thread", "send", thread, "-"],
-            input=text.encode(errors="backslashreplace"),
-            capture_output=True,
-            timeout=40,
-        )
-    except OSError, subprocess.SubprocessError:
-        raise No(f"T3 on {here()} does not answer.") from None
-    if done.returncode:
-        raise No(f"T3 on {here()} did not take a message for it.")
-    return {}
-
-
 def _says(what: bytes, *command: str) -> bool:
     tool = shutil.which("harness") or str(Path.home() / ".local/bin/harness")
     try:
@@ -1352,7 +1332,6 @@ _WORK: Final[dict[str, Callable[[Mapping[str, Any], IO[bytes]], dict[str, Any]]]
     "arrive": arrive,
     "look": look,
     "project": project,
-    "tell": tell,
     "words": words,
     "spoken": _spoken,
 }
