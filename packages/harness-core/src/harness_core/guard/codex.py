@@ -1,5 +1,3 @@
-"""Ask Codex which registrations it will run. Never edit its trust store, and never judge what stands there."""
-
 import json
 import os
 import selectors
@@ -16,16 +14,10 @@ from typing import Any, cast
 from harness_core import files
 from harness_core.processes import finish_group
 
-_PROXIES = tuple(
-    name
-    for way in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
-    for name in (way, way.lower())
-)
+_PROXIES = tuple(name for way in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY") for name in (way, way.lower()))
 
 
 class NotHere(OSError):
-    """There is no Codex on this machine, so nobody can be asked and nothing is worth a wait."""
-
     def __str__(self) -> str:
         return "the program `codex` isn't here, neither on the PATH nor in ~/.local/bin"
 
@@ -41,9 +33,6 @@ def listings(
     timeout: float = 15,
     alone: bool = False,
 ) -> list[dict[str, Any]]:
-    """One native query across all requested workspaces, including nested repositories. `alone` it knows nothing but `home`:
-    not the folder of whoever asks, no other home, and no way out of this machine. Codex may fetch nothing for this, or it would
-    ask Git for lists of plugins. At the end it has a second to clear up by itself."""
     if not (program := shutil.which("codex")):
         raise NotHere
     # https://learn.chatgpt.com/docs/app-server — initialize once, then hooks/list.
@@ -59,9 +48,7 @@ def listings(
                 "GIT_ALLOW_PROTOCOL": "",
                 "GIT_TERMINAL_PROMPT": "0",
                 **(dict.fromkeys(_PROXIES, "http://127.0.0.1:9") if alone else {}),
-                **(
-                    {"HOME": str(home), "NO_PROXY": "", "no_proxy": ""} if alone else {}
-                ),
+                **({"HOME": str(home), "NO_PROXY": "", "no_proxy": ""} if alone else {}),
             },
             cwd=home if alone else None,
             stdin=subprocess.PIPE,
@@ -125,13 +112,8 @@ def listings(
             if len(rows) != len(roots):
                 raise ValueError
             if any(not item["hooks"] for item in rows):
-                features = rpc(
-                    {"id": 3, "method": "experimentalFeature/list", "params": {}}
-                )
-                if any(
-                    f["name"] == "hooks" and f["enabled"] is False
-                    for f in features["data"]
-                ):
+                features = rpc({"id": 3, "method": "experimentalFeature/list", "params": {}})
+                if any(f["name"] == "hooks" and f["enabled"] is False for f in features["data"]):
                     for item in rows:
                         if not item["hooks"]:
                             item["disabled"] = True
@@ -151,13 +133,6 @@ def listings(
 
 
 def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]:
-    """What Codex says of the hooks of the user, asked in a folder of our own that is gone afterwards.
-
-    Started in its real home Codex opens its databases there, reads the sign-in and looks for news on the network, only to
-    list hooks. Here it finds a copy of `hooks.json` and what a person has decided about its entries, and nothing else. A
-    hash depends on the entry and not on its folder, so the answer is the same. The keys are those of the copy. Plugins and apps
-    are off, because they would come from the network. Codex names its entries by the folder's real path, and what it still
-    writes at its end is no fault. A folder that is an hour old was left by one that was ended from outside."""
     file, conf = home / "hooks.json", home / "config.toml"
     text = conf.read_text("utf-8") if os.path.lexists(conf) else ""
     known = _table(tomllib.loads(text))
@@ -172,7 +147,7 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
         with suppress(FileNotFoundError):
             if time.time() - old.lstat().st_mtime > 3600:
                 shutil.rmtree(old, ignore_errors=True)
-    with tempfile.TemporaryDirectory(prefix="codex-", dir=state, ignore_cleanup_errors=True) as folder:  # fmt: skip
+    with tempfile.TemporaryDirectory(prefix="codex-", dir=state, ignore_cleanup_errors=True) as folder:
         alone = Path(folder).resolve()
         (alone / "hooks.json").write_bytes(file.read_bytes())
         for key, row in decided.items():
@@ -189,7 +164,6 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
 
 
 def _toml(value: str | int) -> str:
-    """As in JSON, only that TOML knows no pairs of escapes for one sign, and wants one for DEL."""
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 

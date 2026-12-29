@@ -1,16 +1,3 @@
-"""One look at the folders of notes, and what a question gets from it.
-
-Nothing is kept between two questions. Each one reads the notes of its workspace, so an answer can never be about what they
-said earlier, and there is no store to repair.
-
-The order is what makes an answer safe. First every note is read as one moment shows the folder (`look`). Then what may not
-be shown is taken out of each of them, before anything is counted: a hidden word that changed how rare a word is would tell
-itself by the order of the answers. Then `_settle` works out, over all notes and whatever the question is, which of them
-still hold. Only then does anybody ask something (`ask`).
-
-`find`, `add --replaces`, `retire` and `status` all use this one result.
-"""
-
 import contextlib
 import os
 import re
@@ -25,12 +12,8 @@ from harness_core.errors import HarnessError
 from harness_core.memory import folders, notes, retire, sharing, stores
 
 TRIES: Final = 3
-"""How often a folder is looked at again when somebody saved something in the meantime."""
 OLD_PLACES: Final = 2
-"""Places for old notes after the current ones, and more where the current ones leave some free. Nearly every note has some
-word of a question, so without places of their own nobody would ever see an old one."""
 MOST_WORDS: Final = 200
-"""Distinct words of one question. What SQLite needs for them grows with the square of their number."""
 _DAY_NS: Final = 86_400 * 1_000_000_000
 _COLUMNS: Final = ("name", "description", "heading", "body")
 _CLAIM: Final = re.compile(r"sha256:([0-9a-f]{64}) (.+)")
@@ -38,37 +21,25 @@ _CLAIM: Final = re.compile(r"sha256:([0-9a-f]{64}) (.+)")
 
 @dataclass(eq=False)
 class Seen:
-    """One note as it is now, without what may not be shown, and what the folder as a whole says about it."""
-
     store: stores.Store
     rel: str
     sha: str
     size: int
     at: int
-    """When its file was last written, in nanoseconds."""
     whole: bool
-    """Its text was read. One over the size limit is known by its name, description and heading only."""
     note: notes.Note
     hidden: int
     labelled: bool
     supersedes: str
     run: str = ""
-    """The run that moved it into the old archive. Such a note no longer holds."""
     retired_at: int | None = None
     record: retire.Record = retire.Record()
-    """Who has retired it, and why."""
     names: Seen | None = None
-    """The note that it says it takes over from, if that is there as it was then."""
     replaces: Seen | None = None
-    """The same, as long as nobody has retired the one that says so."""
     replaced_by: list[Seen] = field(default_factory=list["Seen"])
-    """The notes that took over from it. More than one stand side by side."""
     unmet: str = ""
-    """The note it says it takes over from, when that is not there any more as it was then."""
     outdated_by: list[Seen] = field(default_factory=list["Seen"])
-    """Notes that say they took over from this one, but from what it said at another time."""
     behind: int = 0
-    """How many days it is behind the newest note, for a status note that is old."""
 
     @property
     def path(self) -> Path:
@@ -76,25 +47,17 @@ class Seen:
 
     @property
     def current(self) -> bool:
-        """Nobody said that it no longer holds. Age alone never says so."""
-        return not (
-            self.run or self.labelled or self.replaced_by or self.retired_at is not None
-        )
+        return not (self.run or self.labelled or self.replaced_by or self.retired_at is not None)
 
 
 @dataclass
 class Folder:
-    """What one look at one folder saw."""
-
     store: stores.Store
     notes: list[Seen] = field(default_factory=list[Seen])
     listing: folders.Listing = field(default_factory=folders.Listing)
     steady: bool = True
-    """Everything in ``notes`` was there at one and the same moment."""
     unread: int = 0
-    """Notes that this user may not open, or that kept changing."""
     withheld: int = 0
-    """Machine-wide notes that do not pass the leak scan with the private list now. Of a copy: that are not as they came."""
 
     @property
     def unreadable(self) -> int:
@@ -102,24 +65,18 @@ class Folder:
 
     @property
     def unsearched(self) -> int:
-        """Notes whose text is over the size limit."""
         return sum(not seen.whole for seen in self.notes)
 
     @property
     def complete(self) -> bool:
-        """Every note was read, and all of it."""
         return self.steady and not (self.unreadable or self.unsearched)
 
 
 def claim(rel: str, sha: str) -> str:
-    """How a note says, in its own frontmatter, which note it takes over from: that one's path and everything it says. The
-    digest comes first. After a name such as ``login.md`` it would look like that login's password."""
     return f"sha256:{sha} {rel}"
 
 
 def _settle(folder: Folder) -> None:
-    """Work out which notes still hold. Whoever retires the new note by name takes back what it said. One that was itself
-    replaced still counts: the newest of the three holds, not the oldest."""
     known = {seen.rel: seen for seen in folder.notes}
     for seen in folder.notes:
         seen.retired_at = folder.listing.marks.get(retire.mark(seen.rel, seen.sha))
@@ -148,11 +105,7 @@ def _settle(folder: Folder) -> None:
     newest = max((seen.at for seen in folder.notes if seen.current), default=0)
     for seen in folder.notes:
         behind = (newest - seen.at) // _DAY_NS
-        if (
-            seen.current
-            and seen.note.type == "project"
-            and behind > folder.store.rules.old_after_days
-        ):
+        if seen.current and seen.note.type == "project" and behind > folder.store.rules.old_after_days:
             seen.behind = behind
 
 
@@ -163,12 +116,6 @@ def look(
     screen: sharing.Screen | sharing.Vouched | None = None,
     run: str = "",
 ) -> Folder:
-    """Read every note of a store, as one moment shows it.
-
-    The folder is listed, the notes are read, and the folder is listed again. If the two lists are the same, everything in
-    them was there at the moment between. If not, all of it is done once more. After `TRIES` rounds the answer says that the
-    notes were changing. They go by name, because a folder is listed in any order. One that is there and that this user can't
-    read counts too."""
     if not store.present:
         return Folder(store)
     most, found = store.rules.max_note_bytes, Folder(store, steady=False)
@@ -181,19 +128,11 @@ def look(
             found.listing = folders.listing(top)
             for rel in sorted(found.listing.notes):
                 try:
-                    files[rel] = folders.read(
-                        top, rel, most=most, head=notes.HEAD_BYTES
-                    )
+                    files[rel] = folders.read(top, rel, most=most, head=notes.HEAD_BYTES)
                 except OSError:
                     files[rel] = None
-            marks = {
-                rel: retire.mark(rel, file.sha) for rel, file in files.items() if file
-            }
-            records = {
-                rel: retire.read(top, name)
-                for rel, name in marks.items()
-                if name in found.listing.marks
-            }
+            marks = {rel: retire.mark(rel, file.sha) for rel, file in files.items() if file}
+            records = {rel: retire.read(top, name) for rel, name in marks.items() if name in found.listing.marks}
             found.steady = found.listing == folders.listing(top)
             if found.steady:
                 break
@@ -203,9 +142,7 @@ def look(
             continue
         text = file.data.decode("utf-8", errors="replace")
         read = notes.read(text, file=rel.rsplit("/", 1)[-1])
-        if store.scope == "machine" and not (
-            file.whole and screen.passes(rel, file.data, read.note)
-        ):
+        if store.scope == "machine" and not (file.whole and screen.passes(rel, file.data, read.note)):
             found.withheld += 1
             continue
         note = read.note
@@ -235,7 +172,6 @@ def look(
 
 
 def heads(seen: Seen) -> list[Seen]:
-    """The current notes that took over from this one, along the whole chain. Itself, if it is current."""
     found: list[Seen] = []
     pending, met = [seen], set[int]()
     while pending:
@@ -253,22 +189,17 @@ def heads(seen: Seen) -> list[Seen]:
 @dataclass(frozen=True)
 class Question:
     words: tuple[str, ...] = ()
-    """`notes.tokens`: looked for everywhere in a note."""
     topic: tuple[str, ...] = ()
-    """The same, but only in names, descriptions and headings."""
     path: str = ""
-    """A file that the note names."""
     type: str = ""
     limit: int = 5
     archived: bool = False
-    """Among the notes that no longer hold, instead of the others."""
 
 
 @dataclass(frozen=True)
 class Hit:
     seen: Seen
     via: Seen | None = None
-    """The note that has the words, when this one only took over from it."""
 
 
 @dataclass(frozen=True)
@@ -276,15 +207,11 @@ class Answer:
     hits: list[Hit]
     old: list[Hit]
     matching: int
-    """Current notes that match, the given ones too."""
     matching_old: int
     past: int
-    """Notes that match and no longer hold. With ``archived`` it is the other way round."""
 
 
 def ask(looked: Sequence[Folder], question: Question) -> Answer:
-    """The notes that fit best, over all these folders together. The type asked for is the one of the note that is given, not of
-    the one that has the words."""
     known = [seen for folder in looked for seen in folder.notes]
     order = _order(known, question)
     matched = {id(seen) for seen in order}
@@ -316,8 +243,6 @@ def ask(looked: Sequence[Folder], question: Question) -> Answer:
 
 
 def _order(known: Sequence[Seen], question: Question) -> list[Seen]:
-    """Every note that fits the question at all, best first. Of equals the newest is first, because sorting keeps their
-    order."""
     fit = sorted(known, key=lambda seen: (-seen.at, seen.rel))
     if question.path:
         near = [(_closeness(seen, question.path), seen) for seen in fit]
@@ -330,7 +255,6 @@ def _order(known: Sequence[Seen], question: Question) -> list[Seen]:
 
 
 def _closeness(seen: Seen, path: str) -> int:
-    """How surely a note names this file. 0: it does not."""
     wanted = os.path.normpath(path)
     base = os.path.basename(wanted)
     if base not in seen.note.body:
@@ -340,32 +264,20 @@ def _closeness(seen: Seen, path: str) -> int:
         if cited == wanted:
             return 3
         if os.path.basename(cited) == base:
-            tail = f"/{wanted}".endswith(f"/{cited}") or f"/{cited}".endswith(
-                f"/{wanted}"
-            )
+            tail = f"/{wanted}".endswith(f"/{cited}") or f"/{cited}".endswith(f"/{wanted}")
             best = max(best, 2 if tail else 1)
     return best
 
 
 def _ranks(known: Sequence[Seen], question: Question) -> dict[int, float]:
-    """SQLite's own ranking over every word of the question, on a table in memory that lives as long as this call."""
     plain = " OR ".join(f'"{word}"' for word in question.words)
     about = " OR ".join(f'"{word}"' for word in question.topic)
-    match = " OR ".join(
-        part
-        for part in (plain, about and f"{{name description heading}} : ({about})")
-        if part
-    )
+    match = " OR ".join(part for part in (plain, about and f"{{name description heading}} : ({about})") if part)
     with contextlib.closing(sqlite3.connect(":memory:")) as db:
         try:
-            db.execute(
-                "CREATE VIRTUAL TABLE fts USING "
-                f"fts5({', '.join(_COLUMNS)}, tokenize='unicode61 remove_diacritics 2')"
-            )
+            db.execute(f"CREATE VIRTUAL TABLE fts USING fts5({', '.join(_COLUMNS)}, tokenize='unicode61 remove_diacritics 2')")
         except sqlite3.OperationalError:
-            raise HarnessError(
-                "memory_search_unsupported", detail={"sqlite": sqlite3.sqlite_version}
-            ) from None
+            raise HarnessError("memory_search_unsupported", detail={"sqlite": sqlite3.sqlite_version}) from None
         db.executemany(
             "INSERT INTO fts(rowid, name, description, heading, body) VALUES (?, ?, ?, ?, ?)",
             (
@@ -387,7 +299,6 @@ def _ranks(known: Sequence[Seen], question: Question) -> dict[int, float]:
 
 
 def where(seen: Seen, question: Question) -> tuple[list[str], list[str]]:
-    """In which parts of a note the words of a question stand, and which of them it has."""
     parts: list[str] = []
     has: set[str] = set()
     for column in _COLUMNS:

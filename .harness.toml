@@ -1,7 +1,4 @@
-# Agent Harness workspace policy (generic, zero private strings)
-
 [review]
-cross_provider_review = true
 high_risk_paths = [
   "packages/harness-core/src/harness_core/receipts.py",
   "packages/harness-core/src/harness_core/work.py",
@@ -27,9 +24,14 @@ providerInstanceId = "antigravity"
 line = "gemini-neon"
 effort = "xhigh"
 
+[people]
+our_words = [
+  "piece", "hand-in", "reader", "desk", "lane", "unit", "tip", "plan", "captain", "verdict",
+  "lead", "writer", "thread", "hook", "listener", "commit", "main line",
+]
+
 [ways]
-# What agents do with the harness most, by their recorded commands, once for an empty home, and once more with what they read broken. More: docs/ways.md.
-build = "uv sync -q --frozen --no-dev"
+build = "uv sync -q --frozen --no-dev && { test -e .git || { git init -q && git add . && git -c user.name=ways -c user.email=ways@example.org commit -qm ways; }; }"
 told = ".venv/bin/python ways/told.py"
 desk = ".venv/bin/python ways/desk.py"
 lands = ".venv/bin/python ways/lands.py"
@@ -41,13 +43,13 @@ install = ".venv/bin/python ways/install.py"
 commands = ".venv/bin/python ways/commands.py"
 strange = ".venv/bin/python ways/strange.py"
 unread = ".venv/bin/python ways/unread.py"
+real = ".venv/bin/python ways/real.py"
 
 [ways.room]
 cores = 3
 wait = "2m"
 
 [live]
-# docs/live.md. What lands here has its reader's yes (docs/parity.md), so nothing waits for a second one. `aside`: what no machine runs.
 put = "harness release put $COMMIT $PLACE"
 seen = "harness release seen"
 back = "harness release back --to $LIVE $PLACE"
@@ -68,7 +70,6 @@ aside = [
 ]
 
 [travels]
-# What runs on another machine without the rest of us. arch.travels_without looks whether it has all with it: docs/code-rules.md.
 trip = ["packages/harness-core/src/harness_core/trip.py:CODE"]
 ways = ["packages/harness-core/src/harness_core/trip.py:CODE", "packages/harness-core/src/harness_core/ways_away.py:OWN"]
 move = ["packages/harness-core/src/harness_core/move_there.py"]
@@ -80,5 +81,4 @@ version = ["packages/harness-core/src/harness_core/version_there.py"]
 "harness_results.py: pytest" = "it runs inside the project's own pytest"
 
 [neighbours]
-# Each worktree has its own record there. It isn't in Git. And whoever builds a piece adds what it taught to one list of the plan.
 ignore = [".lane/*", "docs/plan-background.md#Learned while building"]

@@ -11,6 +11,7 @@ harness ways run --wish "…"               # the words of whoever asked. Otherw
 harness ways run --keep FOLDER            # everything that came out, to look at
 harness ways last                         # every line that was different in the last run, and what was said of it
 harness ways last COMMIT                  # the last run with this one as the new version, if others have gone theirs since
+harness ways try BASE..TIP                # both versions, ready to be used by hand, and what the new one answers differently
 ```
 
 It ends with 1 if something is different that nobody asked for, or a way fails that didn't fail before. Programs call
@@ -29,6 +30,7 @@ build = "npm ci && npm run build"                # once for each version, if it 
 start = "scripts/start-a-copy"                   # only for a program that has to run
 import-to-export = "scripts/way-import-export"
 change-a-setting = "scripts/way-setting"
+pictures = ["change-a-setting"]                  # only a way that uses invented data throughout
 
 [ways.room]                                      # what one copy needs. This is what holds without it
 cores = 2
@@ -54,18 +56,57 @@ wait = "2m"                                      # so long for room, then they g
   scripts names half of its doors. Take what would be missed first if it broke tomorrow. An import, an export and a setting say more than ten small calls.
 
 What it finds depends on the ways: whatever they don't touch, nobody compares. Faults that need a special case, such as two at the same
-moment or a very large amount, stay with [the reader](readings.md). What it found in the history of two projects stands in
+moment or a very large number, stay with [the reader](readings.md). What it found in the history of two projects stands in
 [the plan](plan-background.md#8-the-main-ways-keep-working-old-beside-new).
 
 **What it costs:** the build, then three times the longest way, five times if something is different. In both projects that was 35 to 45
 seconds from the call to the verdict, about ten of them for the journey, and about 100 seconds if something is wrong, because a second machine has to say
 so too. A question to the model takes about 2,000 tokens. If nothing is different, it costs none.
 
+## Pictures of changed steps
+
+Naming a way in `pictures` is the project's promise that it uses **only invented data**, including the account, the page around it and
+anything it opens. Leave it out if there is any doubt. Only names in both versions and the current project get `$PICTURES`, the path
+`$OUT/pictures`. Without it, take no pictures. The runner reserves that folder even with `--keep`.
+
+At each settled step write a browser PNG there, such as `Changing the language.png`. Use a different, stable name for each step. Hold the
+size, time zone and clock still, let fonts and loading finish, and hide the cursor and animations. Skip a failed picture and carry on.
+Write the total seconds spent on capture to `$PICTURES/seconds` to leave them out of the timing comparison.
+
+The worker compares rows, ignoring places that changed between the two old runs. Pictures cannot call a model, request another run or
+change the verdict. Up to twelve pairs with the most changed rows come back with the answer. The private copies and the list of changed rows expire after three days.
+`harness ways last --json` gives the largest changed range and counts, including `left_out`. A named way that left no pictures has
+a note instead of a count. The files lie beside the run record in `ways/pictures/PROJECT-RUN/` under the harness state directory.
+PROJECT is the record filename without `.json`, RUN is `pictures.id`. Each pair has `ID-before.png`, `ID-now.png` and `ID.json`.
+The latter lists all changed stretches as the first and past-last row before, then the first and past-last row now, counting from zero.
+
+For a version with several changes, put the files the page uses in `Changing the language.txt` beside its picture, one repository-relative
+path per line. The change page calls `ways_pictures.pairs(root, run, changes)` once with **all** the changes and their files. If exactly
+one changed a file the page uses, that change gets the pair. Otherwise the record says why nobody gets it. A single change gets all pairs. Pass
+`record=False` for a read-only preview.
+
+## Both versions, to use by hand
+
+`harness ways try BASE..TIP` lays out both versions and leaves them to whoever wants to use them, above all to [the reader of a piece](readings.md).
+It prints three commands, `use old`, `use new` and `use after` (the new version on what the old one has left), and which of the main ways came out
+differently. For this repository that takes half a minute, or a whole one the first time. If the newer version has no
+way `real` yet, all its ways are gone instead, and that took two.
+
+- **Each version is built and has a home of its own.** Its code lies there with Git, and what is published there is the version before. A program with
+  `start` is started by whoever uses it.
+- **Nothing that runs there changes anything outside of it,** so deleting, landing and sending can be tried as well. Linux sees to that, and on another
+  system the command says that it can't. No sign-in of yours is in there and no way to another machine, only the open web.
+- **A way with the name `real` goes alone.** It first puts a copy of what is really there into its home. Ours is `ways/real.py`: the lists of this
+  machine, the last 200 threads of the project, its newest map and another machine, which is played. Then it asks what agents ask every day.
+- **`real` is also one of the main ways,** so a version that gives another answer to such a question doesn't go live if nobody has asked for that.
+  On 29 December one had passed its reader and showed every other machine as away.
+- **A commit that only another machine has comes here first.** What nobody has used for an hour goes by itself.
+
 ## Where they go
 
 **On whichever machine has room now,** both versions on the same one, [as every run that may go anywhere](room.md#wherever-there-is-room). A version that is to
 [go live](live.md) goes before everything else that waits there. The ways travel only by what stands in the two commits, together with the part of the harness that goes and compares them. So the
-machine there needs no checkout, no harness and nothing of what came out before, and only the answer comes back.
+machine there needs no checkout, no harness and nothing of what came out before, and the answer comes back with any changed pictures.
 
 - **What fails or is different counts only when a second machine says the same,** and of the same difference. One machine alone may lack a
   program or a database, or somebody else keeps it busy. If nothing is wrong on the second one, that counts, and the line below the way says
@@ -111,7 +152,7 @@ machine there needs no checkout, no harness and nothing of what came out before,
 | `failed before too` | so nobody can compare it |
 
 A way that takes more than half as long again, and more than a second longer, is different too. Many changes of one kind are one line. What went furthest up and furthest down among them has a line of its own: 100 that became 105 says nothing of 200 that
-became 999,999, and neither does 0 that became 5. What nobody can compare, such as a picture, is named.
+became 999,999, and neither does 0 that became 5. What nobody can compare, such as a binary file outside the pictures folder, is named.
 
 **Each run is kept for 90 days:** when, which versions, seconds, tokens, what each way said and every line that was different. `harness ways last`
 shows them, and `harness ways last --json` gives them to a program: file, place, old, new, how often, what was said (`is`) and why. Of one way 40

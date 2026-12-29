@@ -1,19 +1,23 @@
 # From "ready" to the reader and back
 
-**A commit counts as read only if a reader of another provider has finished and has named exactly this commit in its
-verdict.** Nobody has to ask, to look or to pass anything on: whoever says "ready" goes on with what is next. The reader begins by
-itself, and the verdict comes back to the writer. **If that reader can't read, another one begins by itself.**
+1. The harness starts a fresh conversation for each new reader. Whoever wrote the change cannot read it in their own conversation.
+2. It chooses among the project’s `[[review.allowed_models]]` that can begin now. Another provider goes first because it can find different faults. If the lead leaves effort open, the project setting applies. On the writer’s provider it goes up one available level, if possible.
+3. If the turn has not begun after two minutes, or ends without a verdict, the harness asks the next reader immediately. If nobody can begin, it tries every minute without sending account notices.
+4. A provider that fails on this commit, including a refusal by its filter, is skipped for this commit. It can read the next one.
+5. The verdict counts on any provider. It must come from the reader the harness asked and name the reading and exact commit.
+6. A lead can name a reader to try first or say that no reading is needed. A named effort applies exactly to that reader. If the reader cannot begin, the harness picks another.
 
 ## As a lead
 
-Name a reader once. If you have named nobody, nothing is read by itself, and you are asked about it once, ten minutes after a hand-in.
+Here the piece's lead is its captain, or the project lead in a project without captains.
+Name a reader once. Otherwise automatic reading waits and you are asked once, ten minutes after a hand-in.
 
 ```sh
 harness desk plan --reader '{"providerInstanceId": "codex", "model": "...", "options": {"reasoningEffort": "xhigh"}}'
-harness desk plan --reader any                       # whoever has room and has written none of it
-harness desk plan --reader TARGET --unit ORDERS      # only this unit
-harness desk plan --with LISTS --unit ORDERS         # one reader for both: it begins for whoever says "ready" for LISTS
-harness desk plan --nobody --unit ORDERS             # nobody has to read it
+harness desk plan --reader any                       # whoever can begin now
+harness desk plan --reader TARGET --unit SEARCH      # only this unit
+harness desk plan --with LISTS --unit SEARCH         # one reader for both: it begins for whoever says "ready" for LISTS
+harness desk plan --nobody --unit SEARCH             # nobody has to read it
 harness desk plan                                    # what holds now
 harness desk stop UNIT ...                           # the piece is dropped: it leaves every desk, and nobody reads it
 harness desk stop                                    # no reader begins any more, for all units
@@ -25,7 +29,6 @@ repository has to allow it.
 
 What you see is one line for each unit: `being read by ... for 12 min, round 1 of 3`, `read: GO by ...`, or
 `read: FIX by ..., 1 HIGH, round 2 of 3`. You are interrupted only if a piece gets no further.
-If nobody has room, the line says at what time somebody will.
 
 `stop` and `go-on` also work in a shell without a thread. Then they count for all units of all leads, and only a shell lifts
 what a shell has stopped. By its name a lead can also stop a piece of whoever they lead, or of the whole project if they lead that, and
@@ -35,13 +38,13 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
 ## As a writer
 
 1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and its five sentences.
-2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the reader begins within a minute,
+2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the harness asks a reader within a minute,
    whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
    steps, and wakes you if you rest. With a GO the commit [goes onto the main line by itself](parity.md#onto-the-line).
 3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest. Only [a long one begins anew](#a-long-conversation-begins-anew)
    if you rest. Repair, commit, and say "ready" once more with the `--unit` that stands there: another name is
-   another piece. The same reader then reads only what is new.
+   another piece. The same reader continues at the same effort if available and reads only what is new.
 5. **A newer commit while the reader is still at the last one:** hand it in, and forget it. It is read after that by itself. If the last
    one gets a FIX, the newer one waits for the repair. Is it in there already? Then say "ready" once more.
 6. **Something bars its way,** a stop, three times FIX, or that nobody has to read it: hand it in all the same. It is kept, and its
@@ -69,34 +72,10 @@ the thread, but not in the new conversation.
 
 ## If the reader can't read
 
-One program looks at every hand-in that has no reader at work, every ten seconds if something is due. It asks which provider has room,
-on whichever machine, and begins one there: the first one, the same one after a repair, and another one if it can't. Its writer needn't
-be awake. In T3 the reader stands beside its writer and not below it, and is closed once the verdict has arrived. If the piece is in the
-repository of another project than its writer's thread, the reader begins in that other project.
-
-| What happened | When another one begins |
-| --- | --- |
-| Its account is empty | at once |
-| It ended with an error, or its machine refused it | at once. The same provider there is then asked again ever less often |
-| Its turn doesn't begin | after a minute |
-| It ended without a verdict | at once the same one is asked for it, because it has read all of it. After the second time the lead decides |
-| Its machine is gone: no answer, and not heard of for 10 minutes | then |
-| The reader that was named is of the provider that has written it | another one begins right away |
-| Nobody has room | at the time that the hand-in names, and it is tried again every 5 minutes at the latest. The desk also says who isn't asked and why, for example because a helper of the writer worked with that provider. A lead who rests is woken for it after an hour |
-| Somebody has stopped it, or has stopped its unit | never by itself. After `go-on` it is another one, and also if its lead has given up one that hung |
-| **It is at work, and its text comes late** | **never.** Its own machine is asked whether its turn has begun |
-
-- **One verdict counts.** The first reader keeps the piece until the turn of the new one has really begun. Then the piece goes over in a
-  single write. A verdict that was there before counts, one that comes after it doesn't. The first one is stopped with the reason, and T3
-  doesn't let it go on later either. If nobody has begun in its place, the word of one that waited for its account still counts, for a week.
-- **The new one has never written any of it,** has everything that the first one had, and the findings of the round before. If somebody
-  may have written it and nobody can say for sure, for example after a move, only a reader that the lead has named reads it.
-- **Its verdict is written down by itself,** and its writer reads where the whole answer stands. A writer who rests is woken for it, also a
-  helper that has finished, and a thread that T3 itself has put to rest. Whoever was settled by hand reads it on the desk.
-- **What a reader has just said counts,** also if its lead says `go-on` in the same moment. Only one that has said nothing is given up,
-  and its verdict still counts until the next one has begun.
-- **Its writer and their lead read one line:** who reads now, and why it isn't the first one.
-- **After two readers in a row without a verdict the lead decides,** as before. An empty account doesn't count as one.
+Only one reader has the piece. Until a replacement starts, a verdict from the current reader still counts.
+The handover takes one write. The new reader gets the whole piece and the previous findings. A reader who has
+begun work keeps it however long the answer takes. A stop by a person holds. Use `harness desk go-on UNIT`
+to resume. The writer gets the verdict and a link to the whole answer.
 
 ### How long they wait
 
@@ -107,50 +86,86 @@ harness readings --days 1     # also with --json
 
 It names every hand-in of which no reader is known. If somebody was asked by hand, only the time of their answer is known.
 
-## What a reader answers, and in which order
+## What a reader does, and in which order
 
-- **A finished piece: "is it what the owner asked for?" comes first,** held against the owner's own sentence. The answer begins
-  with one line, `IS IT THAT: yes`, or what is missing, or what it is instead. If it is "no", the reader looks for no faults
-  and gives FIX with that one line. A part that is missing without a word of the writer is due the same day.
-  The `Asked:` line gives the writer's quotation of the request. The reader checks it against the original order and reads
-  the other three lines as the writer's claims.
-- **A repair: two things.** Is each earlier point still so? And does everything that uses the repaired part still work? The
-  points come as plain questions, without how grave somebody called them. One that may no longer stop the piece goes under its
-  heading. The reader hunts for nothing new, and what it sees besides counts only if it may stop the piece.
-- **More than the repair in it:** the commits that no reader of this piece has had are named one by one. What in them is no repair is
-  read in full, like a finished piece. One that was only rebased or amended isn't new: Git keeps its author, its first second and its title.
-  A piece came back for its third round, and 9 of its 12 commits had never had a reader, whose order said "no new hunt".
-- **After a "no" the next commit is no repair.** Nobody has looked for faults in the wrong thing, so it is read whole, like a
-  finished piece. In a part that was missing and is newly made the reader looks for faults as well.
+1. **"Is it what was asked for?"** comes first, held against the sentence of whoever asked. The answer begins with one line, `IS IT THAT: yes`, or
+   what is missing, or what it is instead. If it is "no", the reader stops there, and the next commit is no repair but a new piece.
+2. **They use it.** [`harness ways try BASE..TIP`](ways.md#both-versions-to-use-by-hand) lays out both versions with a copy of what is really there. They
+   do with both what people do: on what the old one has left, twice in a row, from another machine or as somebody else, on a full list, while others work there.
+3. **They name [what stops it](#what-may-stop-a-piece),** and leave out everything else that they find: what could happen, what could be better, what
+   takes a moment longer. One made-up case becomes the proof of the next: it gets code, and the next reader reads there that such a case exists.
+4. **They name what is too much:** a case that nobody asked for and no record shows, or a second way for the same. That
+   [goes out again](#what-goes-out-again) the same day.
 
-Whoever is asked for a reading by hand gets the same questions from a [note](memory.md#a-lesson-at-its-moment).
+They count in this project and in the try-out, and look into no other one.
+
+**Whoever repairs does the steps of a finding first.** What doesn't happen here gets no code: the writer says what they counted in `--not-done`, and
+the reader decides. If that is all that was found, their lead hears it with `--word`.
+
+**After a repair** the reader does the steps of each earlier finding again: it is gone, still there, or not real here. Then they use what the repair
+has changed. The commits that no reader of this piece has had are named one by one. What in them is no repair is read like a finished piece. Whoever
+goes on for another reader also gets the sentence of whoever asked: of 107 further readings on one day 26 were by somebody else.
+
+Until ten of these readings have been looked at, only this repository and Colophon have this order. The others, and whoever is asked with
+[`harness consult`](#without-a-plan-harness-consult), have the one from before. It also asks for what is due the same day (`## SAME DAY`), names a day
+for each finding, and has a weight down to LOW.
+
+### How it was tried
+
+On 29 December 2026 thirteen pieces that had been read before were read once more, by Codex, Gemini and Claude, with the code and the lists of their
+own day. Every finding was judged by its steps: does it happen with what is really there?
+
+| | The order before | The one that was tried |
+| --- | --- | --- |
+| Five that had a yes and broke something afterwards | seen in one of four, as due the same day. The fifth broke by two commits that came after its reading | seen in all five |
+| Five that had come back 43 times | 6 h 17 min of reading | 7 of 10 readers say yes at once. The other three name a real fault that all 43 had let through |
+| Three whose no was right | no | no for two of them. The third goes live, and all name its fault |
+| Made up | 38 of 69 findings: Codex 26 of 34, Gemini 12 of 28, Claude none of 7 | Codex 8 of 85, Gemini 23 of 116, Claude none of 7 |
+| One reading | 9 min | Codex 9 min, Claude 15 min, Gemini 20 min |
+
+The findings of both are judged by one rule. For the order before it is the last reading of each piece, for the other one all 56 of the trial. What
+couldn't be settled of the older ones counts as real.
+
+What made them up, and what the order says against it:
+
+- The proof was that a document provides for a case that nobody here has. So real ones are counted.
+- What was counted was what it would harm, or what is only half like it: 361 of 363 files, but never the moment that it takes. So what was made is
+  counted, with all that it takes.
+- `SEEN` stood there for something that the reader had built. So each finding says what was made for it.
+- "Count what is really here" was read as everything on the machine. So a reader looks into no other project.
+
+**The order that was tried was longer.** It also asked for what is due the same day, what can't be undone and what grows. That went out the same day
+with [the owner's decision](#what-may-stop-a-piece). The first ten real readings show whether the shorter one sees as much.
 
 ## What may stop a piece
 
-The owner decided it on 26 December 2026. **Only a fault of the piece itself, and only if it would save something wrong, send
-something out, or show a client what isn't theirs,** on a real day that the reader names. Nothing
-else is FIX, except a piece that isn't what was asked for.
+On 29 December 2026 the owner said what the harness does from now on: what somebody has asked for, what takes something out, and what repairs something
+that has hurt somebody twice. So only two things stop a piece, and either is HIGH:
 
-- **All else goes live and is repaired the same day.** It stands under `## SAME DAY`, also if somebody would call it HIGH. Each
-  point has one form, because [a program](#what-is-due-the-same-day) brings it to its writer and into the ticket.
-- **What was there before stops nothing.** Name it under [`## OLDER`](#known-faults) with the commit the work
-  began from, also in a repair and also if it stopped the piece until now. What this piece makes worse is its own.
-- **Words, colours and layout** go live without a reader. The release tool of a project says from the changed files that a piece
-  is only that, and never its writer. A reader who still gets such a piece says so and gives GO.
-- **The verdict counts both kinds.** [What is due today](#what-is-due-the-same-day) goes into its ticket by itself. So do the
-  [known faults](#known-faults) from before.
+- **It doesn't do what was asked,** and its writer doesn't say so.
+- **It breaks something that works today.** The reader has seen that with this version, on what is really there, and says on what, with which steps, and
+  what came out of both. What they made for it (`MADE:` a file, a setting, an edit, a name, a moment) has to be there without them too, and they count
+  it: `HERE 3 of 120`. That code or a document provides for it is no proof.
 
-## What is due the same day
+A line with neither `MADE: nothing` and `SEEN` nor such a count stops nothing. An answer that has only such lines counts as none, and its reader is
+asked once more.
+
+- **What was there before stops nothing,** however grave. If it has hurt somebody twice, it stands under [`## OLDER`](#known-faults).
+- **Words, colours and layout** go live without a reader. The release tool of a project says from the changed files that a piece is only that, and
+  never its writer.
+
+## What goes out again
 
 ```
-## SAME DAY
+## TOO MUCH
 
-- LOW: 119: the badge is missing after a new sign-in · `web/bell.tsx:52` · on every new session
+- MEDIUM: a sign-in without a name · `web/bell.tsx:60-71` · 0 of 4,210 sessions
 ```
 
-The weight, the number of the piece's ticket with a colon, then what, where and when. Each point becomes [a line in the ticket of the
-piece](#known-faults) within a minute or two, and whoever works there reads it once. If that ticket is closed or has no number, the point goes the way of
-an older fault. [What closes it](#when-a-line-is-over) is the commit that names it.
+The case, where it stands, and where the reader has looked for it. Each point becomes [a line in the ticket of the piece](#known-faults) within a minute
+or two, and whoever works there reads it once. If that ticket is closed or has no number, the point goes the way of an older fault.
+[What closes it](#when-a-line-is-over) is the commit that names it. Only what a reader of the harness says becomes a line. The places are lines of the
+commit that was read, and of anybody else's answer nobody knows which one that was.
 
 What nobody can take out of a report comes back to its reader once, and so does a `READY` line in another form. If the reader has ended,
 it lies for a week with whoever leads the project in which they have read: whose answer or page it is, of when, and the line itself. The
@@ -164,17 +179,16 @@ A reader ends its answer with this block.
 ## Verdict
 ```
 VERDICT 7c41e90b FIX 571691153009419ecc7b31ce8df050ac5783c07c
-HIGH orders.py:12 · the sum is wrong · every order with two lines
+HIGH tasks.py:12 · a finished task stays in the list · MADE: nothing · SEEN: finished one of two, and both were still there
 ```
 ````
 
 It has one line for each fault that may stop the piece, and nothing else. Whoever names one has not said GO, whatever the word
-before it is. FIX without such a line is no verdict, because nobody can repair what has no name: the same reader is asked again
-about the same commit, and after two answers in a row without a verdict the lead decides.
+before it is. A FIX without a finding gives the next reader the piece.
 
 Everything above it is for people. The brief says how each finding is written there, so that
 [`harness work add`](work-tickets.md#what-was-found-harness-work-add) can take the answer as it is, saved in a file. What stands under
-the two headings is counted in the same way. The brief of `harness consult` says the same.
+the other headings is counted in the same way.
 
 ## Who has read which commit
 
@@ -196,11 +210,12 @@ above. **A yes that is missed costs a question, and a false one puts something l
 - **It counts for the commits that it names,** for each one in a range, and for the same change under another ID. A range has to begin
   below its end, and what was merged into it has its own reader. What was changed while it was laid is for a person. A piece that is
   named by its last commit alone leaves the others open.
-- **Only a verdict of a reader whom the harness has asked lets a commit in,** onto the main line and out. There it is known that somebody of another
-  provider has read it. This command also shows the lines that anybody can write.
-- **A no ends only with a later yes of the same reader,** or of the one whom the harness has put in their place and given its points: to the same commits, or to the same
-  piece, word for word, if its repair lies on top and all that this yes names is in the version. So name the old commits again beside the new ones. Whoever passes a no on has said
-  it too.
+- **Only a verdict of a reader whom the harness has asked lets a commit in,** onto the main line and out. This command also shows the lines that anybody can write.
+  Where `[live]` names a `line`, only a no from a reader the harness asked counts against the exact commit they refused.
+- **A no ends only with a later yes from its reader or the replacement who got its points.** The replacement's GO counts,
+  and so does what they write by hand from that GO onward. The yes must name the refused commit or a repair on top of it
+  with exactly the same piece name. Everything the yes names must be in this version, even when the original reader
+  answers. To approve just one commit, name just that commit. Whoever passes a no on has said it too.
 - **If a yes and a no stand against each other, a person looks.** Both are shown with their places.
 - **"Read by nobody" is only said if every machine could be asked.** Otherwise it is "not known", with the machine and since when.
 
@@ -210,19 +225,17 @@ above. **A yes that is missed costs a question, and a false one puts something l
 is, on which day it happens, who found it, and what became of it. Nobody writes there by hand, no agent keeps a list of their own, and no
 model has a part in it.
 
-A reader names what was there before the work under its own heading, with the version in which they saw it:
+A reader names what was there before the work only if the records show that it has hurt somebody twice, in one line with both times. HIGH is what would
+stop a new piece:
 
 ```
 ## OLDER
 
-### HIGH: a cancelled order still counts in the total
-Where: `app/orders.py:74` in 0123456789ab
-When: on the day on which an order is cancelled after the first count
+- HIGH: a deleted note comes back · `app/notes.py:74` · TWICE: 3 December, what its writer said in EX-12, and 17 December, EX-40
 ```
 
-`When:` gives a real day and a real client, or says that nobody knows one. `With: EX-17` names the ticket with which it came, if that isn't live
-yet. A list, a table or another order of the words is understood as well. A place that nobody finds in Git loses no fault: the line
-has it as the reader wrote it.
+The version in which they saw it is the one from which the piece began. In a file the form with a heading and the lines `Where:`, `When:` and `With:`
+is understood as well. A place that nobody finds in Git loses no fault: the line has it as the reader wrote it.
 Below a "None." only a point with a weight counts: what else stands there was looked at and is in order.
 
 ### What happens by itself
@@ -234,7 +247,7 @@ Below a "None." only a point with a weight counts: what else stands there was lo
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
 | It is new | One of those who work on the ticket hears of it: who changes most of the files that the report names, at least half of them. If there is none, all of them hear it, and whoever has written the file takes it. What somebody brings with `harness older add` they give out themselves, and the program tells nobody. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
-| Nobody works on a ticket with a CRITICAL or a HIGH | [Whoever leads the project](desk.md#as-a-lead) has it on their desk, in one line for all such tickets. Start one agent for each. |
+| Nobody works on a ticket with a CRITICAL or a HIGH | The [project lead](desk.md#as-a-lead) forwards the tickets to their captains. Each captain assigns one writer per ticket. Without captains the lead assigns them. |
 | A live commit names it | [The line gets its tick](#when-a-line-is-over), whoever has made that commit. |
 | All lines have their tick | The ticket closes. One that asks for a person or a proof doesn't. |
 
@@ -263,8 +276,8 @@ is asked at one place, and a commit that was taken back there names nothing.
 ```sh
 harness older                                   # the tickets with open faults, the gravest first, and who works on each
 harness older EX-24                             # its open lines, with their numbers
-harness older no 77b0c1d2 "The cancelled order already drops out before the count"       # no fault, for everybody
-harness older group 3fa1b2c4 77b0c1d2 --new "Cancelled orders still count" --cause "The count reads the old state"
+harness older no 77b0c1d2 "The deleted note is gone before the list is read"       # no fault, for everybody
+harness older group 3fa1b2c4 77b0c1d2 --new "Deleted notes come back" --cause "The list is read from the old copy"
 harness older group 3fa1b2c4 --to EX-24         # into a ticket that is there
 harness older add FILE                          # a report that no reader has said here
 harness older rule RULE.yml                     # whether a rule would have seen what your last commit repairs
@@ -307,35 +320,15 @@ brought out only once knows no more than that.
 - **Machines with different versions of the harness:** the version before 27 December 2026 asks nobody and writes if it comes first by name. As long as it is heard, all others leave it to
   that one. A word that only a newer version knows waits until the one that writes has it. Colophon refuses whoever has read an older state of a ticket, so nothing is written over.
 
-## The days it has to hold
+## When several hand-ins meet
 
-| Day | What happens |
-| --- | --- |
-| The lead names a reader after somebody has said "ready" | It begins by itself within 5 minutes, whether its writer works or rests. After a day it can take an hour |
-| The lead has named nobody | They are asked once whether it needs a reader. Whether it does can't be seen from here: of 40 such hand-ins 6 needed one, and the others were read by hand, only layout, or parts of something bigger |
-| The lead's machine has not said who reads | The writer reads that it isn't known, and since when. "Your lead had named no reader" is only said if that machine has said so |
-| "Ready" is said twice | One reader |
-| Two threads hand in the same commit, or one does for two units | One reader, for whoever got it first, and its verdict counts for both. The other one waits, reads in one line whose reading it was, and gets a reader of their own if that one ends without a verdict. What a lead says of one unit never ends the reader of the other |
-| A writer still has a call to send, from the version before | Once they send it, it counts. If they don't, a reader begins after a minute and a half |
-| A new commit while the reader is at the last one | It waits, and is read by itself after a GO. After a FIX it waits for the repair, because the fault is still in it |
-| The reader ends in an error or gives no verdict | It counts as not read, and the writer hears why. After an error another one begins, and without a verdict the same one is asked for it. After two in a row the lead decides |
-| The reader is stopped by a person or an agent | It counts as not read, and nobody begins in its place until its writer says "ready" once more or its lead `go-on` |
-| Its lead says `stop` or `--nobody`, or puts the piece out, while a reader reads or is about to begin | It ends within a minute, and nobody begins. The writer hears it |
-| The reader's account is empty | Another one begins that has surely written none of it. A provider that has failed at a commit, also by its own filter, isn't asked again for that one unless the lead names it after that. The next commit it may read. If T3 lets the first one go on before anybody has begun, its verdict counts. If nobody has begun for an hour, it lies on the lead's desk as stuck |
-| Two begin at the same moment, or the answer to a start is lost | The same order goes out again and begins no second one. A reader that begins after somebody else was asked is told that it is over |
-| The machine of the writer is off | Nobody begins until it is back. Its hand-ins lie there |
-| Who has written a piece | Every provider that has ever worked in the writer's thread, its helpers that don't only read, and each name under a commit. A helper counts with every provider that it has really worked with, and one that is called a fix or a repair writes. A model of Claude that has run at Antigravity counts as both. A commit without a name is Codex's if this very thread was on Codex when it was made. Otherwise it counts as one of Codex and of Gemini, which both sign none. If something of that can't be read, or the writer came from another machine, nobody else reads it |
-| The lead names another reader after a FIX | The new one answers the first question, and then the two of a repair. It gets the points of the first reader, and the command that shows the whole piece |
-| Three times FIX | The lead gets "stuck", with what is open and the proposal to split. What is handed in then waits, and is read by itself after `go-on` |
-| The reader went on with another model | Every model that has worked on it since has to be of another provider. T3 doesn't say which run gave the answer |
-| A rebase | It is another commit, so it needs a reading. The reader compares both versions |
-| The writer rests, has moved, or another one goes on | Each look at the machine finds the verdict. After a move the same reader goes on with it |
-| A reader hangs, though its turn has begun | `harness desk go-on UNIT` gives it up. Another one begins by itself, and then the first one is ended |
-| Nobody can say whether it was stopped | No reader begins: the other machines can't be read, or the lead's was silent for 30 minutes |
+- Two hand-ins of one commit share a reader. A newer commit waits for the current reading. After a FIX, hand in the repair.
+- A rebase needs a new reading. The reader compares the two versions.
+- If the lead’s machine is silent and the harness cannot tell whether the lead stopped the piece, no reader starts.
 
 ## Without a plan: `harness consult`
 
-`harness consult PATH ...` writes the brief for a reader that somebody chooses themselves. It shows the change and not the
+`harness consult PATH ...` uses the same preference and effort rules to suggest a reader and write the brief. It shows the change and not the
 files: everything in the branch that isn't published yet, committed or not. If the branch was made on commits that aren't
 published either, it begins there, and the brief says how many lie below.
 

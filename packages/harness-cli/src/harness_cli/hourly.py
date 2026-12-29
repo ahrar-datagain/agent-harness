@@ -1,9 +1,3 @@
-"""Once an hour: what our own programs and the agents using them find broken goes to whoever has to act.
-
-`harness doctor` knows it, but nobody calls it. So it is asked here, and each thing that somebody has to do is one line on one
-desk, once, until it says something else. The listener starts this an hour after the last one. If that is dead, the timer of
-the disk does."""
-
 import io
 import json
 import os
@@ -30,41 +24,32 @@ from harness_core import (
     radar,
     t3_runs,
     threads,
-    version_news,
-    version_trials,
     versions,
+    ways_pictures,
+    ways_try,
     who_hears,
 )
-from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 
 from . import _COMMANDS, onboarding, rules_bring  # pyright: ignore[reportPrivateUsage]
 
 SOON_S: Final = 50 * 60
 PAUSE_S: Final = 9_000
-"""After so long without a look this machine has slept or was off. Then everything looks late, and the next look says what is."""
 SETTLED_S: Final = 600
-"""So soon after that the next look comes, when the machines have met again."""
 MACHINES: Final = "machines"
 _INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
-"""What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
-_MODELS: Final = "t3.line_versions"
-_QUESTIONS: Final = (late.ASKS, "rules.rules.", f"{_MODELS}.")
-"""How the code of a line begins that asks something. All others say that something doesn't work."""
+_QUESTIONS: Final = (late.ASKS, "rules.rules.")
 
 
 class Line(NamedTuple):
     code: str
     about: str
-    """The part of the harness that it is about (`desk.PARTS`). Empty: for whoever leads the harness."""
     text: str
     folder: Path | None = None
-    """The project that it is about, for whoever leads that."""
 
 
 def tell() -> None:
-    """Of several only one does it, and none in a state folder that somebody has made to try something."""
     config = paths.resolve()
     if neighbours_meet.second(config.state):
         return
@@ -79,8 +64,6 @@ def tell() -> None:
 
 
 def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
-    """What agents have said has dates of its own, so it is looked at even after a sleep. All else waits then until the machine
-    has settled, for `tell` and for the listener, as if this look had been earlier."""
     kept = cast(dict[str, Any], files.read_state(file, default={"at": 0, "told": {}}))
     if 0 <= (gone := now - kept["at"]) < SOON_S:
         return
@@ -97,13 +80,13 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             del told[code]
         for one in found.values():
             kind = desk.WORD if one.code.startswith(_QUESTIONS) else desk.STUCK
-            unit = "OUR MACHINES" if one.about else one.folder.name if one.folder else "THE HARNESS"  # fmt: skip
-            if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):  # fmt: skip
+            unit = "OUR MACHINES" if one.about else one.folder.name if one.folder else "THE HARNESS"
+            if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):
                 told[one.code] = one.text
     at = now - SOON_S + SETTLED_S if slept else now
-    files.atomic_write(
-        file, json.dumps({"at": at, "told": told, "noticed": why}).encode()
-    )
+    files.atomic_write(file, json.dumps({"at": at, "told": told, "noticed": why}).encode())
+    ways_pictures.expire(config, now)
+    ways_try.clear(config)
     if slept:
         for one in (file, listener_cost.folder(config.state) / "hour"):
             with suppress(FileNotFoundError):
@@ -111,31 +94,21 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
 
 
 def _joined(all_: Iterable[Line]) -> dict[str, Line]:
-    """One line for each kind, which says of how many it is the first."""
     kinds: dict[str, list[Line]] = {}
     for one in all_:
         kinds.setdefault(one.code, []).append(one)
     found = {code: same[0] for code, same in kinds.items()}
     for code, same in kinds.items():
         if len(same) > 1:
-            more = (
-                f" That is one of {len(same)} like it. `harness doctor` shows them all."
-            )
+            more = f" That is one of {len(same)} like it. `harness doctor` shows them all."
             text, room = same[0].text, desk.LETTERS - len(more)
-            found[code] = same[0]._replace(text=f"{text if len(text) <= room else f'{text[: room - 1]}…'}{more}")  # fmt: skip
+            found[code] = same[0]._replace(text=f"{text if len(text) <= room else f'{text[: room - 1]}…'}{more}")
     return found
 
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
-    """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first. No agent hears any of it at
-    its start: it is about the harness, a machine or the settings of a project, and not about their work. New versions of models
-    are judged here, and the doctor says what came of it. It looks at the daily text only for a folder, so that is asked here
-    for the whole machine. Left out is what the vault says itself, and what belongs to a provider, or to T3, that no open thread
-    has worked with in the last week. What every machine knows is said by that of whoever leads the harness, and a silent
-    machine by the one where that is read."""
     everywhere.put_right(config)
     rules_bring.put_right(config)
-    radar.model_reminders(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
     with redirect_stdout(said), redirect_stderr(io.StringIO()):
         onboarding.run("doctor", ["--json"])
@@ -143,72 +116,49 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     open_ = late.said(config).get(here, {}).get("threads", {})
     used = _used([id_ for id_, one in open_.items() if one["last"] > since])
     kept = [asdict(one) | {"section": MACHINES} for one in onboarding.history_checks()]
-    for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):  # fmt: skip
+    for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):
         code, step = str(one["code"]), str(one["next"])
-        news = code == _MODELS and one["note"]
-        if one["state"] not in ("you", "fix") or one["note"] and not news or one["section"] in ("checkout", "workspace"):  # fmt: skip
+        if one["state"] not in ("you", "fix") or one["note"] or one["section"] in ("checkout", "workspace"):
             continue
         if code == "t3.vault":
             continue
         of = {_OF[part] for part in code.split(".") if part in _OF}
         if not (of & used if of else used or one["section"] != "t3"):
             continue
-        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith(("rules.", late.HOOK)) else MACHINES  # fmt: skip
+        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith(("rules.", late.HOOK)) else MACHINES
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
-        if news:
-            yield from _found(config, at)
-            continue
         if code.startswith(versions.BEHIND):
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
                 yield Line(code, "", f"{one['message']} {step}")
             continue
         if code.startswith(late.SILENT):
-            found = {who_hears.leads_part(config.state, about): about for about in ("", MACHINES)}  # fmt: skip
-            read = {whom[0]: about for whom, about in found.items() if whom and whom[0] != code.removeprefix(late.SILENT)}  # fmt: skip
+            found = {who_hears.leads_part(config.state, about): about for about in ("", MACHINES)}
+            read = {whom[0]: about for whom, about in found.items() if whom and whom[0] != code.removeprefix(late.SILENT)}
             if not read or (last := [*read][-1]) != here:
                 continue
             about = read[last]
-        step = (
-            step
-            if len(step) < desk.LETTERS / 2
-            else f"On {at}, `harness doctor` says how."
-        )
+        step = step if len(step) < desk.LETTERS / 2 else f"On {at}, `harness doctor` says how."
         yield Line(_id(code), about, _fits(f"On {at}: {one['message']}", step))
     for id_, root in threads.for_work()[0]:
         if Path(root).is_dir():
             for kind, text in radar.troubles(config, Path(root)).items():
-                yield Line(_id(f"project.{id_}.{kind}"), "", f"On {at}, {Path(root).name}: {text}"[: desk.LETTERS], Path(root))  # fmt: skip
+                yield Line(_id(f"project.{id_}.{kind}"), "", f"On {at}, {Path(root).name}: {text}"[: desk.LETTERS], Path(root))
     try:
         for key, root, text in project_views.still(config.state, time.time()):
-            yield Line(f"views.still.{key}", "", _fits(text, f"On {at}, `harness desk graph --send` sends it now or says why not."), root)  # fmt: skip
+            yield Line(f"views.still.{key}", "", _fits(text, f"On {at}, `harness desk graph --send` sends it now or says why not."), root)
     except (HarnessError, sqlite3.Error, OSError, ValueError, LookupError) as exc:
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-        yield Line("views.still", "", f"On {at} nobody can say whether the pages of the projects stand still ({why}).")  # fmt: skip
+        yield Line("views.still", "", f"On {at} nobody can say whether the pages of the projects stand still ({why}).")
 
 
 def _fits(text: str, step: str) -> str:
-    """A line for a desk, with what to do about it at its end, whatever of the rest has to go."""
     room = desk.LETTERS - len(step) - 1
     return f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}"
 
 
-def _found(config: paths.HarnessPaths, at: str) -> Iterator[Line]:
-    """What came of new versions of models. Each machine tries them by itself, so nobody else knows what this one has found. If several
-    have found the same, only the first of them says it, also once it is answered."""
-    here, first = threads.machine(), dict[str, tuple[float, str]]()
-    for one in desk.world(config.state, here).asks if here else ():
-        if one.at > time.time() - version_trials.WEEK:
-            said = (one.at, one.sender[0])
-            first[one.sender[1]] = min(said, first.get(one.sender[1], said))
-    for what, text in version_news.found(version_trials.view(Catalog())).items():
-        if first.get(code := _id(f"{_MODELS}.{what}"), (0, here))[1] == here:
-            yield Line(code, "", _fits(f"On {at}: {text}", "All of it: `harness roster versions`."))  # fmt: skip
-
-
 def _id(code: str) -> str:
-    """As the other machines take an ID. A project can be called anything, and a line with any other ID is refused there."""
 
     def quoted(found: re.Match[str]) -> str:
         return "".join(f"%{one:02X}" for one in found[0].encode(errors="replace"))
@@ -217,13 +167,11 @@ def _id(code: str) -> str:
 
 
 def _used(ids: list[str]) -> set[str]:
-    """The providers with which these threads have worked. A second account of a provider is called the same, with something
-    behind it."""
     if not ids:
         return set()
     runs = "orchestration_v2_projection_runs"
     columns: dict[str, str] = {"thread_id": "TEXT", "provider_instance_id": "TEXT"}
     index = {f"{runs}_thread_instance_idx": tuple(columns)}
-    ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {runs}_thread_instance_idx ON r.thread_id = k.value"  # fmt: skip
+    ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {runs}_thread_instance_idx ON r.thread_id = k.value"
     with t3_runs.table_reader({runs: columns}, index, functions=()) as db:
-        return {str(one).split("_")[0] for (one,) in db.execute(ask, (json.dumps(ids),))}  # fmt: skip
+        return {str(one).split("_")[0] for (one,) in db.execute(ask, (json.dumps(ids),))}

@@ -6,9 +6,8 @@ description: "Use only when the user explicitly requests a council, such as 'run
 # Council
 
 Get independent reviews from three providers. Each round costs three
-reviews. Reserve it for an explicit council request, often on payments,
-client isolation, permissions, schema changes or releases. Ignore mentions
-in examples, exclusions and past discussions.
+reviews. Reserve it for an explicit council request. Ignore mentions in
+examples, exclusions and past discussions.
 
 ## Before launch
 

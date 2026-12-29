@@ -40,7 +40,7 @@ about for 30 minutes counts as agreed, and the ticket says until when. A silence
 | `--a-day` | 5 | So many begin within a day |
 | `--first` | 10 | So many orders wait for a yes, before a silence is enough |
 | `--minutes` | 30 | How long that silence is |
-| `--model` | the one of the lead | As `provider/model` |
+| `--model` | the [temporary provider](roster.md#a-temporary-provider-for-new-work), otherwise the lead’s model | An explicit `provider/model` takes precedence |
 
 `harness tickets hold "why"` lets no new agent begin in any project, and each marked ticket says so. `harness tickets go` ends that. While [all agents of a project are
 paused](work-tickets.md#what-happens-shows-on-the-ticket-by-itself), none begins there either.

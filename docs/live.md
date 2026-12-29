@@ -15,9 +15,9 @@ harness live no LIVE-ID WHY
 ```toml
 [live]
 # $COMMIT is what goes out, $LIVE what was there before, $PLACE only if it is for one place.
-put    = "git push production $COMMIT:refs/heads/main"
+put    = "git push live $COMMIT:refs/heads/main"
 seen   = "curl -fsS https://example.org/version"    # prints the commit that is live, or a line NAME COMMIT for each place
-back   = "git push -f production $LIVE:refs/heads/main"
+back   = "git push -f live $LIVE:refs/heads/main"
 look   = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
 quick  = "make lint"                                # whatever takes seconds and has to be right before anything is sent
 # Whatever takes minutes and has to be right, on the files of exactly this version. It runs beside the main ways, and before a piece comes onto the line.
@@ -37,7 +37,7 @@ wait for it, and `seen` still says whether it has arrived.
 
 1. **Ready** is the newest commit of the main line in which everything has its [reader's yes](readings.md). Documents, colours and what stands in
    `aside` need none. Where [only what has its yes comes onto the line](parity.md#onto-the-line), `read = "landed"` says so. A reader's no
-   stops it there too, also if another one has said yes: then only `harness live go` by hand sends it. It is asked for once more right before `put`. Only our own reader's yes counts, here as well. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
+   stops it there too, also if another one has said yes. Then only `harness live go` by hand sends it. With a `line`, only an assigned reader's no counts. It holds the whole refused range pushed directly onto the line. For a [joined piece](parity.md#onto-the-line) the harness checks a reversal and sends the next version without it. It asks once more right before `put`. The look [every minute](neighbours.md) starts it. What becomes ready while a version is on its way
    goes with the next one, all together.
 2. **What takes seconds comes first:** the commands above are there, and the layout and lint of the whole tree, the lock file and `quick` are right. What was wrong
    in the live version already stops nothing. In a [protected public repository](protect-a-repository.md) the leak scan comes as well.

@@ -2,7 +2,6 @@
 # requires-python = ">=3.12,<3.14"
 # dependencies = ["av==19.1.0", "numpy==2.5.5", "opencv-python-headless==4.14.0.94"]
 # ///
-"""Audit presentation timing and brief pixel reversals in an existing local video."""
 
 from __future__ import annotations
 
@@ -43,9 +42,7 @@ def interval_summary(histogram: Counter[Fraction], max_gap_ms: float) -> dict[st
         "median_interval_ms": quantile(histogram, 0.5),
         "p95_interval_ms": quantile(histogram, 0.95),
         "longest_interval_ms": quantile(histogram, 1),
-        "over_gap_limit": sum(
-            n for gap, n in histogram.items() if float(gap * 1000) > max_gap_ms
-        ),
+        "over_gap_limit": sum(n for gap, n in histogram.items() if float(gap * 1000) > max_gap_ms),
     }
     duration = sum((gap * n for gap, n in histogram.items()), Fraction())
     result["observed_fps"] = float(histogram.total() / duration) if duration else None
@@ -66,9 +63,7 @@ def decode(video: Path, meta: dict[str, Any]) -> Iterator[tuple[int, Fraction, A
             raise ValueError("expected one video track")
         stream = media.streams.video[0]
         meta["declared_frames"] = stream.frames or None
-        meta["nominal_fps"] = (
-            float(stream.average_rate) if stream.average_rate else None
-        )
+        meta["nominal_fps"] = float(stream.average_rate) if stream.average_rate else None
         meta["codec"] = stream.codec_context.name
         meta["time_base"] = str(stream.time_base)
         first = None
@@ -82,9 +77,7 @@ def decode(video: Path, meta: dict[str, Any]) -> Iterator[tuple[int, Fraction, A
             previous = pts
             if first is None:
                 first = pts
-                meta.update(
-                    width=frame.width, height=frame.height, first_pts_seconds=float(pts)
-                )
+                meta.update(width=frame.width, height=frame.height, first_pts_seconds=float(pts))
             if (frame.width, frame.height) != (meta["width"], meta["height"]):
                 raise ValueError("frame size changed")
             yield index, pts - first, frame.to_ndarray(format="bgr24")
@@ -108,11 +101,7 @@ def scan(
 
     if gap_ms is None:
         gap_ms = 1500 / fps if fps > 0 else 0
-    if (
-        not all(math.isfinite(x) and x > 0 for x in (fps, gap_ms, window_ms))
-        or not 1 <= delta <= 255
-        or minimum < 1
-    ):
+    if not all(math.isfinite(x) and x > 0 for x in (fps, gap_ms, window_ms)) or not 1 <= delta <= 255 or minimum < 1:
         raise ValueError("invalid thresholds")
     meta = fingerprint(video)
     folder.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -143,10 +132,7 @@ def scan(
         for i, t, image in decode(video, meta):
             total += 1
             if calibration:
-                hit = (
-                    cv2.countNonZero(cv2.inRange(image, (0, 0, 180), (70, 70, 255)))
-                    >= 7200
-                )
+                hit = cv2.countNonZero(cv2.inRange(image, (0, 0, 180), (70, 70, 255))) >= 7200
                 if hit and not red:
                     pulses.append(0)
                 if hit:
@@ -175,14 +161,10 @@ def scan(
                     run = 0
                 row["identical"] = same
                 if not same:
-                    mask = cv2.bitwise_not(
-                        cv2.inRange(diff, (0, 0, 0), (delta - 1,) * 3)
-                    )
+                    mask = cv2.bitwise_not(cv2.inRange(diff, (0, 0, 0), (delta - 1,) * 3))
                     x, y, w, h = cv2.boundingRect(mask)
                     if w and h:
-                        row.update(
-                            changed_pixels=cv2.countNonZero(mask), box=[x, y, w, h]
-                        )
+                        row.update(changed_pixels=cv2.countNonZero(mask), box=[x, y, w, h])
                         region = np.s_[y : y + h, x : x + w]
                         moving = mask[region]
                         starts = began[region]
@@ -194,9 +176,7 @@ def scan(
                         if np.any(valid):
                             ys, xs = np.nonzero(valid)
                             ids = starts[ys, xs]
-                            unique, inv, counts = np.unique(
-                                ids, return_inverse=True, return_counts=True
-                            )
+                            unique, inv, counts = np.unique(ids, return_inverse=True, return_counts=True)
                             left = np.full(unique.shape, w)
                             top = np.full(unique.shape, h)
                             right = np.zeros_like(left)
@@ -261,9 +241,7 @@ def scan(
         return_candidates=events,
         timing_warnings=issues,
     )
-    (folder / "summary.json").write_text(
-        json.dumps(meta, indent=2) + "\n", encoding="utf-8"
-    )
+    (folder / "summary.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return meta
 
 
@@ -288,13 +266,11 @@ def extract(video: Path, folder: Path, indices: list[int], digest: str) -> None:
         wanted.remove(i)
     if wanted or fingerprint(video)["sha256"] != digest:
         raise ValueError("missing frame or changed video")
-    (folder / "selection.json").write_text(
-        json.dumps({"sha256": digest, "seconds": times}) + "\n", encoding="utf-8"
-    )
+    (folder / "selection.json").write_text(json.dumps({"sha256": digest, "seconds": times}) + "\n", encoding="utf-8")
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(description="Audit presentation timing and brief pixel reversals in an existing local video.")
     modes = cli.add_subparsers(dest="action", required=True)
     for action in ("scan", "extract"):
         parser = modes.add_parser(action)
@@ -329,9 +305,7 @@ def main() -> int:
         print(json.dumps(out))
         return 3 if out["timing_warnings"] else 0
     except ImportError:
-        print(
-            "Use the locked media dependencies in the script header.", file=sys.stderr
-        )
+        print("Use the locked media dependencies in the script header.", file=sys.stderr)
     except FileExistsError:
         print("Choose a new private output directory.", file=sys.stderr)
     except (ValueError, OSError, OverflowError, EOFError) as err:

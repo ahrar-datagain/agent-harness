@@ -1,16 +1,3 @@
-"""A ruleset: the active classes, the deny-list in local (plaintext) or CI (sealed) form, the binary allow-list, and the
-matcher that applies them to one piece of text. Immutable once built, so one ruleset serves many threads or calls.
-
-**Local deny-list matching** is one Aho-Corasick pass over the glued stream (`text.glue`). A candidate counts when it
-crosses generic joins or the entry's own joins and, across a blank, spans whole tokens (`text.GluedLine`):
-that is G.1's sub-token, n-gram and substring matching, from one pass. Product also requires word edges unless the same spelling explicitly opens them.
-
-**CI matching** has no plaintext. Per position of the glued stream it takes the ``q``-character slice, computes its
-keyed prefix fingerprint once per distinct slice, and only where the fingerprint names entries does it HMAC the
-candidate spans of those entries' lengths and check the same two rules (the substring rule only for changed blobs).
-For a literal entry, a changed blob is refused in CI exactly when the local pass refuses it.
-"""
-
 import bisect
 import hashlib
 import os
@@ -46,7 +33,6 @@ from .denylist import (
 from .model import LeakError
 from .text import GluedLine, Profile, glue, newline_offsets
 
-# Earlier clean results could omit a literal default inside a template.
 ENGINE_VERSION: Final = "7"
 type Profiles = list[tuple[str, Profile]]
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
@@ -55,7 +41,6 @@ type Mode = Literal["local", "ci"]
 
 
 def _line_bounds(offsets: list[int], k: int, size: int) -> tuple[int, int]:
-    """[start, end) of line k (0-based) given the offsets of every newline."""
     start = offsets[k - 1] + 1 if k > 0 else 0
     end = offsets[k] if k < len(offsets) else size
     return start, end
@@ -63,8 +48,6 @@ def _line_bounds(offsets: list[int], k: int, size: int) -> tuple[int, int]:
 
 @final
 class Ruleset:
-    """Build with `Ruleset.local` or `Ruleset.ci`. ``hash`` keys the scan cache; it is private state, never printed."""
-
     __slots__ = (
         "_allowed_literals",
         "_on_allowed_literal",
@@ -97,32 +80,19 @@ class Ruleset:
         salt: Salt | None,
         on_allowed_literal: Callable[[], None] | None = None,
     ) -> None:
-        """In ordinary code a name counts as a whole word, and somebody's own login and home are told apart from examples. The
-        cache holds only for the same names, so the name in the system counts beside those that a container sets. Names and
-        patterns have the same form of ID, and only the names are private."""
         unknown = classes - ALL_CLASSES
         if unknown:
-            raise LeakError(
-                "leak_unknown_class", rule="G.1", detail={"count": len(unknown)}
-            )
-        if (
-            denylist is not None or sealed is not None
-        ) and DENYLIST_CLASS not in classes:
+            raise LeakError("leak_unknown_class", rule="G.1", detail={"count": len(unknown)})
+        if (denylist is not None or sealed is not None) and DENYLIST_CLASS not in classes:
             raise LeakError("leak_denylist_class_off", rule="G.1")
         self.mode: Mode = mode
         self._on_allowed_literal = on_allowed_literal
         self._allowed_literals: frozenset[str] = frozenset()
-        self._has_denylist = denylist is not None or (
-            sealed is not None and salt is not None
-        )
+        self._has_denylist = denylist is not None or (sealed is not None and salt is not None)
         self.classes = classes
         self._ordinary = classes in (PRODUCT, AGENTS)
         self._allow = allow_binary if allow_binary is not None else AllowBinary.empty()
-        self._rules: tuple[tuple[int, ValueRule], ...] = tuple(
-            (n, rule)
-            for n, rule in enumerate(VALUE_RULES)
-            if set(rule.classes) & classes
-        )
+        self._rules: tuple[tuple[int, ValueRule], ...] = tuple((n, rule) for n, rule in enumerate(VALUE_RULES) if set(rule.classes) & classes)
         self._automaton: Automaton | None = None
         self._local_profiles: tuple[Profiles, ...] = ()
         self._local_lengths: tuple[int, ...] = ()
@@ -156,64 +126,36 @@ class Ruleset:
             parts.append("logins=" + "\0".join(sorted(self._logins)))
         if denylist is not None:
             literals: dict[str, Profiles] = {}
-            for (line, normal), profile in zip(
-                denylist.literals(), denylist.profiles(), strict=True
-            ):
+            for (line, normal), profile in zip(denylist.literals(), denylist.profiles(), strict=True):
                 literals.setdefault(normal, []).append((f"denylist:L{line}", profile))
             if literals:
-                self._automaton = Automaton(
-                    [normal.encode("utf-8", "surrogatepass") for normal in literals]
-                )
+                self._automaton = Automaton([normal.encode("utf-8", "surrogatepass") for normal in literals])
                 self._local_profiles = tuple(literals.values())
                 self._local_lengths = tuple(map(len, literals))
-            self._regexes = tuple(
-                (f"denylist:L{line}", rx) for line, rx in denylist.regexes()
-            )
+            self._regexes = tuple((f"denylist:L{line}", rx) for line, rx in denylist.regexes())
             if on_allowed_literal is not None:
-                self._allowed_literals = frozenset(
-                    pid for profiles in self._local_profiles for pid, _ in profiles
-                )
+                self._allowed_literals = frozenset(pid for profiles in self._local_profiles for pid, _ in profiles)
                 parts.append("private_names=allow")
-            parts.append(
-                "literals="
-                + repr(
-                    sorted(
-                        (normal, sorted(profile))
-                        for normal, rows in literals.items()
-                        for _, profile in rows
-                    )
-                )
-            )
-            parts.append(
-                "regexes="
-                + "\x1f".join(
-                    sorted(f"{rx.pattern}\x1e{rx.flags}" for _, rx in self._regexes)
-                )
-            )
+            parts.append("literals=" + repr(sorted((normal, sorted(profile)) for normal, rows in literals.items() for _, profile in rows)))
+            parts.append("regexes=" + "\x1f".join(sorted(f"{rx.pattern}\x1e{rx.flags}" for _, rx in self._regexes)))
         if sealed is not None and salt is not None:
             if sealed.salt_id != salt.id:
                 raise LeakError("leak_sealed_salt_mismatch", rule="S10")
             lengths: dict[str, set[int]] = {}
-            for n, ((mac, length, fp), profile) in enumerate(
-                zip(sealed.entries(), sealed.profiles(), strict=True), start=1
-            ):
+            for n, ((mac, length, fp), profile) in enumerate(zip(sealed.entries(), sealed.profiles(), strict=True), start=1):
                 self._ci_macs.setdefault(mac, []).append((f"denylist:S{n}", profile))
                 lengths.setdefault(fp, set()).add(length)
             self._ci_lengths = {fp: tuple(sorted(ls)) for fp, ls in lengths.items()}
             self._q = sealed.q
             if sealed.regex_local_only:
-                notes.append(
-                    f"{sealed.regex_local_only} regex entries are checked locally only"
-                )
+                notes.append(f"{sealed.regex_local_only} regex entries are checked locally only")
             parts += [
                 f"salt-id={salt.id}",
                 "sealed=" + sealed.lines,
                 f"regex-local-only={sealed.regex_local_only}",
             ]
         self.notes = tuple(notes)
-        self.hash = hashlib.sha256(
-            "\n".join(parts).encode("utf-8", "surrogatepass")
-        ).hexdigest()
+        self.hash = hashlib.sha256("\n".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
 
     @classmethod
     def local(
@@ -224,11 +166,7 @@ class Ruleset:
         classes: frozenset[str] = STRICT,
         on_allowed_literal: Callable[[], None] | None = None,
     ) -> Self:
-        """The local ruleset: built-ins of ``classes`` plus the plaintext deny-list (sub-tokens, n-grams, substrings and
-        ``re:`` entries)."""
-        return cls(
-            "local", classes, allow_binary, denylist, None, None, on_allowed_literal
-        )
+        return cls("local", classes, allow_binary, denylist, None, None, on_allowed_literal)
 
     def allow_literal(self, pattern_id: str) -> bool:
         if self._on_allowed_literal is None or pattern_id not in self._allowed_literals:
@@ -245,24 +183,18 @@ class Ruleset:
         allow_binary: AllowBinary | None = None,
         classes: frozenset[str] = STRICT,
     ) -> Self:
-        """The CI ruleset: built-ins of ``classes`` plus the sealed deny-list. Refuses a list sealed with another salt."""
         return cls("ci", classes, allow_binary, None, sealed, salt)
 
     @property
     def has_denylist(self) -> bool:
-        """Whether the caller configured a list, including an explicitly empty one."""
         return self._has_denylist
 
     def looks_for(self, pattern_id: str) -> bool:
-        """Whether a hit that was found by wider rules counts by these too. What could not be read always counts."""
         kind = pattern_id.partition(":")[0]
         return kind in self.classes or kind.startswith("scan.")
 
     def path_hits(self, path: str) -> list[str]:
-        """The active path classes ``path`` falls in."""
-        return [
-            c for c in path_classes(path, product=self._ordinary) if c in self.classes
-        ]
+        return [c for c in path_classes(path, product=self._ordinary) if c in self.classes]
 
     def binary_allowed(self, path: str) -> bool:
         return self._allow.allows(path)
@@ -276,17 +208,10 @@ class Ruleset:
         cut_start: bool = False,
         cut_end: bool = False,
     ) -> list[Span]:
-        """Every match in ``text`` as (start, end, pattern id), sorted. ``substring`` turns CI's substring windows on
-        (changed blobs); the local pass always runs in full. ``denylist=False`` skips the deny-list (the configured
-        identity's own name in commit metadata) but keeps every active built-in class. Where a long line is cut is no edge of a
-        word: the next window has what belongs to it. Of two kinds of key at one place the first counts, because a key of
-        Anthropic looks like a bare one of OpenAI too."""
         found: list[tuple[int, int, int, str]] = []
         for prio, rule in self._rules:
             for start, end, cls in rule.find(text):
-                if cls in self.classes and not is_example(
-                    text, start, end, cls, self._logins
-                ):
+                if cls in self.classes and not is_example(text, start, end, cls, self._logins):
                     found.append((start, prio, end, cls))
         if denylist:
             deny: list[Span] = []
@@ -295,13 +220,7 @@ class Ruleset:
             if self._q:
                 deny += self._sealed(text, substring)
             if self._ordinary and (cut_start or cut_end):
-                deny = [
-                    span
-                    for span in deny
-                    if not (
-                        cut_start and span[0] == 0 or cut_end and span[1] == len(text)
-                    )
-                ]
+                deny = [span for span in deny if not (cut_start and span[0] == 0 or cut_end and span[1] == len(text))]
             for pid, rx in self._regexes:
                 deny += [(m.start(), m.end(), pid) for m in rx.finditer(text)]
             found += [(s, len(VALUE_RULES), e, pid) for s, e, pid in deny]
@@ -324,8 +243,6 @@ class Ruleset:
         profiles: Profiles,
         mac: str | None = None,
     ) -> str | None:
-        """All exceptions have to belong to one spelling, also if several have the same letters. Where none is needed, nothing
-        is searched."""
         left = self._ordinary and a not in line.starts
         right = self._ordinary and b not in line.ends
         if not left and not right and line.bad[b - 1] == line.bad[a]:
@@ -344,7 +261,6 @@ class Ruleset:
         return next((pid for pid, profile in profiles if required <= profile), None)
 
     def _local_literals(self, text: str) -> list[Span]:
-        """The ends come in order, but the beginnings can go back. So it goes by the ends, and no text is read twice."""
         automaton = self._automaton
         assert automaton is not None
         glued = glue(text)
@@ -386,8 +302,6 @@ class Ruleset:
         return out
 
     def _sealed(self, text: str, substring: bool) -> list[Span]:
-        """Of what is no name only the short ones are kept. Long ones can begin alike and differ at every place, and all their
-        ends would stay in memory."""
         salt = self._salt
         assert salt is not None
         glued = glue(text)

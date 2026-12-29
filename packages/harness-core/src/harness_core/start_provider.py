@@ -1,0 +1,151 @@
+import re
+import tomllib
+from collections.abc import Collection
+from datetime import datetime
+from pathlib import Path
+from typing import NamedTuple, cast
+
+from harness_core import host, paths
+from harness_core.errors import HarnessError
+from harness_core.neighbours import Row
+
+
+class Preference(NamedTuple):
+    repos: frozenset[str] = frozenset()
+    provider: str = ""
+    warning: str = ""
+    until: datetime | None = None
+    project: str = ""
+    required: bool = False
+
+    def covers(self, roots: Collection[str]) -> bool:
+        return bool(roots) and self.repos.issuperset(roots)
+
+    def at(self, folder: Path) -> str:
+        from harness_core import own_changes
+
+        if self.repos:
+            try:
+                if own_changes.identity(folder) in self.repos:
+                    return self.provider
+            except HarnessError, OSError:
+                return ""
+        return ""
+
+
+def read(config: paths.HarnessPaths, now: float) -> Preference:
+    try:
+        raw = host.read(config.config / "starts.toml")
+        if raw is None:
+            return Preference()
+        from harness_core import limits_read
+
+        data = tomllib.loads(raw.decode())
+        projects = data.get("repos")
+        if isinstance(projects, dict) and ("provider" in projects or "until" in projects):
+            return Preference(warning="Ignoring invalid starts.toml. Put provider and until above [repos].")
+        provider, until = data.pop("provider"), data.pop("until")
+        single = "repo" in data and "repos" not in data
+        if single:
+            root = data.pop("repo")
+            data["repos"] = {root if isinstance(root, str) else "": data.pop("project", "")}
+        projects = data.pop("repos")
+        if (
+            data
+            or not isinstance(projects, dict)
+            or not projects
+            or provider not in limits_read.PROVIDERS
+            or not isinstance(until, datetime)
+            or until.utcoffset() is None
+        ):
+            raise ValueError
+        names: list[str] = []
+        for number, (repo, label) in enumerate(cast(Row, projects).items(), 1):
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", repo) or not isinstance(label, str) or not label.isprintable() or label != label.strip():
+                entry = "repo and the optional project name" if single else f"entry {number} in [repos]"
+                return Preference(warning=f"Ignoring invalid starts.toml. Check {entry}. Use a full Git root ID and a plain display name.")
+            names.append(label or repo)
+        if now >= until.timestamp():
+            return Preference()
+        project = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+        return Preference(frozenset(cast(Row, projects)), provider, until=until, project=project)
+    except (
+        HarnessError,
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        RecursionError,
+    ):
+        return Preference(
+            warning="Ignoring invalid starts.toml. Set provider and until with a UTC offset. Use either [repos] or a single repo with an optional project name."
+        )
+
+
+def for_call(wish: Preference, call: Row, inherited: str = "") -> Preference:
+    if not wish.provider:
+        return wish
+    from harness_core import goes_on
+
+    title = str(call.get("title", ""))
+    task = str(call.get("task") or call.get("message") or call.get("prompt") or "")
+    if (
+        call.get("reviewPullRequest")
+        or call.get("role") == "review"
+        or goes_on.reads(title)
+        or goes_on.stays(title)
+        or title.lower().startswith("second opinion")
+        or task.startswith(("# Review Brief", "# Second Opinion Brief"))
+        or goes_on.reads(task.partition("\n")[0])
+        or task.lstrip().startswith("[reading ")
+    ):
+        return Preference()
+    for match in re.finditer(
+        r"(?im)(?:^|(?<=[.!?])[ \t])[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?"
+        r"(?:provider reason:[ \t]*\S|(?:the )?(?:user|owner) (?:explicitly )?"
+        r"(?:chose|requested|asked for|requires) (?P<choice>claude(?: code)?|codex|gemini)"
+        r"(?: only| for this (?:task|thread|helper))?[ \t]*(?:[.!?](?=\s|$)|$))",
+        title + "\n" + task,
+    ):
+        if (
+            not match["choice"]
+            or match["choice"].lower().removesuffix(" code") != goes_on.NAMES[wish.provider].lower()
+            or requested(call, "target" in call, inherited).get("providerInstanceId") == wish.provider
+        ):
+            return Preference()
+        wish = wish._replace(required=True)
+    return wish
+
+
+def model(target: Row) -> Row:
+    return {
+        "instanceId": target["providerInstanceId"],
+        "model": target["model"],
+        "options": target.get("options", {}),
+    }
+
+
+def requested(call: Row, helper: bool, inherited: str = "") -> Row:
+    raw: Row = call.get("target" if helper else "modelSelection") or {}
+    instance = raw.get("providerInstanceId" if helper else "instanceId") or raw.get("driverKind")
+    if not instance and not raw.get("model") and not raw.get("options"):
+        return {}
+    options: object = raw.get("options") or {}
+    if isinstance(options, list):
+        options = {one["id"]: one["value"] for one in cast(list[Row], options)}
+    return {
+        "providerInstanceId": instance or inherited,
+        "model": raw.get("model") or "",
+        "options": options,
+    }
+
+
+def apply(call: Row, target: Row, helper: bool) -> Row:
+    if requested(call, helper) == target:
+        return call
+    if not helper:
+        return call | {"modelSelection": model(target)}
+    destination = dict(call.get("target") or {})
+    destination.pop("driverKind", None)
+    return call | {"target": destination | {"options": {}} | target}

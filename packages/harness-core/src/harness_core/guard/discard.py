@@ -1,5 +1,3 @@
-"""Prove which uncommitted copies disappear in one shared checkout. All Git observations are read-only."""
-
 import codecs
 import hashlib
 import os
@@ -29,8 +27,6 @@ class Verdict(NamedTuple):
 
 
 class Look:
-    """All observations for a proposed refusal must agree twice, including the bytes behind identical status letters."""
-
     def __init__(self, folder: Path, literal: bool, until: float):
         self.until = until
         self.folder = folder
@@ -46,9 +42,7 @@ class Look:
         self.facts.update(len(data).to_bytes(8))
         self.facts.update(data)
 
-    def git(
-        self, *args: str, data: bytes = b"", missing: bool = False, top: bool = False
-    ) -> bytes:
+    def git(self, *args: str, data: bytes = b"", missing: bool = False, top: bool = False) -> bytes:
         warned: list[str] = []
         raw = repository.git(
             self.root if top else self.folder,
@@ -60,11 +54,7 @@ class Look:
             "core.quotePath=true",
             "-c",
             "core.untrackedCache=false",
-            *(
-                ["--literal-pathspecs"]
-                if self.literal and args[0] != "check-ignore"
-                else []
-            ),
+            *(["--literal-pathspecs"] if self.literal and args[0] != "check-ignore" else []),
             *args,
             data=data,
             warned=warned,
@@ -76,7 +66,6 @@ class Look:
         return raw
 
     def shared(self) -> bool:
-        """In a worktree of several repositories that T3 made, each one lies right inside the folder that is the writer's."""
         if not git_version.here() or git_version.older():
             raise shell.Unreadable
         raw = self.git(
@@ -94,20 +83,13 @@ class Look:
         self.head = repository.oid(head)
         self.root = Path(root).resolve(strict=True)
         self.directory = Path(directory)
-        if (
-            not self.folder.is_relative_to(self.root)
-            or Path(index) != self.directory / "index"
-        ):
+        if not self.folder.is_relative_to(self.root) or Path(index) != self.directory / "index":
             raise shell.Unreadable
         for path in (self.root, self.directory, Path(common), Path(index)):
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
                 raise shell.Unreadable
-            self.remember(
-                str(
-                    (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
-                ).encode()
-            )
+            self.remember(str((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)).encode())
         if os.path.lexists(index + ".lock"):
             raise shell.Unreadable
         if self.git("for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"):
@@ -117,11 +99,7 @@ class Look:
         return self.bound(linked)
 
     def bound(self, linked: bool) -> bool:
-        seen = (
-            threads.checkout_bindings(self.root, self.until, container=self.root.parent)
-            if linked
-            else threads.checkout_bindings(self.root, self.until)
-        )
+        seen = threads.checkout_bindings(self.root, self.until, container=self.root.parent) if linked else threads.checkout_bindings(self.root, self.until)
         self.remember(repr(seen).encode())
         if any(kind == "project" for kind, _ in seen) or len(seen) > 1:
             return True
@@ -130,25 +108,16 @@ class Look:
         raise shell.Unreadable
 
     def no_submodules(self) -> bool:
-        """Even without .gitmodules, a gitlink can remain anywhere in the index. Only files and links without a clash may be in
-        it."""
         try:
             (self.root / ".gitmodules").lstat()
         except FileNotFoundError:
-            modes = self.git(
-                "ls-files", "-z", "--format=%(objectmode) %(stage)", top=True
-            )
+            modes = self.git("ls-files", "-z", "--format=%(objectmode) %(stage)", top=True)
             return set(_names(modes)) <= {"100644 0", "100755 0", "120000 0"}
         return False
 
     def file(self, name: str, *, text: bool = False) -> str:
-        """The Git blob id without filters. Never follow a link, including in an intermediate directory."""
         path = self.root / name
-        if (
-            not path.is_relative_to(self.root)
-            or ".." in path.parts
-            or path.parent.resolve() != path.parent
-        ):
+        if not path.is_relative_to(self.root) or ".." in path.parts or path.parent.resolve() != path.parent:
             raise shell.Unreadable
         try:
             before = path.lstat()
@@ -162,9 +131,7 @@ class Look:
             with open(
                 path,
                 "rb",
-                opener=lambda p, flags: os.open(
-                    p, flags | os.O_NOFOLLOW | os.O_NONBLOCK
-                ),
+                opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK),
             ) as stream:
                 if not os.path.samestat(before, os.fstat(stream.fileno())):
                     raise shell.Unreadable
@@ -177,19 +144,13 @@ class Look:
         else:
             raise shell.Unreadable
         after = path.lstat()
-        if (
-            not os.path.samestat(before, after)
-            or before.st_ctime_ns != after.st_ctime_ns
-        ):
+        if not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns:
             raise shell.Unreadable
-        self.remember(
-            str((name, before.st_ino, before.st_ctime_ns, before.st_mode)).encode()
-        )
+        self.remember(str((name, before.st_ino, before.st_ctime_ns, before.st_mode)).encode())
         self.remember(digest.digest())
         return digest.hexdigest()
 
     def ignored(self, names: set[str]) -> set[str]:
-        """Each name gets a `./`, because `check-ignore` refuses magic in a path even with `--literal-pathspecs`."""
         if not names:
             return set()
         raw = self.git(
@@ -204,25 +165,13 @@ class Look:
         return {n.removeprefix("./") for n in _names(raw)}
 
     def clean(self, op: operation.Operation) -> str:
-        """Git makes a preview from the options that were checked. The command itself never runs, so no `--no-dry-run` counts.
-        From inside a folder Git can name whole folders without the slash at their end, so the disk is asked."""
-        if (
-            "-f" not in op.preview
-            and self.git(
-                "config", "--bool", "--get", "clean.requireForce", missing=True
-            )
-            != b"false\n"
-        ):
+        if "-f" not in op.preview and self.git("config", "--bool", "--get", "clean.requireForce", missing=True) != b"false\n":
             return ""
         raw = self.git("clean", *op.preview, "-n", "--", *op.paths)
         files: set[str] = set()
         dirs: list[str] = []
         for line in raw.split(b"\n"):
-            if (
-                not line
-                or line == b"Would refuse to remove current working directory"
-                or line.startswith(b"Would skip repository ")
-            ):
+            if not line or line == b"Would refuse to remove current working directory" or line.startswith(b"Would skip repository "):
                 continue
             if not line.startswith(b"Would remove "):
                 raise shell.Unreadable
@@ -231,11 +180,7 @@ class Look:
                 if not path.endswith(b'"'):
                     raise shell.Unreadable
                 path = codecs.escape_decode(path[1:-1])[0]
-            name = str(
-                Path(os.path.normpath(self.folder / path.decode())).relative_to(
-                    self.root
-                )
-            )
+            name = str(Path(os.path.normpath(self.folder / path.decode())).relative_to(self.root))
             if stat.S_ISDIR((self.root / name).lstat().st_mode):
                 dirs.append(name)
             else:
@@ -243,7 +188,6 @@ class Look:
         return self.untracked(files, dirs, clean=True)
 
     def others(self, dirs: list[str]) -> set[str]:
-        """Expand just the replaced directories, including ignored names."""
         if not dirs:
             return set()
         names = self.git(
@@ -257,7 +201,6 @@ class Look:
         return set(_names(names))
 
     def saved(self) -> set[str]:
-        """A copy committed under any name survives. A path-limited diff cannot see them all."""
         if self.committed is None:
             raw = self.git(
                 "ls-tree",
@@ -271,10 +214,7 @@ class Look:
             self.committed = {repository.oid(value) for value in _names(raw)}
         return self.committed
 
-    def untracked(
-        self, files: set[str], dirs: list[str], *, clean: bool = False
-    ) -> str:
-        """Ignored files alone prove no work, so `clean` doesn't spend its time on the digests of a build folder."""
+    def untracked(self, files: set[str], dirs: list[str], *, clean: bool = False) -> str:
         files.update(self.others(dirs))
         ignored = self.ignored(files)
         if clean:
@@ -290,8 +230,6 @@ class Look:
         return ""
 
     def revision(self, word: str) -> bool:
-        """Whether this is a commit. `checkout` can guess the branch of a remote. And a tree or a broken name is no proof that
-        Git takes the word for a path."""
         if self.git(
             "rev-parse",
             "-q",
@@ -303,21 +241,13 @@ class Look:
             if os.path.lexists(self.folder / word):
                 raise shell.Unreadable
             return True
-        if self.git(
-            "rev-parse", "-q", "--verify", "--end-of-options", word, missing=True
-        ):
+        if self.git("rev-parse", "-q", "--verify", "--end-of-options", word, missing=True):
             raise shell.Unreadable
-        if any(
-            ref.endswith(b"/" + word.encode())
-            for ref in self.git(
-                "for-each-ref", "--format=%(refname)", "refs/remotes"
-            ).splitlines()
-        ):
+        if any(ref.endswith(b"/" + word.encode()) for ref in self.git("for-each-ref", "--format=%(refname)", "refs/remotes").splitlines()):
             raise shell.Unreadable
         return False
 
     def tree(self, rev: str, index: Copies, paths: tuple[str, ...]) -> Copies:
-        """Apply the old side of a raw, unpaired diff to the index. A rename has two independent paths."""
         out = index.copy()
         raw = self.git(
             "diff-index",
@@ -349,13 +279,7 @@ class Look:
             return self.head
         if not op.source or op.source.startswith("-") or ":" in op.source:
             raise shell.Unreadable
-        rev = repository.oid(
-            self.git(
-                "rev-parse", "--verify", "--end-of-options", op.source + "^{commit}"
-            )
-            .decode()
-            .strip()
-        )
+        rev = repository.oid(self.git("rev-parse", "--verify", "--end-of-options", op.source + "^{commit}").decode().strip())
         if op.branch:
             branch = b"refs/heads/" + op.source.encode()
             ref = self.git(
@@ -368,26 +292,15 @@ class Look:
             if ref != branch:
                 if op.verb == "switch" or ref.startswith(b"refs/heads/"):
                     raise shell.Unreadable
-            elif branch != self.branch and b"branch " + branch in self.git(
-                "worktree", "list", "--porcelain", "-z"
-            ).split(b"\0"):
+            elif branch != self.branch and b"branch " + branch in self.git("worktree", "list", "--porcelain", "-z").split(b"\0"):
                 raise shell.Unreadable
         return rev
 
     def may_autostash(self) -> bool:
-        """Git reads the options of the branch after `merge.autoStash`. Beside one that isn't known here, `--no-autostash` could
-        be the text for `-m`."""
-        enabled = (
-            self.git(
-                "config", "--type=bool", "--get", "merge.autoStash", missing=True
-            ).strip()
-            == b"true"
-        )
+        enabled = self.git("config", "--type=bool", "--get", "merge.autoStash", missing=True).strip() == b"true"
         if self.branch.startswith(b"refs/heads/"):
             branch = self.branch.removeprefix(b"refs/heads/").decode()
-            defaults = self.git(
-                "config", "--get", f"branch.{branch}.mergeOptions", missing=True
-            )
+            defaults = self.git("config", "--get", f"branch.{branch}.mergeOptions", missing=True)
             for word in shlex.split(defaults.decode()):
                 if word in ("--autostash", "--no-autostash"):
                     enabled = word == "--autostash"
@@ -405,14 +318,7 @@ class Look:
         return enabled
 
     def replaces_ignored(self, incoming: set[str]) -> bool:
-        """Git answers also for names that aren't there. If a file stands where a folder should be, the error goes on, and that
-        is advice. One file that isn't ignored stops the merge. Ignored ones alone don't, also in a folder that no pattern
-        names."""
-        dirs = [
-            name
-            for name in incoming
-            if (self.root / name).is_dir(follow_symlinks=False)
-        ]
+        dirs = [name for name in incoming if (self.root / name).is_dir(follow_symlinks=False)]
         for name in self.ignored(incoming.difference(dirs)):
             try:
                 (self.root / name).lstat()
@@ -423,13 +329,6 @@ class Look:
         return bool(children) and self.ignored(children) == children
 
     def tracked(self, op: operation.Operation, *, protect_ignored: bool) -> str:
-        """A merge with `--ff-only` stashes nothing if there is nothing to do or both sides have gone on. After a fetch nobody
-        knows the target yet. Files that Git converts can't be compared by their bytes. They are looked for first, because
-        asking for differences could start a filter. Only files whose bytes could change are asked for in the other tree, which
-        costs a walk through its folders. In a partial clone an ID is no proof that the content is here. After `git add -N` the
-        index names an empty file, and that is no saved content. After an autostash Git can bring back the working copy alone,
-        also if an ignored file stopped the merge. Switching protects edits, but no ignored files. Without force `rm` can still
-        delete the only staged copy of a file that is missing. A new time alone is no danger."""
         paths = op.paths
         if not paths:
             self.folder = self.root
@@ -445,32 +344,20 @@ class Look:
         ):
             raise shell.Unreadable
         rev = self.target(op)
-        if op.verb == "merge" and (
-            rev == self.head
-            or self.git("merge-base", self.head, rev, missing=True).strip()
-            != self.head.encode()
-        ):
+        if op.verb == "merge" and (rev == self.head or self.git("merge-base", self.head, rev, missing=True).strip() != self.head.encode()):
             return ""
         auto_stash = (op.verb == "merge" or protect_ignored) and self.may_autostash()
         if protect_ignored and not auto_stash:
             return ""
         index: Copies = {}
-        for row in _names(
-            self.git("ls-files", "--full-name", "-v", "--stage", "-z", "--", *paths)
-        ):
+        for row in _names(self.git("ls-files", "--full-name", "-v", "--stage", "-z", "--", *paths)):
             about, name = row.split("\t", 1)
             tag, mode, oid, stage = about.split()
             if tag != "H" or stage != "0" or mode == "160000":
                 raise shell.Unreadable
             index[name] = repository.oid(oid)
         head = self.tree(self.head, index, paths)
-        target = (
-            index
-            if not op.source
-            else head
-            if rev == self.head
-            else self.tree(rev, index, paths)
-        )
+        target = index if not op.source else head if rev == self.head else self.tree(rev, index, paths)
         if paths and op.verb != "reset":
             self.git(
                 "ls-files",
@@ -509,11 +396,7 @@ class Look:
             elif status not in ("M", "D", "T"):
                 raise shell.Unreadable
             changed.add(name)
-        changed.update(
-            name
-            for name in selected
-            if index.get(name) != head.get(name) or index.get(name) != target.get(name)
-        )
+        changed.update(name for name in selected if index.get(name) != head.get(name) or index.get(name) != target.get(name))
         if op.overlay:
             if len(paths) > 1 and index.keys() - target.keys():
                 raise shell.Unreadable
@@ -533,9 +416,7 @@ class Look:
             if protect_ignored:
                 return ""
             if op.verb in ("pull", "rm") and any(
-                index.get(name) != head.get(name)
-                or self.file(name, text=name in text) != index.get(name)
-                for name in changed
+                index.get(name) != head.get(name) or self.file(name, text=name in text) != index.get(name) for name in changed
             ):
                 raise shell.Unreadable
             incoming = changed - index.keys()
@@ -554,12 +435,7 @@ class Look:
             return ""
         if changed and op.disk and op.source:
             text |= self.attributes(_input(changed), rev)
-        blobs = {
-            oid
-            for name in changed
-            for copy in (index, target, head)
-            if (oid := copy.get(name))
-        }
+        blobs = {oid for name in changed for copy in (index, target, head) if (oid := copy.get(name))}
         if blobs and self.git(
             "cat-file",
             "--batch-check=%(objecttype)",
@@ -582,9 +458,7 @@ class Look:
                 try:
                     disk = self.file(name, text=name in text) or None
                 except NotADirectoryError:
-                    blocking = next(
-                        parent for parent in path.parents if parent.is_file()
-                    )
+                    blocking = next(parent for parent in path.parents if parent.is_file())
                     prefix = str(blocking.relative_to(self.root))
                     if op.disk and new and prefix not in index:
                         obstructing.add(prefix)
@@ -592,24 +466,12 @@ class Look:
             kept = {old, new if op.stage else staged, new if op.disk else disk}
             if staged and staged not in kept and staged not in self.saved():
                 self.losses["staged"].append(name)
-            if (
-                disk
-                and disk != staged
-                and disk not in kept
-                and disk not in self.saved()
-            ):
-                layer = (
-                    "unstaged"
-                    if name in index
-                    else "ignored"
-                    if name in ignored
-                    else "untracked"
-                )
+            if disk and disk != staged and disk not in kept and disk not in self.saved():
+                layer = "unstaged" if name in index else "ignored" if name in ignored else "untracked"
                 self.losses[layer].append(name)
         return self.untracked(obstructing, dirs)
 
     def attributes(self, names: bytes, rev: str = "") -> set[str]:
-        """`--all` names only what is set. Five questions of their own would bring five empty answers for each ordinary path."""
         raw = self.git(
             "check-attr",
             *([f"--source={rev}"] if rev else []),
@@ -629,12 +491,7 @@ class Look:
                 continue
             if value in ("unspecified", "unset"):
                 continue
-            if (
-                key == "text"
-                and value in ("auto", "set")
-                or key == "eol"
-                and value == "lf"
-            ):
+            if key == "text" and value in ("auto", "set") or key == "eol" and value == "lf":
                 text.add(name)
             else:
                 raise shell.Unreadable
@@ -646,23 +503,14 @@ class Look:
         ws = radar.canonical_workspace(self.root)
         claims, _ = radar.active_claims(paths.resolve(), ws)
         me = actor.actor_ids(actor.current_actor())
-        others = {
-            c.path
-            for c in claims
-            if c.thread_id not in me
-            and (not c.checkout or Path(c.checkout) == self.root)
-        }
+        others = {c.path for c in claims if c.thread_id not in me and (not c.checkout or Path(c.checkout) == self.root)}
         if not others:
             return ""
         flags, names = operation.split(list(op.paths))
         names.extend(arg for arg in flags if not arg.startswith("-"))
         if not names:
             self.folder = self.root
-        extra = (
-            []
-            if "--update" in flags or "-u" in flags
-            else ["--others", "--exclude-standard"]
-        )
+        extra = [] if "--update" in flags or "-u" in flags else ["--others", "--exclude-standard"]
         dirty = _names(
             self.git(
                 "ls-files",
@@ -679,13 +527,9 @@ class Look:
         matches = sorted({n for n in dirty if str(prefix / n) in others})
         if not matches:
             return ""
-        return (
-            "This may stage another writer's changes. Preview first with "
-            + self.command(["add", "--dry-run"], matches)
-        )
+        return "This may stage another writer's changes. Preview first with " + self.command(["add", "--dry-run"], matches)
 
     def command(self, args: list[str], names: list[str]) -> str:
-        """With a few of the names, and never with half of a quoted one."""
         words = ["git", "-C", str(self.root), "--literal-pathspecs", *args, "--"]
         shown = 0
         for name in names[:4]:
@@ -694,19 +538,12 @@ class Look:
             words.append(name)
             shown += 1
         if not shown:
-            return (
-                f"Inspect from the repository root ({len(names)} paths omitted): "
-                + shlex.join(["git", *args])
-            )
-        more = (
-            f" # {len(names) - shown} more paths omitted" if shown < len(names) else ""
-        )
+            return f"Inspect from the repository root ({len(names)} paths omitted): " + shlex.join(["git", *args])
+        more = f" # {len(names) - shown} more paths omitted" if shown < len(names) else ""
         return shlex.join(words) + more
 
     def report(self) -> str:
-        lines = [
-            "This would discard uncommitted content in a shared checkout. Inspect first."
-        ]
+        lines = ["This would discard uncommitted content in a shared checkout. Inspect first."]
         for layer, names in self.losses.items():
             args = {
                 "staged": ["diff", "--cached", "--no-ext-diff", "--no-textconv"],
@@ -736,9 +573,6 @@ def _input(names: set[str]) -> bytes:
 
 
 def decide(command: str, folder: Path, until: float) -> Verdict:
-    """A fetch may change what comes in. So the merge after it is checked like a pull, never by the branch as it was known
-    before. For a pull ignored files are named one by one: `--directory` can hide the one that is hit beside an ordinary
-    file."""
     if any(
         key.startswith(
             (
@@ -765,9 +599,7 @@ def decide(command: str, folder: Path, until: float) -> Verdict:
             here, args, literal, rest = shell.first_git(command, folder)
             if operation.outside_worktree(args):
                 if args[0] == "worktree":
-                    return Verdict(
-                        "Forced removal can discard another writer's edits. Inspect the target worktree first."
-                    )
+                    return Verdict("Forced removal can discard another writer's edits. Inspect the target worktree first.")
                 return Verdict(STASH)
             fetched = False
             if args[:1] == ["fetch"] and rest and operation.transfer(args):
@@ -777,18 +609,12 @@ def decide(command: str, folder: Path, until: float) -> Verdict:
                     raise shell.Unreadable
                 rest = inside + rest[1:]
                 fetched = True
-            later = (
-                UNKNOWN
-                if any(operation.possible(text, at) for at, text in rest)
-                else ""
-            )
+            later = UNKNOWN if any(operation.possible(text, at) for at, text in rest) else ""
             look = Look(here, literal, until)
             if not look.shared():
                 return Verdict(CHANGED if first else later)
             op = operation.parse(["pull"] if fetched else args, look.revision)
-            protect_ignored = (
-                fetched or op.verb == "merge"
-            ) and "--no-overwrite-ignore" in args
+            protect_ignored = (fetched or op.verb == "merge") and "--no-overwrite-ignore" in args
             advice = ""
             if (
                 op.verb == "pull"

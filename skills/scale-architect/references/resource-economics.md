@@ -1,11 +1,11 @@
-# Price a completed operation
+# Measure cost per completed operation
 
 Choose a useful denominator such as a correctly processed document or
 a completed export. Include retries, failed work, database time, background
 consumers, logging, API calls and egress for the same interval. Report
 attempts separately. Compare the same workload, hardware, duration and
 success criteria. Divide total cost by successful completions. Zero
-completions cannot yield a unit price.
+completions leave the cost per completion undefined.
 
 Use the [capacity calculator](../scripts/capacity_budget.py) with the
 [example input](verification.md). It predicts a ceiling under supplied
@@ -33,7 +33,7 @@ linear assumptions. Show each constraint and keep the tightest one.
   copies, lifecycle, temporary files and rebuilds. Check disk throughput
   and IOPS independently.
 
-Measure saturation, tail latency, errors and per-tenant fairness before
-and after tuning one control. Recheck the next limiting stage. Record a
+Measure saturation, tail latency, errors and fairness across access scopes
+before and after tuning one control. Recheck the next limiting stage. Record a
 warning threshold, stop condition, fallback and rollback with the owner.
 Do not declare a load target proven from arithmetic alone.

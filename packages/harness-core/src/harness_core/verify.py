@@ -1,9 +1,3 @@
-"""Changed-files-only fast verification backpressure loop (Theo's `check:changed` pattern).
-
-Runs strictly on the agent's specified or Radar-claimed paths — never sweeps up
-unrelated dirty files in a shared checkout and never triggers repo-wide test suites.
-"""
-
 from __future__ import annotations
 
 import re
@@ -18,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from harness_core import (
     changed_findings,
-    comments,
     needs,
     paths,
     radar,
@@ -39,10 +32,7 @@ if TYPE_CHECKING:
     from harness_core.strict_verification import StrictCheck
 
 
-def group_by_repo(
-    workspace: Path, rel_paths: Sequence[str], *, include_missing: bool = False
-) -> dict[Path, list[str]]:
-    """Map workspace-relative paths to their owning git repo and repo-relative path."""
+def group_by_repo(workspace: Path, rel_paths: Sequence[str], *, include_missing: bool = False) -> dict[Path, list[str]]:
     ws = workspace.resolve()
     repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
     grouped: dict[Path, list[str]] = {}
@@ -64,9 +54,7 @@ def group_by_repo(
 
 
 def _find_tool(repo: Path, name: str) -> list[str] | None:
-    """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH. Pyright takes the first Python on the path, and
-    calls all wrong that isn't installed there, so it is told which one."""
-    pythons = (repo / one / "bin" / py for one in (".venv", "venv") for py in ("python", "python3"))  # fmt: skip
+    pythons = (repo / one / "bin" / py for one in (".venv", "venv") for py in ("python", "python3"))
     python = next(filter(Path.is_file, pythons), None) if name == "pyright" else None
     its = ["--pythonpath", str(python)] if python else []
     for venv_bin in (repo / ".venv/bin" / name, repo / "venv/bin" / name):
@@ -98,21 +86,15 @@ JS_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
 def is_test_file(path: Path) -> bool:
     if path.suffix == ".py":
         return path.name.startswith("test_") or path.name.endswith("_test.py")
-    return path.suffix in JS_SUFFIXES and (
-        ".test." in path.name or ".spec." in path.name
-    )
+    return path.suffix in JS_SUFFIXES and (".test." in path.name or ".spec." in path.name)
 
 
 def test_candidates(source: str) -> list[str]:
-    """Every explicit or adjacent name considered on disk and in a Git tree."""
     path = Path(source)
     if is_test_file(path):
         return [source]
     if path.suffix in JS_SUFFIXES:
-        return [
-            path.with_suffix(f".{kind}{path.suffix}").as_posix()
-            for kind in ("test", "spec")
-        ]
+        return [path.with_suffix(f".{kind}{path.suffix}").as_posix() for kind in ("test", "spec")]
     if path.suffix != ".py" or path.stem == "__init__":
         return []
     name = f"test_{path.stem}.py"
@@ -139,7 +121,6 @@ def select_tests(
     inventory: Container[str] | None = None,
     deleted: Container[str] = (),
 ) -> Selection:
-    """Merge explicit, adjacent and policy-declared tests in the owning checkout."""
     prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
     selected: set[str] = set()
     untested: list[str] = []
@@ -148,11 +129,7 @@ def select_tests(
         return path in inventory if inventory is not None else (repo / path).is_file()
 
     for source in sources:
-        tests = [
-            candidate
-            for candidate in test_candidates(source)
-            if (candidate == source and source not in deleted) or present(candidate)
-        ]
+        tests = [candidate for candidate in test_candidates(source) if (candidate == source and source not in deleted) or present(candidate)]
         for test in policy.mappings.get(prefix + source, ()):
             if not test.startswith(prefix):
                 raise HarnessError(
@@ -172,9 +149,7 @@ def select_tests(
         if inventory is not None:
             valid = test in inventory
         else:
-            valid = (
-                path.is_file() and path.resolve() == path and path.is_relative_to(repo)
-            )
+            valid = path.is_file() and path.resolve() == path and path.is_relative_to(repo)
         if not valid:
             raise HarnessError(
                 "workspace_policy_invalid",
@@ -196,11 +171,8 @@ def _run_step(
     timeout: int = 60,
     only: str = "",
 ) -> StepResult:
-    """With `only`, a tool that got to its end has found nothing but the lines that fit."""
     t0 = time.monotonic()
-    repo_label = (
-        repo.name if repo == workspace else repo.relative_to(workspace).as_posix()
-    )
+    repo_label = repo.name if repo == workspace else repo.relative_to(workspace).as_posix()
     try:
         passed, stdout, stderr = run_tool(cmd, repo, timeout)
         if only and re.search(r"^\d+ errors?, ", stdout, re.M):
@@ -282,10 +254,7 @@ def receipt_plans(ws: Path, rec: dict[str, Any]) -> list[verify_plan.Plan]:
     return [plan for batch in plans.values() for plan in batch]
 
 
-def proof_refusals(
-    ws: Path, asks: Sequence[tuple[dict[str, Any], bool]]
-) -> dict[tuple[str, bool], str]:
-    """Validate a batch against its recorded trees and today's effective settings."""
+def proof_refusals(ws: Path, asks: Sequence[tuple[dict[str, Any], bool]]) -> dict[tuple[str, bool], str]:
     from harness_core import proof_plan
 
     return proof_plan.refusals(ws, asks)
@@ -313,7 +282,6 @@ def compare_paths(
 
 
 def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
-    """Who still imports a Python file that is gone. Whatever else is wrong with those files isn't of this change."""
     lost = [t for t in targets if t.endswith(".py") and not (ws / t).exists()]
     steps: list[StepResult] = []
     for repo, files in group_by_repo(ws, lost, include_missing=True).items():
@@ -327,13 +295,11 @@ def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
             continue
         names = f"({'|'.join(map(re.escape, sorted(stems)))})"
         called = "( as [[:alnum:]_]+)?[[:space:]]*"
-        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+([[:alnum:]_]+{called},[[:space:]]*)*{names}{called}([,)#].*)?$"  # fmt: skip
-        asked = "grep", "--untracked", "-lzwE", "-e", lines[0], "-e", lines[1], "--", "*.py"  # fmt: skip
-        if found := [
-            *filter(None, git(repo, *asked, missing=True).decode().split("\0"))
-        ]:
-            only = rf'"([\w.]*\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
-            steps.append(_run_step("still-imported", repo, ws, [*pyright, *found], timeout=90, only=only))  # fmt: skip
+        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+([[:alnum:]_]+{called},[[:space:]]*)*{names}{called}([,)#].*)?$"
+        asked = "grep", "--untracked", "-lzwE", "-e", lines[0], "-e", lines[1], "--", "*.py"
+        if found := [*filter(None, git(repo, *asked, missing=True).decode().split("\0"))]:
+            only = rf'"([\w.]*\.)?{names}" (could not be resolved|is unknown import symbol)'
+            steps.append(_run_step("still-imported", repo, ws, [*pyright, *found], timeout=90, only=only))
     return steps
 
 
@@ -346,23 +312,15 @@ def verify_changed(
     run_tests: bool = True,
     whole_tree: bool = False,
     fix_format: bool = False,
-    comments_named: int = 0,
     use_cache: bool = True,
     retry_flaky: bool = True,
     max_receipt_age_s: int = receipts.DEFAULT_RECEIPT_MAX_AGE_S,
     strict_check: StrictCheck | None = None,
 ) -> dict[str, Any]:
-    """Run fast, path-scoped verification (AST sensors + lint + typecheck + mapped tests) with Tree-SHA receipts."""
     ws = workspace.resolve()
     t_start = time.monotonic()
     if raw_paths:
-        targets = sorted(
-            {
-                p
-                for raw in raw_paths
-                if (p := radar.normalize_claim_path(ws, raw)) is not None
-            }
-        )
+        targets = sorted({p for raw in raw_paths if (p := radar.normalize_claim_path(ws, raw)) is not None})
     else:
         claims, _ = radar.active_claims(config, ws)
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
@@ -387,38 +345,19 @@ def verify_changed(
     policy = strict_check.policy if strict_check else verify_policy.load(ws)
     grouped = strict_check.grouped if strict_check else group_by_repo(ws, targets)
     steps: list[StepResult] = []
-    deleted: list[dict[str, Any]] = []
     if fix_format:
-        t_fix = time.monotonic()
-        red = compare_paths(config, ws, grouped).comments
-        refused = ""
-        if red:
-            try:
-                gone = comments.delete(red, comments_named)
-                deleted = [{"path": file.relative_to(ws).as_posix(), "line": one.hit.first, "text": one.hit.text} for file, some in gone.items() for one in reversed(some) if one.old]  # fmt: skip
-                told = f"{sum(map(len, gone.values()))} comments deleted from {len(gone)} files, {len(deleted)} of them old"  # fmt: skip
-            except comments.TooMany as many:
-                told, refused = "comments", str(many)
-            took = round((time.monotonic() - t_fix) * 1000.0, 1)
-            steps.append(StepResult(told, ws.name, "failed" if refused else "passed", took, [], refused))  # fmt: skip
-        for repo, files in () if refused else grouped.items():
+        for repo, files in grouped.items():
             py = [f for f in files if f.endswith(".py")]
-            if py and needs.fits("ruff", repo) and (tool := _find_tool(repo, "ruff")):  # fmt: skip
+            if py and needs.fits("ruff", repo) and (tool := _find_tool(repo, "ruff")):
                 steps.append(_run_step("ruff-format", repo, ws, [*tool, "format", *py]))
-    comparison = (
-        changed_findings.Comparison()
-        if whole_tree
-        else compare_paths(config, ws, grouped)
-    )
+    comparison = changed_findings.Comparison() if whole_tree else compare_paths(config, ws, grouped)
     from harness_core import unmapped
 
     if strict_check:
         plans, untested = strict_check.plans, strict_check.untested
         gaps = strict_check.gaps()
     else:
-        plans, untested = (
-            plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
-        )
+        plans, untested = plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
         gaps = unmapped.import_gaps(config, ws, grouped, plans, policy)
     from harness_core import proof_plan
 
@@ -436,9 +375,7 @@ def verify_changed(
             allow_local_steps=not whole_tree and strict_check is None,
             max_age_s=max_receipt_age_s,
         )
-        if cached is not None and (
-            not run_tests or bool(cached["run_tests"]) == bool(expected)
-        ):
+        if cached is not None and (not run_tests or bool(cached["run_tests"]) == bool(expected)):
             duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             telemetry.record(
                 config,
@@ -464,7 +401,6 @@ def verify_changed(
                 "import_gaps": gaps,
                 "workspace": str(ws),
                 "targets": targets,
-                "deleted_old_comments": [],
                 "sensor_findings": cached["sensor_findings"],
                 "steps": cached["steps"],
                 "actionable_failures": [],
@@ -480,24 +416,14 @@ def verify_changed(
     subjects = group_by_repo(ws, targets, include_missing=True) if expected else {}
     before = proof_plan.observe(subjects, plans, fingerprint, ws) if expected else {}
     final = plans
-    findings = (
-        [f.to_dict() for f in sensors.scan_paths(ws, targets)]
-        if whole_tree
-        else comparison.findings("sensor")
-    )
+    findings = [f.to_dict() for f in sensors.scan_paths(ws, targets)] if whole_tree else comparison.findings("sensor")
     flaky_warnings: list[str] = []
-    known_flaky: set[tuple[str, str, str]] = (
-        receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
-    )
+    known_flaky: set[tuple[str, str, str]] = receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
 
     def _run_test_with_flaky_retry(plan: verify_plan.Plan) -> StepResult:
         name = plan.name
         res = plan.execute()
-        if (
-            res.status == "failed"
-            and retry_flaky
-            and (res.repo, name, fingerprint.targets_hash) in known_flaky
-        ):
+        if res.status == "failed" and retry_flaky and (res.repo, name, fingerprint.targets_hash) in known_flaky:
             receipts.record_step_attempt(
                 config,
                 ws,
@@ -511,8 +437,7 @@ def verify_changed(
             retry_res = plan.execute().after_retry(res)
             if retry_res.ok:
                 flaky_warnings.append(
-                    f"FLAKY TEST RECOVERED ON RETRY: {res.repo}/{name} failed first attempt "
-                    f"and passed on 1x quarantine retry — fix or stabilize this test."
+                    f"FLAKY TEST RECOVERED ON RETRY: {res.repo}/{name} failed first attempt and passed on 1x quarantine retry — fix or stabilize this test."
                 )
                 return replace(
                     retry_res,
@@ -525,9 +450,7 @@ def verify_changed(
     steps += _still_imported(ws, targets)
     for repo, repo_paths in sorted(grouped.items()):
         py_files = [p for p in repo_paths if p.endswith(".py")]
-        ts_js_files = [
-            p for p in repo_paths if p.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs"))
-        ]
+        ts_js_files = [p for p in repo_paths if p.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs"))]
 
         if py_files:
             ruff = _find_tool(repo, "ruff")
@@ -543,17 +466,11 @@ def verify_changed(
                         )
                     )
                 if whole_tree:
-                    steps.append(
-                        _run_step(
-                            "ruff-check", repo, ws, [*ruff, "check", *only, *py_files]
-                        )  # fmt: skip
-                    )
+                    steps.append(_run_step("ruff-check", repo, ws, [*ruff, "check", *only, *py_files]))
 
             pyright = _find_tool(repo, "pyright")
             if pyright and needs.fits("pyright", repo):
-                steps.append(
-                    _run_step("pyright", repo, ws, [*pyright, *py_files], timeout=90)
-                )
+                steps.append(_run_step("pyright", repo, ws, [*pyright, *py_files], timeout=90))
 
         for plan in plans.get(repo, []):
             result = _run_test_with_flaky_retry(plan)
@@ -566,20 +483,12 @@ def verify_changed(
                     steps.append(_run_step(linter, repo, ws, [*lbin, *ts_js_files]))
                     break
 
-    if (
-        not whole_tree
-        and receipts.compute_tree_fingerprint(ws, targets).files_digest
-        != fingerprint.files_digest
-    ):
-        comparison.errors.append(
-            "Selected files changed during verification. Verify again."
-        )
+    if not whole_tree and receipts.compute_tree_fingerprint(ws, targets).files_digest != fingerprint.files_digest:
+        comparison.errors.append("Selected files changed during verification. Verify again.")
     reuse_error = ""
     changed_inputs: set[str] = set()
     if expected and all(s.ok for s in steps):
-        final, _ = plan_tests(
-            ws, grouped, policy, deleted=strict_check.deleted if strict_check else None
-        )
+        final, _ = plan_tests(ws, grouped, policy, deleted=strict_check.deleted if strict_check else None)
         current = [plan for batch in final.values() for plan in batch]
         if current != expected:
             steps.append(
@@ -598,25 +507,13 @@ def verify_changed(
             reuse_error = verify_inputs.MOVED
             for repo, batch in plans.items():
                 if batch:
-                    changed_inputs.update(
-                        (repo / name).relative_to(ws).as_posix()
-                        for name in batch[0].inputs.changes(final[repo][0].inputs)
-                    )
+                    changed_inputs.update((repo / name).relative_to(ws).as_posix() for name in batch[0].inputs.changes(final[repo][0].inputs))
 
-    all_ok = (
-        not findings
-        and not comparison.new
-        and not comparison.errors
-        and all(s.ok for s in steps)
-    )
+    all_ok = not findings and not comparison.new and not comparison.errors and all(s.ok for s in steps)
     tests_executed = bool(expected) and all_ok
     outcomes = {s.status for s in steps}
     status = next(
-        (
-            kind
-            for kind in ("timeout", "failed", "unavailable_runner", "unverified")
-            if kind in outcomes
-        ),
+        (kind for kind in ("timeout", "failed", "unavailable_runner", "unverified") if kind in outcomes),
         "failed" if findings else "passed" if tests_executed else "untested",
     )
     if comparison.errors:
@@ -636,9 +533,7 @@ def verify_changed(
         if plan.inputs.scope == "plain":
             step["input_note"] = verify_inputs.PLAIN_NOTE
     if strict_check and strict_check.required:
-        strict_check.validate(
-            {"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps
-        )
+        strict_check.validate({"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps)
     live_plan = (
         proof_plan.record(
             ws,
@@ -706,9 +601,7 @@ def verify_changed(
         sample = ", ".join(repr(p) for p in sorted(changed_inputs)[:3])
         for step in step_dicts:
             if step.get("reuse_error"):
-                step["reuse_error"] += (
-                    f" Changed paths ({len(changed_inputs)}): {sample}"
-                )
+                step["reuse_error"] += f" Changed paths ({len(changed_inputs)}): {sample}"
     elif reuse_error == verify_inputs.UNREADABLE:
         detail = live_plan or saved_receipt["proof_plan"]
         for step in step_dicts:
@@ -724,7 +617,6 @@ def verify_changed(
         "import_gaps": gaps,
         "workspace": str(ws),
         "targets": targets,
-        "deleted_old_comments": deleted,
         "sensor_findings": finding_dicts,
         "steps": step_dicts,
         "actionable_failures": actionable,
@@ -733,8 +625,6 @@ def verify_changed(
         "receipt_id": saved_receipt["receipt_id"],
         "tree_sha": fingerprint.tree_sha,
         "receipt": saved_receipt,
-        "verification_proof": proof_plan.recorded(
-            saved_receipt | {"proof_plan": live_plan}, targets
-        ),
+        "verification_proof": proof_plan.recorded(saved_receipt | {"proof_plan": live_plan}, targets),
         "duration_ms": duration_ms,
     }
