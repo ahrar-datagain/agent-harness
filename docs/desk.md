@@ -66,8 +66,8 @@ harness desk                                                      # what your le
   A shared repository counts even if project names differ. You can also return to a former lead, including whoever
   started you in another project or took over that desk. Each previous lead hears once when responsibility changes.
   If both sides have known repositories and none match, matching project titles do not establish a relationship.
-  If the same one began you both and neither of you leads a writer, your line is an answer and your lead stays the same. If they are to lead
-  you, they say it: `harness desk mine`.
+  If the same one began you both and neither of you leads a writer, your line is an answer and your lead stays the same. They lead you from
+  the first commit you hand in to them, or once they say `harness desk mine`.
 - An addressed question or warning stays with its recipient, even when they used to lead you. A report to one of
   your writers, including those several levels below you, or to another project is for that recipient alone.
   It lies on their desk as "ORDERS (note)", beside what you have said of ORDERS itself, and neither replaces the other.
