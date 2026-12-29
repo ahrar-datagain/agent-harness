@@ -1967,7 +1967,7 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
     open_ = world_.unfinished()
     for who in selected:
         line = open_.get(who) or world_.last_line.get(who)
-        old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] else None)  # fmt: skip
+        old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] and line.route != ONCE else None)  # fmt: skip
         if old and old != lead:
             before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))  # fmt: skip
         rows.append((prefix + "\t".join(who), to + ("\t" + "\t".join(old) if old and old != lead else "")))  # fmt: skip
