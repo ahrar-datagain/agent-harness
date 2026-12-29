@@ -186,7 +186,7 @@ def _reconcile_hint(code: str = "", *, needs_apply: bool = False) -> str:
                 return "The local run ledger has no saved binding. Check the harness state directory."
             if not isinstance(state["salt"], bytes) or len(state["salt"]) != 32:
                 return _STORE_HINTS["selection_schema"]
-            bound = state["host"] == t3_runs.source_id(state["salt"])
+            bound = state["host"] == t3_runs.source_id(state["salt"], state["host"])
     except HarnessError as exc:
         return _STORE_HINTS.get(exc.code, _RETRY)
     if code in (

@@ -809,9 +809,16 @@ def read_page(
         raise HarnessError("t3_run_schema") from None
 
 
-def source_id(salt: bytes) -> str:
+def source_id(salt: bytes, known: str = "") -> str:
+    """Which file the runs of T3 are in. A Mac gives the same disk another number when it starts anew, so `known` stays right
+    if it means this file under any number that such a disk can have."""
     _, info = _source()
-    return hashlib.sha256(salt + f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()
+    kind = os.major(info.st_dev)
+    ids = [
+        hashlib.sha256(salt + f"{device}:{info.st_ino}".encode()).hexdigest()
+        for device in (info.st_dev, *(os.makedev(kind, n) for n in range(256)))
+    ]
+    return known if known in ids else ids[0]
 
 
 def _prepare(db: sqlite3.Connection, salt: bytes) -> None:

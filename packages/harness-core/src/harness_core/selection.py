@@ -625,7 +625,7 @@ def _sync(size: int, now: float) -> dict[str, Any]:
     with store(write=True, create=True) as db:
         state = db.execute("SELECT * FROM state").fetchone()
         salt = state["salt"] if state else secrets.token_bytes(32)
-        host = t3_runs.source_id(salt)
+        host = t3_runs.source_id(salt, state["host"] if state else "")
         rules = t3_runs.run_rules_version()
         if not state:
             db.execute(
