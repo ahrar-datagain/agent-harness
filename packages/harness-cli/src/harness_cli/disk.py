@@ -1,5 +1,3 @@
-"""Show who has taken the disk of this machine, and when it will be full."""
-
 import argparse
 import json
 import re
@@ -26,8 +24,7 @@ _HINTS = {
     'says whose a folder is, for example "~/archive" = "Old papers". Nothing else belongs into this file. See docs/disk.md.',
     "disk_clean_unknown_use": "Nothing goes, because this machine can't say which folders are in use. That needs Linux.",
     "disk_docker_silent": "Nothing goes, because Docker doesn't answer, and its containers may have some of the folders.",
-    "disk_keep_unreadable": "Nothing goes, because nobody can read this line of ~/.config/janitor/keep. It has to be like "
-    "`path /tmp/x 2027-01-31 who why`.",
+    "disk_keep_unreadable": "Nothing goes, because nobody can read this line of ~/.config/janitor/keep. It has to be like `path /tmp/x 2027-01-31 who why`.",
     "disk_look_at_work": "Somebody looks at this disk already. `harness disk` shows it when it is done.",
     "disk_not_installed": "The timer calls the installed harness, so set it up with it: ~/.local/bin/harness disk hourly --apply",
     "disk_unit_foreign": "A file with the name of our timer or its service was not written by this command. Look at it first.",
@@ -37,8 +34,7 @@ _HINTS = {
     "disk_size_invalid": "Write a size as 1536, 300MB or 1.5GB.",
     "disk_cleaner_invalid": "Name the cleaner in small letters, digits, dots and dashes, and say with --every how often it runs.",
     "disk_cleaner_too_many": "So many cleaners are not kept. Is the name another one each time? `--gone` forgets one.",
-    "no_scheduler": "The hourly run needs systemd for this user, and it did not answer. With another scheduler call "
-    "`harness disk hourly --now` once an hour.",
+    "no_scheduler": "The hourly run needs systemd for this user, and it did not answer. With another scheduler call `harness disk hourly --now` once an hour.",
 }
 _LEAST = disk.GB // 10
 
@@ -56,9 +52,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="the largest folders of every owner whose name has this in it",
     )
-    of = parser.add_subparsers(
-        dest="command", metavar="look | clean | hourly | cleaned"
-    )
+    of = parser.add_subparsers(dest="command", metavar="look | clean | hourly | cleaned")
     look = of.add_parser(
         "look",
         help="look at the whole disk now. It takes minutes on a full machine, and hardly anything else notices it",
@@ -95,9 +89,7 @@ def _parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     cleaned.add_argument("name")
-    cleaned.add_argument(
-        "--every", type=_time, metavar="TIME", help="how often it runs: 15m, 6h, 1d"
-    )
+    cleaned.add_argument("--every", type=_time, metavar="TIME", help="how often it runs: 15m, 6h, 1d")
     cleaned.add_argument("--removed", type=str, default="0", metavar="SIZE")
     cleaned.add_argument(
         "--could",
@@ -106,9 +98,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SIZE",
         help="what it has left, though its rules would let it go",
     )
-    cleaned.add_argument(
-        "--refused", default="", metavar="WHY", help="why it must not work now"
-    )
+    cleaned.add_argument("--refused", default="", metavar="WHY", help="why it must not work now")
     cleaned.add_argument(
         "--gone",
         action="store_true",
@@ -136,7 +126,6 @@ def run(argv: Sequence[str]) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    """A wrong setting is said now, and not by a look in the middle of the night."""
     config = paths.resolve()
     if args.command == "hourly":
         return _hourly(args, config)
@@ -193,10 +182,7 @@ def _show(
     home = str(config.home)
     age = (now - last["at"]) / disk.HOUR
     old = f", {age / 24:.0f} days ago" if age >= 48 else ""
-    print(
-        f"Looked at {words.told_at(last['at'])}{old}: "
-        f"{last['files']:,} files in {last['took']:.0f} s"
-    )
+    print(f"Looked at {words.told_at(last['at'])}{old}: {last['files']:,} files in {last['took']:.0f} s")
     rows = [row for row in last["owners"] if row["size"] >= _LEAST]
     if owner is not None:
         some = [row for row in rows if owner.casefold() in row["owner"].casefold()]
@@ -206,11 +192,7 @@ def _show(
         for row in some:
             print(f"\n{row['owner']}: {disk.gb(row['size'])} GB")
             for one in row["folders"]:
-                when = (
-                    f", newest file {datetime.fromtimestamp(one['newest']):%-d %b %Y}"
-                    if one["newest"]
-                    else ""
-                )
+                when = f", newest file {datetime.fromtimestamp(one['newest']):%-d %b %Y}" if one["newest"] else ""
                 print(f"  {disk.gb(one['size']):>5}  {_short(one['path'], home)}{when}")
         return
     since = f"in {days:.0f} days" if days else "grown"
@@ -221,9 +203,7 @@ def _show(
         print(f"{size:>6}  {_more(of, row['owner']):>10}  {row['again']:<7} {name}")
         if row["owner"] == disk_look.NOBODY:
             for one in _beside(row["folders"], home)[:8]:
-                print(
-                    f"{'':>27}  {disk.gb(one['size']):>5}  {_short(one['path'], home)}"
-                )
+                print(f"{'':>27}  {disk.gb(one['size']):>5}  {_short(one['path'], home)}")
     if last["closed"] >= _LEAST:
         size = disk.gb(last["closed"])
         name = "Not read, because the time ran out" if last["cut"] else disk_look.CLOSED
@@ -236,10 +216,7 @@ def _show(
     _shared(last, None)
     _cleaners(config, now)
     if last["cut"]:
-        print(
-            "\n> means at least: the time ran out, and owners can be missing. "
-            "`harness disk look --minutes 60` reads on longer."
-        )
+        print("\n> means at least: the time ran out, and owners can be missing. `harness disk look --minutes 60` reads on longer.")
     print(
         '\nagain? says whether it can be made or fetched again. The folders of one owner: harness disk --owner "NAME". '
         "What may go from the temporary folder: harness disk clean"
@@ -252,12 +229,7 @@ def _shared(last: Mapping[str, Any], owner: str | None) -> bool:
         return False
     rows = shared["folders"]
     if owner is not None:
-        rows = [
-            row
-            for row in rows
-            if owner.casefold() in row["owner"].casefold()
-            or owner.casefold() in row.get("thread", "").casefold()
-        ]
+        rows = [row for row in rows if owner.casefold() in row["owner"].casefold() or owner.casefold() in row.get("thread", "").casefold()]
         if not rows:
             return False
     print("\nShared memory in /dev/shm (separate from disk)")
@@ -272,9 +244,7 @@ def _shared(last: Mapping[str, Any], owner: str | None) -> bool:
         print(f"  {disk_shm.amount(row['size']):>10}  {row['path']}  {who}{suffix}")
     if owner is None and "used" in shared:
         other = max(0, shared["used"] - sum(row["size"] for row in rows))
-        print(
-            f"  {disk_shm.amount(shared['used'])} in use, including {disk_shm.amount(other)} outside the folders counted above."
-        )
+        print(f"  {disk_shm.amount(shared['used'])} in use, including {disk_shm.amount(other)} outside the folders counted above.")
     return True
 
 
@@ -284,11 +254,7 @@ def _cleaners(config: paths.HarnessPaths, now: float) -> None:
         print("\nWho cleans up")
     for name, row in rows:
         when = words.told_at(row["at"])
-        ever = (
-            f", removed something last on {datetime.fromtimestamp(row['removed_at']):%-d %b}"
-            if row["removed_at"]
-            else ", has found nothing to remove yet"
-        )
+        ever = f", removed something last on {datetime.fromtimestamp(row['removed_at']):%-d %b}" if row["removed_at"] else ", has found nothing to remove yet"
         left = f", {disk.gb(row['could'])} GB could go" if row["could"] else ""
         why = f". It refuses: {row['refused']}" if row["refused"] else ""
         print(f"  {name}: ran {when}{ever}{left}{why}")
@@ -299,7 +265,6 @@ def _short(path: str, home: str) -> str:
 
 
 def _beside(rows: Sequence[Mapping[str, Any]], home: str) -> list[Mapping[str, Any]]:
-    """The folders that lie beside each other, without those inside of one that is named already."""
     found: list[Mapping[str, Any]] = []
     for row in rows:
         inside = any(row["path"].startswith(f"{one['path']}/") for one in found)
@@ -370,8 +335,6 @@ def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
 
 
 def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
-    """`always.nightly` takes the one time in which nobody needs the machine, and says itself at the next session what went
-    wrong. `hourly.tell` is what the listener does an hour after the last one. Here it is for when that is dead."""
     if args.now:
         from . import always, hourly
 
@@ -380,18 +343,10 @@ def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         hourly.tell()
     elif args.apply:
         disk_night.apply()
-        print(
-            "On: every hour a reading and the leftovers, and each night a look at the whole disk."
-        )
+        print("On: every hour a reading and the leftovers, and each night a look at the whole disk.")
     elif args.remove:
-        print(
-            "The timer is off and removed."
-            if disk_night.remove(config)
-            else "No timer."
-        )
+        print("The timer is off and removed." if disk_night.remove(config) else "No timer.")
     else:
         print(disk_night.shown())
-        print(
-            f"State: {disk_night.timer()}. Each installation sets it. At once: --apply."
-        )
+        print(f"State: {disk_night.timer()}. Each installation sets it. At once: --apply.")
     return 0

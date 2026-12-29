@@ -1,14 +1,14 @@
-# Share safely at three scopes
+# Share cached results safely
 
 Choose the widest scope where both the answer and access are identical.
-Do not store three redundant copies. A user-specific miss must never fall
+Avoid redundant copies. A user-specific miss must never fall
 back to a broader answer unless it is independently safe to share.
 
 | Result | Identity and version dependencies |
 | --- | --- |
-| Public catalogue | Namespace, deployment, schema, global version |
-| Organization configuration | Above plus tenant identity and tenant version |
-| Personal list | Above plus principal, user version, effective permissions and selected workspace |
+| Public | Namespace, deployment, schema, global version |
+| Shared within a scope | Above plus scope ID and version |
+| Private | All applicable keys above plus principal, user version, effective permissions and active scope |
 
 Include relevant inputs, sorting, page, locale, policy version and actor
 type. Canonicalize sets and keep ordered inputs ordered. When required scope
@@ -33,5 +33,6 @@ waiting for a stale authorization entry to expire.
    A key prefix cannot isolate eviction policies.
 5. Measure hits, misses, bytes, refill work, invalidations, failures,
    evictions and saved database time by family. Avoid per-user metric labels.
-   Test two tenants, two users in one tenant, a role change, a cold burst
-   and a cache outage. Retire a cache if its net benefit is negative.
+   Test two disjoint access scopes, two users sharing a scope, a role
+   change, a cold burst and a cache outage. Retire a cache if its net
+   benefit is negative.

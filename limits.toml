@@ -1,5 +1,3 @@
-# What is switched off, and the last day of that, three days after it was entered at the latest. Then it is on or gone.
-# `NAME = { why = "…", entered = 2026-01-01, until = 2026-01-04 }`. What a person has decided has the day of the decision, and no end.
 [off]
 "numbers in host.toml" = { why = "one machine alone gives the numbers of migrations", decided = 2026-12-24 }
 "another account when one has run out" = { why = "only the owner changes accounts", decided = 2026-12-24 }

@@ -37,7 +37,7 @@ Check CPU inside the loop even when SQL count stays flat.
 - Use a visited set for graph walks. Avoid repeatedly copying growing lists,
   sorting each prefix or retaining all completed futures. Stream outputs
   with backpressure. Record what grows with input, unrelated history,
-  active tenants and concurrency independently.
+  the number of active access scopes and concurrency independently.
 
 Treat an alert as a lead. Require counts, a regression test and a
 correctness control before making it a blocking rule.

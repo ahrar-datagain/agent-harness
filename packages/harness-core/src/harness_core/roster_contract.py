@@ -1,5 +1,3 @@
-"""The kinds of work that somebody asks a model for."""
-
 from typing import Final
 
 KINDS: Final[tuple[str, ...]] = (
