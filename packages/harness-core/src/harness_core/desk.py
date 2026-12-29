@@ -1524,24 +1524,23 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         if x.ready and x.tip and waiting and (sure or mark.over >= x.at or found.read(x)):
             for id_ in [its.said] if its.said else found.repos.get(found.now(x.sender)) or all_:
                 waits[id_][x.short] = x
-    now_: Row = {}
-    gone: list[str] = []
-    for git, about in repos.items():
+
+    def one(git: str, about: Row) -> tuple[list[list[str]], list[str]]:
         mine, part = waits.get(about["id"], {}), f"live.{about['id'][:16]}."
         said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None
-        gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
+        gone = [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
         came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
         begins = lands.get(about["id"], {}).get("since", math.inf)
         heads = [*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]]
         at, known = seen.get(git, ([], []))
         checked = mine.keys() & set(known) if at == heads else set[str]()
         new = sorted((x for id_, x in mine.items() if id_ not in checked), key=lambda x: x.when, reverse=True)[:40]
-        now_[git] = [heads, sorted(checked | {x.short for x in new})]
+        result = [heads, sorted(checked | {x.short for x in new})]
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}
         if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):
-            continue
+            return result, gone
         itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}
         said_new = {x for x in full if found.mark(_itself(x)).said}
         squashed = [oid for oid in full.values() if came.get(oid)]
@@ -1562,6 +1561,18 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             if said and said != before and (when >= mark.seen if before else said != BACK):
                 rows.append((x.key, when, x.at, said, now))
         _set(state, rows)
+        return result, gone
+
+    now_: Row = {git: seen[git] for git in repos if git in seen}
+    gone: list[str] = []
+    order = sorted(repos, key=lambda git: (git < seen.get("next", ""), git))
+    for git in order:
+        try:
+            now_[git], closed = one(git, repos[git])
+        except (*neighbours.broken(), TypeError, LookupError):
+            now_["next"] = order[1] if git == order[0] and len(order) > 1 else git
+            break
+        gone.extend(closed)
     if gone:
         with writing(state) as db:
             db.execute("UPDATE desk_asks SET over = ? WHERE id IN (SELECT value FROM json_each(?))", (now, json.dumps(gone)))
