@@ -322,6 +322,8 @@ class Lands:
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
         self.out, self.checked = dict[str, Join](), set[str]()
         self._last: Said | None = None
+        self._asked: desk.World | None = None
+        self._donts = dict[str | threads.Address, tuple[int, desk.Ask]]()
         self._allowed = set[_Approval]()
         self.replaced = set[str]()
         self.earlier = set[str]()
@@ -390,14 +392,28 @@ class Lands:
                         self._allowed.update(key for key, marks in repairs.items() if all(actual.get(oid) == numbers for oid, numbers in marks))
         return self._allowed
 
-    def held(self, its: Said, one: Piece) -> str:
-        world, reads, read = its.world, its.reads, its.reads.of(one.tip)
-        units, writers = {x.unit for x in one.lines}, {world.now(x.sender) for x in one.lines}
-        if stopped := [x.unit for x in one.lines if reads.stopped(world.now(x.lead), x.unit)]:
+    def _objection(self, its: Said, lines: list[desk.Line]) -> str:
+        world = its.world
+        if stopped := [x.unit for x in lines if its.reads.stopped(world.now(x.lead), x.unit)]:
             return f"{stopped[0]} is stopped"
-        for ask in world.asks:
-            if ask.kind == desk.DONT and world.open(ask) and (ask.unit in units or writers & {world.now(ask.sender), world.now(ask.lead)}):
-                return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
+        if self._asked is not world:
+            self._donts.clear()
+            for i, ask in enumerate(world.asks):
+                if ask.kind == desk.DONT and world.open(ask):
+                    for key in (ask.unit, world.now(ask.sender), world.now(ask.lead)):
+                        self._donts.setdefault(key, (i, ask))
+            self._asked = world
+        keys = (key for x in lines for key in (x.unit, world.now(x.sender)))
+        if first := min((self._donts[key] for key in keys if key in self._donts), default=None):
+            ask = first[1]
+            return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
+        return ""
+
+    def held(self, its: Said, one: Piece) -> str:
+        if why := self._objection(its, one.lines):
+            return why
+        world, read = its.world, its.reads.of(one.tip)
+        writers = {world.now(x.sender) for x in one.lines}
         if one.tip in its.missing_returns:
             return readings.UNKNOWN
         who = {*writers, *(world.now(x.lead) for x in one.lines)}
@@ -415,9 +431,10 @@ class Lands:
     def _stuck(self, its: Said, line: str) -> dict[str, dict[tuple[threads.Address, str, threads.Address], tuple[str, str]]]:
         world, on = its.world, dict[str, dict[tuple[threads.Address, str, threads.Address], tuple[str, str]]]()
         for x in (x for x in world.latest() if x.tip and not x.note):
-            lead, why = world.now(x.lead), self.held(its, Piece(x.tip, [x]))
+            lead, dealt = world.now(x.lead), bool(world.dealt(x))
+            why = self._objection(its, [x]) if dealt else self.held(its, Piece(x.tip, [x]))
             goes = world.verdicts.get(x.tip) == readings.GO or (plan := its.reads.plan(lead, x.unit)) and not plan.target and not plan.joined
-            if its.reads.stopped(lead, x.unit) or not world.dealt(x) and (why or x.ready and not goes):
+            if why or not dealt and x.ready and not goes:
                 on.setdefault(x.tip, {})[lead, x.unit, world.now(x.sender)] = x.tip, why
         for commit, below in ((x, y) for x, its_ in parity.outside(self.root, {*who_has.commits_of(self.root, [*on])} - {""}, [line]).items() for y in its_):
             on.setdefault(below, {}).update(on.get(commit, {}))
