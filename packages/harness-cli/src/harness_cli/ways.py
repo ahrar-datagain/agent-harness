@@ -1,7 +1,3 @@
-"""`harness ways`: the main ways of this project and how each came out last. `harness ways run` goes them on the old and on the
-new version, and says for each in one line what is different and whether anybody had asked for that. `harness ways last` shows every
-line that was different in the last run. `harness ways try BASE..TIP` lays both out for somebody who uses them by hand."""
-
 import argparse
 import json
 import os
@@ -36,7 +32,10 @@ Then `harness ways run` compares what is live with HEAD. More: docs/ways.md of t
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="harness ways", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness ways",
+        description="`harness ways`: the main ways of this project and how each came out last. `harness ways run` goes them on the old and on the\nnew version, and says for each in one line what is different and whether anybody had asked for that. `harness ways last` shows every\nline that was different in the last run. `harness ways try BASE..TIP` lays both out for somebody who uses them by hand.",
+    )
     parser.add_argument("--workspace", type=Path, default=Path())
     parser.add_argument("--json", action="store_true")
     those = parser.add_subparsers(dest="action")

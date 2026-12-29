@@ -75,61 +75,49 @@ nobody waits for an answer.
 | `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
 | `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
 | `harness radar who PATH` | Who changes this file, on which machine and in which function |
-| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit), here and at the shared place: where it was made and lies, and who handed it in. With `--get` [it comes here](#a-commit-from-another-machine---get) |
+| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit), here and at the shared place: where it was made and which branches have it. With `--get` [it comes here](#a-commit-from-another-machine---get) |
 | `harness brief` | The other machines in one line, and what is not settled yet |
 
 ## Whose is this commit: `harness radar who --commit`
 
 ```
-harness radar who --commit origin/main..05ad472a8fce --work=EX-2
+harness radar who --commit origin/main..05ad472a8fce
 
 bd57aaf  24 Dec 15:03  Writer  Read the pins once
     Made on 'b1'. On 'b3', 'b2'.
-    24 Dec 15:05     EX-1 handed it in, open, ticket last seen as 'In Review'.
-    24 Dec 15:11     EX-3 handed it in, open. It was already there when EX-3 started.
-    24 Dec 15:17     EX-2, which asks, handed it in, open. It was already there when EX-2 started.
+    This list knows no more of it. Look at the branches and the author, and run this on the other machines.
 05ad472  24 Dec 15:15  Writer  Sort the slots by time
     Made on 'b2'. On 'b2'.
-    24 Dec 15:17     EX-2, which asks, handed it in, open.
     This list knows no more of it. Look at the branches and the author, and run this on the other machines.
 ```
 
-A refused close prints this command for commits that are not the item's own. It takes commits and ranges as `git log`
-does in the folder where you are. `--work` names the item that asks, by its ticket or its ID, so nobody is sent back to
-themselves. Git goes by the dates of the commits: if a clock was behind, `git log A..B` can name some that `A` has. This
+It takes commits and ranges as `git log` does in the folder where you are. Git goes by the dates of the commits: if a clock was behind, `git log A..B` can name some that `A` has. This
 list doesn't.
 
-**It lists facts and draws no conclusion.** Whoever reads them says who has to publish the commit. Every rule that tried
-to say it named the wrong item on some ordinary day.
+**It lists facts and draws no conclusion.** Whoever reads them says who has to publish the commit.
 
 | What it says | Where that is from |
 | --- | --- |
 | Made on 'b1' | Git's log of that branch says that this very commit was made there. A rebase or a pick makes a commit of its own. If 'b1' is not among the branches after it, it was most likely amended, rebased or reset since |
 | On 'main', 'b3' | The branches that have it now, here and at the server as of the last fetch: first the published line and the root's branch, then those that went on from it the least. Five at most, and how many more |
 | Git has it under 'refs/lead/x' | The list knows no branch that has it, only this name. Of all such names it says one: first a folder without a branch ("HEAD in …"), then a tag or what a lead keeps, then what T3 keeps for itself |
-| EX-1 handed it in | A hand-in of that item had it |
-| It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
-| Its last hand-in, from …, is not known to have it | That item has handed in again since. Usually it amended the commit |
 
-- **It never says that something did not happen.** Git throws commits away, the store forgets, and there are other
+- **It never says that something did not happen.** Git throws commits away, and there are other
   machines. If the list knows no more of a commit, its branches or its other name, the author and those machines are the
   way to whoever made it.
-- **What nobody can look into here is named once at the end,** and the command exits with 1: a hand-in whose
-  commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
-  write it down), a history that was fetched in part, a tag or another name below which Git has lost a commit, a damaged
-  store, and a branch, a tag or a folder that Git itself cannot read, with the command that
+- **What nobody can look into here is named once at the end,** and the command exits with 1. That includes
+  a history fetched in part, a tag or another name below which Git has lost a commit,
+  and a branch, a tag or a folder that Git itself cannot read, with the command that
   [brings it back](parity.md). Of such a branch the list still says what was made there, because its log is another
-  file. The list also asks `git refs verify`, for damage of which Git itself says nothing. Only what is older than the
-  commit by more than a day is left out. So much the clocks of two machines can differ.
-- If Git has lost a commit below a branch, a hand-in or a commit that you ask for, it answers nothing about that
+  file. The list also asks `git refs verify`, for damage of which Git itself says nothing.
+- If Git has lost a commit below a branch or a commit that you ask for, it answers nothing about that
   repository. Then the list says so, and which command names what is lost.
 - **It knows this workspace on this machine.** A folder with several repositories is one workspace, and each of them is
   another, for threads that have that one alone. So ask there as well, with `--workspace`.
 - A submodule counts as a part of the repository that names it. Its own commits are not listed.
 - Known, and left as it is: of a commit that was made on two branches in the same second, the list names one. Git's log
   doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward".
-- Commits of a range of which the same is known stand together. A long range begins with those of which the store says
-  something, and every part says how much it leaves out. `--json` has all of it.
+- Commits of a range of which the same is known stand together. Each part says how much it leaves out. `--json` has all of it.
 
 ### A commit from another machine: `--get`
 
@@ -178,9 +166,6 @@ is not there for anybody, also not by its number.
 | --- | --- |
 | A machine in `[machines]` of the place | All that, if the machine that made it lets it go on to that one ([who may have what](commits.md)) |
 | A machine that stands only in `[helpers]`, or one that the place doesn't know | Branches of this harness's own repository, and no word on who works there |
-
-On 594 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
-into. On the others that branch was deleted without a trace.
 
 ## Before a thread is opened: `harness work place`
 

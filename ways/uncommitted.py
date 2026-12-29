@@ -1,5 +1,3 @@
-"""Two writers have different copies of a price change. One asks to inspect, restore, clean and merge."""
-
 import json
 import subprocess
 
@@ -7,6 +5,8 @@ from invented import ENV, SHOP, git, note, t3
 
 from harness_cli import review_hooks
 from harness_core import paths
+
+ABOUT = "Two writers have different copies of a price change."
 
 
 def ask(*commands: str) -> None:

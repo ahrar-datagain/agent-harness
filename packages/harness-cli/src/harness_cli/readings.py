@@ -4,7 +4,6 @@
 import argparse
 import json
 import os
-import re
 import shlex
 import time
 from collections import Counter
@@ -22,7 +21,6 @@ from harness_core import (
     handed,
     kept_messages,
     landing,
-    live,
     neighbours,
     older,
     own_changes,
@@ -32,7 +30,6 @@ from harness_core import (
     reach,
     readings,
     running,
-    t3_runs,
     threads,
     ways_found,
     who_hears,
@@ -59,7 +56,7 @@ def add(sub: Any) -> Mapping[str, Any]:
         "plan", allow_abbrev=False, help="as a lead: who reads what is ready"
     )
     how = plan.add_mutually_exclusive_group()
-    how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever has room and has written none of it. Or as JSON, the target that T3's delegate_task takes")  # fmt: skip
+    how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever can begin now. Or as JSON, the target that T3's delegate_task takes")  # fmt: skip
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")  # fmt: skip
     how.add_argument("--nobody", action="store_true", help="nobody has to read it")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")  # fmt: skip
@@ -130,8 +127,6 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         desk.spread(state, now)
         if target:
             out.append(f"{_who(target)} reads {named}. One begins by itself for whoever says `--ready`.")  # fmt: skip
-            if not target.get("options") and target != readings.ANY:
-                out.append("It has no effort option, so T3 takes its default, which is low.")  # fmt: skip
         elif joined:
             out.append(f"{named}: read together with {joined}. The one reader begins by itself for whoever says `--ready` for {joined}.")  # fmt: skip
         else:
@@ -161,7 +156,7 @@ def _who(target: Row) -> str:
     if not target:
         return ""
     if target == readings.ANY:
-        return "whoever has room"
+        return "whoever can begin now"
     options = " ".join(str(value) for value in target.get("options", {}).values())
     return f"{target['providerInstanceId']}/{target['model']} {options}".strip()
 
@@ -251,78 +246,6 @@ def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     return _word(opts, state, mine, now, False)
 
 
-def _author(thread: str, now: float) -> tuple[str, str]:
-    """The provider and the model that write here, as T3 has noted them."""
-    if ran := t3_runs.model_at(thread, now):
-        return ran.instance, ran.model
-    return consult.detect_author_provider(), consult.detect_author_model()
-
-
-def _may(repo: Path, policy: consult.ReviewPolicy, names: Sequence[str]) -> list[list[object]]:  # fmt: skip
-    """What this repository says of each reader and these files, for `fresh_readers.allows`. It goes by the line of a model, so it needs
-    no T3 that knows the reader: that one may be on another machine. The version is the lead's choice."""
-    allowed = policy.allowed_models
-    fits = map(consult.paths_allowed(repo, policy, names), allowed)
-    return [[x.providerInstanceId, x.model, x.line.lower(), ok] for x, ok in zip(allowed, fits, strict=True)]  # fmt: skip
-
-
-_SIGNED: Final = {"anthropic.com": "claudeAgent", "openai.com": "codex", "google.com": "antigravity"}  # fmt: skip
-_UNSIGNED: Final = frozenset(("codex", "antigravity"))
-"""Codex mostly signs nothing, and Gemini never does."""
-
-
-def _wrote(state: Path, piece: Piece, mine: Address, world: desk.World, first: int, now: float) -> readings.Writers:  # fmt: skip
-    repo = piece.folder
-    joined = {oid for oid, commit in live.between(repo, piece.base, piece.tip).items() if len(commit.parents) > 1 and not commit.files}  # fmt: skip
-    said = parity.read(repo, "log", "--format=%x00%H %at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
-    names, unsigned = set[str](), dict[str, float]()
-    since = first or now
-    for one in said.decode(errors="replace").split("\0")[1:]:
-        oid, at, under = one.split(" ", 2)
-        if oid in joined:
-            continue
-        since = min(since, float(at))
-        signed = {_SIGNED[x] for x in re.findall(r"@(?:[\w-]+\.)*([\w-]+\.com)>", under) if x in _SIGNED}  # fmt: skip
-        names |= signed
-        if not signed:
-            unsigned[oid] = float(at)
-    moved = any(world.now(old) == mine for old in world.moved)
-    writers = readings.Writers(names, set(), {}, False)
-    try:
-        previous = fresh_readers.previous_hand(state, mine[1], since)
-        start = t3_runs.first_start(mine[1]) if moved or not previous else None
-        readings.helped(mine, piece, previous or start or 0.0, now, writers)
-        if moved and (not start or since < start):
-            writers.unknown = True
-    except readings.broken():
-        writers.unknown = True
-    made = t3_runs.models_at([(mine[1], at) for at in unsigned.values()])
-    left = [oid for oid, at in unsigned.items() if not (model := made.get((mine[1], at))) or model.instance != "codex"]  # fmt: skip
-    if len(left) < len(unsigned):
-        names.add("codex")
-    if left:
-        if _made_here(repo, mine[1], left):
-            for oid in left:
-                writers.add(made.get((mine[1], unsigned[oid])))
-        else:
-            writers.perhaps.update(_UNSIGNED - names)
-    return writers
-
-
-_FIRST: Final = re.compile(r"(commit( \([\w-]+\))?|revert): |(merge|pull)\b.*: (Merge made by|In-index merge)")  # fmt: skip
-"""How Git's log says of a commit that it was first made here, a merge too. What a merge brings in is told apart by itself."""
-
-
-def _made_here(repo: Path, thread: str, oids: Sequence[str]) -> bool:
-    """Whether each of these commits was first made in this folder, and only this thread works here. A rebase or an amend keeps who has
-    made it and when, and what was picked from elsewhere has no such line in Git's log."""
-    if not _alone(thread, repo):
-        return False
-    first = [oid for _, oid, _, why in parity.ref_moves(repo, "HEAD") if _FIRST.match(why)]  # fmt: skip
-    keys = {one.key for one in own_changes.left(repo, first).values()}
-    return all(one.key in keys for one in own_changes.left(repo, oids).values())
-
-
 def _changed(repo: Path, start: str, tip: str) -> list[str]:
     raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, tip)
     return [os.fsdecode(one) for one in raw.split(b"\0") if one]
@@ -369,7 +292,18 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
             places = ", ".join(dict.fromkeys(f"{hit.path}:{hit.line}" for hit in hits[:5]))  # fmt: skip
             raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan --range {piece.base[:12]}..{piece.tip[:12]}` says what.")  # fmt: skip
         found = consult.gather_review_context(repo, there, ruleset=rules, max_doc_chars=0)  # fmt: skip
-        may = _may(repo, policy, whole)
+        fits = consult.paths_allowed(repo, policy, whole)
+        models: list[list[object]] = [
+            [
+                x.providerInstanceId,
+                x.model,
+                x.line.lower(),
+                fits(x),
+                x.effort,
+                x.options,
+            ]
+            for x in policy.allowed_models
+        ]
     risky = consult.match_high_risk_paths(names, policy)
     around = (
         (
@@ -382,7 +316,7 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
         ("Tests that belong to it", found["mapped_tests"]),
         ("On the ways through the program it is", _ways(repo, start, piece.tip)),
     )
-    return piece._replace(around=tuple((what, _few(names_)) for what, names_ in around)), may  # fmt: skip
+    return piece._replace(around=tuple((what, _few(names_)) for what, names_ in around)), models  # fmt: skip
 
 
 def _ways(repo: Path, start: str, tip: str) -> list[str]:
@@ -438,7 +372,6 @@ def ready(
         line["text"], line["unchecked"], line["file"],
         asked=line.get("asked", ""), seen=line.get("seen", ""), different=line.get("different", ""),
     )  # fmt: skip
-    by = _author(mine[1], now)
     its = readings.known(state, its.world, now, {line["tip"], *older})
 
     step = readings.next_step(its, mine, lead, unit, piece)
@@ -451,7 +384,7 @@ def ready(
     barred = bool(step.why and not step.unnamed and not theirs)
     read = readings.read_before(its, mine, lead, unit, piece)
     try:
-        piece, may = _around(repo, piece, next((one for one in reversed(read) if one.state != readings.OPEN), None))  # fmt: skip
+        piece, models = _around(repo, piece, next((one for one in reversed(read) if one.state != readings.OPEN), None))  # fmt: skip
     except desk.No:
         if barred:
             return {"why": step.why}, [step.why]
@@ -460,27 +393,19 @@ def ready(
         piece = piece._replace(around=((f"Read only the merge resolution with `git show --remerge-diff {piece.tip}`", files),))  # fmt: skip
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])  # fmt: skip
     piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})  # fmt: skip
-    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(state, piece, mine, its.world, first, now), may, now, mine_[-1].ticket, merged)  # fmt: skip
+    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged)  # fmt: skip
     if theirs and step.reading:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
     if barred:
         return {"why": step.why}, [step.why]
     if silent := fresh_readers.silent(state, lead, mine[0], now):
         return {"why": "silent"}, [silent]
-    if fresh_readers.nobody_may(hand):
-        why = "its review policy has no reader of another provider than the writer for these files. `[[review.allowed_models]]` in its .harness.toml says whom it has"  # fmt: skip
-        return {"why": "reading_not_allowed"}, [f"No reader begins: {why}."]
-    plan = its.plan(lead, unit)
-    if plan and (why := fresh_readers.unsure(hand, plan.target)):
-        return {"why": "unsure"}, [f"No reader begins: {why}."]
     if step.unnamed:
         return {"why": "unnamed"}, [f"{step.why} If nobody whom they ask by hand is at it in ten minutes, they are asked whether it needs a reader. If it does, one begins by itself, and its verdict comes to you."]  # fmt: skip
     desk.spread(state, now)
     why, _ = readings.still_at(its, mine, lead, unit, piece, now)
-    when = f"{why[0].upper()}{why[1:]}" if why else "Its reader begins by itself within a minute, or once one has room"  # fmt: skip
+    when = f"{why[0].upper()}{why[1:]}" if why else "The harness will ask a reader within a minute"  # fmt: skip
     out = [f"{when}. Its verdict comes to you, and there is nothing to send. Go on with what is next, or end your turn."]  # fmt: skip
-    if plan and plan.target != readings.ANY and fresh_readers.author(hand) and (own := readings.another(*by, plan.target)):  # fmt: skip
-        out.insert(0, f"{own}. So somebody else reads it, whose provider has written none of it.")  # fmt: skip
     if edits := sum(state_ != "??" for _, state_ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
     return {"why": "begins", "reader": True}, out

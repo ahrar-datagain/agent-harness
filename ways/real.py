@@ -1,6 +1,3 @@
-"""What agents ask every day, asked in a real project and of a copy of what this machine really has: its lists, its threads and its maps.
-`harness ways try` leaves all of it to whoever reads a piece."""
-
 import shlex
 import shutil
 import subprocess
@@ -9,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from invented import HOME, harness
 
 from harness_core import version_there
+
+ABOUT = "What agents ask every day, asked in a real project and of a copy of what this machine really has: its lists, its threads and its maps."
 
 ASKED = ("brief", "radar", "radar threads", "machines", "desk", "desk units", "desk graph", "desk graph --waits", "older", "memory find what was decided", "disk", "where --parts", "where --ways", "where hand in a piece that is ready", "leak scan --range HEAD~1..HEAD", "work place 'a new list'", "live", "tickets", "numbers", "readings --days 1", "commits status", "migration status", "move")  # fmt: skip
 MAPS = ".cache/agent-harness/where"

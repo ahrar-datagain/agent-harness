@@ -42,7 +42,7 @@ One agent on one task needs none of this. With ten or more at once, the same thi
 | **Project lead** | Forwards the owner's words immediately to the responsible captain. Answers the owner, decides across subjects, handles escalations and releases when authorized. |
 | **Captain** | Owns one subject. Analyzes requests, chooses providers, directs writers and verifies the result. Makes subject decisions up to release. |
 | **Writer** | An agent with one bounded job, in a working copy of its own. Hands in a commit and its checks. |
-| **Reviewer** | An agent that did not write the change and runs on **another provider's** model. Tries to break it, and answers "install" or "fix" with evidence. |
+| **Reviewer** | An agent in a fresh conversation who did not write the change. Tries to break it, and answers "install" or "fix" with evidence. |
 
 In a project without captains the lead also does the captain's work.
 A second provider matters because models of one family tend to miss the same things.
@@ -71,7 +71,7 @@ flowchart LR
 4. **Check.** `harness verify-changed app/export.py` runs only the checks that belong to the changed files. The result is
    tied to the exact content, so nobody has to run it twice for the same files, and it counts for nothing else.
 5. **Hand in.** `harness desk say "…" --ready` names the commit that is meant, how it was tried and what is not done.
-6. **Review.** The hand-in brings a reviewer from another provider by itself. What the
+6. **Review.** The hand-in starts a fresh reader automatically. What the
    reviewer finds goes back to the same writer.
 7. **Land.** Once the reader has said yes, the change [goes onto the line by itself](docs/parity.md#onto-the-line), if it joins without a
    clash and the full check is green on the joined state. Otherwise its writer hears why.
@@ -140,7 +140,7 @@ instead of guessing.
 
 ### How the harness itself is changed
 
-The same way. A writer builds one part, a reviewer from another provider tries to break it and the captain checks
+The same way. A writer builds one part, a fresh reader tries to break it and the captain checks
 the result. Our machines run the [main ways](docs/ways.md) and rehearse installation on a copy. A checked
 version goes onto every machine at once, and each keeps a way back to the version before. GitHub runs
 nothing by itself. More: [release check](docs/release-check.md).
@@ -199,7 +199,6 @@ and never keep an agent from working.
 | `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
 | `harness work add FILE` | What was found goes into the list of the ticket where it belongs. It shows up to eight for each finding, and you choose |
 | `harness work show TICKET` | The ticket itself: what is wanted, what is done, who has it |
-| `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet. With only the number of a ticket, the ticket |
 | `harness work status` | Which tickets of the project are open |
 
 ### Checking code
@@ -214,9 +213,9 @@ and never keep an agent from working.
 
 | Command | What it offers |
 | --- | --- |
-| `harness consult` | Picks a reviewer of another provider than the author and writes the brief: the change, its callers, the rules of the project, what was promised |
+| `harness consult` | Picks an available reader and writes the brief with the change, its callers, the rules of the project, what was promised |
 | `harness consult --mode second-opinion` | The same for a plan or a problem nobody gets out of |
-| `harness roster` | Which models are there, how often each stopped here and why, and which version is in use. A new version is tried first, and a person can always go back |
+| `harness roster` | Which models are there, how often each stopped here and why, and which version is in use. A family follows the newest eligible version unless a person chooses one |
 
 ### Screens and walks
 
@@ -240,7 +239,7 @@ and never keep an agent from working.
 | `harness radar` | Who works on what in this project, and what collides |
 | `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
 | `harness radar drop RUN` | Take a message that you have done out of your queue in T3, and nobody is told that you were stopped |
-| `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, and who handed it in. A refused close names the command |
+| `harness radar who --commit COMMIT` | Where the commit was made and which branches have it |
 | `harness machines` | Which machine has room now. Add `--details` to see what runs there and who waits. |
 | `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on auto` takes the machine with the most room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
 | `harness move thread` | Takes a conversation to another machine with its branches, open changes and notes. If it can't go, everything stays as it was |

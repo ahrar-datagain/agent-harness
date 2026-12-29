@@ -378,11 +378,19 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     who_hears.fresh(world)
     if not given:
         lead = who_hears.brought(world, mine, lead, now, route=desk.FOLLOW)
-    found = who_hears.hears(world, lead, x=mine)
+    found = who_hears.hears(world, lead, x=mine, hold=desk.DONT in asks)
+    pending = dict(zip(asks, ids, strict=True))
+    kept = ""
+    if desk.DONT in asks and found.whom == mine:
+        kept = pending.pop(desk.DONT)
+        if pending:
+            found = who_hears.hears(world, lead, x=mine)
     to = found.whom or world.now(lead)
     held = desk.held(world, to) if found.whom else ""
-    close = [f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`." for id_ in ids]  # fmt: skip
-    if puts_off and desk.state_of(world, world.now(lead)) not in desk.WORKS:
+    close = [f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`." for id_ in pending.values()]  # fmt: skip
+    if kept and not pending:
+        out = [f"The hold on {unit} stays with you. There is nothing to send."]
+    elif puts_off and desk.state_of(world, world.now(lead)) not in desk.WORKS:
         out = [f"It stands on the ticket of {unit}, and whoever works on that reads it when they go on. It wakes nobody, so there is nothing to send."]  # fmt: skip
         out += [one.replace("your lead answers, or ", "") for one in close]
     elif asks:
@@ -391,7 +399,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         line = desk.brings(place, opts.ready, text, desk.short(*mine, place, now), details) if text else ""  # fmt: skip
         said = [
             f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
-            for id_, (kind, (what, until)) in zip(ids, asks.items(), strict=True)
+            for kind, (what, until) in asks.items()
+            if (id_ := pending.get(kind))
         ]
         call = desk.message(world, to, " ".join([*said, *([line] if line else [])]))
         out = [
@@ -416,6 +425,10 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         ]
     if found.whom and found.passed:
         out.append(f"{desk.why_not(found.passed)}, so it goes to whoever leads them.")
+    if kept:
+        if pending:
+            out.append(f"The hold on {unit} stays with you.")
+        out.append(f"Lift it with `harness desk close {kept}`.")
     rests = found.how != who_hears.STEP
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
     if given:
@@ -664,10 +677,16 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     if (heir := world.now(mine)) != mine:
         out.append(desk.heir_of(mine, heir))
     my_asks = [ask for ask in my_asks if world.open(ask)]
+    holds = {
+        ask.id
+        for ask in my_asks
+        if ask.kind == desk.DONT and who_hears.captain_hold(world, mine, ask.lead)
+    }
     if my_asks or my_lines:
-        out += ["What your lead has from you:"]
+        out += ["From you:" if holds else "What your lead has from you:"]
     for ask in my_asks:
-        read = "read" if world.read(ask) else "not read yet"
+        to = world.now(ask.lead) if ask.id in holds else None
+        read = "read" if world.read(ask, to) else "not read yet"
         out.append(f"{desk.asked(world, ask, now, answers=False)} · {read} · {ask.id}")
     for line in my_lines:
         read = "read" if world.read(line) else "not read yet"
