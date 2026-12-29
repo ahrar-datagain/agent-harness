@@ -100,8 +100,9 @@ def _choose(local: _Here, row: Row, stays: list[str]) -> dict[str, str]:
 
 
 def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
+    """Each old name is checked against its own successor, because a different line can still contain what this one lost. That
+    is asked again once Git has brought the commits, and the last step checks both old values under its lock."""
     repo, old = local.repo, local.ours | local.existing
-    # Check each old name against its own successor. A different line can still contain what this one lost.
     moved = {name: oid for name, oid in tips.items() if old[name] and oid != old[name]}
     for name, (oid, ahead, _) in shared.distances(repo, moved).items():
         if oid != old[name]:
@@ -114,7 +115,6 @@ def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
                 )
             )
             del tips[name]
-    # Check again after Git has brought the commits. The transaction also verifies both old values under lock.
     adopting = tips.keys() & local.existing.keys()
     current = _ours(repo)
     for ref in tips:
@@ -145,6 +145,8 @@ def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
 def _visit(
     config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path], result: Row
 ) -> None:
+    """A repository without a first commit, or with only a part of its history, is left out, as when sending. All are asked for
+    in one question. Only one that lacks commits needs a line of its own, and the first of them takes this one."""
     why: list[str] = result["why"]
     ask: Row = {}
     here: dict[str, _Here] = {}
@@ -162,11 +164,10 @@ def _visit(
                 }
                 here[key] = local
         except shared.Meant:
-            continue  # No first commit or only part of its history, as when sending.
+            continue
         except (HarnessError, OSError, No) as exc:
             why.append(shared.plain(f"{repo.name}: {exc}"))
     greeted = False
-    # One question for all. Only a repository missing objects needs a line of its own, and the first takes this one.
     batches = [ask] if ask else []
     while batches:
         batch = batches.pop()
@@ -242,11 +243,11 @@ def _visit(
 
 
 def due(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path]) -> None:
-    """The reports of who works where have only projects with threads, and no names for the tips."""
+    """The reports of who works where have only projects with threads, and no names for the tips. A visit that was left out or
+    went wrong keeps the time of the last confirmation, never its good verdict."""
     previous = shared.kept(config, KEPT)
     if 0 <= time.time() - previous.get("at", 0) < EVERY_S:
         return
-    # A skipped or failed visit keeps the time of the last confirmation, never its good verdict.
     last = previous.get("repos", {})
     checked = {
         str(git): {**last[str(git)], "ok": False} for git in repos if str(git) in last
