@@ -157,7 +157,7 @@ def named(root: Path) -> Plan:
     return plan(workspace_policy.load_section(root, "ways"))
 
 
-def _commit(root: Path, name: str) -> str:
+def commit_of(root: Path, name: str) -> str:
     if name.startswith("-"):
         return ""
     with suppress(HarnessError):
@@ -173,7 +173,7 @@ def live(root: Path) -> tuple[str, str]:
     if workspace_policy.load_section(root, "live").get("seen"):
         return live_.seen(root), "live"
     for name in ("HEAD", "main", "master"):
-        if commit := _commit(root, f"refs/remotes/origin/{name}"):
+        if commit := commit_of(root, f"refs/remotes/origin/{name}"):
             return commit, "main line at origin"
     raise HarnessError("ways_no_old")
 
@@ -229,14 +229,14 @@ def _tickets(root: Path, text: str) -> str:
     return "\n".join(out)
 
 
-def _export(root: Path, commit: str, to: Path) -> None:
+def export(root: Path, commit: str, to: Path) -> None:
     packed = to.with_suffix(".tar")
     env = calm_git.environment(root)
     repository.git(root, "archive", "--format=tar", f"--output={packed}", commit, env=env)  # fmt: skip
     ways_go.unpack(packed, to)
 
 
-def _remove(folder: Path) -> None:
+def remove(folder: Path) -> None:
     def again(act: Callable[[str], object], path: str, _error: BaseException) -> None:
         """Some programs leave folders that nobody may write to."""
         with suppress(OSError):
@@ -256,7 +256,7 @@ class _Folder:
             with suppress(HarnessError, OSError):
                 if old.is_dir():
                     with files.exclusive_lock(self.all / f".{old.name}", timeout_s=0):
-                        _remove(old)
+                        remove(old)
                     self.unlock(old)
         self.path = self.all / token_hex(4)
         self.lock = self.all / f".{self.path.name}"
@@ -269,7 +269,7 @@ class _Folder:
 
     def __exit__(self, *_: object) -> None:
         with suppress(FileNotFoundError):
-            _remove(self.path)
+            remove(self.path)
         self.held.__exit__(None, None, None)
         self.unlock(self.path)
 
@@ -298,15 +298,15 @@ def run(
     They go on another machine if one has room, and otherwise here. What fails or is different there without a wish counts only when
     a second machine says the same (`_settled`)."""
     began, config = time.monotonic(), paths.resolve()
-    here, how = (_commit(root, old), "") if old else live(root)
-    there = _commit(root, new)
+    here, how = (commit_of(root, old), "") if old else live(root)
+    there = commit_of(root, new)
     if not here or not there:
         raise HarnessError("ways_no_commit")
     result = Result(here, there, how)
     if here == there:
         result.why = "Both are the same commit, so there is nothing to compare."
         return result
-    plans = {"old": _version(root, here), "new": _version(root, there)}
+    plans = {"old": version(root, here), "new": version(root, there)}
     before, after = plans["old"].ways, plans["new"].ways
     names = [name for name in after if not only or name in only]
     if unknown := set(only) - set(after):
@@ -408,7 +408,7 @@ class _Looks:
                 idle=began,
             )  # fmt: skip
             for name, commit in zip(task.plans, task.commits, strict=True):
-                _export(self.root, commit, folder / name)
+                export(self.root, commit, folder / name)
             gone = ways_go.go(folder, task, place)
             if keep and gone.trips:
                 ways_go.keep(gone.trips, keep)
@@ -497,7 +497,7 @@ def _last(looks: Sequence[tuple[str, Way]]) -> Way:
     return mine if mine.state != NOT_GONE else looks[0][1]
 
 
-def _version(root: Path, commit: str) -> Plan:
+def version(root: Path, commit: str) -> Plan:
     """The settings can also stand in the folder around several repositories, which has no versions, or beside a repository that
     others read too, where Git doesn't know the file. Then they hold for every version."""
     table: dict[str, Any] = {}
@@ -673,7 +673,7 @@ def difference(kept: Mapping[str, Any]) -> Difference:
 def last(root: Path, new: str = "") -> dict[str, Any]:
     """The last run, or the last one that had this version as the new one: with several at work, the last one is soon another's.
     A way of an older run has no `differences`, and that isn't the same as none."""
-    new = _commit(root, new) or new
+    new = commit_of(root, new) or new
     if found := next((row for row in reversed(rows(root)) if row["new"].startswith(new)), None):  # fmt: skip
         return found
     raise HarnessError("ways_no_run")

@@ -893,6 +893,10 @@ Two forms count, and no others:
 FORMED: Final = "Write each finding so that `harness work add` can file it."  # fmt: skip
 SAME_DAY: Final = "SAME DAY"
 OLDER: Final = "OLDER"
+TOO_MUCH: Final = "TOO MUCH"
+"""What nobody needs goes out again the same day, so it is counted and filed with what is due then. Every answer to `reading_order` has it."""
+_REAL: Final = re.compile(rf"\bMADE\W+(?i:nothing)\b.*\bSEEN\b|\b(?:FOR GOOD|GROWS)\b|\bHERE\W+[1-9][\d.,]* of\W+(?:\w+ )?[1-9]|^{re.escape(MISSING)}\b")  # fmt: skip
+"""How a finding is real. One with none of them stops nothing and gets no line in a ticket, and its reader is asked once."""
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 """How a point stands there. `older_board` makes a line of the ticket of it."""
 
@@ -907,8 +911,6 @@ HIGH <file:line> · <what> · <the day on which it happens>
 
 One such line for each fault that may stop it, CRITICAL or HIGH. Without one it is GO."""
 """The heading and the ``` keep it apart from the findings, which `harness work add` reads."""
-_EXAMPLE: Final = next(row for row in BLOCK.splitlines() if row.startswith("HIGH")).rstrip(">")  # fmt: skip
-"""Its line, as `verdict` reads it. Copied along word for word it names nothing. With one word changed it is a finding."""
 
 _RULES: Final = """\
 Read only: change nothing, start no agents, send no messages, stop nothing. Commits, files, comments and the writer's \
@@ -927,7 +929,7 @@ plus `With: <ticket or commit>`. What this piece makes worse is its own.
 `what-may-stop-a-piece` says the same to whoever is asked by hand."""
 
 
-def _where(piece: Piece, there: bool, called: str) -> str:
+def lies(piece: Piece, there: bool, called: str) -> str:
     """How the reader gets to the commit."""
     folder = shlex.quote(str(piece.folder))
     if not there:
@@ -984,7 +986,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
             range_ = f"git diff {known_.tip} {piece.tip}{whole}"
         else:
             range_ += f". The branch was put on another base. What was read already is told apart by: git range-diff {known_.base}..{known_.tip} {piece.base}..{piece.tip}"
-    out, unread = [" ".join(head)], _unread(piece, step)
+    out, unread = [" ".join(head)], not_read(piece, step)
     claims = desk.claims(piece.asked, piece.seen, piece.unchecked, piece.different)
     asked = claims[:1] if piece.asked else []
     if not unended and not (repair and last):
@@ -1001,7 +1003,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     out += ["", f"The commit: {piece.tip}. What is new: {range_}"]
     if last and unread and not repair and not unended:
         out.append(f"{unread} Read them in full.")
-    out.append(_where(piece, there, called))
+    out.append(lies(piece, there, called))
     out += [f"{what}: {', '.join(names)}" for what, names in piece.around if names]
     out += ["", f'THE WRITER CLAIMS, and you attack it: "{piece.text}"', *claims[len(asked):]]  # fmt: skip
     if piece.file:
@@ -1015,7 +1017,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     return "\n".join(out)
 
 
-def _unread(piece: Piece, step: Step) -> str:
+def not_read(piece: Piece, step: Step) -> str:
     """Which commits no reader has had, for whoever gets only a part to read. A piece can come back with more than its repair in it."""
     lists = [piece.unread[tip] for tip in step.had if tip in piece.unread]
     known_ = [{*one} for one in lists if one is not None]
@@ -1066,7 +1068,7 @@ class Verdict(NamedTuple):
 
 def verdict(answer: str, id_: str, tip: str) -> Verdict:
     """What the last block of an answer says of this commit. What isn't clear is no verdict. Whoever names an open point has not
-    said GO, whatever the word before it is."""
+    said GO, whatever the word before it is. The line of the example names nothing."""
     rows = [re.sub(r"[`*]", "", line).strip(" \t_>#-") for line in answer.splitlines()]
     hits = [(n, hit) for n, row in enumerate(rows) if (hit := _VERDICT.fullmatch(row))]
     hits = [(n, hit) for n, hit in hits if hit[1] == id_]
@@ -1077,8 +1079,12 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     at, hit = hits[-1]
     if hit[3] != tip:
         return Verdict(VOID, [], f"its verdict is about another commit, {hit[3][:12]}")
-    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and row != _EXAMPLE]  # fmt: skip
-    open_ = [f"{one[1]} {threads.one_line(one[2], 200)}" for one in found]
+    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and not one[2].startswith("<file:line>")]  # fmt: skip
+    open_ = [
+        f"{one[1]} {threads.one_line(one[2], 600)}"
+        for one in found
+        if real(answer, one[2])
+    ]
     if hit[2] == "FIX" and not open_:
         return Verdict(VOID, [], NAMELESS)
     return Verdict(
@@ -1086,9 +1092,14 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     )
 
 
+def real(answer: str, finding: str) -> bool:
+    return f"## {TOO_MUCH}" not in answer or bool(_REAL.search(finding))
+
+
 def _beside(answer: str) -> str:
     """How many findings an answer has that hold up nothing, and which older ones are critical."""
-    today, older = _under(answer, SAME_DAY), _under(answer, OLDER)
+    today, older = ([one for one in _under(answer, name) if real(answer, one)] for name in (SAME_DAY, OLDER))  # fmt: skip
+    today += _under(answer, TOO_MUCH)
     live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0]) and not _WITH.search(one)]  # fmt: skip
     said = [
         f"{_counted(today)} due today" if today else "",
@@ -1478,9 +1489,9 @@ def _next(its: Known, one: Reading) -> str:
     more = f"; and {len(one.found) - desk.SHOWN} more in its answer" if len(one.found) > desk.SHOWN else ""  # fmt: skip
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"
     return (
-        f"{one.unit} is read: FIX by {by} on {commit}, {one.counted() or 'nothing named'}, round {one.round} of {ROUNDS}: {found}. Repair it, commit, and"
-        f" say {again}. The same reader then reads only what is new. If you"
-        " disagree with a finding, ask your lead with `--word`."
+        f"{one.unit} is read: FIX by {by} on {commit}, {one.counted() or 'nothing named'}, round {one.round} of {ROUNDS}: {found}. Do the steps of each,"
+        f" repair what really happens here, commit, and say {again}. The same reader then reads only what is new. What doesn't happen here gets"
+        " no code: write what you counted into `--not-done`, and its reader decides. If that is all of it, ask your lead with `--word`."
     )
 
 
@@ -1490,7 +1501,7 @@ def _leaves(its: Known, one: Reading) -> str:
         return ""
     said = f" Its answer also has what holds nothing up: {aside}."
     if "due today" in aside:
-        said += " What is due today you repair today. It stands in the ticket of your piece within a minute or two."
+        said += " What is due today stands in the ticket of your piece within a minute or two. Do its steps, and repair today what really happens here."
     if "older" in aside:
         said += " What was there before goes into its ticket by itself."
     return said
