@@ -53,11 +53,14 @@ Check `harness roster advise --kind writer --json` in each checkout.
 
 - On `t3_thread_launch`, `delegate_task` and `create_threads`, the hook uses the destination's
   eligible writer lines and effort. A provider named by an agent alone can change.
+  The hook reports a change of provider or model. It keeps a requested model and effort
+  when the preferred provider can run them.
   To preserve a person's explicit choice or a task restriction, supply the target and put
   `Provider reason: the user requested this model` on its own line in the order, or give
   the reason in the title as in [Claude because …](desk.md). A ticket's explicit `--model` also wins.
-- A fixed destination stays fixed. Automatic placement considers eligible peers first
-  if only they have the provider. If it is unavailable the next eligible writer can start.
+- A fixed destination stays fixed. Automatic placement checks machine load and availability
+  before preferring a provider. If that provider is unavailable, the call's own eligible
+  target comes before the caller's default.
   New work returns to the preferred provider when its machine reports room again.
 - For reviews use [the independent reader](readings.md) or `harness consult` with the actual
   scope. The preference applies after exclusions. The hook keeps manual review and second-opinion
