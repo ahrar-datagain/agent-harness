@@ -59,7 +59,7 @@ def expire(config: paths.HarnessPaths, now: float) -> None:
                     shutil.rmtree(folder)
 
 
-def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]]) -> dict[str, list[Pair]]:  # fmt: skip
+def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]], *, record: bool = True) -> dict[str, list[Pair]]:  # fmt: skip
     """All changes of this version, keyed by their tips, with their repository-relative files."""
     from harness_core import ways
 
@@ -71,7 +71,8 @@ def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]]) -> dict[st
     folder = store.parent / "pictures" / f"{store.stem}-{paths.safe_name(data['id'], what='run')}"  # fmt: skip
     owners = {key: set(value) for key, value in changes.items()}
     previous = [one.get("owner") for one in data["items"]]
-    for one in data["items"]:
+    for source in data["items"]:
+        one = source if record else source.copy()
         hits = [key for key, used in owners.items() if len(owners) == 1 or not used.isdisjoint(one["uses"])]  # fmt: skip
         if len(hits) != 1:
             one["owner"] = "several changes" if hits else "no change matched"
@@ -81,7 +82,7 @@ def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]]) -> dict[st
         if before.is_file() and now.is_file():
             pair = Pair(one["name"], before, now, tuple(one["before_rows"]), tuple(one["now_rows"]))  # fmt: skip
             result.setdefault(hits[0], []).append(pair)
-    if previous != [one["owner"] for one in data["items"]]:
+    if record and previous != [one["owner"] for one in data["items"]]:
 
         def note(state: Any) -> Any:
             for entry in reversed(state.get("runs", [])):

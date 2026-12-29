@@ -78,7 +78,8 @@ change the verdict. Up to twelve pairs with the most changed rows come back with
 
 For a version with several changes, put the files the page uses in `Changing the currency.txt` beside its picture, one repository-relative
 path per line. The change page calls `ways_pictures.pairs(root, run, changes)` once with **all** the changes and their files. If exactly
-one changed a file the page uses, that change gets the pair. Otherwise the record says why nobody gets it. A single change gets all pairs.
+one changed a file the page uses, that change gets the pair. Otherwise the record says why nobody gets it. A single change gets all pairs. Pass
+`record=False` for a read-only preview.
 
 ## Where they go
 
