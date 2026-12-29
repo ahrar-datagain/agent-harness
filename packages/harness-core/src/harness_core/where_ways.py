@@ -94,13 +94,15 @@ def _about(step: Step) -> str:
 
 
 def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
-    """What each step is there for, and which of them do the same."""
+    """Group doors by the place that does the work in each repository. A door named for what it reads can have its own purpose
+    even when it shares a writer. Average over all doors so that what only one does counts less. Data that many other steps
+    change also says little about why somebody came."""
     writes, reads = _telling(steps, WRITES), _telling(steps, (READS,))
     demand = Counter(one for step in steps for one, w in step.does[READS].items() if w > _CLEAR)  # fmt: skip
     callers = Counter(link.b for link in links)
-    found: dict[int, list[tuple[float, bool, Step]]] = defaultdict(list)
+    found = defaultdict[tuple[str, int] | int, list[tuple[float, bool, Step]]](list)
     about: dict[int, str] = {}
-    for step in steps:
+    for n, step in enumerate(steps):
         only = _ONLY_LOOKS if _looks(step) else 1.0
         some = [(w * writes.get(one, 1.0) * only * _named(step.label, one), step.by[what, one]) for what in WRITES for one, w in step.does[what].items()]  # fmt: skip
         best, looks = max(some, default=(0.0, 0)), False
@@ -109,9 +111,8 @@ def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
             if (other := max(seen, default=(0.0, 0)))[0] > 0.5 * best[0]:
                 best, looks = other, True
         elif not looks and (named := _about(step)) and not _looks(step):
-            # It starts something that many start, and its own name says for what.
-            about[-step.place - 1] = named
-            best = best[0], -step.place - 1
+            about[n] = named
+            best = best[0], n
         if best[0] > 0.05:
             found[best[1]].append((best[0], looks, step))
     all_: list[Deed] = []
@@ -121,7 +122,6 @@ def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
         does: dict[str, dict[str, float]] = {what: {} for what in (*WRITES, READS)}
         for what, row in does.items():
             for step in doors:
-                # What only one of several doors does isn't what they have in common.
                 for one, w in step.does[what].items():
                     row[one] = row.get(one, 0.0) + w / len(doors)
         high = max((w for what in WRITES for w in does[what].values()), default=0.0)
@@ -129,7 +129,6 @@ def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
         def rank(what: str, one: str, w: float) -> float:
             """What was made here and what many need is what it's there for."""
             much = w * w * math.log(2 + demand[one]) * _named(doors[0].label, one)
-            # What many change for many reasons, such as the settings of a customer, says little about why somebody came.
             return much * 1.6 if what == MAKES else much * (0.2 + writes.get(one, 1.0) ** 2)  # fmt: skip
 
         if looks or not high:

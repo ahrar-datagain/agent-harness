@@ -431,6 +431,10 @@ def _adds(config: paths.HarnessPaths, row: Row, lock: int) -> str:
     return ""
 
 
+def _wish(row: Row) -> str:
+    return _short([row.get("file"), row.get("is")])
+
+
 class _Kept:
     """What was put here by itself, and what could not be, each by its name. Written at once, so a break loses nothing.
 
@@ -443,6 +447,7 @@ class _Kept:
         self.config, self.file = config, config.state / "everywhere.json"
         said = cast(dict[str, Any], files.read_state(self.file, default={}))
         self.put: dict[str, float] = said.get("put", {})
+        self.wish: dict[str, str] = said.get("wish", {})
         self.why: dict[str, str] = said.get("why", {})
         self.began: dict[str, float] = said.get("began", {})
         self.left: dict[str, str] = said.get("left", {})
@@ -452,7 +457,18 @@ class _Kept:
         self.was = self._all()
 
     def _all(self) -> str:
-        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left, "stood": self.stood, "ours": self.ours, "theirs": self.theirs})  # fmt: skip
+        return json.dumps({"put": self.put, "wish": self.wish, "why": self.why, "began": self.began, "left": self.left, "stood": self.stood, "ours": self.ours, "theirs": self.theirs})  # fmt: skip
+
+    def compare(self, row: Row) -> tuple[str, str]:
+        state, says = look(self.config, row)
+        id_ = row["id"]
+        if id_ in self.put and not _follows(row):
+            wish = _wish(row)
+            if not state:
+                self.wish.setdefault(id_, wish)
+            if self.wish.get(id_) != wish:
+                del self.put[id_]
+        return state, says
 
     def _write(self) -> None:
         if (now := self._all()) != self.was:
@@ -554,11 +570,10 @@ def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
         _give_names(config, id_, kept)
         return
     began = "add" in row and id_ in kept.began
-    if not began and ("add" not in row or look(config, row)[0] != MISSING):
+    if not began and ("add" not in row or kept.compare(row)[0] != MISSING):
         if not kept.half(row):
             kept.note(id_, None)
         return
-    # If the last one has done a part of it, doing it again could do that part twice.
     if not began and (id_ in kept.put or kept.half(row)):
         return
     with _alone(config, id_) as lock:
@@ -568,7 +583,6 @@ def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
         if began:
             said = os.pread(lock, 64, 0).decode(errors="replace").strip()
             if said == "=0":
-                # Whether it is there or not: it was, and if it is gone, somebody has taken it away.
                 kept.note(id_, "")
                 return
             number = said.removeprefix("=")
@@ -578,6 +592,7 @@ def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
                 return
         os.ftruncate(lock, 0)
         kept.stood[id_] = _traces(config, row)
+        kept.wish[id_] = _wish(row)
         kept.begins(id_)
         try:
             why = _adds(config, row, lock)
@@ -683,7 +698,7 @@ def _on(at: float) -> str:
 def _one(
     config: paths.HarnessPaths, row: Row, kept: _Kept, where: str
 ) -> Iterator[Found]:
-    (state, says), code, what = look(config, row), f"everywhere.{row['id']}", row["what"]  # fmt: skip
+    (state, says), code, what = kept.compare(row), f"everywhere.{row['id']}", row["what"]  # fmt: skip
     if "add" in row and (since := kept.began.get(row["id"])):
         if time.time() - since > LATE_S:
             yield Found(code, f"{what} was to be put there on {day(since)}, and nobody knows how that went.", f"Look at it yourself: {_went(config, row['id'], 'log')}")  # fmt: skip

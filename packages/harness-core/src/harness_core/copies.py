@@ -1150,7 +1150,9 @@ class _Places(NamedTuple):
 def _projects(
     folder: Path, skipped: dict[Path, str] | None = None, checked: Proofs | None = None
 ) -> list[Path]:
-    """The main folders visible to copies. A staged deletion can make a gitlink look like a separate project."""
+    """The main folders visible to copies. A staged deletion can make a gitlink look like a separate project. Only a repository with its own
+    `.git` folder proves that it is one: a gitfile may still point into the parent's modules after a removal. A folder that nobody can list
+    stands for itself: the list says that it could not be read, and what was copied of it stays."""
 
     candidates: dict[Path, set[str]] = defaultdict(set)
 
@@ -1162,10 +1164,11 @@ def _projects(
                     return True
         return False
 
-    found = [
-        git.parent if git.name == ".git" else repo
-        for repo, git in own_changes.checkouts(folder, exclude=excluded)
-    ]
+    try:
+        inside = own_changes.checkouts(folder, exclude=excluded)
+    except HarnessError:
+        return [folder]
+    found = [git.parent if git.name == ".git" else repo for repo, git in inside]
     for parent, names in candidates.items():
         try:
             owner, excluded_names = copies_pieces.ownership(parent, names)
@@ -1175,8 +1178,6 @@ def _projects(
             child = parent / name
             if owner and name not in excluded_names:
                 try:
-                    # Only a self-contained repository proves independence. A gitfile may
-                    # still point into the parent's modules after a removal.
                     dot = parity.checked_path(child / ".git")
                     if not dot.is_dir():
                         raise parity.UnsafeCheckout(dot)
@@ -1521,7 +1522,8 @@ def _said(exc: Exception, was: bool) -> str:
 
 
 def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) -> None:
-    """The pieces of a repository whose folder is gone are named with the others that are gone."""
+    """The pieces of a repository whose folder is gone are named with the others that are gone. One that holds nothing goes, such as a
+    folder that was closed for a while and is no repository."""
     for child, why in places.skipped.items():
         if why == copies_pieces.UNCERTAIN:
             parent = next(
@@ -1531,7 +1533,7 @@ def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) 
                 parent["trouble"].append(why)
             elif parent is None and shown(child) not in repos:
                 repos[shown(child)] = _EMPTY | {"trouble": [why]}
-    for name, one in repos.items():
+    for name, one in [*repos.items()]:
         if name in places.main:
             continue
         at = _where(name)
@@ -1553,3 +1555,5 @@ def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) 
             since = {"since": time.time(), "reached": False}
             gone = {key: piece | since for key, piece in one["pieces"].items()}
             repos[name] = one | {"pieces": {}, "gone": one["gone"] | gone}
+        elif full and not any(one.get(key) for key in _EMPTY if key != "trouble"):
+            del repos[name]

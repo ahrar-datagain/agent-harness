@@ -62,7 +62,7 @@ _BEGUN_S: Final = 5.0
 HINTS: Final = {
     "where_no_repository": "Git finds no checkout here, and only a program in Git has a map. Go into its folder, or name it with --repo.",
     "where_no_project": "{many} repositories lie in this folder, too many to be one program. Name the one you mean with --repo.",
-    "where_not_readable": "Git can't read {repo} ({why}), so there is no answer here. `git -C {repo} status` says more.",
+    "where_not_readable": "Git can't read {repo} ({why}), so there is no answer here. `git -C {repo} status` says more. Name another one with --repo, and that one answers alone.",
     "where_no_commit": "Nobody has made a commit here yet, so there is nothing to make a map of.",
     "where_no_code": "No file here is in a language that is read. Those are Python, TypeScript and JavaScript.{others} Search with `git grep`.",
     "where_no_words": 'Say in a few words what you want to change or find. Words such as "the" and "new" don\'t count.',

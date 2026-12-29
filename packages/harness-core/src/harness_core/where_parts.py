@@ -283,11 +283,11 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
     """The parts of a later commit. A file that was there stays in its part, unless it clearly belongs to another one. Files that
     are new and have more to do with each other than with the rest are a new part, if they are not too few. If the parts have
     become a good deal worse than what one would find today, they are found anew, and `match` keeps what can be kept."""
-    parts = {part: {file for file in some if file in near} for part, some in before.items()}  # fmt: skip
-    parts = {part: some for part, some in parts.items() if some}
+    floor = SMALLEST * sum(size.values())
+    parts = {part: some & near.keys() for part, some in before.items()}
+    parts = {part: some for part, some in parts.items() if some and _lines(size, some) >= floor / 4}  # fmt: skip
     old = {file for some in parts.values() for file in some}
     fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}  # fmt: skip
-    floor = SMALLEST * sum(size.values())
     for some in groups(fresh, 1.0) if fresh else []:
         if len(parts) < MOST and sum(size[file] for file in some) >= floor and _pull(near, some, some) > _pull(near, some, old):  # fmt: skip
             parts[next_] = some
@@ -303,8 +303,9 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
 
 
 def other(then: Collection[str], now: Collection[str]) -> float:
-    """Which share of a part has changed hands. Files that nobody has any more are left out of `then` by the caller."""
-    return 1 - len({*then} & {*now}) / max(len(then), len(now), 1)
+    """How much of a part has changed since it was named. Deleted files count as gone."""
+    whole = max(len(then), len(now), 1)
+    return (whole - len(set(then).intersection(now))) / whole
 
 
 def match(before: Parts, groups: Iterable[Collection[str]], next_: int) -> Parts:

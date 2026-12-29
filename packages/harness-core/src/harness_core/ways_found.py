@@ -96,11 +96,9 @@ def _links(ways: Sequence[Way], ids: Mapping[str, str], links: Sequence[Link]) -
             far = [(makers[one][1], one) for one in needs[:3] if one in makers and makers[one][0] != n][:1]  # fmt: skip
             for a, one in (*near, *far):
                 found.setdefault((a, me), one)
-    known = {door.key: deed.doors[0].key for way in ways for deed in way.deeds for door in deed.doors}  # fmt: skip
     for link in links:
-        a, b = known.get(link.a), known.get(link.b)
-        if a and b and a != b and (b, a) not in found:
-            found.setdefault((a, b), "call")
+        if link.a in ids and link.b in ids:
+            found.setdefault((link.a, link.b), "call")
     return [{"from": ids[a], "to": ids[b], "by": by} for (a, b), by in found.items() if a != b]  # fmt: skip
 
 

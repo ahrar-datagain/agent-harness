@@ -16,7 +16,7 @@ Once an hour each machine compares itself with the list, in the same look that a
 
 | What is found | What happens |
 | --- | --- |
-| It is missing, and the row has an `add` | It is put there, **once**. `harness doctor` names it from then on |
+| It is missing, and the row has an `add` | It is put there **once**. A change of `file` or `is` starts that count anew |
 | It is missing again after that | Nothing. Somebody may have taken it away on purpose, so it is said |
 | It is there, but not as in the list | Nothing. Somebody may have meant it, so it is said |
 | It is missing, and there is no `add`, or that went wrong | It is said, with the reason. One that went wrong and has changed nothing is tried again each hour |
@@ -29,7 +29,7 @@ exception in the list, and nobody hears of it again.
 cut off as well, by a restart for example, and has left something there, that may be only half and is said. If nobody knows how it
 went for two hours, that is said too.
 
-**A new value in the list doesn't reach a machine that has the old one.** It is said there as well, once for each machine. Only
+**An old note without `file` and `is` counts only if the thing is still there.** A different value stays as it is. Only
 [names in a list of settings](#names-in-a-list-of-settings) follow by themselves, in both directions.
 
 ## A row

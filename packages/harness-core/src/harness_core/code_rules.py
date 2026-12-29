@@ -4,7 +4,7 @@ import difflib
 import json
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -124,3 +124,19 @@ def faults(hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
         ends = where.gone.get(hit.last, 0) < hit.first
         if not (same and whole and ends) and not hit.rule.startswith(PART):
             yield hit
+
+
+def places(found: Iterable[tuple[str, int]], files: int = 3, lines: int = 3) -> str:
+    """Where many findings are, in one line: the files with most of them first, and the first lines of each."""
+    of: dict[str, list[int]] = {}
+    for path, line in sorted(found):
+        of.setdefault(path, []).append(line)
+    most = sorted(of, key=lambda path: -len(of[path]))
+    said = [
+        f"{' '.join(path.split())}:{', '.join(map(str, of[path][:lines]))}"
+        + (f" (+{more})" if (more := len(of[path]) - lines) > 0 else "")
+        for path in most[:files]
+    ]
+    if rest := most[files:]:
+        said.append(f"{sum(len(of[path]) for path in rest)} in {len(rest)} more files")
+    return " · ".join(said)

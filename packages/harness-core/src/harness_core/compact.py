@@ -433,7 +433,8 @@ type _Paths = dict[Path | None, dict[str, None]]
 
 def _paths(thread: str, full: bool) -> list[str]:
     """In a worktree of one's own Git sees shell writes too. Elsewhere only a recorded edit can name a file. What could not be found
-    out about T3 or this list says nothing to an agent that goes on. Whoever asks for the `full` list hears of it."""
+    out about T3 or this list says nothing to an agent that goes on. Whoever asks for the `full` list hears of it. Open files are asked
+    for first, in every checkout: a hook may have no time left for the history."""
     from harness_core import neighbours, parity, radar, threads, workspace_policy
 
     opened: _Paths = {}
@@ -447,8 +448,10 @@ def _paths(thread: str, full: bool) -> list[str]:
         notes += ["Could not establish who uses this worktree."] * full
     if own:
         folder, since = own
-        repos = radar.discover_repos(folder)
-        # Ask every checkout about open files before spending any of the hook's time on history.
+        try:
+            repos = radar.discover_repos(folder)
+        except HarnessError:
+            repos = [folder]
         dirty, failed = parity.apart(repos, parity.dirty_entries)
         past, missing = parity.apart(repos, lambda repo: _committed(repo, since))
         for repo, rows in dirty.items():

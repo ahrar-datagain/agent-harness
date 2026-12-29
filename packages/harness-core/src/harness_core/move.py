@@ -528,13 +528,14 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
         raise No(
             f"The thread holds the lock {', '.join(held)}, and others here wait for it. Release it first."
         )
+    slots, unread = migration_giver.reserved(config, folder)
     left = [
         f"the migration number {one['revision']} stays reserved for it {where}"
-        for one in migration_giver.reserved(config, folder)
+        for one in slots
         for where in [f"on {one['machine']}" if one["machine"] else "here"]
         if one.get("owner_thread") in mine
     ]
-    return left
+    return left + [f"{repo.name} can't be read, so nobody can say whether a migration number in it stays reserved for it" for repo in unread]  # fmt: skip
 
 
 def _folder(config: paths.HarnessPaths) -> Path:
@@ -1347,16 +1348,14 @@ def _state(thread: str) -> tuple[str, dict[str, Any]]:
     while True:
         try:
             with _store() as db:
-                # harness: allow-loop-io one row, and once more only if T3 could not be read
                 found = db.execute(_WHERE, (thread,)).fetchone()
-        except HarnessError, sqlite3.Error:  # T3 writes, or was just replaced.
+        except HarnessError, sqlite3.Error:
             if time.monotonic() > until:
                 raise
             time.sleep(LOOK_S)
             continue
         going: dict[str, Any] = json.loads(found[3]) if found and found[3] else {}
         state = str(going.get("state") or "")
-        # One that was deleted before it had gone goes nowhere. If T3 was at it just then, it can still say otherwise.
         if found and found[1] and state != "departed":
             return "" if state in ("pending", "departing") else "deleted", {}
         return state, going
@@ -1377,7 +1376,6 @@ def read_back[T](thread: str, read: Callable[[], T]) -> T | None:
     until = time.monotonic() + _STORE_S
     while True:
         try:
-            # harness: allow-loop-io one row, and once more only if T3 could not be read
             found = read() if there() else None
             return found if there() else None
         except HarnessError, OSError, sqlite3.Error:

@@ -380,9 +380,8 @@ def _commands(ask: Ask) -> str:
 def _checks(ask: Ask) -> Row | str:
     from harness_core import listener_checks
 
-    own = _set(ask)
-    if sys.platform == "linux" and own.get("checks"):
-        return {"checks": listener_checks.requests(ask, own)}
+    if sys.platform == "linux":
+        return {"checks": listener_checks.requests(ask, _set(ask))}
     return ""
 
 
