@@ -324,12 +324,12 @@ def clear(thread: str, move: str) -> None:
 
 
 def read_limits(instances: Iterable[str]) -> None:
-    """Let T3 read again how much of these accounts is used. It is the order that its own window gives."""
+    """Let T3 read again how much of these accounts is used. It is the order that its own window gives. If one can't be read
+    now, the others can. It is asked for `fresh`, because T3 may otherwise use its result of the last five minutes across a
+    reset."""
     with _signed_in() as asked:
         for one in instances:
-            # If one can't be read now, the others can.
             with suppress(Changed, Lost):
-                # T3 may otherwise reuse its five-minute result across a reset.
                 asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True, "fresh": True}, _READS_S)  # fmt: skip
 
 

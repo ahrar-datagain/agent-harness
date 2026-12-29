@@ -616,8 +616,7 @@ class _Board:
         named: Row = self.row["named"]
         for project in {*late, *named}:
             its, was = late.get(project, {}), named.get(project, {"at": {}, "text": ""})
-            first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
-            why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
+            why = _idle_tickets(its)
             if its and why == was["text"]:
                 continue
             repos = sorted({repo for repo, name in self.row["names"].values() if name == project})  # fmt: skip
@@ -627,7 +626,7 @@ class _Board:
             to = (desk.PART, max(led, key=lambda repo: most[led[repo]])) if led else None  # fmt: skip
             at = {key: self.now if key in its else when for key, when in was["at"].items() if key in its or self.now - when < _DAY}  # fmt: skip
             news = its.keys() - at.keys()
-            if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, to=to, quiet=not news):  # fmt: skip
+            if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why, folder=folder, to=to, quiet=not news):  # fmt: skip
                 named[project] = {"at": at | dict.fromkeys(news, self.now), "text": why}
             if not its:
                 del named[project]
@@ -680,6 +679,24 @@ class _Board:
             self.run.save(_name(key))
         except BROKEN:
             return
+
+
+def _idle_tickets(its: Mapping[str, str]) -> str:
+    if not its:
+        return ""
+    head = (
+        f"Grave faults on {len(its)} idle ticket{'s' if len(its) > 1 else ''} (`harness older`). "
+        "Send each to its captain. Without captains, one writer per ticket."
+    )
+    first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
+    shown = [f"{key} {its[key]}" for key in first[:8]]
+    while shown:
+        more = len(its) - len(shown)
+        text = f"{head} {'; '.join(shown)}" + (f" and {more} more" if more else "")
+        if len(text) <= desk.LETTERS:
+            return text
+        shown.pop()
+    return head
 
 
 def _name(key: str) -> str:

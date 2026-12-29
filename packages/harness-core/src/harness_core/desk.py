@@ -114,6 +114,9 @@ _EACH_S: Final = 2 * 86_400
 _ASKED_S, _APART_S = 86_400, 60
 """So long a question counts that has only come as a message, and by so much the clocks of two machines may differ."""
 MOST: Final = 500
+SENT: Final = 5000
+"""So many lines go to the other machines, and as many questions. That is all of them: the busiest day so far had 182 lines, and fourteen such
+days have 2,600."""
 LETTERS: Final = 300
 """How long a line may be. What needs more goes into a file, and the line names it."""
 SHORT: Final = 8
@@ -353,61 +356,61 @@ class World:
     marks: dict[str, Mark] = field(default_factory=dict[str, Mark])
     moved: dict[Address, Address] = field(default_factory=dict[Address, Address])
     states: dict[Address, str] = field(default_factory=dict[Address, str])
-    # Of each machine why its list doesn't count right now. Empty if it does.
     machines: dict[str, str] = field(default_factory=dict[str, str])
-    # Whose list is here and can't be read.
+    """Of each machine why its list doesn't count right now. Empty if it does."""
     unread: set[str] = field(default_factory=set[str])
-    # When each list was up to date, and when a thread has left for another machine.
+    """Whose list is here and can't be read."""
     listed: dict[str, float] = field(default_factory=dict[str, float])
+    """When each list was up to date."""
     left: dict[Address, float] = field(default_factory=dict[Address, float])
-    # Children of T3 that have done their task. A message to one starts a new task.
+    """When a thread has left for another machine."""
     done: set[Address] = field(default_factory=set[Address])
-    # How the last turn ended of each thread that T3 has settled by itself. It isn't open, but nobody has closed it, so what it
-    # has out still comes back to it.
+    """Children of T3 that have done their task. A message to one starts a new task."""
     rested: dict[Address, str] = field(default_factory=dict[Address, str])
-    # When a thread has last handed something out. It was there then, whatever an older list says.
+    """How the last turn ended of each thread that T3 itself has settled. What it has out comes back to it."""
     alive: dict[Address, float] = field(default_factory=dict[Address, float])
-    # Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known.
+    """When a thread has last handed something out. It was there then, whatever an older list says."""
     led: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    # When that was noted.
+    """Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known."""
     noted: dict[Address, float] = field(default_factory=dict[Address, float])
-    # The same thread at another address. `moved` has whoever took over as well.
+    """When it was noted who gave a thread its work."""
     moves: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    # Of which machines nobody can say right now who has stopped there.
+    """The same thread at another address. `moved` has whoever took over as well."""
     unseen: set[str] = field(default_factory=set[str])
+    """The machines of which nobody can say right now who has stopped there."""
     lost: dict[str, str] = field(default_factory=dict[str, str])
-    # What can't be seen or told right now, though the desk itself can be read.
     blind: list[str] = field(default_factory=list[str])
-    # When something last happened in a thread that can still go on.
+    """What can't be seen or told right now, though the desk itself can be read."""
     last: dict[Address, float] = field(default_factory=dict[Address, float])
-    # Why nobody can say what the other machines have. Empty if everything was read.
+    """When something last happened in a thread that can still go on."""
     trouble: str = ""
-    # In which repositories a thread works, by the name that they have on every machine.
+    """Why nobody can say what the other machines have. Empty if everything was read."""
     repos: dict[Address, Collection[str]] = field(
         default_factory=dict[Address, Collection[str]]
     )
+    """In which repositories a thread works, by the name that they have on every machine."""
     projects: dict[Address, str] = field(default_factory=dict[Address, str])
-    # Who leads in the place of whom, and since when.
     heirs: list[tuple[float, Address, Address]] = field(
         default_factory=list[tuple[float, Address, Address]]
     )
-    # When a thread of this machine last heard from another one.
+    """Who leads in the place of whom, and since when."""
     heard: dict[tuple[str, Address], float] = field(
         default_factory=dict[tuple[str, Address], float]
     )
-    # What each machine says of its readings, and by how much its clock differs. `readings` knows what it means.
+    """When a thread of this machine last heard from another one."""
     readings: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+    """What each machine says of its readings, and by how much its clock differs. `readings` reads it."""
     older: dict[str, Row] = field(default_factory=dict[str, Row])
-    # The same of what it says for the board, and what the open threads are called and when they were at work last.
     boards: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
-    # On which tickets the threads of each machine work, and by how much its clock differs. `ticket_of` knows what it means.
+    """What each machine says for the board, and how the open threads are called and when they last worked."""
     tickets: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+    """On which tickets each machine's threads work, and how much its clock differs. `ticket_of` reads it."""
     titles: dict[Address, tuple[str, float]] = field(
         default_factory=dict[Address, tuple[str, float]]
     )
@@ -416,13 +419,13 @@ class World:
     queue_held: set[Address] = field(default_factory=set[Address])
     moving: set[Address] = field(default_factory=set[Address])
     words: list[Assignment] = field(default_factory=list[Assignment])
-    # Keep the local row keys for conditional removal at publication. Other machines own their rows.
     local_words: dict[Assignment, str] = field(default_factory=dict[Assignment, str])
+    """The local row keys, for conditional removal at publication. Other machines own their rows."""
     old_notices: bool = False
-    # Before explicit assignments a report could name a lead, even after another report replaced it.
     past: list[tuple[float, Address, Address]] = field(
         default_factory=list[tuple[float, Address, Address]]
     )
+    """Before explicit assignments a report could name a lead, even after another report replaced it."""
     spoke: list[tuple[float, Address, Address, float]] = field(
         default_factory=list[tuple[float, Address, Address, float]]
     )
@@ -436,28 +439,28 @@ class World:
         default_factory=dict[Address, tuple[bool, str]]
     )
     """Of each thread that rests, whether something of its own wakes it, and its last words (`threads.ends`)."""
-    # Identity only. Old addresses must never become open, eligible or wakeable from these facts.
     origins: dict[Address, tuple[str, Collection[str]]] = field(
         default_factory=dict[Address, tuple[str, Collection[str]]]
     )
+    """Identity only. Old addresses must never become open, eligible or wakeable from these facts."""
     handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
     roots: dict[str, Collection[str]] = field(
         default_factory=dict[str, Collection[str]]
     )
-    # Whether T3 was asked how the threads of this machine are, and not only the last look.
     fresh: bool = False
-    # What `who_hears` puts together once for all its answers.
+    """Whether T3 was asked how the threads of this machine are, and not only the last look."""
     known: Any = field(default=None, repr=False, compare=False)
+    """What `who_hears` puts together once for all its answers."""
     newest: dict[tuple[Address, str], Line] = field(
         default_factory=dict[tuple[Address, str], Line]
     )
     last_line: dict[Address, Line] = field(default_factory=dict[Address, Line])
     halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])  # fmt: skip
     verdicts: dict[str, str] = field(default_factory=dict[str, str])
-    # What each machine is called, and from when it is what is known of it.
     told: dict[str, tuple[str, float]] = field(
         default_factory=dict[str, tuple[str, float]]
     )
+    """What each machine is called, and from when it is what is known of it."""
 
     def now(self, address: Address) -> Address:
         """Where a thread is now, or who leads in its place."""
@@ -750,7 +753,7 @@ def _needed(
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)}
     whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}  # fmt: skip
     read = sorted(marks.keys() - held, key=lambda name: -marks[name][3])
-    return whole | {name: marks[name] for name in read[: max(MOST, 4 * MOST - len(whole))]}  # fmt: skip
+    return whole | {name: marks[name] for name in read[: max(2 * MOST, 4 * MOST - len(whole))]}  # fmt: skip
 
 
 def everywhere(
@@ -769,7 +772,7 @@ def everywhere(
     lines = sorted(
         (row for row in said["lines"] if not row["thread"].startswith(NOTICED + LED)),
         key=lambda row: -row["at"],
-    )[:MOST]
+    )[:SENT]
     lines.extend(
         row for row in said["lines"] if row["thread"].startswith(NOTICED + LED)
     )
@@ -785,7 +788,7 @@ def everywhere(
         "spoke": [[*row] for row in said.get("spoke", ()) if row[1] in active][
             : 4 * MOST
         ],  # fmt: skip
-        "asks": sorted(asks, key=lambda row: -row["at"])[:MOST],
+        "asks": sorted(asks, key=lambda row: -row["at"])[:SENT],
         "led": dict(
             sorted(
                 ((id_, both) for id_, both in said["led"].items() if id_ in active),
@@ -1784,12 +1787,14 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
     say whether it runs. `repos` says what each is called and where its lines stand. A hand-in is asked about again only when they have
     moved or another version runs, and `seen` is what this returned the last time. What was said here of a version goes with the next one.
 
-    A commit of the line itself, of which nobody has noted that it was new, says something else than that it is ready to go there."""
-    from harness_core import older_git, parity, running, who_has
+    A commit of the line itself, of which nobody has noted that it was new, says something else than that it is ready to go there. Where the
+    landing brings what is handed in onto the line, it knows as which commit, and nobody guesses."""
+    from harness_core import landing, older_git, parity, running, who_has
 
     found = world(state, threads.machine())
     waits: defaultdict[str, dict[str, Line]] = defaultdict(dict)
     all_ = [about["id"] for about in repos.values()]
+    lands = landing.by_itself(state, all_)
     for x in found.lines:
         its, mark = found.mark(_itself(x)), found.mark(x.key)
         sure = its.said and its.seen > its.over
@@ -1805,7 +1810,9 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None  # fmt: skip
         gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]  # fmt: skip
-        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
+        came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
+        begins = lands.get(about["id"], {}).get("since", math.inf)
+        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]], sorted(mine)]  # fmt: skip
         at, known = seen.get(git, ([], []))
         new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip
@@ -1813,11 +1820,14 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             continue
         itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}  # fmt: skip
         said_new = {x for x in full if found.mark(_itself(x)).said}
-        full = {x: oid for x, oid in full.items() if x in said_new or oid not in itself}
+        squashed = [oid for oid in full.values() if came.get(oid)]
+        here = dict(zip(squashed, who_has.commits_of(repo, [came[oid] for oid in squashed]), strict=True)) if squashed else {}  # fmt: skip
+        full = {x: here.get(oid) or oid for x, oid in full.items() if x in said_new or oid not in itself}  # fmt: skip
         tips = {*full.values()} - {""}
+        known_ = {oid for x, oid in full.items() if x.said >= begins}
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
-        on = _on(repo, tips, live, now)
-        there = on if version == live else _on(repo, on, version, now)
+        on = _on(repo, tips, live, now, known_)
+        there = on if version == live else _on(repo, on, version, now, known_)
         there = {oid for oid in there if not running.taken_back(repo, oid, version)}
         back = {oid for oid in on - there if running.taken_back(repo, oid, live)}
         rows, when = list[_Row](), running.looked(runs, live)
@@ -1834,10 +1844,11 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
     return now_
 
 
-def _on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
-    """Which of these pieces are on this line, as they are or put together anew. Then of each commit at least half the lines that it has
-    added stand there, or stood there when it came in under its old name. In doubt a piece isn't: if one commit adds nothing that can be
-    looked for, if anything of a small one is missing, or if all of it is only a few lines and no patch there is the same."""
+def _on(repo: Path, tips: Collection[str], line: str, now: float, known: Collection[str] = ()) -> set[str]:  # fmt: skip
+    """Which of these pieces are on this line, as they are, as the same change or put together anew. Then of each commit at least half the
+    lines that were new with it stand there, or stood there when it came in under its old name. In doubt a piece isn't: if one commit adds
+    nothing that can be looked for, if anything of a small one is missing, or if all of it is only a few lines. Whatever is `known`, because
+    somebody notes what goes onto the line, is never compared like that."""
     from harness_core import older_git, own_changes, parity
 
     above = parity.outside(repo, tips, [line])
@@ -1851,13 +1862,13 @@ def _on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
         own[tip] = {one for one in under if len(above[one]) < 2}
     if not own:
         return {*tips}
-    mine = {one for its in own.values() if len(its) <= _LONG for one in its}
+    mine = {one for tip, its in own.items() if tip not in known and len(its) <= _LONG for one in its}  # fmt: skip
     came = own_changes.copies(repo, [line], now)
     names = {one: came[x.key] for one, x in own_changes.left(repo, mine).items() if x.key in came}  # fmt: skip
     pairs = {(one, line) for one in mine} | {*names.items()}
     has = older_git.stands_there(repo, pairs, without=older_git.deleted(repo, line, _DAYS))  # fmt: skip
     there = {one for (one, _), (n, many) in has.items() if (2 * n >= many if many >= _FEW else n == many)}  # fmt: skip
-    anew = {tip for tip, its in own.items() if its and its <= there and sum(has[one, line][1] for one in its) >= 2 * _FEW}  # fmt: skip
+    anew = {tip for tip, its in own.items() if tip not in known and its and its <= there and sum(has[one, line][1] for one in its) >= 2 * _FEW}  # fmt: skip
     return {*tips} - own.keys() | anew | parity.patch_matches(repo, line, own.keys() - anew)  # fmt: skip
 
 

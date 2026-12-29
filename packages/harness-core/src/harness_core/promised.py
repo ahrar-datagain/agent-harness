@@ -145,7 +145,8 @@ def read(
     project: str = "",
 ) -> dict[int, Promise]:
     """Only notes after the last close or wait. A note adding one more word can repeat the last sentence verbatim.
-    The first note and title go along on a move, while thread and matter numbers change."""
+    The first note and title go along on a move, while thread and matter numbers change. A copy keeps the original day until the
+    time passes. After that, the same words can promise another day."""
     only = (
         ""
         if of is None
@@ -166,7 +167,6 @@ def read(
     )
     found: dict[int, Promise] = {}
     for matter, thread, kept, title, at, said, who, first in rows:
-        # A copy keeps the original day until the time passes. After that, the same words can promise another day.
         previous = found.get(matter)
         if previous and previous.said == said and previous.due > at:
             if previous.who != who:

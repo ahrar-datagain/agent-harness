@@ -33,6 +33,7 @@ from harness_core import (
     radar,
     readings,
     receipts,
+    start_provider,
     t3_runs,
     ui_proof,
     verify,
@@ -573,6 +574,36 @@ def pick_reviewer_target(
         chosen = next((m for m in pool if m.providerInstanceId == requested), None)
         if chosen is None:
             chosen = next((m for m in pool if m.provider == prefer), None)
+
+    if not prefer and verified_opposite:
+        wish = start_provider.read(paths.resolve(), time.time())
+        if wish.warning:
+            issues.append(wish.warning)
+        if provider := wish.at(workspace):
+            from harness_core import places, roster_advice
+
+            snapshot = snapshot or catalog.Catalog()
+            ready = snapshot.ready()
+            available = [
+                m
+                for m in verified_opposite
+                if m.providerInstanceId in ready
+                and not snapshot.list_trouble(
+                    m.providerInstanceId, catalog.model_line(m.model)
+                )
+                and roster_advice.has_room(
+                    snapshot,
+                    m.providerInstanceId,
+                    catalog.version_key(m.model),
+                    places.READER_LIMIT,
+                    0,
+                )
+            ]
+            if available:
+                opposite = available
+                chosen = next(
+                    (m for m in available if m.providerInstanceId == provider), None
+                )
 
     if chosen is None and opposite:
         pref_order = _OPPOSITE_PREFERENCE.get(author, ())

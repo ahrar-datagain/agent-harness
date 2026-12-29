@@ -39,27 +39,30 @@ One agent on one task needs none of this. With ten or more at once, the same thi
 | Role | What they do |
 | --- | --- |
 | **Owner** | A person. Says what is wanted, decides what only a person can decide, and accepts the result. |
-| **Lead** | One agent per project. Divides the work, reads every change, puts it together and publishes it. Nobody else does. |
+| **Project lead** | Forwards the owner's words immediately to the responsible captain. Answers the owner, decides across subjects, handles escalations and releases when authorized. |
+| **Captain** | Owns one subject. Analyzes requests, chooses providers, directs writers and verifies the result. Makes subject decisions up to release. |
 | **Writer** | An agent with one bounded job, in a working copy of its own. Hands in a commit and its checks. |
 | **Reviewer** | An agent that did not write the change and runs on **another provider's** model. Tries to break it, and answers "install" or "fix" with evidence. |
 
-A second provider matters: models of one family tend to miss the same things.
+In a project without captains the lead also does the captain's work.
+A second provider matters because models of one family tend to miss the same things.
 
 ### One piece of work, from request to done
 
 ```mermaid
 flowchart LR
-    A[Owner asks] --> B[Lead divides<br/>and looks who holds it]
-    B --> C[Writer works<br/>in its own copy]
+    A[Owner asks] --> B[Lead forwards request]
+    B --> I[Captain assigns work]
+    I --> C[Writer works<br/>in its own copy]
     C --> D[Checks of<br/>what changed]
     D --> E[Independent review]
     E -- fix --> C
-    E -- install --> F[Lead lands it]
-    F --> G[Whole check,<br/>release]
+    E -- install --> F[Integrated check<br/>and landing]
+    F --> G[Authorized release]
     G --> H[Walk through the<br/>running product]
 ```
 
-1. **Look first.** `harness work place "Totals in the export" --files app/export.py` says who already changes
+1. **The captain checks ownership.** `harness work place "Totals in the export" --files app/export.py` says who already changes
    that file, which machine has room, and prints the finished call to start a thread. It starts nothing itself.
 2. **Start.** The work gets its ticket in Colophon and a thread of its own. What has to be true at the end stands on the
    ticket, before anybody writes code.
@@ -87,7 +90,7 @@ Same place, another thread: "Export by batch" on big (running) also changes tota
 Write to it only if your lines meet: t3_thread_send(…)
 ```
 
-- **They settle it with each other** and ask the lead only for a decision.
+- **They settle it with each other** and take unresolved issues to their captain or direct lead.
 - **Only what matters is said.** Two threads that share something small in a large project are listed in
   `harness radar`, not interrupted.
 - **Every machine knows it.** The machines exchange their lists directly, and any of them may be switched off.
@@ -137,8 +140,8 @@ instead of guessing.
 
 ### How the harness itself is changed
 
-The same way. A writer builds one part, a reviewer from another provider tries to break it, and the lead reads all
-of it. Then about 16,000 tests run on our own machines, and the installation is rehearsed on a copy. A checked
+The same way. A writer builds one part, a reviewer from another provider tries to break it and the captain checks
+the result. Our machines run the [main ways](docs/ways.md) and rehearse installation on a copy. A checked
 version goes onto every machine at once, and each keeps a way back to the version before. GitHub runs
 nothing by itself. More: [release check](docs/release-check.md).
 
@@ -293,7 +296,7 @@ result. Most of them work without the rest of the harness too.
 | --- | --- | --- |
 | [Centaur](skills/centaur/SKILL.md) | “Trace why this customer sees the wrong result.” | Find the first divergence from a working case. Check evidence throughout a task. |
 | [Council](skills/council/SKILL.md) | “Run council on this diff. Report only.” | Three independent providers review one target. Only a direct request for council starts it. |
-| [Lead Handoff](skills/lead-handoff/SKILL.md) | “Prepare a handoff for the next lead.” | Reconcile active work, missing changes, owners and acceptance. A draft transfers no authority. |
+| [Lead Handoff](skills/lead-handoff/SKILL.md) | “Prepare a handoff for the next lead.” | Reconcile commitments, owners and acceptance for the role being transferred. A draft transfers no authority. |
 | [Release Status](skills/release-status/SKILL.md) | “Did this fix reach users?” | Trace the change through source, checks, deployment and observed behavior. |
 | [Query Cost](skills/query-cost/SKILL.md) | “Does this search scale to 1,000 items?” | Compare whole-operation counts with actual work inside the query. |
 | [Scale Architect](skills/scale-architect/SKILL.md) | “Can this workflow handle ten times the traffic on the same build?” | Trace the complete operation, find its first limit and test a change against agreed budgets. |

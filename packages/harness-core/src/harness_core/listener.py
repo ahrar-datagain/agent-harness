@@ -37,7 +37,7 @@ from harness_core import (
     said_once,
 )
 from harness_core.errors import HarnessError
-from harness_core.listener_cost import HOUR_S, Costs, folder
+from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
 
 type Row = dict[str, Any]
 
@@ -64,20 +64,20 @@ _GONE_S: Final = 0.22
 
 
 class Limit(NamedTuple):
-    # So long an agent waits at most. What isn't ready by then is said at its next step.
     soon: float = 0.012
-    # After so long Claude itself goes on, also if nobody here answers any more.
+    """So long an agent waits at most. What isn't ready by then is said at its next step."""
     waits: float = 0.5
-    # A worker that takes longer is ended, and another one takes its place.
+    """After so long Claude itself goes on, also if nobody here answers any more."""
     hard: float = 10.0
-    # For which tools it is asked. Empty means for all, and before a command nobody may ever have to wait.
+    """A worker that takes longer is ended, and another one takes its place."""
     tools: str = ""
-    # Whether anything is ever answered. At the end of a turn a text would make the turn go on.
+    """For which tools it is asked. Empty means for all. Before a command nobody may ever have to wait."""
     says: bool = False
-    # Whether what came too late for a step before is said here.
+    """Whether anything is ever answered. At the end of a turn a text would make the turn go on."""
     late: bool = False
-    # So long it waits at most if a part says that this one is worth it. All others go on as soon as that is clear.
+    """Whether what came too late for a step before is said here."""
     holds: float = 0
+    """So long it waits at most if a part says that it is worth it. All others go on once that is clear."""
 
 
 SEND_ONLY: Final = "^mcp__t3-code__t3_thread_send$"
@@ -97,11 +97,11 @@ LIMITS: Final[Mapping[str, Limit]] = {
     "UserPromptSubmit": Limit(soon=0.02, waits=1, says=True),
     "Stop": Limit(waits=22, hard=60, holds=20),
     "StopFailure": Limit(waits=4),
-    # Nobody waits for these. They are done after the answer.
     "SessionEnd": Limit(soon=0),
     "PostCompact": Limit(soon=0),
 }
-"""Each event that Claude asks here about. Only where an agent really needs the answer may it wait for longer."""
+"""Each event that Claude asks here about. Only where an agent really needs the answer may it wait for longer. Nobody waits for
+`SessionEnd` and `PostCompact`, so they are done after the answer."""
 _START: Final = Limit(soon=14, waits=20, hard=20, says=True)
 ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     "claude": {
@@ -120,7 +120,6 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
             tools=BEFORE,
             says=True,
         ),
-        # Codex gives it one second at most.
         "SessionEnd": Limit(soon=0, waits=1),
     },
     "antigravity": {
@@ -128,7 +127,6 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
         "SessionStart": _START,
         "Stop": Limit(soon=0, waits=14, hard=90),
-        # T3 gives it `delegate_task` itself. Which other tool of T3 it is stands in the call.
         "PreToolUse": Limit(
             soon=14,
             waits=15,
@@ -139,7 +137,9 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     },
 }
 """What is asked through a small program (`listener_ask.sh`), because the provider knows nothing else at this event. In Codex a
-person approves each entry with its time limit, so `waits` never changes there."""
+person approves each entry with its time limit, so `waits` never changes there.
+
+Codex gives `SessionEnd` one second at most. T3 gives Gemini `delegate_task` itself, and which other tool of T3 it is stands in the call."""
 STUCK_S: Final = 20
 """If the front itself stands still for so long, it ends, and the service begins it anew."""
 WORKERS: Final = 3
@@ -219,19 +219,21 @@ class Asked:
     more: Row = field(default_factory=dict[str, Any])
     answered: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
-    # What they have just edited is known. Nothing that was checked before may be said without it.
     looked: asyncio.Event = field(default_factory=asyncio.Event)
-    # A part has asked for more time, or nobody needs any. And that it has it.
+    """What they have just edited is known. Nothing that was checked before may be said without it."""
     decided: asyncio.Event = field(default_factory=asyncio.Event)
+    """A part has asked for more time, or nobody needs any."""
     held: bool = False
+    """It has that time."""
     checked: list[listener_checks.Work] = field(
         default_factory=list[listener_checks.Work]
     )
-    # Whose thread it is, and what this step may show of the text that is being tried (`improve`).
     thread: str = ""
+    """Whose thread it is."""
     window: improve.Window | None = None
-    # Whether whoever asked has given up meanwhile.
+    """What this step may show of the text that is being tried (`improve`)."""
     gone: Callable[[], bool] = bool
+    """Whether whoever asked has given up meanwhile."""
 
 
 class Worker(NamedTuple):
@@ -263,10 +265,11 @@ class Front:
         self.began = time.time()
         self.runs = release(config)
         self.asked = 0.0
-        self.rules = cast(tuple[int, int] | None, None)
+        self.rules: rules_source.Watch | None = None
 
     async def hire(self) -> None:
-        """A new worker, forked from the program that has everything loaded and does nothing else."""
+        """A new worker, forked from the program that has everything loaded and does nothing else. Without it nothing works
+        here, so this program ends and the service begins anew."""
         self.there += 1
         ours, theirs = socket.socketpair()
         try:
@@ -276,7 +279,6 @@ class Front:
             async with asyncio.timeout(60):
                 pid = int(await reads.readline())
         except TimeoutError, OSError, ValueError:
-            # Without it nothing works here. The service begins anew.
             os._exit(3)
         self.idle.put_nowait(Worker(pid, reads, writes))
 
@@ -301,6 +303,7 @@ class Front:
             worker = await self.idle.get()
         finally:
             self.waiting -= 1
+        before, told, over = used_ms(worker.pid), 0.0, False
         try:
             async with asyncio.timeout(asked.limit.hard):
                 worker.writes.write(asked.head + asked.body)
@@ -323,6 +326,7 @@ class Front:
                         asked.looked.set()
                         asked.decided.set()
                         self.costs.hour()["ms"] += row["end"]
+                        over = True
                         if row.get("goes"):
                             break
                         if more:
@@ -341,6 +345,7 @@ class Front:
                     )
                     came = row["part"]
                     self.costs.part(came, row["ms"], late)
+                    told += row["ms"]
                     if "did" in row and asked.window:
                         self.said.step(
                             asked.window, row["did"], row["failed"], len(asked.body)
@@ -373,6 +378,9 @@ class Front:
                         asked.more |= row["more"]
         except TimeoutError, OSError, ValueError:
             print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)  # fmt: skip
+            took = 0.0 if over else max(0.0, used_ms(worker.pid) - before)
+            self.costs.part(f"ended after {came}", max(0.0, took - told), False)
+            self.costs.hour()["ms"] += took
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()
@@ -464,6 +472,7 @@ class Front:
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
             texts = [(part, text) for _, part, text in late] + texts
+        texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]  # fmt: skip
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
             self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
             texts = []
@@ -507,7 +516,8 @@ class Front:
     async def line(
         self, reads: asyncio.StreamReader, writes: asyncio.StreamWriter
     ) -> None:
-        """One connection. Claude keeps it open and asks again and again."""
+        """One connection. Claude keeps it open and asks again and again. Whoever asks how things stand reads the numbers next,
+        so they are of this moment."""
         with suppress(OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):  # fmt: skip
             while True:
                 top, *rows = (await reads.readuntil(b"\r\n\r\n")).decode("latin-1").split("\r\n")  # fmt: skip
@@ -534,7 +544,6 @@ class Front:
                         rows = await self.checks.findings(provider)
                         out = json.dumps({"findings": rows}).encode()
                     else:
-                        # Whoever asks reads the numbers next, so they are of this moment.
                         self.costs.save()
                         out = json.dumps(self.stands()).encode()
                     writes.write(_http(out))
@@ -547,7 +556,11 @@ class Front:
         return {"pid": os.getpid(), "since": self.began, "release": self.runs, "idle": self.idle.qsize()}  # fmt: skip
 
     async def look(self) -> None:
-        """Every two seconds: whether there is a new release, and what is to be written down or thrown away."""
+        """Every two seconds: whether there is a new release, and what is to be written down or thrown away. An SSH child
+        already given to a run can outlive the observer and this process image, and an exit status is never taken from a newly
+        started check. An unavailable observer must not interrupt hooks or the next release. The general rules reach every
+        machine by themselves, right after somebody has changed them. What hangs (`leftovers`) can be gone in the same moment.
+        Once an hour a worker looks whether somebody has to hear of what is broken here."""
         from harness_core import limits_read
 
         limits: asyncio.Task[None] | None = None
@@ -558,11 +571,8 @@ class Front:
             await asyncio.sleep(LOOKS_S)
             now = time.monotonic()
             self.checks.overdue(now)
-            # An SSH child already given to a run can outlive the observer and this
-            # process image. Never take an exit status from a newly started check.
             _reap(self.inherited)
             if self.watcher is not None:
-                # An unavailable observer must not interrupt hooks or the next release.
                 with suppress(OSError, HarnessError, RuntimeError):
                     await asyncio.to_thread(self.watcher.tick)
             full = now - saved > SAVES_S
@@ -572,7 +582,6 @@ class Front:
                     asyncio.to_thread(limits_read.tend, self.config)
                 )
             with suppress(OSError, HarnessError):
-                # The general rules reach every machine by themselves, right after somebody has changed them.
                 self.rules = await asyncio.to_thread(rules_source.follow, self.config, self.rules, full)  # fmt: skip
             if full:
                 saved = now
@@ -583,11 +592,9 @@ class Front:
                         self.told.again()
                     self.told.save()
                     self.said.save()
-                # What hangs there can be gone in the same moment.
                 with suppress(OSError, HarnessError):
                     await asyncio.to_thread(leftovers.look, self.config.state)
                 if self.waiting < CROWD and self.hour_is_over():
-                    # A worker looks whether somebody has to hear of what is broken here.
                     head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()  # fmt: skip
                     self.begin(Asked("Hour", "", Limit(), ("", ""), head + b"\n", b"{}", answered=True))  # fmt: skip
             new = release(self.config)
@@ -625,7 +632,10 @@ class Front:
             self.said.tidy(self.last)
 
     async def change_over(self) -> bool:
-        """Go on as the release that is installed now. It is tried first, so a broken one never takes the place of this."""
+        """Go on as the release that is installed now. It is tried first, so a broken one never takes the place of this. While
+        the observer closes, questions are still answered, so idle connections have a chance to close. From then on nobody is
+        let in: whoever comes waits in the open port for the new one. Whoever is in already is still answered, also if their
+        question is only on its way."""
         python, library = _installed(self.config)
         tries = await asyncio.create_subprocess_exec(
             *(python, "-I", "-S", "-c", TRIES, library),
@@ -641,11 +651,8 @@ class Front:
             print("The new release can't listen, so this one stays.", file=sys.stderr, flush=True)  # fmt: skip
             return False
         if self.watcher is not None:
-            # Keep answering until idle connections have had a chance to close.
             await asyncio.to_thread(self.watcher.close)
-        # From here on nobody is let in. Whoever comes waits in the open port for the new one.
         self.server.get_loop().remove_reader(self.port.fileno())
-        # Whoever is in already is still answered, also if their question is only on its way.
         for _ in range(20):
             await asyncio.sleep(0.05)
             if not self.jobs and not self.busy:
@@ -681,6 +688,8 @@ class Front:
         os._exit(0)
 
     async def stay(self) -> None:
+        """A release from before didn't name the part in `late.json`. Questions come from the first moment on, and until a
+        worker is there they wait, each as long as its agent does."""
         asyncio.get_running_loop().add_signal_handler(
             signal.SIGTERM, lambda: self.jobs.add(asyncio.create_task(self.ends()))
         )
@@ -694,12 +703,10 @@ class Front:
                 self.told.again()
         file = folder(self.config.state) / "late.json"
         with suppress(OSError, ValueError, HarnessError):
-            # A release from before didn't name the part.
             for session, agent, at, *part, text in json.loads(file.read_bytes()):
                 named = str(part[0]) if part else ""
                 self.late[session, agent].append((at, named, text))
         file.unlink(missing_ok=True)
-        # Asked from the first moment on. Until a worker is there the questions wait, each as long as its agent does.
         self.server = await asyncio.start_server(self.line, sock=self.port, backlog=512)
         async with asyncio.TaskGroup() as all_:
             for _ in range(WORKERS):
@@ -828,11 +835,11 @@ def _reap(inherited: set[int]) -> None:
 
 
 def stay() -> None:
-    """What the service runs. It ends only if something is wrong, and is begun anew then."""
+    """What the service runs. It ends only if something is wrong, and is begun anew then. Immediately after `exec` there are no
+    new workers, no new checks and nobody who waits for a child, so dead children are taken away here, before the nurse
+    starts."""
     from harness_core import leftovers, listener_work
 
-    # Immediately after exec there are no new workers, no new checks and no
-    # subprocess waiters. Reap dead children here, before starting the nurse.
     inherited: set[int] = set()
     if _SOCKET in os.environ:
         with suppress(ChildProcessError):

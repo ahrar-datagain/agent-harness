@@ -92,7 +92,8 @@ def text(config: paths.HarnessPaths, thread: str, begins: bool = False) -> str:
     if not begins and not leads(config.state, thread, time.time()):
         return ""
     raw = host.read(rules_source.leads_file(config))
-    return "\n".join(filter(None, (raw.decode().strip() if raw else "", _whole(config.state, thread, begins))))  # fmt: skip
+    rules = rules_source.current(config, raw.decode().strip()) if raw else ""
+    return "\n".join(filter(None, (rules, _whole(config.state, thread, begins))))
 
 
 def _whole(state: Path, thread: str, begins: bool) -> str:
