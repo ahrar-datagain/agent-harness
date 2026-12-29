@@ -690,9 +690,8 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
             excluded[machine] = "by the settings here it gets nothing of this project"
     model = threads.about(more["by"])[1] if more["by"] else None
     wish = start_provider.read(config, now)
-    active = wish.covers(ids) and not start_provider.fixed(
-        {"title": plain["what"]}, wish.provider
-    )
+    wish = start_provider.for_call(wish, {"title": plain["what"]})
+    active = wish.covers(ids)
     answer = place(
         all_,
         here,
@@ -710,7 +709,11 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         if (
             project
             and wish.covers(project["repos"])
-            and (target := places.writer(offer_, wish.provider, now))
+            and (
+                target := places.writer(
+                    offer_, wish.provider, now, required=wish.required
+                )
+            )
         ):
             start["modelSelection"] = start_provider.model(target)
     return answer

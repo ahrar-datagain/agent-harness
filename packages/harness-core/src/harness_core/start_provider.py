@@ -18,6 +18,7 @@ class Preference(NamedTuple):
     warning: str = ""
     until: datetime | None = None
     project: str = ""
+    required: bool = False
 
     def covers(self, roots: Collection[str]) -> bool:
         return bool(roots) and self.repos.issuperset(roots)
@@ -105,12 +106,14 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         )
 
 
-def fixed(call: Row, provider: str) -> bool:
+def for_call(wish: Preference, call: Row) -> Preference:
+    if not wish.provider:
+        return wish
     from harness_core import goes_on
 
     title = str(call.get("title", ""))
     task = str(call.get("task") or call.get("message") or call.get("prompt") or "")
-    return bool(
+    if (
         call.get("reviewPullRequest")
         or call.get("role") == "review"
         or goes_on.stays(title)
@@ -118,19 +121,25 @@ def fixed(call: Row, provider: str) -> bool:
         or task.startswith("# Cross-Provider ")
         or goes_on.reads(task.partition("\n")[0])
         or task.lstrip().startswith("[reading ")
-        or any(
+    ):
+        return Preference()
+    for match in re.finditer(
+        r"(?im)(?:^|(?<=[.!?])[ \t])[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?"
+        r"(?:provider reason:[ \t]*\S|(?:the )?(?:user|owner) (?:explicitly )?"
+        r"(?:chose|requested|asked for|requires) (?P<choice>claude(?: code)?|codex|gemini)"
+        r"(?: only| for this (?:task|thread|helper))?[ \t]*(?:[.!?](?=\s|$)|$))",
+        title + "\n" + task,
+    ):
+        if (
             not match["choice"]
             or match["choice"].lower().removesuffix(" code")
-            != goes_on.NAMES[provider].lower()
-            for match in re.finditer(
-                r"(?im)(?:^|(?<=[.!?])[ \t])[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?"
-                r"(?:provider reason:[ \t]*\S|(?:the )?(?:user|owner) (?:explicitly )?"
-                r"(?:chose|requested|asked for|requires) (?P<choice>claude(?: code)?|codex|gemini)"
-                r"(?: only| for this (?:task|thread|helper))?[ \t]*(?:[.!?](?=\s|$)|$))",
-                title + "\n" + task,
-            )
-        )
-    )
+            != goes_on.NAMES[wish.provider].lower()
+            or requested(call, "target" in call).get("providerInstanceId")
+            == wish.provider
+        ):
+            return Preference()
+        wish = wish._replace(required=True)
+    return wish
 
 
 def model(target: Row) -> Row:

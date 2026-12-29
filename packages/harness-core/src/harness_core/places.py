@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -31,7 +32,13 @@ from harness_core import (
     start_provider,
     threads,
 )
-from harness_core.catalog import EFFORT_IDS, Catalog, valid_selector, version_key
+from harness_core.catalog import (
+    DEFAULT_MAX_AGE_HOURS,
+    EFFORT_IDS,
+    Catalog,
+    valid_selector,
+    version_key,
+)
 from harness_core.errors import HarnessError
 from harness_core.late import day
 from harness_core.neighbours_list import World
@@ -112,8 +119,7 @@ def decide(
     if tool == BULK:
         answer = _direct(config, wish, tool, call, thread, now)
     else:
-        if wish.provider and start_provider.fixed(call, wish.provider):
-            wish = start_provider.Preference()
+        wish = start_provider.for_call(wish, call)
         answer = _decide(config, payload, tool, call, thread, now, deadline, wish)
     notice = wish.warning
     if wish.provider and answer:
@@ -179,6 +185,8 @@ def writer(
     now: float,
     original: str = "",
     requested: Row | None = None,
+    *,
+    required: bool = False,
 ) -> Row:
     eligible: dict[str, Row] = {}
     for target in said.get("fresh", {}).get("writer", ()):
@@ -191,6 +199,8 @@ def writer(
             requested = requested | {"model": eligible[named]["model"]}
         if _offered(said, requested, now):
             eligible[named] = requested
+    if required:
+        return eligible.get(provider, {})
     return (
         eligible.get(provider)
         or eligible.get(named)
@@ -219,11 +229,27 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
         offers: dict[str, Row] = {}
         warning = ""
 
+        @cache
+        def confirmed(machine: str) -> Row:
+            from harness_core import goes_on
+
+            said = offers[machine]
+            if wish.provider not in said.get("providers", ()):
+                return {}
+            if machine == here:
+                if wish.provider in goes_on.reserved_for_readers():
+                    return {}
+                catalog = Catalog(max_age_hours=DEFAULT_MAX_AGE_HOURS)
+                return catalog.resolve(wish.provider, "default").get("target", {})
+            for target in said.get("fresh", {}).get("writer", ()):
+                if target["providerInstanceId"] == wish.provider:
+                    return target
+            return {}
+
         def change(one: Row) -> Row:
             nonlocal warning
-            if (tool == BULK and start_provider.fixed(one, wish.provider)) or one.get(
-                "scratch"
-            ):
+            choice = start_provider.for_call(wish, one) if tool == BULK else wish
+            if not choice.provider or one.get("scratch"):
                 return one
             helper = tool != LAUNCH
             dest = one.get("target", {}) if helper else one
@@ -244,9 +270,14 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
                 now,
                 instance,
                 start_provider.requested(one, helper, instance),
+                required=choice.required,
             )
             if target.get("providerInstanceId") != wish.provider:
-                warning = f"{wish.provider} is unavailable for new work here."
+                warning = (
+                    warning or f"{wish.provider} is unavailable for new work here."
+                )
+                if choice.required and not (target := confirmed(machine)):
+                    warning = f"Harness could not confirm a model for {wish.provider}. T3 may use the caller's provider. Specify a {wish.provider} model to keep this request on {wish.provider}."
             if not target:
                 return one
             return start_provider.apply(one, target, helper)
@@ -1415,7 +1446,9 @@ def _place(
 
     def limit(said: Row, where: str) -> str:
         if provider:
-            selected = writer(said, provider, now, instance, chosen_model)
+            selected = writer(
+                said, provider, now, instance, chosen_model, required=wish.required
+            )
             if not selected:
                 return "no eligible writer is available"
             targets[where] = selected
