@@ -21,6 +21,7 @@ _FIELDS: Final = ("environment_id", "label", "access", "expires_at")
 _ACCESS: Final = ("read-only", "approval-required", "auto-accept-edits", "auto", "full-access")
 _DNS_LABEL: Final = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _SSH_FIELD: Final = re.compile(rb"\s*(include|host|hostname|match)(?:\s*=\s*|\s+|$)(.*)", re.I)
+_STATUS_S: Final = 2
 
 
 class Link(NamedTuple):
@@ -129,14 +130,27 @@ def _tailscale_program() -> str | None:
     return None
 
 
+def _status_command(program: str) -> tuple[list[str], str | None]:
+    status = [program, "status", "--json"]
+    if not program.endswith(".exe"):
+        return status, None
+    cwd = os.path.dirname(program)
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    manager = shutil.which("systemd-run")
+    if not manager or not runtime or not (Path(runtime) / "systemd/private").is_socket():
+        return status, cwd
+    launch = [manager, "--user", "--quiet", "--pipe", "--wait", "--collect", f"--property=RuntimeMaxSec={_STATUS_S}s"]
+    return [*launch, f"--working-directory={cwd}", "--", *status], None
+
+
 def _tailscale() -> _Peers:
     found = _Peers({}, {})
     try:
         program = _tailscale_program()
         if not program:
             return found
-        cwd = os.path.dirname(program) if program.endswith(".exe") else None
-        result = subprocess.run([program, "status", "--json"], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
+        command, cwd = _status_command(program)
+        result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=_STATUS_S, check=True)
         status = _mapping(json.loads(result.stdout))
     except OSError, subprocess.SubprocessError, ValueError, RecursionError, HarnessError:
         return found
