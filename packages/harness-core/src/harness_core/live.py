@@ -11,13 +11,13 @@ import threading
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from harness_core import (
     calm_git,
@@ -43,6 +43,9 @@ from harness_core.leak import registration
 from harness_core.leak.repository import Repository
 from harness_core.run_service import Stop
 from harness_core.threads import Address
+
+if TYPE_CHECKING:
+    from harness_core import landing
 
 type Row = dict[str, Any]
 
@@ -100,6 +103,10 @@ class Plan(NamedTuple):
     line: str = ""
     limit_s: int = 1800
     aside: tuple[str, ...] = ()
+    staging: str | Literal[True] = ""
+    repositories: tuple[str, ...] = ()
+    promotion: str = "manual"
+    via: str = ""
 
 
 class Unseen(HarnessError):
@@ -165,9 +172,12 @@ def read(table: Mapping[str, Any]) -> Plan:
         "on",
         "line",
         "limit",
+        "staging",
+        "promotion",
+        "via",
     )
     for key, value in table.items():
-        if key == "aside":
+        if key in ("aside", "repositories"):
             if not isinstance(value, list) or not all(isinstance(x, str) and x for x in cast(list[object], value)):
                 raise _wrong(key, "expected_a_list_of_paths")
         elif key not in texts:
@@ -182,7 +192,20 @@ def read(table: Mapping[str, Any]) -> Plan:
         raise _wrong("limit", "expected_a_time_such_as_30m")
     said = {key: str(table[key]) for key in texts if key in table and key != "limit"}
     seconds = int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
-    return Plan(**{**said, "yes": yes}, limit_s=seconds, aside=tuple(table.get("aside", ())))
+    how = Plan(**{**said, "yes": yes}, limit_s=seconds, aside=tuple(table.get("aside", ())), repositories=tuple(table.get("repositories", ())))
+    if how.repositories and not how.staging:
+        if len(how.repositories) < 2:
+            raise _wrong("repositories", "expected_a_multi_repository_hand_in_or_staging_file")
+        how = how._replace(staging=True)
+    if "promotion" in table and not how.staging or how.promotion not in ("manual", "predict", "automatic"):
+        raise _wrong("promotion", "expected_manual_predict_or_automatic_with_staging")
+    if bool(how.staging) != bool(how.repositories) or how.staging and not all((how.put, how.seen, how.back, how.look, how.check, how.line)):
+        raise _wrong("staging", "expected_repositories_line_check_put_seen_back_look")
+    if how.promotion == "automatic" and how.yes != NOBODY:
+        raise _wrong("yes", "automatic_promotion_requires_nobody")
+    if how.via and (how.staging or how.put or how.seen or not how.line):
+        raise _wrong("via", "expected_only_a_line_and_no_deployment")
+    return how
 
 
 def plan(root: Path) -> Plan:
@@ -205,14 +228,16 @@ def call(
     *,
     leaves: bool = False,
     stop: Stop | None = None,
+    starting: AbstractContextManager[None] | None = None,
 ) -> Said:
     env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}
     began = time.monotonic()
     with log.open("ab") as out:
         start = out.tell()
-        its = subprocess.Popen(
-            ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
-        )
+        with starting or nullcontext():
+            its = subprocess.Popen(
+                ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+            )
         if stop:
             stop.then(partial(_leave, its))
         code: int | None = None
@@ -287,6 +312,17 @@ def places(root: Path, how: Plan, log: Path) -> Seen:
 
 
 def seen(root: Path) -> str:
+    from harness_core import live_release, live_setup
+
+    how = plan(root)
+    if not live_setup.permitted(paths.resolve(), root, how):
+        raise Unseen("live_setup", live_setup.WAIT)
+    if how.staging or how.via:
+        primary, index = live_release.member(root, how)
+        project = live_release.Project(Go(primary, ""))
+        full, _, status, _ = project.seen("production")
+        live_release.require(status == "ok", "Production is not confirmed.")
+        return full.commits[index]
     folder = store(paths.resolve(), root).parent
     log = folder / f"asked-{token_hex(3)}.log"
     try:
@@ -428,17 +464,21 @@ def _said(
     answers = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=its.reads.answered())
     if how.line and not how.line.startswith(REMOTE):
         lands = landing.Lands(config, root)
-        pieces = lands.joins(tip)
-        answers |= lands.refused(its, tip, pieces)
-        removed = {x for piece in pieces if piece.back for x in piece.commits if x in since}
-        for join in removed:
-            for x in _under(join, since) - _under(since[join].parents[0], since):
-                answers[x] = who_read.Answer(who_read.YES, "taken off", [])
-        returned = {x.tip for x in pieces if x.commit in lands.checked and (read := its.reads.of(x.tip)) and read.state == readings.FIX}
-        for x in (lands.checked | returned) & answers.keys():
-            if answers[x].state == who_read.NOBODY:
-                answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
+        joined(lands, its, tip, since, answers)
     return answers, [why for why, _ in its.silent.values()]
+
+
+def joined(lands: landing.Lands, its: landing.Said, tip: str, since: Mapping[str, _Commit], answers: dict[str, who_read.Answer]) -> None:
+    pieces = lands.joins(tip)
+    answers |= lands.refused(its, tip, pieces)
+    removed = {x for piece in pieces if piece.back for x in piece.commits if x in since}
+    for join in removed:
+        for x in _under(join, since) - _under(since[join].parents[0], since):
+            answers[x] = who_read.Answer(who_read.YES, "taken off", [])
+    returned = {x.tip for x in pieces if x.commit in lands.checked and (read := its.reads.of(x.tip)) and read.state == readings.FIX}
+    for x in (lands.checked | returned) & answers.keys():
+        if answers[x].state == who_read.NOBODY:
+            answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
@@ -530,9 +570,9 @@ def _there(command: str, at: Path) -> bool:
     return asked.returncode == 0
 
 
-def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
+def first(root: Path, how: Plan, old: str, new: str, log: Path, *, source_only: bool = False) -> list[str]:
     wrong = list[str]()
-    for name in ("put", "seen", "back", "check"):
+    for name in () if source_only or how.via else ("put", "seen", "back", "check"):
         command = getattr(how, name)
         if not command and name in ("put", "seen"):
             wrong.append(f"`{name}` is missing in [live].")
@@ -655,6 +695,12 @@ class Go:
         self.stop = Stop()
 
     def all(self) -> list[Run]:
+        from harness_core import live_setup
+
+        if self.how.staging or self.how.via:
+            raise Unseen("live_staging", "Use the complete release at its staging repository.")
+        if not live_setup.permitted(self.config, self.root, self.how):
+            raise Unseen("live_setup", live_setup.WAIT)
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
@@ -1233,13 +1279,16 @@ def mine(config: paths.HarnessPaths, how: Plan) -> bool:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    from harness_core import landing, older
+    from harness_core import landing, live_pair, live_setup, older
 
-    config = paths.resolve()
-    for root in {*older.repositories(state).values()}:
+    config, roots = paths.resolve(), older.repositories(state)
+    live_setup.look(config, world, roots, now)
+    ids = {root: repo for repo, root in roots.items()}
+    for root in ids:
         with suppress(HarnessError, OSError):
-            if how := _goes_live(root):
-                landing.begins(config, root, now)
+            if (how := _goes_live(root)) and live_setup.permitted(config, root, how, world):
+                since = live_pair.since(root, how, ids, world, now) if how.staging is True or how.via else now
+                landing.begins(config, root, since)
                 if mine(config, how):
                     if how.put:
                         due(config, root, how, world, now)
@@ -1247,7 +1296,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
 
 
 def hears(state: Path, now: float) -> None:
-    from harness_core import landing, neighbours_list, older, readings
+    from harness_core import landing, live_setup, neighbours_list, older, readings
 
     broken = (*neighbours.broken(), LookupError, TypeError)
     config, roots = paths.resolve(), set[Path]()
@@ -1262,13 +1311,13 @@ def hears(state: Path, now: float) -> None:
             roots = {*older.repositories(state).values()}
     for root in roots:
         with suppress(*broken):
-            if (how := _goes_live(root)) and mine(config, how):
+            if (how := _goes_live(root)) and mine(config, how) and live_setup.permitted(config, root, how):
                 # harness: allow-loop-io the few projects that go live by themselves, once for each yes
                 landing.due(config, root, now)
 
 
 def goes_by_itself(how: Plan) -> bool:
-    return bool(how.put and how.seen) or how.line.startswith(REMOTE)
+    return bool(how.put and how.seen or how.via) or how.line.startswith(REMOTE)
 
 
 def _goes_live(root: Path) -> Plan | None:
@@ -1280,6 +1329,11 @@ def _goes_live(root: Path) -> Plan | None:
 
 
 def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, now: float) -> None:
+    if how.staging:
+        from harness_core import staging
+
+        staging.due(config, root, how, now)
+        return
     last = store(config, root).with_name(_LOOKED)
     before = cast(Row, files.read_state(last, default={}))
     for one in runs(config, root):
@@ -1317,8 +1371,10 @@ def busy(lock: Path) -> bool:
         return True
 
 
-def begin(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
+def begin(root: Path, *, ahead: bool = False, lands: bool = False, visit: str = "") -> None:
     call_ = [sys.executable, "-m", "harness_cli", "live", "--workspace", str(root), "go", "--by-itself", *["--ahead"] * ahead, *["--lands"] * lands]
+    if visit:
+        call_.extend(["--visit", visit])
     if manager := shutil.which("systemd-run"):
         names = [
             f"--setenv={k}={v}"

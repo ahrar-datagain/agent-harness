@@ -43,6 +43,7 @@ LEADS: Final = "harness desk take-over project"
 _THREAD: Final = re.compile(r"(?:mcp|thread|node|import):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
 OF_TICKETS: Final = ("ticket:", "start:")
 LANDS: Final = "landing:"
+PAIRED: Final = "live.pair."
 NOTICED: Final = "harness:noticed:"
 KINDS: Final = {
     WORD: "NEEDS YOUR WORD",
@@ -562,15 +563,27 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
 _SUBJECT: Final = re.compile(rf"(?:own:|taken:)?([0-9a-f]{{{_KEY_SIZE}}}|[0-9a-f]{{6}})(?=\.|$)")
 
 
-def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float) -> Row:
+def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float, lines: Sequence[Row] = ()) -> Row:
 
     def gone(name: str) -> bool:
         its = _SUBJECT.match(name)
         return bool(named and its and its[1] not in named)
 
-    held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)}
+    pairs = {name for name in marks if name.startswith(PAIRED)}
+    held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)} - pairs
     whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}
-    read = sorted(marks.keys() - held, key=lambda name: -marks[name][3])
+    if pairs:
+        by_tip = {(name.rpartition(".")[2], marks[name][0]): name for name in pairs}
+        for line in lines:
+            if not line["ready"] or not line["tip"]:
+                continue
+            at = line.get("said") or line["at"]
+            sqlite_times = (at, math.nextafter(at, -math.inf), math.nextafter(at, math.inf))
+            for seen in sqlite_times:
+                if name := by_tip.get((line["tip"], seen)):
+                    whole[name] = marks[name]
+                    break
+    read = sorted(marks.keys() - held - pairs, key=lambda name: -marks[name][3])
     return whole | {name: marks[name] for name in read[: max(2 * MOST, 4 * MOST - len(whole))]}
 
 
@@ -604,7 +617,7 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        "marks": _needed(said["marks"], named, now),
+        "marks": _needed(said["marks"], named, now, lines),
         "heirs": said["heirs"],
     }
 

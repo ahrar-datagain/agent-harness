@@ -9,8 +9,10 @@ from invented import ENV, HOME, SHOP, TREES, git, harness, note, shop, t3
 
 from harness_core import (
     change_page,
+    desk,
     gc,
     live,
+    live_setup,
     neighbours,
     neighbours_look,
     paths,
@@ -182,3 +184,12 @@ with sqlite3.connect(store) as db:
 gc.hourly(config)
 for name in ("t3-one", "t3-three"):
     note("5-clean", f"{name} still here: {(TREES / name).exists()}")
+
+lead = threads.machine(), "mcp:lead"
+if desk.world(config.state, lead[0]).now((desk.PART, first)) != lead:
+    desk.leads(config.state, desk.world(config.state, lead[0]), lead, [first], time.time())
+world = desk.world(config.state, lead[0])
+live_setup.look(config, world, {first: SHOP}, time.time())
+harness("6-setup", "desk", me=lead[1])
+harness("6-setup", "live", "prepare", "--help", me=lead[1])
+harness("6-setup", "live", "allow", me=lead[1])

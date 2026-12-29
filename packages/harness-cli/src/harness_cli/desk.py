@@ -294,6 +294,13 @@ def _beside(opts: argparse.Namespace, state: Path, mine: Address, now: float, wo
         results[repo.name] = answer | {"branch": head[0], "tip": head[1]}
         for line in more:
             lines.setdefault(line, []).append(repo.name)
+    if len(picked) > 1:
+        from harness_core import live_pair
+
+        ids, missing = parity.apart(picked, own_changes.identity)
+        parts = {ids[repo]: picked[repo][1] for repo in ids}
+        if not missing and len(parts) == len(picked) and all(parts):
+            live_pair.record(state, parts, now)
     taken = ", ".join(f"{repo.name} {tip[:12]}" for repo, (_, tip) in picked.items())
     details = [line if len(in_) == len(picked) else f"{', '.join(in_)}: {line}" for line, in_ in lines.items()]
     return {"ok": True, "repositories": results, "uncommitted": left}, [f"Handed in {taken}.{note}", *details]
