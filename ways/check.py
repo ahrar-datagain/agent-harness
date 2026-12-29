@@ -10,6 +10,7 @@ git("commit", "-qam", "Prices go up")
 (SHOP / "src/orders.py").write_text(
     "import time\n\n\ndef load(db, ids):\n    out = []\n    for one in ids:\n        out.append(db.execute('SELECT * FROM orders WHERE id = ?', (one,)).fetchone())\n    return out\n"
     "\n\ndef paid(db, one, until):\n    while time.monotonic() < until:\n        if db.execute('SELECT 1 FROM paid WHERE id = ?', (one,)).fetchone():\n            return True\n        time.sleep(0.2)\n    return False\n"
+    "\n\ndef empty(db):\n    for table in ('orders', 'paid'):\n        db.execute(f'DELETE FROM {table}')\n"
 )
 (SHOP / "src/quiet.py").write_text("try:\n    import prices\nexcept Exception:\n    pass\n")  # fmt: skip
 harness("2-faults", "verify-changed", "src/orders.py", "src/quiet.py")
