@@ -453,7 +453,7 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         what = "is worse and still live" if last.new == old else "went back, and it is in what comes next"  # fmt: skip
         waits = {f"{last.new[:9]} {what}. That goes on with a commit that says `Mends: {last.key}` or takes it back, or by hand.": None} | waits  # fmt: skip
         commit = ""
-    if commit == tip and all(_aside(how, file) for x in _under(commit, since) for file in since[x].files):  # fmt: skip
+    if commit == tip and all(_aside(how, file) for x in under(commit, since) for file in since[x].files):  # fmt: skip
         waits["Nobody would notice anything of it, so it goes along with the next version."] = None  # fmt: skip
         commit = ""
     return Ready(commit, len(since), tuple(waits), tuple(since))
@@ -485,10 +485,10 @@ def _barred(config: paths.HarnessPaths, root: Path, old: str, commit: str, since
     for last in reversed(runs(config, root)):
         settled |= last.new == old and last.state == LIVE
         if last.new == old and last.state == NO_WAY and not settled:
-            new = {x: since[x] for x in _under(commit, since)}
+            new = {x: since[x] for x in under(commit, since)}
             return None if _mended(last, new, between(root, last.old, last.new)) else last  # fmt: skip
         if last.new in since and last.state in (BACK, NO_WAY):
-            inside, its = _under(commit, since), _under(last.new, since)
+            inside, its = under(commit, since), under(last.new, since)
             return last if last.new in inside and not _mended(last, {x: since[x] for x in inside - its}, its) else None  # fmt: skip
     return None
 
@@ -522,7 +522,7 @@ def needs_nobody(how: Plan, one: _Commit) -> bool:
     return all(Path(file).suffix in _LOOKS_ONLY or _aside(how, file) for file in one.files)  # fmt: skip
 
 
-def _under(tip: str, since: Mapping[str, _Commit]) -> set[str]:
+def under(tip: str, since: Mapping[str, _Commit]) -> set[str]:
     found, todo = set[str](), [tip]
     while todo:
         if (one := todo.pop()) in since and one not in found:

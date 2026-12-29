@@ -136,6 +136,8 @@ of this holds:
 2. **Nobody holds it:** no no, wherever it was said, no `harness desk stop`, and no *don't* about it, from its writer or to them. A machine of its writer,
    their lead or its reader that isn't heard could have one, so it waits for that too. The same for any machine that says of itself that it can't read
    right now what was said there. One that is only away for the night holds up nobody else's work.
+   What a piece brings along belongs to the first hand-in that has it. So that one's stop and *don't* hold this piece as well, and "nobody has to read
+   it" counts only for what belongs to the piece of which it was said.
 3. **It joins today's main line without a clash.** A join that nobody had to change by hand needs no reading of its own. A clash that somebody has
    solved does, also if they took one side as it was: that can take out what the main line had.
    Where `merge=union` in `.gitattributes` hid a clash and brought back what one side had taken out, that is one.

@@ -12,6 +12,7 @@ import time
 from collections.abc import Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from itertools import chain
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -42,7 +43,7 @@ _TRIES: Final = 5
 _PAUSE_S, _MERGED = 30, 200
 _RED, _CLASH, _ALONG = "red", "clash", "along"
 _ANEW: Final = "commit, and hand it in once more"
-_DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}"}  # fmt: skip
+_DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once that is settled. Or take it out, {_ANEW}"}  # fmt: skip
 
 
 class Said(NamedTuple):
@@ -147,20 +148,32 @@ class Lands:
         return world.trouble
 
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
-        """Each of these that has its yes or needs none, and why it can't go all the same."""
+        """Each of these that has its yes or needs none, and why it can't go all the same. What it brings along belongs to the first hand-in
+        that has it: that one's stop and *don't* count, and whether nobody has to read it."""
         found, answered = list[Piece](), its.reads.answered()
+        handed = dict[str, list[desk.Line]]()
+        for x in its.world.lines:
+            if x.ready:
+                handed.setdefault(x.tip, []).append(x)
         for one in some:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
-            plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
-            nobody = any(x and not x.target and not x.joined for x in plans)
-            if state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
+            its_own = {tip: handed[tip] for tip in new if tip in handed} | {one.tip: one.lines}  # fmt: skip
+            nobody, seen = set[str](), set[str]()
+            for tip, lines in its_own.items():
+                plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in lines]
+                if any(x and not x.target and not x.joined for x in plans):
+                    nobody |= live.under(tip, new) - seen
+                seen |= live.under(tip, new)
+            if state != readings.GO and (state != readings.VOID or one.tip not in nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
                 continue
             kind, why = "", self.held(its, one)
+            if not why and (why := self.held(its, one._replace(lines=[*chain(*its_own.values())]))):  # fmt: skip
+                kind, why = _ALONG, f"it brings something along: {why}"
             if not why:
                 answers = who_read.answers(self.state, self.root, [*new], [line], its.words, time.time(), lets_in=True, answered=answered)  # fmt: skip
                 no = [x[:9] for x, its_ in answers.items() if its_.state in (who_read.NO, who_read.LOOK)]  # fmt: skip
-                unread = [x[:9] for x, its_ in answers.items() if its_.state == who_read.NOBODY and not nobody and not live.needs_nobody(self.how, new[x])]  # fmt: skip
+                unread = [x[:9] for x, its_ in answers.items() if its_.state == who_read.NOBODY and x not in nobody and not live.needs_nobody(self.how, new[x])]  # fmt: skip
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
                 kind = _ALONG if why else ""
             found.append(one._replace(title=live.titled(new), why=why, kind=kind))
