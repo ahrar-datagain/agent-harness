@@ -36,6 +36,7 @@ from harness_core import (
     packet,
     paths,
     places,
+    reading_order,
     readings,
     stopped,
     t3_runs,
@@ -893,7 +894,8 @@ class _Go:
         id_ = token_hex(4)
         order = f"{readings.OURS}{id_}"
         number = step.before.reader[1] if step.before else order
-        text = readings.task(id_, hand.unit, piece, step, called)
+        order_ = reading_order if piece.repo in reading_order.HERE_FIRST else readings
+        text = order_.task(id_, hand.unit, piece, step, called)
         model = {"instanceId": place.target["providerInstanceId"], "model": place.target["model"], "options": [{"id": key, "value": value} for key, value in place.target.get("options", {}).items()]}  # fmt: skip
         new = move_t3.New(order, number, place.project, readings.title(id_, hand.unit, step), text, model, "", False, "")  # fmt: skip
         about: Row = {

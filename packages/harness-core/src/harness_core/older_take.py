@@ -35,7 +35,11 @@ from harness_core.neighbours_list import digest
 from harness_core.older import FOUND, Row, Word
 from harness_core.older_read import Finding, Said
 
-MARKS: Final = (f"## {readings.OLDER}", f"## {readings.SAME_DAY}", "READY ", ".md")
+MARKS: Final = (
+    *(f"## {one}" for one in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH)),
+    "READY ",
+    ".md",
+)
 KEPT_S: Final = 30 * 86_400
 _ANSWERS: Final = re.compile(
     r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b|\W*VERDICT \w+ (?:GO|FIX) [0-9a-f]{40,64}\b)"

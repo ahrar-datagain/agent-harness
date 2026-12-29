@@ -102,9 +102,10 @@ def given(key: str, its: Sequence[older.Fault], due: bool, several: bool = False
         [
             head,
             *rows,
-            "Look first whether each is real. What has one cause is repaired once, at the place where they meet. If you are changing such a function "
+            "Do the steps of each first. What doesn't happen, or what nothing here has, gets no code: "
+            f'`harness older no {its[0].id} "because ..."`. What has one cause is repaired once, at the place where they meet. If you are changing such a function '
             f"now, repair it in your piece, else in a commit of its own. On a line of its own in the message of that commit: `Mends: {its[0].id}`. "
             "Its line in the ticket is ticked by itself once that is live.",
-            f'If one is no fault: `harness older no {its[0].id} "because ..."`. If you can\'t take them, tell your lead now, so that somebody else does.',
+            "If you can't take them, tell your lead now, so that somebody else does.",
         ]
     )

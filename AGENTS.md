@@ -40,6 +40,7 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 - **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
 - **Before a change of what the harness says to agents goes out:** `harness bench try` runs it [on work that really happened](docs/bench.md).
 - **"Is it getting better?":** `harness numbers`, [this week against the week before](docs/numbers.md) for each project. `harness numbers why` when one got worse.
+- **To use a change beside the version before:** `harness ways try BASE..TIP` lays out both, [with a copy of what is really there](docs/ways.md#both-versions-to-use-by-hand).
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **You have mended a mistake that a program could see:** `harness older rule RULE.yml` tries [your rule on your repair](docs/code-rules.md#a-rule-out-of-a-repair).
 - **Ready, stuck, or the owner's word is needed:** `harness desk say`. [Your lead reads it](docs/desk.md), and "ready" [brings the reader](docs/readings.md).

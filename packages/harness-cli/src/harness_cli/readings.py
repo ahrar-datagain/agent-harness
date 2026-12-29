@@ -22,6 +22,7 @@ from harness_core import (
     handed,
     kept_messages,
     neighbours,
+    older,
     own_changes,
     parity,
     paths,
@@ -489,11 +490,18 @@ def run(argv: Sequence[str]) -> int:
     out = [_counts(f"The last {args.days} days", this), _counts("As many days before", before)]  # fmt: skip
     if this["causes"]:
         out.append("What they waited for: " + ", ".join(f"{fresh_readers.CAUSES.get(code, code)} ({n})" for code, n in this["causes"].items()) + ".")  # fmt: skip
+    try:
+        past = [one.how for one in older.past(config.state, desk.world(config.state, threads.machine()))]  # fmt: skip
+    except readings.broken() as exc:
+        past, missing = [], [*missing, f"the findings that are over, unread here: {threads.one_line(str(exc), 120)}"]  # fmt: skip
+    none = past.count(older.NONE)
+    ended = none + past.count(older.LIVE)
+    out += [f"Of the last {ended} findings that are over, {none} were no fault."] if ended else []  # fmt: skip
     out += ["No reader is known of:"] if open_ else []
     out += [f"  {one.unit}, {one.tip[:12]}, for {neighbours.since(now - one.at)}{f': {one.why}' if one.why else ''}" for one in open_]  # fmt: skip
     out += ["Not in it:", *(f"  {one}" for one in missing)] if missing else []
     if args.json:
-        out = [json.dumps({"ok": True, "days": args.days, "now": this, "before": before, "open": [one._asdict() for one in open_], "missing": missing})]  # fmt: skip
+        out = [json.dumps({"ok": True, "days": args.days, "now": this, "before": before, "open": [one._asdict() for one in open_], "missing": missing, "findings": {"over": ended, "no_fault": none}})]  # fmt: skip
     print("\n".join(out))
     return 0
 
