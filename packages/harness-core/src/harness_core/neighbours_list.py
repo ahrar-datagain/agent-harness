@@ -53,6 +53,7 @@ NEW: Final = (
     "when the commit of each reading was handed in",
     "since when a turn that hasn't begun waits for its start",
     "since when a machine can't read what stands in its list from before",
+    "a question or a stopped thread of a kind that only a newer harness knows",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -456,13 +457,9 @@ def _desk(said: Any) -> Row:
         }
 
     def stop(row: Row) -> Row:
-        from harness_core.desk import LIMIT, STOPPED, WENT
-
-        if row["kind"] not in (STOPPED, LIMIT, WENT):
-            raise ValueError("no such kind")
         return {
             **{"id": _id(row["id"]), "thread": _id(row["thread"])},
-            "kind": str(row["kind"]),
+            "kind": _texts(20)(row["kind"]),
             **{"unit": _texts(160)(row["unit"]), "text": _texts(400)(row["text"])},
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},

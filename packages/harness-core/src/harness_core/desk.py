@@ -274,7 +274,10 @@ class Line(NamedTuple):
 
 
 class Ask(NamedTuple):
-    """What cannot wait. `over` is when whoever said it took it back. What was seen from `OUTSIDE` ends with the state."""
+    """What cannot wait. `over` is when whoever said it took it back. What was seen from `OUTSIDE` ends with the state.
+
+    `ways` are the providers with which whoever waits for a reader can let it go on, and `word` is whether its machine does what they say
+    of it (`go_on`), or None if it has a harness that doesn't know that. `called` is the kind that only a newer harness knows."""
 
     id: str
     sender: Address
@@ -286,12 +289,11 @@ class Ask(NamedTuple):
     at: float
     over: float
     when: float
-    # With what whoever waits for a reader can let it go on, and whether its machine does what they say of it (`go_on`). None, if it
-    # has a harness that doesn't know that.
     ways: Sequence[str] = ()
     word: bool | None = None
     route: str = ""
     original: Address | None = None
+    called: str = ""
 
 
 class Mark(NamedTuple):
@@ -739,15 +741,10 @@ def everywhere(
     }
 
 
-def _kind(row: Row) -> Row:
-    """What an ask counts as here. A newer harness can have written a kind that this one doesn't know. It can't wait either, so it is a
-    question to its lead, and its own word for it stands behind it."""
-    if row["kind"] in KINDS:
-        return {}
-    return {
-        "kind": WORD,
-        "text": f"{row['text']} (a newer harness calls this “{row['kind']}”)",
-    }
+def _known(ask: Ask, kinds: Collection[str], usual: str) -> Ask:
+    """A newer harness can have written a kind that nobody here knows. It can't wait either, so it counts as the `usual` one, and `asked`
+    shows its own word for it."""
+    return ask if ask.kind in kinds else ask._replace(kind=usual, called=ask.kind)
 
 
 def _add(world: World, machine: str, said: Row, shift: float) -> None:
@@ -768,13 +765,13 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     for row in said.get("asks", ()):
         whose = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
         about = (
-            {"route": "", "original": None}
+            {"route": "", "original": None, "called": ""}
             | row
             | whose
             | {"lead": address(row["lead"]), "ways": (), "word": None}
-            | _kind(row)
         )
-        world.asks.append(Ask(**{name: about[name] for name in Ask._fields}))
+        ask = Ask(**{name: about[name] for name in Ask._fields})
+        world.asks.append(_known(ask, KINDS, WORD))
     for old, new, when in said.get("heirs", ()):
         if old.startswith(LED):
             if (
@@ -821,10 +818,11 @@ def _until(seconds: float) -> str:
 
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
+    """The threads of this machine that stand still. A reader of ours is left out, because another one takes its place by itself. One that
+    may go on by itself is told only after that. Whoever gave a thread its last work hears of it too."""
     from harness_core import readings
 
     for row in said.get("stops", ()):
-        # Another one takes the place of a reader of ours by itself. An older harness reports it, and nobody has to wake it.
         if row["thread"].startswith(readings.OURS):
             continue
         resets, when = row["resets"] and row["resets"] + shift, row["at"] + shift
@@ -836,13 +834,12 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
             said_, again = f"{said_}. It goes on by itself in {_until(left)} at the latest, at {clock(resets)}", ITSELF  # fmt: skip
         elif left > 0:
             said_ += f", room again in {_until(left)} at the latest"
-        # Nobody need hear of it before then, because it may go on by itself.
         if row.get("until"):
             when = max(when, row["until"] + shift - STOOD_S)
         what = row["kind"], said_, again, row["at"], 0, when, row.get("ways", ()), row.get("word")  # fmt: skip
-        # Whoever gave it its last work waits for it too.
         for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):  # fmt: skip
-            world.asks.append(Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what))  # fmt: skip
+            ask = Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what)
+            world.asks.append(_known(ask, OUTSIDE, STOPPED))
 
 
 def _pieces(state: Path, world: World, wait: float) -> None:
@@ -2015,6 +2012,8 @@ def _all_the_same(text: str, *asks: Ask) -> str:
 
 
 def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
+    if ask.called:
+        ask = ask._replace(text=f"{ask.text} (a newer harness calls this “{ask.called}”)")  # fmt: skip
     state = world_.states.get(ask.sender, "")
     ago, way = since(now - ask.when), neighbours.send(*ask.sender, state)
     if ask.kind == RESTS:
