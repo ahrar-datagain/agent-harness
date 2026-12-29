@@ -80,7 +80,8 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
     if not commits:
         raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")  # fmt: skip
     words_, missing = who_read.known(state, now)
-    found = who_read.answers(state, repo, commits, below, words_, now)
+    answered = readings.known(state, desk.world(state, mine[0]), now).answered()
+    found = who_read.answers(state, repo, commits, below, words_, now, answered=answered)  # fmt: skip
     here = neighbours.name_here(state) or "this machine"
 
     def told(w: who_read.Word) -> Row:
@@ -96,7 +97,6 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
         out.append(f"{called[row['state']]}: {row['commit'][:10]} {row['title'][:90]}")
         for w in row["words"][:2]:
             who = " ".join(filter(None, (w["provider"], w["model"], "on", w["machine"])))  # fmt: skip
-            # The ID of a message is long and says nothing. Whoever wants to read it opens the thread.
             where = f"{w['where']}:{w['line']}" if w["where"].startswith("/") else f"a message of {w['thread']}"  # fmt: skip
             out.append(f"    {'yes' if w['yes'] else 'no'}, {who_read.clock(w['at'])}, {w['piece'] or 'without a name'}: {where} ({who})")  # fmt: skip
         if row["how"]:

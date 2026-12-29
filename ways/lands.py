@@ -8,7 +8,15 @@ from pathlib import Path
 
 from invented import ENV, HOME, SHOP, git, harness, note, shop, t3
 
-from harness_core import live, neighbours, neighbours_look, paths, readings
+from harness_core import (
+    live,
+    neighbours,
+    neighbours_look,
+    paths,
+    readings,
+    threads,
+    who_read,
+)
 
 shop()
 t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))  # fmt: skip
@@ -48,8 +56,15 @@ def look() -> None:
     neighbours_look.look(config, asked=neighbours.asked(config.state), memory=neighbours_look.Memory())  # fmt: skip
 
 
+def catch_up() -> None:
+    """A new home reads what was said in steps, and nothing lands before it is through."""
+    while any(one.itself for one in who_read.heard(config.state, time.time())[1]):
+        who_read.look(config.state, threads.machine(), time.time(), at_once=True)
+
+
 look()
 look()
+catch_up()
 tips, rows = dict[str, str](), list[dict[str, object]]()
 for n, (name, said) in enumerate({"one": "go", "two": "fix", "three": "go"}.items()):
     at = HOME / name

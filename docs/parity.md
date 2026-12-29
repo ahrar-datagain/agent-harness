@@ -338,11 +338,13 @@ The look [every minute](neighbours.md) finds it, on the machine that [brings the
 1. **Our own reader has said yes to exactly this commit,** or [it needs none](readings.md#as-a-lead). Everything that it brings along has a yes as
    well. A `READY yes` that somebody has written into an answer lets nothing in, because nobody can tell who made the commit.
 2. **Nobody holds it:** no no, wherever it was said, no `harness desk stop`, and no *don't* about it, from its writer or to them. A machine of its writer,
-   their lead or its reader that isn't heard could have one, so it waits for that too.
-3. **It joins today's main line without a clash.** A join that nobody had to change by hand needs no reading of its own.
+   their lead or its reader that isn't heard could have one, so it waits for that too. The same for any machine that says of itself that it can't read
+   right now what was said there. One that is only away for the night holds up nobody else's work.
+3. **It joins today's main line without a clash.** A join that nobody had to change by hand needs no reading of its own. A clash that somebody has
+   solved does, also if they took one side as it was: that can take out what the main line had.
    Where `merge=union` in `.gitattributes` hid a clash and brought back what one side had taken out, that is one.
 4. **The full check is green on the joined state** (`check` in `[live]`, and what takes seconds). So the line only moves to what was checked, and the
-   release doesn't check the same tree again. The main ways decide after that whether it goes out.
+   release doesn't check the same tree again, unless the command of the check names `$LIVE`. The main ways decide after that whether it goes out.
 
 What is ready together goes as one. If that is red, they go one by one.
 

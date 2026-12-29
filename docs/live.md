@@ -58,9 +58,13 @@ sends anything. If something is wrong with it, its writer hears that at once. It
 counts only as what follows that one. What gets ready after it is looked at too, while there is time, and otherwise while the next one is watched. So a version that is
 ready goes out without waiting for one that came later.
 
-**What somebody sends or takes back by hand meanwhile stays.** If neither this version nor the one before it is live, right before `put` or before `back`, nothing
-is sent and nothing taken back. The run ends as "not out", and the lead reads what is live. A place that was away gets nothing
-either if the others have another version by then.
+**What somebody sends or takes back by hand meanwhile stays,** in each place for itself. It is asked again what is live, right before `put` and before `back`:
+
+- Somewhere another version runs than when it was looked at first: nothing is sent, and the run ends as "not out".
+- It is worse, and somebody has sent another one to some places: `back` runs only for the places that still have this one. If it doesn't know `$PLACE`, the lead decides.
+- It runs nowhere any more: nothing is taken back. If the version before it is there again, this one counts as gone back and waits for its repair.
+
+A place that was away gets nothing either if the others have another version by then.
 
 **It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
 Then the lead is asked at once. The same if nobody can say whether it is worse.

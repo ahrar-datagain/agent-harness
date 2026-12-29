@@ -686,7 +686,6 @@ class _Look:
                     open_[said["id"]].update(about["keys"])
             last = migration_view.kept(db, *(f"repo:{git}" for git in touched))
         repos: dict[str, Row] = {}
-        # What has failed before comes last, so that it holds up none of the others.
         for git in sorted(touched, key=lambda git: (git in self.failed, git)):
             before = last.get(f"repo:{git}", {})
             names = [*lines[git]]
@@ -695,11 +694,9 @@ class _Look:
             with self.step():
                 repo = self.tries(git, ask, before)
             if git in self.failed:
-                # At once, or a look that is cut off later would begin with it again.
                 self.keep({"failed": self.failed})
             if repo:
                 repos[git] = repo
-                # What every look needs of it. All that was made in one is kept apart, because it is much.
                 short[git] = {key: repo[key] for key in ("id", "lines")}
                 if repo != before:
                     self.keep({f"repo:{git}": repo})
@@ -727,7 +724,6 @@ class _Look:
         more["full"] = disk_said.alarm(self.config, self.now)
         more["pulls"] = pulls_ask.said(forgotten)
         more["versions"] = versions_
-        # Once in a minute as well.
         if offer is not kept.get("offer", (0.0, {}))[1]:
             from harness_core import versions
 
@@ -747,12 +743,10 @@ class _Look:
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what was handed out")
         led |= out_
-        # A child that has nothing out needs no word here: whatever is said of it goes to its lead.
         try:
             rested = threads.put_to_rest(out_ - open_ids, now - handed.KEPT_S)
         except OSError, sqlite3.Error, HarnessError:
             return self.troubled(seen._replace(trouble=threads.REST_UNKNOWN))
-        # The original triple must still fit the preceding reader.
         more["rested"] = {one.id: [one.state, int(one.finished), one.last] for one in rested}  # fmt: skip
         more["rested_info"] = {one.id: [one.title, one.began] for one in rested}
         more["moving"] = [one.id for one in (*seen.threads, *rested) if one.moving]
@@ -784,16 +778,13 @@ class _Look:
                 if name not in open_ids
             ]
         except OSError, sqlite3.Error, HarnessError:
-            # Who has stopped goes along with it, so that is missing as well.
-            broken |= {"could not read what lies on the desks of the leads", desk.NO_STOPS}  # fmt: skip
+            broken |= {desk.NO_DESK, desk.NO_STOPS}
         out: Row = {}
         try:
             out["jobs"] = handed.everywhere(state, now)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what was handed out")
         try:
-            # T3 can settle a remote helper before the next look. Only include launches that the other machine can
-            # identify in this exchange. The two reads can overlap, so an open or moving thread takes precedence.
             launches = more.get("desk", {}).get("led", {})
             completed = {
                 one.id: one
@@ -822,7 +813,7 @@ class _Look:
             readings.look_all(state, now)
             more["readings"] = readings.everywhere(state, now)
         except ValueError, OSError, sqlite3.Error, HarnessError:
-            broken.add("could not read which commits readers have")
+            broken.add(desk.NO_READINGS)
         try:
             who_read.look(state, seen.machine, now)
         except (*neighbours.broken(), TypeError, LookupError) as exc:
@@ -865,12 +856,10 @@ class _Look:
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
-            # Somebody has decided it, so nobody writes over it and it is named.
             broken.add("could not read which pull requests are to be left alone")
         with neighbours.writing(state) as db:
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
-            # No repository is called that, so it stands in no way of the question who works where (`neighbours_place._is_apart`).
             cannot_ += [(why, "older") for why in errors]
             news = _say_all(db, work, repos, short, heard, cannot_, more, out)
             here = {"id": seen.machine}
@@ -882,7 +871,6 @@ class _Look:
             if linked is not kept.get("linked", (0.0, {}))[1]:
                 keep(db, now, linked=linked)
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
-            # Who runs and who rests is said in a line as well, and need not be of this second.
             if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
                 self.memory.git = compare(db, state, seen.machine, now)
         return news

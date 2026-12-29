@@ -15,7 +15,7 @@ import json
 import re
 import shlex
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -310,6 +310,21 @@ class Known:
             or (one.tip in older and now(one.writer) == writer)
         ]
         return sorted(its, key=lambda one: one.when)
+
+    def answered(self) -> set[tuple[str, str]]:
+        """Each FIX with each GO whose reader was given its points: they began after it, on the same piece."""
+        its = defaultdict[tuple[str, str, Address], list[Reading]](list)
+        for one in self.readings:
+            if one.state in (GO, FIX):
+                its[one.unit, one.repo, self.world.now(one.lead)].append(one)
+        return {
+            (no.id, yes.id)
+            for some in its.values()
+            for no in some
+            if no.state == FIX
+            for yes in some
+            if yes.state == GO and yes.when >= no.ended
+        }
 
     def taken_over(self) -> dict[Address, str]:
         """Readers after whom another one has begun on the same piece, because their account was empty or they hadn't begun. Each with

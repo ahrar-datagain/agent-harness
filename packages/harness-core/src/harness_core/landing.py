@@ -43,11 +43,13 @@ _DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into 
 
 
 class Said(NamedTuple):
-    """All that was said of pieces, as it is known here at one moment."""
+    """All that was said of pieces, as it is known here at one moment. `silent`: which machines can have said something that isn't here, why,
+    and whether they say so themselves."""
 
     world: desk.World
     reads: readings.Known
     words: list[who_read.Word]
+    silent: dict[str, tuple[str, bool]]
 
     def facts(self) -> tuple[object, ...]:
         """What decides, without the times: those of another machine shift a little each time that it is heard."""
@@ -61,6 +63,7 @@ class Said(NamedTuple):
             {(x.place, x.line, x.nth, x.yes, x.ids) for x in self.words},
             {(name, bool(why)) for name, why in world.machines.items()},
             bool(world.trouble),
+            {*self.silent},
         )  # fmt: skip
 
 
@@ -82,14 +85,13 @@ class Piece(NamedTuple):
 def said(state: Path, now: float) -> Said:
     """All that is known now. A verdict is known here before the look has taken it for a word of its reader."""
     world = desk.world(state, threads.machine())
-    reads = readings.known(state, world, now, {x.tip for x in world.lines if x.ready and x.tip})  # fmt: skip
-    words, _ = who_read.known(state, now)
+    words, unheard = who_read.heard(state, now)
+    refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
+    reads = readings.known(state, world, now, refused | {x.tip for x in world.lines if x.ready and x.tip})  # fmt: skip
     there = {x.place for x in words}
-    words += [
-        who_read.Word(f"reading {x.id}", 1, 0, x.unit, x.state == readings.GO, (f"{x.base}..{x.tip}" if x.base else x.tip,), x.ended or x.when, x.reader, x.model)
-        for x in reads.readings if x.state in (readings.GO, readings.FIX) and f"reading {x.id}" not in there
-    ]  # fmt: skip
-    return Said(world, reads, words)
+    verdicts = [who_read.verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX)]  # fmt: skip
+    silent = {x.machine: (x.why, x.itself) for x in unheard} | {name: (why, True) for name, why in world.lost.items()}  # fmt: skip
+    return Said(world, reads, words + [x for x in verdicts if x.place not in there], silent)  # fmt: skip
 
 
 def _some(names: Sequence[str]) -> str:
@@ -100,7 +102,7 @@ class Lands:
     """The main line of one project, and what may go there. A line that lies at a remote moves by a pull request, and not here."""
 
     def __init__(self, config: paths.HarnessPaths, root: Path) -> None:
-        self.state, self.root, self.how = config.state, root, live.plan(root)
+        self.state, self.root, self.how = config.state, root.resolve(), live.plan(root)  # fmt: skip
         self.folder = live.store(config, root).parent
         self.ref = f"refs/heads/{self.how.line}" if self.how.line else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
@@ -126,7 +128,8 @@ class Lands:
         return [Piece(tip, lines) for tip, lines in found.items() if tip in open_]
 
     def held(self, its: Said, one: Piece) -> str:
-        """Who holds it, or on which machine somebody may have said something that nobody knows here."""
+        """Who holds it, or on which machine somebody may have said something that nobody knows here: one that has to do with this piece,
+        or any that says itself that it can't tell right now. One that is only away for the night holds up nobody else's work."""
         world, reads, read = its.world, its.reads, its.reads.of(one.tip)
         units, writers = {x.unit for x in one.lines}, {world.now(x.sender) for x in one.lines}  # fmt: skip
         if stopped := [x.unit for x in one.lines if reads.stopped(world.now(x.lead), x.unit)]:  # fmt: skip
@@ -135,14 +138,16 @@ class Lands:
             if ask.kind == desk.DONT and world.open(ask) and (ask.unit in units or writers & {world.now(ask.sender), world.now(ask.lead)}):  # fmt: skip
                 return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
         who = {*writers, *(world.now(x.lead) for x in one.lines), *([read.reader] if read else [])}  # fmt: skip
-        for machine in sorted({x[0] for x in who} - {"", desk.PART}):
-            if why := world.machines.get(machine, "it was never heard"):
+        its_own = {x[0] for x in who} - {"", desk.PART}
+        for machine in sorted(its_own | {x for x, (_, itself) in its.silent.items() if itself}):  # fmt: skip
+            why, _ = its.silent.get(machine, ("", False))
+            if why := (world.machines.get(machine, "it was never heard") if machine in its_own else "") or why:  # fmt: skip
                 return f"nobody knows here what was said on {world.told.get(machine, (machine, 0.0))[0]}: {why}"  # fmt: skip
         return world.trouble
 
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
         """Each of these that has its yes or needs none, and why it can't go all the same."""
-        found = list[Piece]()
+        found, answered = list[Piece](), its.reads.answered()
         # harness: allow-loop-io the hand-ins that wait right now, a handful
         for one in some:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
@@ -153,7 +158,7 @@ class Lands:
                 continue
             kind, why = "", self.held(its, one)
             if not why:
-                answers = who_read.answers(self.state, self.root, [*new], [line], its.words, time.time(), lets_in=True)  # fmt: skip
+                answers = who_read.answers(self.state, self.root, [*new], [line], its.words, time.time(), lets_in=True, answered=answered)  # fmt: skip
                 no = [x[:9] for x, its_ in answers.items() if its_.state in (who_read.NO, who_read.LOOK)]  # fmt: skip
                 unread = [x[:9] for x, its_ in answers.items() if its_.state == who_read.NOBODY and not nobody and not live.needs_nobody(self.how, new[x])]  # fmt: skip
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
@@ -183,10 +188,11 @@ class Lands:
         for tip in back.keys() - {x.tip for x in handed}:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
         self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back})
-        red = [x for x in handed if (was := back.get(x.tip)) and was[1] == _RED and x.lines[-1].when <= was[0]]  # fmt: skip
+        red = [x for x in handed if (was := back.get(x.tip)) and was == [_at(x), _RED]]  # fmt: skip
         found = self.judged(its, line, [x for x in handed if x not in red])
         good = [x for x in found if not x.why]
-        alone = [x for x in good if x.tip in self.kept.get("alone", ())][:1]
+        order = self.kept.get("alone", [])
+        alone = [x for x in good if x.tip in order][:1]
         new, picked, clashes = self._joined(line, alone or good)
         held = [x for x in found if x.why] + clashes
         for one in held:
@@ -194,7 +200,8 @@ class Lands:
         waits = [f"{x.name}: {x.why}." for x in held] + [f"{x.name}: it was red." for x in red]  # fmt: skip
         self.keeps(waits=[f"{x.name} is being checked for the main line." for x in picked] + waits)  # fmt: skip
         if not picked:
-            return False
+            self.keeps(alone=[x for x in order if x not in {y.tip for y in alone}])
+            return bool(alone)
         wrong, late = self._checked(line, new)
         if wrong and len(picked) > 1:
             self.keeps(alone=[x.tip for x in picked])
@@ -206,7 +213,7 @@ class Lands:
                 return True
             wrong = before and f"the main line itself is red. {before}"
         why = wrong or late and f"nobody could check it. {late}"
-        goes = False if why else self._moves(line, new, picked)
+        goes, why = (False, why) if why else self._moves(line, new, picked)
         self.keeps(waits=([f"{x.name}: {why}" for x in picked] if why else []) + waits)
         return goes
 
@@ -219,9 +226,12 @@ class Lands:
         at, picked, clashes = line, list[Piece](), list[Piece]()
         # harness: allow-loop-io each is laid upon the one before
         for one in pieces:
+            if not (before := self._git("merge-base", at, one.tip)):
+                clashes.append(one._replace(kind=_CLASH, why="it has no commit in common with today's main line"))  # fmt: skip
+                continue
             tree, *stuck = self._merged(at, one.tip)
-            if not stuck and not (stuck := self._undone(at, one.tip, tree)):
-                at = one.tip if self._git("merge-base", at, one.tip) == at else self._commits(tree, at, one)  # fmt: skip
+            if not stuck and not (stuck := self._undone(before, at, one.tip, tree)):
+                at = one.tip if before == at else self._commits(tree, at, one)
                 picked.append(one)
             elif at == line:
                 files_ = _some([*dict.fromkeys(stuck)])
@@ -233,12 +243,11 @@ class Lands:
         said = self._git(*words, "merge-tree", "--write-tree", "--stdin", "-z", "--name-only", "--no-messages", data=f"{line} {tip}\n")  # fmt: skip
         return [x for x in said.split("\0")[1:] if x]
 
-    def _undone(self, line: str, tip: str, tree: str) -> list[str]:
+    def _undone(self, before: str, line: str, tip: str, tree: str) -> list[str]:
         """The files in which only `merge=union` hid a clash, and Git brought back what one side had taken out or changed. Where both only
         added something, the piece adds as much to the line as it does by itself."""
         if not (hid := self._merged(line, tip, "-c", "merge.union.driver=git merge-file -q %A %O %B")[1:]):  # fmt: skip
             return []
-        before = self._git("merge-base", line, tip)
         its, now = ({*self._git("diff-tree", "-r", "--numstat", *x, "--", *hid).split("\n")} for x in ((before, tip), (line, tree)))  # fmt: skip
         return sorted({x.split("\t")[-1] for x in its ^ now if x})
 
@@ -253,8 +262,8 @@ class Lands:
 
     def _checked(self, old: str, new: str) -> tuple[str, str]:
         """What says no to this state, or else why nobody could look at it. Both are empty if it is green. The last one that was is
-        kept, so that neither this nor the release (`live`) checks the same tree again."""
-        if new == self.kept.get("green"):
+        kept, so that neither this nor the release (`live`) checks the same tree against the same one again."""
+        if self.green(old, new):
             return "", ""
         logs = [self.folder / f"landing-{x}.log" for x in ("first", "check")]
         for log in logs:
@@ -270,23 +279,33 @@ class Lands:
         elif its.code:
             wrong.append(its.last)
         if not wrong and not late:
-            self.keeps(green=new)
+            self.keeps(green=[old, new])
         return " ".join(wrong), late
 
-    def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> bool:
+    def green(self, old: str, new: str) -> bool:
+        """Whether this was the last state that was green. If the check asks for `$LIVE`, only compared with the same version."""
+        was = self.kept.get("green", ["", ""])
+        return was[1] == new and (old in (was[0], new) or "LIVE" not in self.how.check)
+
+    def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
         """Judge by all that was said until now, and move the line while nobody can say anything more. True if it went, or if something
-        has changed and has to be looked at anew. If people never stop saying something, the look of the next minute begins once more."""
+        has changed and has to be looked at anew. Else why it stays. Where something has changed, or people never stop saying something,
+        the look of the next minute begins once more in any case."""
         tips, state = {x.tip for x in picked}, self.state
         # harness: allow-loop-io five times at most, and mostly once
         for _ in range(_TRIES):
             readings.look_all(state, now := time.time())
-            who_read.look(state, threads.machine(), now, at_once=True)
+            try:
+                who_read.look(state, threads.machine(), now, at_once=True)
+            except (*neighbours.broken(), TypeError, LookupError) as exc:
+                who_read.fails(state, exc, now)
             its = said(state, now)
             if tips != {x.tip for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip in tips]) if not x.why}:  # fmt: skip
-                return True
+                (self.folder / _LOOKED).unlink(missing_ok=True)
+                return True, ""
             with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state), neighbours.writing(state):  # fmt: skip
                 if self.line() != line:
-                    return True
+                    return True, ""
                 if said(state, now).facts() != its.facts():
                     continue
                 refused = self._forward(line, new)
@@ -294,9 +313,12 @@ class Lands:
             who_hears.matter(state, f"landing.{self.folder.name}", "THE MAIN LINE", threads.one_line(text, desk.LETTERS) if refused else "", folder=self.root)  # fmt: skip
             if not refused:
                 live.begin(self.root)
-            return not refused
+            return not refused, refused
         (self.folder / _LOOKED).unlink(missing_ok=True)
-        return False
+        return (
+            False,
+            "somebody says something all the time, so it is looked at again in a minute",
+        )
 
     def _forward(self, line: str, new: str) -> str:
         """From the one commit to the other, or why not. Where a checkout stands on the line, its files go along, or nothing does. Whoever
@@ -305,7 +327,9 @@ class Lands:
         words = ["merge", "-q", "--ff-only", new] if there else ["update-ref", self.ref, new, line]  # fmt: skip
         at = Path(there) if there else self.root
         done = subprocess.run(["git", *words], cwd=at, env=calm_git.environment(at, files=False), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=live.SEEN_S)  # fmt: skip
-        return threads.one_line(done.stderr, 200) or "Git says no" if done.returncode else ""  # fmt: skip
+        if done.returncode:
+            return threads.one_line(done.stderr, 200) or "Git says no"
+        return "" if self.line() == new else "somebody has changed to another branch there in this very moment"  # fmt: skip
 
     def _returns(self, one: Piece) -> None:
         """Its writer hears once what stands in its way, if they can do something about it. If they are gone, whoever is above them does."""
@@ -314,15 +338,39 @@ class Lands:
             what, last = _DOES[one.kind], one.lines[-1]
             text = f"{one.tip[:9]} has its yes and isn't on the main line: {threads.one_line(one.why, desk.LETTERS - 70 - len(what))}. {what}."  # fmt: skip
             who_hears.matter(self.state, f"{desk.LANDS}{one.tip}", last.unit, text, to=last.sender)  # fmt: skip
-            self.keeps(back={**back, one.tip: [time.time(), one.kind]})
+            self.keeps(back={**back, one.tip: [_at(one), one.kind]})
+
+
+def _at(one: Piece) -> list[float]:
+    """When it was handed in, by the clock of its writer. As it is known here, that shifts a little each time that the machine is heard."""
+    return [x.at for x in one.lines]
+
+
+def begins(config: paths.HarnessPaths, root: Path, now: float) -> None:
+    """From now on what is handed in goes by itself. Each machine notes that when it gets this program, all in the same minutes, so that each can
+    show who puts a piece on the line."""
+    it = Lands(config, root)
+    if "since" not in it.kept and it.line():
+        try:
+            with files.exclusive_lock(it.folder / _LOCK, timeout_s=0):
+                Lands(config, root).keeps(since=now)
+        except HarnessError as exc:
+            if exc.code != "state_lock_busy":
+                raise
 
 
 def since(config: paths.HarnessPaths, root: Path) -> float:
     """From when on a hand-in of this project goes onto its line without anybody, for whoever shows what comes next. Endless if none does."""
     with suppress(HarnessError, OSError):
-        if (it := Lands(config, root)).how.put and it.line():
-            return it.kept.get("since", 0.0)
+        if (it := Lands(config, root)).how.put and it.how.seen and it.line():
+            return it.kept.get("since", float("inf"))
     return float("inf")
+
+
+def _named(its: Said, one: Piece) -> list[tuple[object, ...]]:
+    """Whom its lead has named to read it, or that nobody has to."""
+    plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
+    return [x[:-1] for x in plans if x]
 
 
 def _steady(why: str) -> str:
@@ -333,12 +381,10 @@ def _steady(why: str) -> str:
 def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
     """Once a minute, from the look that runs anyway. It begins where the line is new, or where something was handed in or said."""
     it = Lands(config, root)
-    if not (line := it.line()):
+    if not (line := it.line()) or "since" not in it.kept:
         return
-    if "since" not in it.kept:
-        it.keeps(since=now)
     its, before = said(config.state, now), cast(Row, files.read_state(it.folder / _LOOKED, default={}))  # fmt: skip
-    signs = [f"{x.tip} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in it.handed(its, line)]  # fmt: skip
+    signs = [f"{x.tip} {_at(x)} {_named(its, x)} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in it.handed(its, line)]  # fmt: skip
     signs += [line, str(len(its.words))] if signs else []
     if (before.get("signs", []) != signs or signs and now - before["at"] >= live.AWAY_S) and not live.busy(it.folder / _LOCK):  # fmt: skip
         files.atomic_write(it.folder / _LOOKED, json.dumps({"signs": signs, "at": now}).encode())  # fmt: skip
