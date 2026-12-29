@@ -52,6 +52,29 @@ def reads(who: Address, title: str) -> bool:
     return who[1].startswith(readings.OURS) or goes_on.reads(title)
 
 
+def _in_project(world: desk.World, me: Address, candidates: set[Address], wait: float) -> set[Address]:
+    from harness_core import neighbours, words
+
+    place = who_hears._place  # pyright: ignore[reportPrivateUsage]
+    mine = set(place(world, me)[1])
+    shared, local = set[Address](), set[str]()
+    for who in candidates:
+        if mine and (repos := place(world, who)[1]):
+            if not mine.isdisjoint(repos):
+                shared.add(who)
+        elif who[0] == me[0] == world.here:
+            local.add(who[1])
+    if not local:
+        return shared
+    try:
+        places = words.places_of(local | {me[1]}, wait)
+    except neighbours.broken():
+        return shared
+    if (own := places.get(me[1])) and own.project and not own.left:
+        shared.update((world.here, name) for name in local if (other := places.get(name)) and not other.left and other.project == own.project)
+    return shared
+
+
 def found(
     world: desk.World, me: Address, names: Collection[str], but: Collection[str], *, state: Path | None = None, hinting: bool = False
 ) -> dict[str, list[One]]:
@@ -89,15 +112,20 @@ def found(
     while up and up not in above:
         above.add(up)
         up = who_hears.leads(world, up)
-    all_ = defaultdict[str, list[One]](list)
+    candidates: list[Address] = []
     for who in lead if names else wrote:
         if who in above or who in whole or lead.get(who, me) == me or who in world.done and who not in left:
             continue
         if who in world.moving or world.machines.get(who[0]) or world.now(who) != who:
             continue
-        if who not in exact and not who_hears.together(world, me, who):
-            continue
         if (names and not chosen(who)) or excluded(who):
+            continue
+        candidates.append(who)
+    wait = desk.HOOK_S if hinting else 1
+    confirmed = exact | _in_project(world, me, set(candidates) - exact, wait)
+    all_ = defaultdict[str, list[One]](list)
+    for who in candidates:
+        if who not in confirmed:
             continue
         title, (many, last) = called[who], wrote.get(who, (0, 0.0))
         if reads(who, title):
@@ -111,7 +139,7 @@ def found(
         all_[kind].append(One(who, desk.unit_of(title), lead[who], many, last))
     offered = all_.get(OFFERED, [])
     if state and len(offered) >= (HINT if hinting else 1):
-        its = readings.known(state, world, world.at, wait=desk.HOOK_S if hinting else 1)
+        its = readings.known(state, world, world.at, wait=wait)
         readers = {threads.follow(world.moves, one.reader) for one in its.readings if one.reader[1]}
         if readers:
             del all_[OFFERED]
