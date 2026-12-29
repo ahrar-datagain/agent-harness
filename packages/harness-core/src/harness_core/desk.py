@@ -870,33 +870,72 @@ def decoded(previous: Reports, current: Reports, machine: str, packed: bytes) ->
     return data
 
 
+def _while_refused(said: Row) -> Row:
+    from harness_core import readings
+
+    saved, reviews = said.get("desk", {}), said.get("readings", {})
+    return {
+        **{key: said[key] for key in ("made", "threads", "moved", "moving", "waits", "rested", "rested_info", "unread", "trouble") if key in said},
+        "heard": {},
+        "desk": {
+            **{key: saved[key] for key in ("led", "left", "origins", "heirs") if key in saved},
+            "marks": {key: mark for key, mark in saved.get("marks", {}).items() if not key.startswith(GOES)},
+            "asks": [one for one in saved.get("asks", ()) if one["kind"] in (DONT, STUCK)],
+            "stops": [dict(one, word=False, goes=False) for one in saved.get("stops", ()) if one["kind"] != WENT],
+        },
+        "readings": {
+            "readings": [one for one in reviews.get("readings", ()) if one["state"] != readings.GO],
+            "stops": [one for one in reviews.get("stops", ()) if one["stops"]],
+            "waits": reviews.get("waits", ()),
+        },
+    }
+
+
 def _others(found: World, db: sqlite3.Connection | None) -> None:
     global _parts
     current: dict[str, tuple[bytes, Row]] = {}
+    if db is None:
+        _parts = current
+        return
     ask = """SELECT machine, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
                FROM parts WHERE name = 'threads'"""
-    for machine, at, packed, name in db.execute(ask).fetchall() if db else ():
+    own_snapshot = not db.in_transaction
+    if own_snapshot:
+        db.execute("BEGIN")
+    try:
+        refused: Row = migration_view.kept(db, "refused").get("refused", {})
+        rows = db.execute(ask).fetchall()
+        heard = dict(db.execute("SELECT id, heard FROM machines"))
+    finally:
+        if own_snapshot:
+            db.rollback()
+    rejected = {machine for machine, parts in refused.items() if machine != found.here and "threads" in parts}
+    for machine, at, packed, name in rows:
         found.told[machine] = name, at
         try:
-            _part(found, machine, at, decoded(_parts, current, machine, packed))
+            said = decoded(_parts, current, machine, packed)
+            _part(found, machine, at, _while_refused(said) if machine in rejected else said)
         except _broken() as exc:
             found.trouble = _TROUBLE.format(type(exc).__name__)
             found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"
             found.unread.add(machine)
     _parts = current
-    heard = db.execute("SELECT id, heard FROM machines").fetchall() if db else ()
-    for machine, at in heard:
-        if machine == found.here or machine not in found.machines:
+    for machine in sorted(rejected & (found.told.keys() | heard.keys())):
+        why = "the latest thread list was rejected"
+        found.unread.add(machine)
+        found.unseen.add(machine)
+        found.lost[machine] = found.machines[machine] = why
+        found.listed.pop(machine, None)
+        name = found.told.get(machine, ("", 0))[0] or "Another machine"
+        found.blind.append(f"{name}: {why}. Reports are on hold until a valid list arrives.")
+    for machine, at in heard.items():
+        if machine == found.here or machine not in found.machines or machine in rejected:
             continue
         found.listed[machine] = at
         if (silent := found.at - at) > neighbours.SILENT_S:
             if not found.machines[machine] and machine not in found.lost and machine not in found.unread:
                 found.listed_before_silence[machine] = min(at, found.told[machine][1])
             found.machines[machine] = f"it was last heard {since(silent)} ago"
-    if db and found.listed_before_silence:
-        for machine, rejected in migration_view.kept(db, "refused").get("refused", {}).items():
-            if "threads" in rejected:
-                found.listed_before_silence.pop(machine, None)
 
 
 _TROUBLE: Final = "What agents on other machines have said can't be read here right now ({})."
@@ -1015,8 +1054,8 @@ def glimpse(state: Path, here: str) -> World:
         state,
         lambda: world(state, here, HOOK_S),
         store(state),
+        neighbours.store(state),
         lacks=lambda found: here not in found.listed,
-        lists=[neighbours.store(state)],
     )
 
 
