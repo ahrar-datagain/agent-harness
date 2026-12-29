@@ -153,16 +153,15 @@ class Lands:
                 return f"nobody knows here what was said on {world.told.get(machine, (machine, 0.0))[0]}: {why}"  # fmt: skip
         return world.trouble
 
-    def _stuck(self, its: Said, line: str) -> dict[str, dict[str, str]]:
-        """By commit that isn't on the line, the open pieces that have it and can't go, each with who holds it, or nothing if only its yes is missing."""
-        world, on = its.world, dict[str, dict[str, str]]()
+    def _stuck(self, its: Said, line: str) -> dict[str, dict[str, tuple[str, str]]]:
+        """By commit that isn't on the line, the open pieces that have it and can't go, each with its commit and who holds it, if it isn't only unread."""
+        world, on = its.world, dict[str, dict[str, tuple[str, str]]]()
         for x in (x for x in world.latest() if x.tip and not x.note):
             lead, why = world.now(x.lead), self.held(its, Piece(x.tip, [x]))
             goes = world.verdicts.get(x.tip) == readings.GO or (plan := its.reads.plan(lead, x.unit)) and not plan.target and not plan.joined  # fmt: skip
             if its.reads.stopped(lead, x.unit) or not world.dealt(x) and (why or x.ready and not goes):  # fmt: skip
-                on.setdefault(x.tip, {})[x.unit] = why
-        tips = {*who_has.commits_of(self.root, [*on])} - {""}
-        for commit, below in ((x, y) for x, its_ in parity.outside(self.root, tips, [line]).items() for y in its_):  # fmt: skip
+                on.setdefault(x.tip, {})[x.unit] = x.tip, why
+        for commit, below in ((x, y) for x, its_ in parity.outside(self.root, {*who_has.commits_of(self.root, [*on])} - {""}, [line]).items() for y in its_):  # fmt: skip
             on.setdefault(below, {}).update(on.get(commit, {}))
         return on
 
@@ -173,10 +172,11 @@ class Lands:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
             plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
-            nobody = any(x and not x.target and not x.joined for x in plans)
+            nobody = all(x and not x.target and not x.joined for x in plans)
             if state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
                 continue
-            others = {x: {who: why for who, why in on.get(x, {}).items() if who not in {y.unit for y in one.lines}} for x in new}  # fmt: skip
+            mine = {x.unit for x in one.lines} | {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}  # fmt: skip
+            others = {x: {who: why for who, (_, why) in on.get(x, {}).items() if who not in mine} for x in new}  # fmt: skip
             stuck = next((f"it shares commits with {who}: {why}" for its_ in others.values() for who, why in its_.items() if why), "")  # fmt: skip
             kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
