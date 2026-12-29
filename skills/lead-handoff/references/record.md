@@ -1,8 +1,8 @@
 # Reconcile a handoff
 
-Project leads with captains hand over owner commitments, subject owners,
-cross-subject decisions, escalations and release limits. The captain
-keeps the detailed inventory below. Without captains the lead keeps it.
+Project leads hand over owner commitments, subject owners, cross-subject
+decisions, escalations and release limits. Each captain keeps the detailed
+inventory below for their subject.
 
 Use the project's existing record. Include the observed time and time zone,
 target, latest approved decision, responsible lead, exact source revision for

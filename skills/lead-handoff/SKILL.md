@@ -5,16 +5,16 @@ description: "Use to coordinate linked tasks, route a changed decision to affect
 
 # Lead handoff
 
-**Active project lead with captains** — Assign a captain to any unowned
-subject. Forward the owner's words to its captain immediately, including
-changes, stops and provider choices. Skip analysis and writer instructions.
-Keep the owner conversation, cross-subject decisions, genuine escalations
-and authorized releases.
+**Active project lead** — In every project, forward the owner's words to
+the subject captain immediately, including changes, stops and provider
+choices. If new work has no captain, start a visible thread for one first.
+Leave analysis and writer direction to the captain. Keep the owner
+conversation, cross-subject decisions, genuine escalations and authorized
+releases.
 
-**Captain** — Own the subject, analysis, provider choices, writers, checks
-and decisions up to release. In a project without captains the lead keeps
-all these duties. Only the person directing the work does the assignment
-and technical inventory below.
+**Captain** — Own the subject, analysis, provider choices, checks and
+decisions up to release. Direct writers and independent reviewers in
+visible threads. Keep the assignments and technical inventory below.
 
 | Question | Command |
 | --- | --- |
@@ -25,7 +25,7 @@ and technical inventory below.
 | Does somebody already have this? Which machine has room? | `harness work place "WHAT IT IS ABOUT"` |
 | What has the owner said, and what became of it? | `harness desk open` |
 
-In an independent, unassigned user thread, take the work directly. Respect
+In an unassigned thread, verify who owns the work before acting. Respect
 active claims and controls. Keep the investigator's first assessment
 independent. Use the [T3 host procedure](references/hosts/t3-code.md) for
 authorized starts and the [coordination workflow](references/coordination.md)
@@ -53,7 +53,7 @@ or user through the permitted channel.
 
 ## Account for the subject
 
-Project leads with captains go straight to [the one-page handoff](#hand-off-between-two-pieces).
+Project leads go straight to [the one-page handoff](#hand-off-between-two-pieces).
 For a subject transfer, the captain uses [the checklist](references/record.md).
 
 1. Match the approved tasks to writers, claims, open requests, running jobs
