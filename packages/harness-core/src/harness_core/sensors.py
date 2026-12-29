@@ -1,23 +1,3 @@
-"""Fast architectural AST/static sensors with actionable remediation hints.
-
-Turns recurring engineering prose rules into <100ms mechanical backpressure:
-- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O once for each row of a Python loop (`loops.py` says which loops have none).
-- arch.silent_except: bare or broad except blocks that swallow failures silently.
-- arch.raw_thread_equality: comparing one actor ID where an alias may own the work.
-- arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
-- arch.alembic_untracked_parent: migration chaining onto an untracked parent revision.
-- arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
-- arch.hardcoded_model_version: versioned model literals in harness packages.
-- arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
-- arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
-- arch.travels_without: a file that also runs on another machine without the rest, and an import that isn't with it (`travels.py`).
-- arch.comment: a touched comment without a link, a tool or the map that needs it (`comments.py`, only in a change).
-- arch.idle_mark: a touched `harness: allow-` where nothing would go off (only in a change).
-
-Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
-path ignore globs without code edits). Strictly advisory/pre-landing — never a PreToolUse block.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -41,7 +21,6 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.raw_thread_equality",
     "arch.alembic_multi_head",
     "arch.alembic_untracked_parent",
-    "arch.hardcoded_customer_branch",
     "arch.hardcoded_model_version",
     "arch.broad_git_stage",
     "arch.conflict_marks",
@@ -58,7 +37,6 @@ _ALLOWS: Final[Mapping[str, str]] = {
     "loop-io": "arch.n_plus_one_loop",
     "raw-thread-equality": "arch.raw_thread_equality",
     "silent-except": "arch.silent_except",
-    "tenant-branch": "arch.hardcoded_customer_branch",
     "broad-git": "arch.broad_git_stage",
 }
 
@@ -108,25 +86,6 @@ _IO_HTTP_METHODS: Final[frozenset[str]] = frozenset(
         "setex",
         "hget",
         "hset",
-    }
-)
-_TENANT_VAR_RE: Final = re.compile(
-    r"(?:^|_)(?:tenant|customer|client|subclient|org|organization|company|account)(?:_?(?:id|name|slug|code|key))?$",
-    re.I,
-)
-_IGNORE_TENANT_LITERALS: Final[frozenset[str]] = frozenset(
-    {
-        "",
-        "default",
-        "global",
-        "system",
-        "admin",
-        "internal",
-        "public",
-        "none",
-        "null",
-        "unknown",
-        "test",
     }
 )
 _BROAD_GIT_RE: Final = re.compile(
@@ -343,9 +302,6 @@ def _scan_python(
     check_silent = "arch.silent_except" not in cfg.disabled_rules and (
         cfg.check_tests or not in_test
     )
-    check_tenant = "arch.hardcoded_customer_branch" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
     check_thread = "arch.raw_thread_equality" not in cfg.disabled_rules and (
         cfg.check_tests or not in_test
     )
@@ -524,46 +480,6 @@ def _scan_python(
                         ),
                     )
                 )
-            self.generic_visit(node)
-
-        def visit_If(self, node: ast.If) -> None:
-            if check_tenant and isinstance(node.test, ast.Compare):
-                cmp = node.test
-                if len(cmp.ops) == 1 and isinstance(
-                    cmp.ops[0], (ast.Eq, ast.NotEq, ast.In)
-                ):
-                    lhs_name = last_name(cmp.left)
-                    if lhs_name and _TENANT_VAR_RE.search(lhs_name):
-                        rhs = cmp.comparators[0]
-                        literals: list[str] = []
-                        if isinstance(rhs, ast.Constant) and isinstance(rhs.value, str):
-                            literals.append(rhs.value)
-                        elif isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
-                            for elt in rhs.elts:
-                                if isinstance(elt, ast.Constant) and isinstance(
-                                    elt.value, str
-                                ):
-                                    literals.append(elt.value)
-                        suspicious = [
-                            lit
-                            for lit in literals
-                            if lit.strip().lower() not in _IGNORE_TENANT_LITERALS
-                        ]
-                        if suspicious and not _has_inline_allow(
-                            lines, node.lineno, "harness: allow-tenant-branch"
-                        ):
-                            findings.append(
-                                SensorFinding(
-                                    rule="arch.hardcoded_customer_branch",
-                                    path=rel,
-                                    line=node.lineno,
-                                    message=f"Hardcoded customer/tenant comparison on '{lhs_name}'.",
-                                    fix=(
-                                        "Replace customer-specific branches with a validated, "
-                                        "database-backed setting applied through shared code in its scope."
-                                    ),
-                                )
-                            )
             self.generic_visit(node)
 
     Visitor().visit(tree)

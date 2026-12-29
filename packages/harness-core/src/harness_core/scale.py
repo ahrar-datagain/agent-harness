@@ -21,19 +21,15 @@ REVIEW = "Check correctness, isolated scopes and work at 1 and 1,000 items, skew
 HINTS = {
     "database": "Check the actual plan, keyed page, buffers and row growth.",
     "loop": "Trace calls inside iteration, including helpers and lazy loads. Compare batched work.",
-    "cache": "Verify global, tenant and user visibility, invalidation, refill and cold behavior.",
     "events": "Verify the commit boundary, lag, ordering, duplicates, deletes and replay.",
-    "work": "Check retry safety, worker limits, queue age, history and tenant fairness.",
     "write": "Trace each changed write to its dependent views and readers.",
     "capacity": "Budget all replicas, surge, connections, memory and throughput.",
     "search": "Check fan-out, partial failures, pagination, scope and index freshness.",
 }
 RULES = {
     "database": r"\b(?:select(?=\s+\*|\s*\()|create\s+(?:unique\s+)?index|materialized\s+view|selectinload|joinedload|postgres(?:ql)?|mongo(?:db)?|queryset|n\+1|queries|sql|ctes?)\b|\.(?:execute|scalars?|fetchall|find_one|aggregate|cte)\s*\(",
-    "cache": r"\b(?:cache|redis|valkey|elasticache|invalidation|stampede)\b|\b(?:cache_|redis_|invalidate_|lru_cache)|\.(?:mget|setex|mset)\(",
     "events": r"\b(?:kafka\w*|cdc|debezium|outbox\w*|ktable|kstream|changelog|eventing|repartition|tombstone)\b|\.(?:publish|produce)\(",
     "write": r"\b(?:update\s+\w+\s+set|delete\s+from|insert\s+into|create\s+trigger|alter\s+table|upsert)\b|\.(?:commit|flush|bulk_write|update_many|bulk_create)\(",
-    "work": r"\b(?:temporal|workflow\.|celery|rabbitmq|prefetch|backpressure|continue_as_new|task_queue|execute_activity|worker_concurrency|job queue|batch processing)\b",
     "capacity": r"\b(?:replicas|maxsurge|pool_size|max_overflow|autoscaling|capacity planning|scalability|throughput|concurrent users|resource budget)\b",
     "search": r"\b(?:opensearch|elasticsearch|search_after|tsvector|bulk_index)\b",
 }
@@ -130,9 +126,9 @@ def locations(state: Path) -> set[Path]:
     return slots
 
 
-def _seen(data: files.JSON) -> set[str]:
+def _topics(data: files.JSON) -> set[str]:
     if not isinstance(data, list) or not all(
-        isinstance(t, str) and t in HINTS for t in data
+        isinstance(t, str) and (t in HINTS or t in {"cache", "work"}) for t in data
     ):
         raise ValueError
     return set(cast(list[str], data))
@@ -143,7 +139,7 @@ def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
     new = topics.copy()
 
     def claim(data: files.JSON) -> files.JSON:
-        seen = _seen(data)
+        seen = _topics(data).intersection(HINTS)
         new.difference_update(seen)
         return list(sorted(seen | topics))
 
@@ -179,10 +175,11 @@ def unpack(data: files.JSON) -> tuple[set[str], str]:
         or not re.fullmatch("[a-f0-9]{24}", ticket)
     ):
         raise ValueError
-    valid = {k for k in topics if isinstance(k, str) and k in HINTS}
+    valid = _topics(topics)
     if not valid or sorted(valid) != topics:
         raise ValueError
-    return valid, ticket
+    active = valid.intersection(HINTS)
+    return active, ticket if active else ""
 
 
 def describe(topics: set[str]) -> str:
@@ -275,7 +272,7 @@ def context(
             new.update(_claim(slot, fresh))
         elif fresh:
             new.update(
-                fresh - _seen(files.read_state(slot.with_suffix(".seen"), default=[]))
+                fresh - _topics(files.read_state(slot.with_suffix(".seen"), default=[]))
             )
         result: dict[str, files.JSON] = {
             "topics": list(sorted(current | found)),

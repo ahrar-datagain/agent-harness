@@ -114,7 +114,7 @@ Checked languages are Python, TypeScript, JavaScript, Go, CSS and shell, includi
 
 ## The checks in Python, and their marks
 
-Beside these rules stand a few checks that follow the code. The first lines of `sensors.py` name them all, and `harness sensors PATH` shows
+Beside these rules stand a few checks that follow the code. `ALL_RULES` in `sensors.py` lists them, and `harness sensors PATH` shows
 what they find in a whole file. Where one is wrong, a mark on that line or the one above it lets the place pass:
 
 | Mark | Lets pass |
@@ -122,7 +122,6 @@ what they find in a whole file. Where one is wrong, a mark on that line or the o
 | `# harness: allow-loop-io WHY` | `arch.n_plus_one_loop`, a query for each row. It looks only at Python. |
 | `# harness: allow-raw-thread-equality WHY` | `arch.raw_thread_equality` |
 | `# harness: allow-silent-except WHY` | `arch.silent_except` |
-| `# harness: allow-tenant-branch WHY` | `arch.hardcoded_customer_branch` |
 | `# harness: allow-broad-git WHY` | `arch.broad_git_stage`, in shell scripts |
 
 **A mark that allows nothing is a finding, `arch.idle_mark`,** once a change touches the mark or the line below it: no check would go off there,

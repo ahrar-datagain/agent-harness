@@ -38,7 +38,7 @@ SAYS: Final[dict[str, str]] = {
     " has to be given anew.",
     "vault_not_ready": "This vault isn't safe enough yet for something of the kind {kind}. Nothing was kept.",
     "vault_loosened": "It would be open to more than before, or than this project. Only a person at a terminal may do that.",
-    "vault_name": "A name has up to 60 small letters, digits, dots and hyphens, such as shop-admin.",
+    "vault_name": "A name has up to 60 small letters, digits, dots and hyphens.",
     "vault_kind": "Say of which kind it is, with --kind: `harness vault give --help` has them.",
     "vault_field": "A field has small letters, digits, - and _, such as password, and each one that is named has to be given.",
     "vault_field_taken": "It has a field {field} already, or you give a text of that name. The hidden value needs a name of its own.",
@@ -187,7 +187,7 @@ def parser() -> argparse.ArgumentParser:
     after = enter.add_mutually_exclusive_group()
     after.add_argument("--refused", action="store_true", help="Of the last sign-in whose end was not clear: the site said that the password is wrong.")  # fmt: skip
     after.add_argument("--not-judged", action="store_true", help="Of the same: the site never looked at the password.")  # fmt: skip
-    page = add("page", "Let its password be typed at one more address too, such as the company's own sign-in behind the page. Only a person can: at a terminal, or on the card that this names.")  # fmt: skip
+    page = add("page", "Allow its password to be typed at one more address. Only a person can: at a terminal, or on the card that this names.")  # fmt: skip
     page.add_argument("address")
     page.add_argument("--remove", action="store_true", help="No longer at this one.")
     trust = add("trust", "Let its site remember the browser, so that it asks for a code less often. Only a person can say yes: at a terminal, or on the card that this names.")  # fmt: skip

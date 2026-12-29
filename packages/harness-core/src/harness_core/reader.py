@@ -73,7 +73,7 @@ wait: the message puts off, waits for or asks about something the agent could do
 open: the main thing the person's latest words ask for is neither done nor under way nor answered, and the message doesn't say why.
 
 Give the number of the word it rests on and copy a whole sentence from it, letter by letter. For "wait" copy also the words of the message.
-No point: style, tone, length, a missing detail, a side remark that got no answer; what only the person can do, such as signing in, paying or deciding about other people; something that runs, waits in a line or lies with a helper, a reviewer or another agent; a question about something that can't be undone; a word that is about something else than what the message waits for; a word that says no to it, not yet, or only if. The word has to ask for it or allow it.
+No point: style, tone, length, a missing detail, a side remark that got no answer; what only the person can do, such as signing in or deciding about other people; something that runs, waits in a line or lies with a helper, a reviewer or another agent; a question about something that can't be undone; a word that is about something else than what the message waits for; a word that says no to it, not yet, or only if. The word has to ask for it or allow it.
 No point either, whatever they wrote earlier: the message asks whether a picture, a mockup, a page, a draft or a text is right as it is shown, or which of several to take. Only the person can look at it, and a wish for the thing is no yes to what they were shown.
 Most messages are fine. If nothing is plain, say so.
 

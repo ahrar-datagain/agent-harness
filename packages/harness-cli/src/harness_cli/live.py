@@ -13,9 +13,9 @@ _BEGIN = """\
 This project doesn't say how it goes live, so nothing goes out by itself. In its .harness.toml, for example:
 
 [live]
-put  = "git push production $COMMIT:refs/heads/main"    # $COMMIT is what goes out
+put  = "git push REMOTE $COMMIT:refs/heads/main"        # $COMMIT is what goes out
 seen = "curl -fsS https://example.org/version"    # prints the commit that is live
-back = "git push -f production $LIVE:refs/heads/main"   # $LIVE is what was there before
+back = "git push -f REMOTE $LIVE:refs/heads/main"       # $LIVE is what was there before
 look = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
 yes  = "nobody"                                   # or "lead" or "person"
 

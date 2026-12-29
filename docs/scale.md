@@ -10,7 +10,7 @@ local reminders and project checks.
 | Design | UserPromptSubmit | Suggest a workload and a check for a relevant request. |
 | Migrations | The same prompt | Say what of [everybody's migrations](migrations.md) concerns this agent, where the repository has any. |
 | Implementation | PostToolUse | Inspect the edit payload for potential repeated work and capacity changes. |
-| Consistency | The same edit | Identify affected writes, consumers, search and cache scopes to verify. |
+| Consistency | The same edit | Identify affected writes, consumers and searches to verify. |
 | Recovery | SessionStart | Keep the delivery record across compaction and resume. |
 | Review | Explicit evidence checker in review mode | Compare measured work and outcomes against the approved policy. |
 | Release | Explicit evidence checker in release mode | Require the revision, independently pinned report and source files. |

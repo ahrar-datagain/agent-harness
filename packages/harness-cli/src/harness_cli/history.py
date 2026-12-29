@@ -22,7 +22,7 @@ _HINTS = {
     "in the harness's configuration folder. See docs/history.md.",
     "history_config_invalid": "history.toml accepts time_zone (an IANA name), dir (an absolute path), nightly (a time such "
     'as "06:00") and readers (a list of claude, codex, antigravity, shell or any). See docs/history.md.',
-    "history_not_for_caller": "This text is not given to this caller, because it can hold client data. Only its owner changes that, "
+    "history_not_for_caller": "This text is not given to this caller, because it can hold private data. Only its owner changes that, "
     "with readers in history.toml. Ask your user what you need to know.",
     "no_scheduler": "The nightly run needs systemd for this user, and it did not answer. With another scheduler call "
     "`harness history write` once a night.",
