@@ -39,7 +39,8 @@ _KEPT, _LOOKED, _LOCK = "landing.json", "landing-looked.json", "landing.lock"
 _TRIES: Final = 5
 """So often it judges anew if somebody says something in the very moment in which the line is to move."""
 ON_WAY_S: Final = 3600
-"""So long a piece has from its yes to the line before its lead hears of it. Half of the first 45 took 4 minutes, and the slowest 35."""
+"""So long a piece has for each step before its lead hears of it. From the yes to the line half of the first 45 took 4 minutes, and the
+slowest 35."""
 _RED, _CLASH, _ALONG = "red", "clash", "along"
 _ANEW: Final = "commit, and hand it in once more"
 _DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}"}  # fmt: skip
@@ -378,14 +379,17 @@ def by_itself(state: Path, repos: Collection[str]) -> dict[str, Row]:
 
 
 def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[str, str]:  # fmt: skip
-    """Which of these have their yes and go onto the line by themselves, by their keys, and where each is, in words. Their lead has nothing to
-    do with them."""
-    yes = {x: desk.repo_of(world, x) for x in lines if x.ready and world.verdicts.get(x.tip) == readings.GO}  # fmt: skip
-    mains = by_itself(state, {*yes.values()}) if yes else {}
+    """Which of these are read and go onto the line by themselves, by their keys, and where each is that has its yes, in words. Their lead has
+    nothing to do with them."""
+    ready = {x: desk.repo_of(world, x) for x in lines if x.ready and x.tip}
+    mains = by_itself(state, {*ready.values()}) if ready else {}
     back = {x.sender[1] for x in world.asks if x.sender[1].startswith(desk.LANDS) and world.open(x)}  # fmt: skip
     found = dict[str, str]()
-    for one, repo in yes.items():
+    for one, repo in ready.items():
         if not (main := mains.get(repo)):
+            continue
+        if world.verdicts.get(one.tip) != readings.GO:
+            found[one.key] = ""
             continue
         waits = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip
         why, has = next(waits, "").strip(" :."), f"{desk.LANDS}{one.tip}" in back
@@ -397,8 +401,8 @@ def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[s
 
 
 def later(state: Path, world: desk.World, lines: Collection[desk.Line]) -> list[desk.Line]:  # fmt: skip
-    """These lines as their lead hears of them. What goes onto the line by itself is news only if it isn't there after `ON_WAY_S`, also for
-    somebody who has seen it on its way."""
+    """These lines as their lead hears of them. What goes onto the line by itself is news only once nothing has moved it for `ON_WAY_S`: no
+    reader, no verdict and no repair. So it is also for somebody who has seen it on its way."""
     way = on_way(state, world, lines)
     return [x._replace(at=x.at + ON_WAY_S, when=x.when + ON_WAY_S) if x.key in way else x for x in lines]  # fmt: skip
 

@@ -1983,19 +1983,23 @@ def shown(line: Line, now: float, note: str = "") -> str:
 NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
 
 
+def differs(line: Line) -> str:
+    """What a hand-in leaves out of its order or does differently, or nothing."""
+    return "".join(
+        f" · {label}: {threads.one_line(text, 140)}"
+        for label, text in (("Not done", line.unchecked), ("Different", line.different))
+        if text and not NOTHING.match(text)
+    )
+
+
 def brief(line: Line, now: float, note: str = "") -> str:
     """The same for whoever leads, half as long: what is ready, how it was read, and what is missing or different. What was asked for
     and what was seen stand on the desk."""
     where = "".join(f" · {x}" for x in [f"{line.branch} {line.tip[:12]}".strip()] if x)
-    missing = [
-        f" · {label}: {threads.one_line(text, 140)}"
-        for label, text in (("Not done", line.unchecked), ("Different", line.different))
-        if text and not NOTHING.match(text)
-    ]
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"
     read = f" · {note}" if note else ""
-    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {threads.one_line(line.text, 180)}{''.join(missing)}{file}"
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {threads.one_line(line.text, 180)}{differs(line)}{file}"
 
 
 def _ways(ask: Ask) -> tuple[str, ...]:
@@ -2357,14 +2361,18 @@ def _for_lead(
     done: _Shown,
 ) -> list[str]:
     """New questions at the next step. New lines at the beginning of a turn, and then every ten minutes at most. A turn begins with ten of
-    them at most, the gravest first, and the number of the others."""
+    them at most, the gravest first, and the number of the others. Of a hand-in that goes its way by itself only what differs from its order is
+    said, once."""
     from harness_core import landing, who_hears
 
     if not who_hears.may_lead(found, lead):
         return []
     lines, asks = found.of(lead)
     was = {line.key: line for line in lines}
-    lines = [x for x in landing.later(state, found, lines) if x == was[x.key] or x.when <= now]  # fmt: skip
+    moved = landing.later(state, found, lines)
+    lines = [x for x in moved if x == was[x.key] or x.when <= now]
+    own = {f"differs:{key(x.key, said)}": f"handed in · {x.unit}{said}" for x in moved if x not in lines and (said := differs(x)) and not found.read(was[x.key], lead)}  # fmt: skip
+    own = {name: text for name, text in own.items() if not found.mark(name).seen}
     unread = [ask for ask in asks if not found.read(ask, lead)]
     fresh = [line for line in lines if not found.read(line, lead)]
     sent = {x.id: x.when for x in unread if x.kind in KINDS}
@@ -2392,6 +2400,7 @@ def _for_lead(
     some = fresh[: most - len(texts) if begins else most]
     notes = _notes(state, found, [was[x.key] for x in some], now)
     texts += [(x.key, brief(was[x.key], now, notes.get(x.key, ""))) for x in some]
+    texts += [*own.items()][:most]
     space = room - len(HEAD) - 80
     out, names = _fits([(id_, _cut(text, space)) for id_, text in texts], space)
     if not out:
@@ -2401,6 +2410,7 @@ def _for_lead(
     if more := len(fresh) - len(first) + len(asks) - len(new):
         out.append(f"And {more} more: `harness desk`.")
     done.read(lead, first, [ask for ask in new if ask.id not in again], now)
+    done.rows += [(name, now, 0.0, "", now) for name in own if name in names]
     done.tell(
         lead[1],
         [*["quiet"] * bool(first), *["open"] * any(ask.id in again for ask in new)],

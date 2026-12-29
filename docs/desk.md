@@ -135,7 +135,7 @@ Between two steps you read by yourself what is new:
 | What | When |
 | --- | --- |
 | A question, somebody who is stuck, a don't | At once, as a message. If none came within a minute, at your next step |
-| What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once. With its yes, where pieces go [onto the main line by themselves](parity.md#onto-the-line): only if it isn't there an hour after the yes, with what holds it up |
+| What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once. Where pieces go [onto the main line by themselves](parity.md#onto-the-line): only what wasn't done or is different from the order, once, in one line at your next step. All of it only once nothing has moved it for an hour, with what holds it up |
 | Reports | At the beginning of a turn, and then every 10 minutes at most |
 
 A line is short there: what is ready, how it was read, and what is missing or different. What was asked for and seen stands in
@@ -413,7 +413,7 @@ Nobody switches an account or a sign-in.
 
 | Day | What happens |
 | --- | --- |
-| The lead rests | An unread hand-in wakes the lead even if they were working when it arrived. Its writer sends nothing beside it. One with its yes that [goes onto the main line by itself](parity.md#onto-the-line) wakes nobody, unless it isn't there after an hour |
+| The lead rests | An unread hand-in wakes the lead even if they were working when it arrived. Its writer sends nothing beside it. One that [goes onto the main line by itself](parity.md#onto-the-line) wakes nobody, unless nothing has moved it for an hour |
 | A turn of 40 minutes | Lines at a break. Nobody gets into one long command, T3 can't either |
 | A summary | What is open is in `harness desk`, not in the conversation. At the beginning of a turn, once in an hour, the lead reads how much that is |
 | The lead or the agent has moved to another machine | The desk follows, with all that was said before |
