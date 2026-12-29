@@ -29,22 +29,13 @@ def _wait(path: Path) -> float | None:
 
 
 def cpu_wait() -> float | None:
-    if sys.platform != "linux":
-        return None
     from harness_core import run_service
 
-    with suppress(*_MISSING, HarnessError):
-        proc = listener_cost.t3_proc()
-        app = Path(run_service.group_of("app-t3code.slice"))
-        if (wait := _wait(app / "app-t3code-agents.slice/cpu.pressure")) is not None:
+    agents = Path(run_service.group_of("app-t3code.slice")) / "app-t3code-agents.slice"
+    for path in (agents / "cpu.pressure", Path("/proc/pressure/cpu")):
+        if (wait := _wait(path)) is not None:
             return wait
-        for line in (proc / "cgroup").read_text().splitlines():
-            if not line.startswith("0::/") or "/.." in line:
-                continue
-            server = Path("/sys/fs/cgroup" + line[3:])
-            if (wait := _wait(server / "cpu.pressure")) is not None:
-                return wait
-    return _wait(Path("/proc/pressure/cpu"))
+    return None
 
 
 def _linux(home: Path, row: Row, ticks: Row) -> None:
