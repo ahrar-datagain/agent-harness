@@ -1118,7 +1118,7 @@ class Checks:
                     work.kind,
                     told=1,
                     step_ms=round((time.time() - work.quick.ended) * 1000),
-                    told_ms=round((now - work.edited) * 1000),
+                    told_ms=round((now - (work.edited or work.queued)) * 1000),
                 )
                 return text
         elif work.handoff and not work.files:
