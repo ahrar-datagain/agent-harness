@@ -249,7 +249,7 @@ def _direct(
                 saved = migration_view.kept(db, "here", "placed")
                 here = saved.get("here", {}).get("id", "")
                 if request and (old := _previous(saved.get("placed", []), request)):
-                    request["previous"] = old
+                    request["previous"] = old, here
                     return None
                 world = neighbours_list.placement(db)
         _local_sample(config, world, here)
@@ -357,8 +357,8 @@ def _decide(
         request["auto"] = auto = True
         route = machines.AUTO
 
-    def answer(row: Row) -> Row | None:
-        if row.get("change") and (where := row.get("to")) and where != here:
+    def answer(row: Row, origin: str) -> Row | None:
+        if row.get("change") and (where := row.get("to")) and where != origin:
             try:
                 places_linked.check(where)
             except Stays as no:
@@ -390,10 +390,10 @@ def _decide(
     def unchanged(why: str) -> Row | None:
         if request.get("redirect"):
             return direct or _context(request["redirect"])
-        return answer(staying(request | {"unknown": why}))
+        return answer(staying(request | {"unknown": why}), "")
 
     if previous := request.pop("previous", None):
-        return answer(previous)
+        return answer(*previous)
     if not auto and (route or "environmentId" in destination or not worktree or call.get("delegatedFrom")):
         return direct
     if not thread:
@@ -420,10 +420,10 @@ def _decide(
             if not db:
                 raise _Unknown("the list of machines is missing")
             kept = migration_view.kept(db, "here", "placed")
+            here = kept.get("here", {}).get("id", "")
             placed: list[Row] = kept.get("placed", [])
             if one := _previous(placed, request):
-                return answer(one)
-            here = kept.get("here", {}).get("id", "")
+                return answer(one, here)
             if not here:
                 raise _Unknown("the caller's machine is unknown")
             all_ = neighbours_list.placement(db)
@@ -486,7 +486,7 @@ def _decide(
     except neighbours.broken():
         if auto and asked and not row.get("unknown"):
             row.update(to="", change={}, why="the decision could not be saved for a retry")
-    return answer(row)
+    return answer(row, here)
 
 
 def _context(line: str, **more: object) -> Row:
