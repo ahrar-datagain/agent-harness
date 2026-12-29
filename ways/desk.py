@@ -17,6 +17,8 @@ from invented import HOME, SHOP, git, harness, note, put, shop, t3
 from harness_core import fresh_readers, move_t3, neighbours_look, paths, readings
 
 shop()
+(HOME / ".local/bin").mkdir(parents=True, exist_ok=True)
+(HOME / ".local/bin/systemd-run").symlink_to("/bin/true")
 t3(
     ("lead", "LEAD · the shop", ""),
     ("helper", "ORDERS · the list loads at once", "lead"),
