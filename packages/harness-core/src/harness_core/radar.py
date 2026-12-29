@@ -2035,6 +2035,31 @@ def model_reminders(config: paths.HarnessPaths) -> list[str]:
         return [f"Model versions were not checked ({exc.code})."]
 
 
+def _notes_hint(config: paths.HarnessPaths, workspace: Path, warns: bool) -> str:
+    from harness_core import history_state
+    from harness_core.errors import render
+    from harness_core.memory import folders, notes, stores
+
+    count = 0
+    try:
+        for store in stores.given(config, workspace, stores.caller()):
+            with folders.opened(store) as top:
+                count += len(folders.listing(top, notes.credential_word).notes)
+    except HarnessError as exc:
+        if warns and exc.code.startswith("workspace_policy"):
+            return "Notes warning · " + render(exc)
+        return ""
+    except OSError:
+        return ""
+    if not count:
+        return ""
+    said = ""
+    with suppress(HarnessError):
+        if history_state.settings().may_read():
+            said = " and all that was said (`harness history find`)"
+    return f"Known here: {count:,} dated notes (`harness memory find` with five to ten related words){said}. Ask before you ask your user."  # fmt: skip
+
+
 def build_brief(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2160,9 +2185,7 @@ def build_brief(
         if len(models) > 3:
             news.append(f"{len(models) - 2} more about model versions: harness roster")
 
-    from harness_core.memory import notice
-
-    if not policy_error and (asking := notice.hint(config, workspace, not advisory)):
+    if not policy_error and (asking := _notes_hint(config, workspace, not advisory)):
         news.append(asking)
 
     silent = {r["repo"] for r in data["leftovers"]["repos"] if r.get("unread")}

@@ -27,7 +27,7 @@ type Text = tuple[str, str]
 """Which part says it, and what."""
 
 STATES: Final = frozenset(
-    "begins commands compact faults leads lessons migrations others rules sent scale".split()
+    "begins commands compact faults leads migrations others rules sent scale".split()
 ) | {"same file"}
 """The parts of the listener that say how something stands. Whatever isn't named here counts as an event, because to repeat
 something costs a few words, and to swallow a message costs the message."""
@@ -284,13 +284,6 @@ def once(text: str) -> str:
 def about(topic: str, line: str) -> str:
     """A line of a state that can go back to how it was, with what it is about."""
     return f"{topic}{ABOUT}{line}"
-
-
-def in_event(text: str) -> str:
-    """The lines of a state for a part that says events: each once, and what is said each time as it is."""
-    return "\n".join(
-        line[1:] if line[:1] == EVERY else once(line) for line in text.split("\n")
-    )
 
 
 def foreign(text: str) -> str:

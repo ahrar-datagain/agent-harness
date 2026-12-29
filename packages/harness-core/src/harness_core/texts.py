@@ -62,7 +62,6 @@ TEXTS: Final[dict[str, Text]] = {
     "time for a summary": Text("compact", "", "A long conversation is summed up after a finished piece"),
     "where a ticket belongs": Text("tickets", "", "One ticket for one subject", r"harness work add"),
     "rules for leads": Text("leads", "", "Whoever starts others does it as the person wants it"),
-    "lessons": Text("lessons", "", "What was learned once isn't learned again"),
     "start: where you are": Text("begins", "Harness brief", "Nobody works in the wrong folder or on the wrong branch", r"\bgit\b[^\n]{0,60}\b(?:status|branch|log)\b", less=True),
     "start: ask first": Text("begins", "Known here: ", "Notes and what was said are asked before the person is", r"harness (?:memory|history)\b"),
     "start: the owner's words": Text("begins", "What the owner has said: ", "A question for what is open gets the whole list", r"harness desk (?:open|words|note)"),

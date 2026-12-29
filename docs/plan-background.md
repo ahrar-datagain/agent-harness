@@ -371,7 +371,7 @@ Nobody has to order it, and no rule mentions it. After a piece is live, its conv
 conversation. The limits for summing up stay as the person has set them.
 
 **Where:** T3 can begin anew in the same thread (`freshContext` when a message is sent). The packet has
-what the new conversation can't know. The place where orders pass is the one that already adds lessons to an order.
+what the new conversation can't know.
 
 **How we see that it helps:** tokens for one finished piece fall, and not more pieces come back with a "no". Worked out from ten pieces,
 one conversation for each piece saves 25 % at most. That assumes that no step more is needed, and of two pieces that were done both

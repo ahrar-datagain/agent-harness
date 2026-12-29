@@ -14,10 +14,10 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | All | `PreToolUse` for `t3_thread_send` only | Nothing is said about a message. The entry stays, because in Codex a person approves each one with its place. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands, leftovers and a picture of the program that came late |
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale, the local clock and a picture of the program that came late |
-| Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
+| Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
-| T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
+| T3 Antigravity | `PreInvocation` | Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
 | All | `Stop`, also Claude `StopFailure` | Tell the other machines at once that the turn is over. In a thread in which a person has written, [read the end in their place](reader.md). |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
@@ -90,7 +90,7 @@ times on two machines. Each part had decided by itself whether it speaks, and no
 
 | Kind | Which | What is said |
 | --- | --- | --- |
-| How something stands, and [no count of what isn't yours](#what-an-agent-hears) | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else, but none and some are: "0 red", "1 red" and "0 red" again are said each time |
+| How something stands, and [no count of what isn't yours](#what-an-agent-hears) | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else, but none and some are: "0 red", "1 red" and "0 red" again are said each time |
 | What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
 | What everybody is to know once | `picture`, in `said_once.WHOLE` | Once, as one piece, whatever it says by then |
 | Who handles each subject | `captains` | At a start and on each owner prompt. A new turn replaces any remaining addresses from the previous one |

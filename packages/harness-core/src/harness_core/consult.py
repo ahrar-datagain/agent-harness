@@ -1146,6 +1146,7 @@ def build_consult_packet(
         _add_line(f"{readings.FORMED} {readings.FORM}")
         _add_line("")
         _add_line(readings.STOPS.format(base="the version before the change"))
+        _add_line(readings.READY_LINE)
 
     arch_docs = cast(list[str], review_ctx["architecture_docs"])
     if arch_docs:

@@ -126,43 +126,6 @@ Record with `harness memory add`. Nobody has to add a line here for a note.
 What stands only here is not searched. Move it into a note.
 ```
 
-## A lesson at its moment
-
-A note is read at the start of a session, or when somebody asks. By the time it matters nobody thinks of it. So a note can name
-its moment in the first line of its text:
-
-```
-Moment: order. Not for: review, reader. Unless: how others, others solve.
-
-**First step, before anything is built:** ...
-
-**Why:** ...
-```
-
-What stands between the first line and `**Why:**` is said to whoever gets the message, together with the message. So it doesn't
-matter who wrote it or on which provider, and nobody has to think of it before they order.
-
-- `order` is for a thread or a helper that gets its first order from another agent. It is said once in each thread. If a note is
-  newer than the thread, it comes with the next piece ("your next piece", "a new job for you").
-- `reading` is for whoever is to read a finished piece: a helper that was begun with the role `review`, or a thread that its title
-  calls a reader, a review or "reads ...". It is said with each new piece: with the first order, and with a message that names a commit,
-  a difference, a packet or a page. How the last line of the answer looks is said each time, because a program counts it. The rest comes
-  [once in a conversation](listener.md#nothing-is-said-twice). A reader gets no `order` lesson, and a writer no `reading` one.
-- It is left out if the title or the role has one of the words after `Not for`, or if the message has one of those after `Unless`
-  or says it already. At most two of all machines are said with one message, and two of the project, the newest first.
-- What a person types gets none, and neither does the brief that [`harness desk say --ready`](readings.md) prints, because it
-  asks already.
-- With the first order also come the five lines of a [hand-in](desk.md#as-an-agent), if the order doesn't have them. If a person
-  has begun the thread, that is the first message of an agent that says "your next piece". An order to read or to research gets
-  none.
-- `harness memory status` says how often a lesson had to be said, how often the message had it itself, and when last. Lessons of a
-  project are only shown to whoever may read its notes.
-- **If the messages nearly always have it already, the lesson has been learned:** retire the note. If the mistake comes again
-  although the lesson is said, text is not enough: build it into the step itself.
-
-A changed note counts from the next message on. The notes for all machines come with the message. Those of a single project can come
-one step later, because its folder has to be found first.
-
 ## On all machines
 
 A machine-wide note is written once, and every one of our machines has it. One machine keeps them for all: the one with

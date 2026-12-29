@@ -761,6 +761,8 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
         require_visual=opts.require_visual,
     )
     if opts.review_packet:
+        from harness_core import readings
+
         print_strict_evidence(report)
         if not report["targets"]:
             print(
@@ -773,6 +775,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             return 3
         try:
             print(radar.build_review_packet(ws, report, rules=scan.for_agents(ws)))
+            print(readings.READY_LINE)
         except change_shown.Held as exc:
             print("Refusing to emit review packet while leak hits are present. Fix leaks first:")  # fmt: skip
             for hit in exc.hits[:10]:

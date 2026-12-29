@@ -735,7 +735,8 @@ class Front:
         with suppress(OSError, ValueError, HarnessError):
             for session, agent, at, *part, text in json.loads(file.read_bytes()):
                 named = str(part[0]) if part else ""
-                self.late[session, agent].append((at, named, text))
+                if named != "lessons":
+                    self.late[session, agent].append((at, named, text))
         file.unlink(missing_ok=True)
         self.server = await asyncio.start_server(self.line, sock=self.port, backlog=512)
         async with asyncio.TaskGroup() as all_:

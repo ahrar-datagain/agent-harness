@@ -14,6 +14,7 @@ import re
 import shlex
 import sqlite3
 import sys
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -312,20 +313,58 @@ def link_check(
     )
 
 
+@radar.one_look()
 def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
-    """The notes of this workspace, only where there are any."""
-    from harness_core.memory import notice, stores
+    from harness_core.memory import folders, notes, stores
 
     try:
-        found = notice.health(config, ws, stores.caller())
+        unclear = [
+            store
+            for store in stores.project_stores(config, ws)
+            if store.unclear and os.path.lexists(store.folder)
+        ]
+        mine = stores.given(config, ws, stores.caller())
+        count = 0
+        problems = [
+            (
+                f"Nobody gets the notes in {store.folder}: {store.why}.",
+                f"Look at {workspace_policy.shown(store.doubt)}."
+                if store.doubt
+                else "Run harness memory status.",
+            )
+            for store in unclear
+        ]
+        origin = stores.copy_store(config).origin
+        if origin and origin.why and time.time() - origin.at > 86_400:
+            problems.append((f"{origin.behind}.", "Run harness memory status."))
+        for store in mine:
+            with folders.opened(store) as top:
+                seen = folders.listing(top)
+            count += len(seen.notes)
+            if seen.unreadable:
+                problems.append(
+                    (
+                        f"{seen.unreadable} folder(s) in {store.folder} cannot be opened.",
+                        "Give this user the right to open them.",
+                    )
+                )
+            index = folders.index_file(store)
+            if index and index.share >= folders.WARN_SHARE:
+                problems.append(
+                    (
+                        f"The index kept by hand is at {index.share:.0%} of what a session loads: {store.folder / notes.INDEX_NAME}.",
+                        "Put what no note says into notes (harness memory add), then shorten the index.",
+                    )
+                )
+        if not count and not problems:
+            return []
+        said = f"Notes: {count:,} in {len(mine)} folder{'s' if len(mine) != 1 else ''}."
+        message = " ".join([said, *(message for message, _ in problems)])
+        todo = " ".join(dict.fromkeys(todo for _, todo in problems))
+        state = "you" if problems else "ok"
     except HarnessError as exc:
-        found = notice.Health(False, str(exc), "Correct the policy, then run doctor.")
-    if found is None:
-        return []
-    state = "ok" if found.good else "you"
-    return [
-        Check("workspace", "workspace.notes", state, found.message, found.next, True)
-    ]
+        state, message, todo = "you", str(exc), "Correct the policy, then run doctor."
+    return [Check("workspace", "workspace.notes", state, message, todo, True)]
 
 
 def history_checks() -> list[Check]:
