@@ -10,7 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, host, migration_view, neighbours, paths, start_provider
+from harness_core import files, host, migration_view, neighbours, paths
 from harness_core.errors import HarnessError
 
 NAME: Final = "rules.md"
@@ -423,12 +423,10 @@ def again(row: Mapping[str, Any], now: float) -> bool:
 @dataclass(frozen=True)
 class Watch:
     source: tuple[int, int] | None
-    start: start_provider.Preference | None
 
 
 def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
-    source = stamp(config)
-    now = Watch(source, start_provider.read(config, time.time()) if source else None)
+    now = Watch(stamp(config))
     if now == was and not full:
         return now
     here = said(config, "here")
@@ -447,11 +445,11 @@ def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
 def _behind(config: paths.HarnessPaths) -> bool:
     known = said(config, "brought")
 
-    def other(name: str, at: float) -> bool:
+    def other(name: str, at: float | None) -> bool:
         try:
             return Path(name).stat().st_mtime != at
         except OSError:
-            return True
+            return at is not None
 
     return any(other(*one) for one in known.get("stamps", {}).items()) or any(again(row, time.time()) for row in known.get("to", {}).values())
 
