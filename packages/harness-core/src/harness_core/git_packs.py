@@ -53,10 +53,10 @@ class Lost(NamedTuple):
     def way(self) -> str:
         commits = dict(self.names)
         if len(commits) > _SHOWN:
-            return "docs/git-packs.md has the way back."
+            return "Fetch the missing commits together from a repository that has them, with --refetch and a separate destination ref for each."
         keep = (f"+{oid}:refs/keep/{oid[:12]}" for oid in commits)
         fetch = ("git", "-C", str(self.repo), "fetch", "--refetch", "ADDRESS", *keep)
-        return f"Get it from any repository that still has it: `{shlex.join(fetch)}`. If none has it, see docs/git-packs.md."
+        return f"Get it from any repository that still has it: `{shlex.join(fetch)}`. If none has it, save staged edits and working files separately before repairing refs."
 
 
 def lost(repo: Path) -> Lost | None:

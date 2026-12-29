@@ -40,7 +40,11 @@ def run(argv: Sequence[str]) -> int:
     )
     modes = parser.add_subparsers(dest="family", required=True)
     loss = modes.add_parser("loss", help="Inspect or register the separate shell check for discarded work.")
-    loss.add_argument("action", choices=("show", "status", "add", "remove"))
+    loss.add_argument(
+        "action",
+        choices=("show", "status", "add", "remove"),
+        help="status checks registration. Before release, test a read, a warning and a refusal in a throwaway shared checkout through each provider.",
+    )
     loss.add_argument("--agent", choices=("claude", "codex", "antigravity"))
     loss.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
