@@ -917,14 +917,16 @@ class _All:
         return _Far(WAITS, ready)
 
     def _reading(self, tip: str) -> tuple[Any, bool]:
-        """The reading of this commit, or of the unit with which the lead lets it be read. And whether nobody has to."""
+        """The reading of this commit, or of the unit with which the lead lets it be read, unless somebody has stopped it. And whether nobody
+        has to."""
         one = self.reads.of(tip)
         unit = next((line.unit for line in self.lines if line.tip == tip), "")
-        joined, both = self.reads.read_with(self.lead, unit, one) if unit else ("", None)  # fmt: skip
+        goes = unit and not self.reads.stopped(self.lead, unit)
+        joined, both = self.reads.read_with(self.lead, unit, one) if goes else ("", None)  # fmt: skip
         if one or joined:
             return both if joined else one, False
         plan = self.reads.plan(self.lead, unit) if unit else None
-        return None, bool(plan and not plan.target)
+        return None, bool(plan and not plan.target and not plan.joined)
 
     def rests(self, who: Address) -> bool:
         """Whether its thread is certainly no longer open. A machine that says nothing proves nothing."""
