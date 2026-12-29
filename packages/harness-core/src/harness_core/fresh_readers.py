@@ -140,9 +140,6 @@ def _notes(state: Path, hand: Hand, **new: object) -> Hand:
     return hand._replace(**cast(dict[str, Any], new))
 
 
-# ---- What a writer leaves here ------------------------------------------------------------------------------------------
-
-
 def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], wrote: tuple[Collection[str], Collection[str]], may: Sequence[Sequence[object]], now: float) -> Hand:  # fmt: skip
     """All that a reader of this hand-in needs, so that one can begin without its writer. `wrote` are the providers that have surely
     written it, none if nobody can say that, and those that perhaps have. `may` is what the review policy of its repository says of
@@ -276,8 +273,6 @@ def _heard(state: Path) -> dict[str, float]:
         return dict(db.execute("SELECT id, heard FROM machines")) if db else {}
 
 
-# ---- On the machine where the reader is ---------------------------------------------------------------------------------
-
 _RUNS: Final = "orchestration_v2_projection_runs"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
@@ -410,9 +405,6 @@ def ends(state: Path, said: Row) -> Row:
     return {"ok": True}
 
 
-# ---- One go over all of them --------------------------------------------------------------------------------------------
-
-
 def waits(state: Path, now: float) -> float:
     """When the next hand-in is due. Infinite if none waits for anything."""
     with migration_view.opened(readings.store(state)) as db:
@@ -519,8 +511,6 @@ class _Go:
         world = desk.world(self.state, self.here)
         self.its = readings.known(self.state, world, self.now, {one.tip for one in hands})  # fmt: skip
 
-    # ---- What the machines of the readers say ---------------------------------------------------------------------------
-
     def there(self, machine: str, ask: Row) -> Row:
         place = "" if machine == self.here else self.names.get(machine)
         if place is None:
@@ -600,8 +590,6 @@ class _Go:
         machine, as soon as its turn ends. Its reader is something it still has out, so it hears that all the same."""
         self.its.world.alive[whom] = time.time()
         return bool(who_hears.wake(self.state, self.its.world, whom, {f"reading:{one.id}": text}, self.now, returning=True))  # fmt: skip
-
-    # ---- One hand-in ----------------------------------------------------------------------------------------------------
 
     def own(self, hand: Hand) -> Reading | None:
         """The reading that was begun for this very hand-in: for the same thread on this machine. Only that one is judged, stopped, closed
@@ -772,8 +760,6 @@ class _Go:
             return _notes(self.state, hand, due=self.now + AGAIN_S) if left else hand
         return _notes(self.state, hand, ends=left)
 
-    # ---- Whether it needs another one -----------------------------------------------------------------------------------
-
     def needs(self, hand: Hand) -> tuple[str, str, float]:
         """Why another reader has to begin now. Without that, what its lead reads meanwhile, and when to look again."""
         its, now = self.its, self.now
@@ -878,8 +864,6 @@ class _Go:
             if about and about <= _names(title) and goes_on.reads(title) and world.states.get(who) in desk.WORKS:  # fmt: skip
                 return "somebody whom its lead has asked reads it"
         return ""
-
-    # ---- Another one begins ---------------------------------------------------------------------------------------------
 
     def takes(self, hand: Hand, code: str) -> Hand:
         """Choose who reads it now, and note it before anybody is asked to begin."""
@@ -1109,9 +1093,6 @@ def _judged(stand: Row, one: Reading, hand: Hand) -> Verdict | None:
     if said and said.state != VOID and (both := readings.hands(ran) & {*hand.about["wrote"]}):  # fmt: skip
         return Verdict(VOID, [], f"{', '.join(sorted(both))} has read it and has written a part of it")  # fmt: skip
     return said
-
-
-# ---- How long they wait -------------------------------------------------------------------------------------------------
 
 
 class Wait(NamedTuple):

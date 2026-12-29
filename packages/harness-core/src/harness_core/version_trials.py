@@ -139,9 +139,6 @@ def changes(was: Record, then: Record) -> list[Change]:
     return found
 
 
-# --- one look -------------------------------------------------------------------------
-
-
 def missing(v: Version, of: Evidence, hours: float) -> list[str]:
     """What a version still lacks to pass its trial. Only this knows the conditions."""
     age = line_versions.now().timestamp() - v.begun
@@ -449,8 +446,6 @@ def say(snapshot: Catalog, word: str, target: str, *, by: str, reason: str) -> S
     line_versions.write(change)
     return said
 
-
-# --- what is said about it ------------------------------------------------------------
 
 _NEXT: Final = "Every session start looks, and so does harness roster upgrade."
 

@@ -247,9 +247,6 @@ def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     return _word(opts, state, mine, now, False)
 
 
-# ---- "Ready" ------------------------------------------------------------------------------------------------------------
-
-
 def _author(thread: str, now: float) -> tuple[str, str]:
     """The provider and the model that write here, as T3 has noted them."""
     if ran := t3_runs.model_at(thread, now):
@@ -475,9 +472,6 @@ def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
         found, out = {"why": name}, [f"No reader can be asked for right now ({name}). Your line lies on the desk all the same. Say it once more in a minute."]  # fmt: skip
     return {"reading": found}, out
-
-
-# ---- How long they wait -------------------------------------------------------------------------------------------------
 
 
 def run(argv: Sequence[str]) -> int:

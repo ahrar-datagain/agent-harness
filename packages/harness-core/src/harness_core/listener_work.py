@@ -58,9 +58,6 @@ class Ask(NamedTuple):
     ready: Callable[[], None] = lambda: None
 
 
-# ---- The parts of a step ------------------------------------------------------------------------------------------------
-
-
 def calls(ask: Ask) -> Iterator[Row]:
     """Each call of a step, in the form in which a hook for a single tool gets it."""
     if ask.provider == "codex":
@@ -704,9 +701,6 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
 """What is said at each event, the most important first. A new part goes in here, and what it needs of a project into `needs.NEEDS`."""
 if without := {name for events in PARTS.values() for parts in events.values() for name, _ in parts} - needs.NEEDS.keys():  # fmt: skip
     raise RuntimeError(f"needs.NEEDS has no line for {', '.join(sorted(without))}")
-
-
-# ---- The program --------------------------------------------------------------------------------------------------------
 
 
 def load() -> None:

@@ -31,7 +31,6 @@ type Files = Mapping[Path, tuple[str, ...]]
 UNSEEN: Final = "…"
 """It stands among the names where that list isn't whole."""
 
-# ---- What a project has ------------------------------------------------------------------------------------------------
 
 OTHERS: Final = {
     ending: language
@@ -195,8 +194,6 @@ def lacks(part: str, root: Path) -> str:
         return f"{said}. Those of this project are of another kind, such as {screen.name(one)}."
     return f"{said}, and this project has none."
 
-
-# ---- How it is tested, checked and built --------------------------------------------------------------------------------
 
 TESTED, CHECKED, BUILT = "tested", "checked", "built"
 _CALLED: Final[Mapping[str, tuple[str, ...]]] = {

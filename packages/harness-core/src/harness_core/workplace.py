@@ -88,9 +88,6 @@ class Place:
         self.wrong = why or "spoiled"
 
 
-# --- the store ------------------------------------------------------------------------------------------------------
-
-
 def bring(
     repo: Path,
     commit: str,
@@ -262,9 +259,6 @@ def has(root: Path, project: str, commit: str, tree: str) -> bool:
     return True
 
 
-# --- tidying up -----------------------------------------------------------------------------------------------------
-
-
 def _away(root: Path, path: Path) -> None:
     """Take it out of the way at once. It is removed later, when nobody waits (`_tidy`)."""
     if path.is_symlink() or not path.exists():
@@ -386,9 +380,6 @@ def _all_away(root: Path, place: Path) -> None:
         ".packages",
     ):
         _away(root, place.with_name(place.name + end))
-
-
-# --- packages -------------------------------------------------------------------------------------------------------
 
 
 @contextmanager
@@ -686,9 +677,6 @@ def _node(
     return more
 
 
-# --- packages requested by a receiver after its own checks ---------------------------------------------------------
-
-
 def _package_state(path: Path) -> dict[str, Any]:
     data = read_state(path)
     if not isinstance(data, dict):
@@ -882,9 +870,6 @@ def _keep_packages(root: Path, top: Path, files: Files, said: dict[str, Any]) ->
         said.update(key=state["key"], seen=state["seen"], bytes=size)
         _note(top, said | {"busy": True})
     return True
-
-
-# --- a place --------------------------------------------------------------------------------------------------------
 
 
 def _find(root: Path, project: str, commit: str) -> tuple[Path, str]:

@@ -288,8 +288,6 @@ def _rest(
     return rest
 
 
-# --- Codex ---------------------------------------------------------------------------------------------------------
-
 # The kinds of item in a Codex session file, read or left out. One in neither list is counted as unread. What an agent told its
 # helper is in the helper's session, and what a review found is in the message that follows.
 _CODEX_READ: Final = frozenset({"AgentMessage", "Plan", "UserMessage"})
@@ -452,8 +450,6 @@ def _only_here(more: Iterable[Piece], taken: Iterable[Piece]) -> list[Piece]:
             only.append(piece)
     return only
 
-
-# --- Claude --------------------------------------------------------------------------------------------------------
 
 # Every line names its program. A quotation mark inside a text is escaped, so no text can look like this.
 _BY_T3: Final = b'"entrypoint":"t3-code"'

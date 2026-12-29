@@ -163,8 +163,6 @@ class _Reader:
             said = said if len(said) <= _LONG else f"…{said[-_LONG:]}"
             self.shown.append(Shown(name, at, said, ended, whose))
 
-    # --- Claude ------------------------------------------------------------------------------------------------------
-
     def claude(self, raw: bytes) -> None:
         if b'"type":"assistant"' not in raw or not (
             b'"type":"tool_use"' in raw or b'"type":"text"' in raw
@@ -190,8 +188,6 @@ class _Reader:
             elif part.get("type") == "text":
                 of = str(message.get("id"))
                 self.message(of, at, str(part.get("text")).strip(), ended, whose)
-
-    # --- Codex -------------------------------------------------------------------------------------------------------
 
     def codex(self, raw: bytes) -> None:
         head = raw[:400]
@@ -240,8 +236,6 @@ class _Reader:
             if last and self.shown[n].text == last:
                 self.shown[n] = self.shown[n]._replace(ended=True)
                 return
-
-    # --- any other provider, from T3 ----------------------------------------------------------------------------------
 
     def other(self, row: others.Row, ended: bool) -> None:
         name, kind, when_, about, _, _, folder = row

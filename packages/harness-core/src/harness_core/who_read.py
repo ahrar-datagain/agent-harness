@@ -83,9 +83,6 @@ def store(state: Path) -> Path:
     return state / "readings" / "words.sqlite3"
 
 
-# ---- What is said here --------------------------------------------------------------------------------------------------
-
-
 def look(state: Path, here: str, now: float) -> None:
     """Take in what was said since the last look. A yes counts only in an answer of one's own. In a message to somebody it can be an
     order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is."""
@@ -151,9 +148,6 @@ def fails(state: Path, exc: Exception, now: float) -> None:
         neighbours_list.keep(db, now, why=f"its messages can't be read ({code})")
 
 
-# ---- What is known here of all machines ---------------------------------------------------------------------------------
-
-
 def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
     """All words that count, the oldest first, and a sentence for each machine whose words can be missing."""
     here, missing, words = threads.machine(), list[str](), list[Word]()
@@ -192,9 +186,6 @@ def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
         elif why := said[id_][READ]:
             missing.append(f"{name}: {why}")
     return sorted(words, key=lambda w: w.at), missing
-
-
-# ---- The question -------------------------------------------------------------------------------------------------------
 
 
 class Answer(NamedTuple):

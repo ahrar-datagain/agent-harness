@@ -611,9 +611,6 @@ class No(HarnessError):
         self.said = said
 
 
-# ---- The store ----------------------------------------------------------------------------------------------------------
-
-
 def store(state: Path) -> Path:
     return state / "desk" / "desk.sqlite3"
 
@@ -1122,9 +1119,6 @@ def _led_by(world: World) -> None:
     world.asks = kept
 
 
-# ---- Who I am, and who my lead is ---------------------------------------------------------------------------------------
-
-
 @contextmanager
 def _t3() -> Generator[Any]:
     try:
@@ -1356,9 +1350,6 @@ def unit_of(title: str) -> str:
     return threads.one_line(short, 60)
 
 
-# ---- What agents say ----------------------------------------------------------------------------------------------------
-
-
 def clean(
     text: str, what: str, most: int = LETTERS, more: str = "", *, literal: bool = False
 ) -> str:
@@ -1546,9 +1537,6 @@ def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> No
         return
     with writing(state) as db:
         db.execute("UPDATE desk_asks SET over = ? WHERE id = ?", (now, id_))
-
-
-# ---- What the lead does -------------------------------------------------------------------------------------------------
 
 
 type _Row = tuple[str, float, float, str, float]
@@ -1919,9 +1907,6 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
         (now, json.dumps(notices)),
     )
     return before
-
-
-# ---- What is shown ------------------------------------------------------------------------------------------------------
 
 
 def claims(asked: str, seen: str, unchecked: str, different: str) -> list[str]:
@@ -2551,6 +2536,3 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     with suppress(sqlite3.Error, OSError, HarnessError):
         done.write(state, now, HOOK_S)
     return "\n".join(said)
-
-
-# ---- Whether it helps ---------------------------------------------------------------------------------------------------

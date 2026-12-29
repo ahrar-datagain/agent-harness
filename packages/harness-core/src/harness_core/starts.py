@@ -207,9 +207,6 @@ def _kinds(state: Path, new: dict[str, New], now: float) -> dict[str, str]:
     return out
 
 
-# ---- What the machines tell each other ----------------------------------------------------------------------------------
-
-
 def own(state: Path, now: float) -> Row:
     """How it is on this machine, for the others."""
     from harness_core import neighbours

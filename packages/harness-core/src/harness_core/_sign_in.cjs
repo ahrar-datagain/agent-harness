@@ -50,7 +50,6 @@ const way = {
 };
 let code = '';
 
-// ---- Answers ---------------------------------------------------------------------------------------------------------
 
 function facts() {
   const typedOn = [...way.typedOn].map((origin) => given.pages.find((page) => originOf(page) === origin));
@@ -157,7 +156,6 @@ async function need(kind, more, done) {
   limit(given.run_s * 1000, 'slow');
 }
 
-// ---- What a page shows ------------------------------------------------------------------------------------------------
 
 /** Runs inside the page. Says what is there, or gives one field or button with `find`. With `box` it sets the boxes. */
 function look({ proof, find, want, press, origins }) {
@@ -354,7 +352,6 @@ function plain(url) {
   }
 }
 
-// ---- The password on its way out --------------------------------------------------------------------------------------
 
 function decoded(text) {
   try {
@@ -477,7 +474,6 @@ function listen(page) {
   page.on('websocket', (line) => line.on('framesent', ({ payload }) => overLine(line.url(), payload)));
 }
 
-// ---- Typing -----------------------------------------------------------------------------------------------------------
 
 /** Runs inside the page, on the field itself. The check and the typing are one step, so no other page can come between:
  *  a field of a page that is gone takes nothing. Without a value it only checks. Says on which address it is. */
@@ -609,7 +605,6 @@ async function open(state, tab) {
   return context.newPage();
 }
 
-// ---- Signing in -------------------------------------------------------------------------------------------------------
 
 const LOCKED = /\b(locked|blocked|suspended|disabled|deactivated)\b|lockout|too many|try again (later|in)|gesperrt|zu viele|bloquead|bloqu[ée]|verrouill|demasiad|trop de/i;
 /** "3 tries left before your account is locked" is said about a wrong password. */
@@ -839,7 +834,6 @@ async function enterCode(page) {
   if (!way.code) await send(el).catch(() => {});
 }
 
-// ---- Handing it over --------------------------------------------------------------------------------------------------
 
 async function stateOf(context) {
   // Some sites keep the sign-in in a database of the browser. A few of those cannot be copied, and then the rest has to do.
@@ -954,7 +948,6 @@ async function run() {
   }
 }
 
-// ---- Beginning and end ------------------------------------------------------------------------------------------------
 
 if (require.main === module) {
   process.on('uncaughtException', () => tell({ kind: 'broke' }, true));

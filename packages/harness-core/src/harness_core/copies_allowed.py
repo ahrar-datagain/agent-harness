@@ -283,8 +283,6 @@ def _perhaps(text: str, program: bool) -> bool:
     )
 
 
-# --- sql --------------------------------------------------------------------------------------------------------------
-
 # What is no statement: comments, texts, names in signs, and what begins the body of a function. What MySQL writes as
 # `/*! … */` is no comment for it. One without an end goes as far as the file.
 _ASIDE: Final = re.compile(

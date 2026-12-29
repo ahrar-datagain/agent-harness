@@ -85,9 +85,6 @@ class Looked:
     unasked: str = ""
 
 
-# ---- What a rule names ---------------------------------------------------------------------------------------------------
-
-
 def _files(rule: Rule) -> Iterator[str]:
     for span in _SPAN.findall(rule.text):
         for word in span.split():
@@ -290,9 +287,6 @@ def _once(ask_help: Helps, wanted: set[tuple[str, ...]]) -> Helps:
     return one
 
 
-# ---- One project, and twice ----------------------------------------------------------------------------------------------
-
-
 def projects(config: paths.HarnessPaths) -> dict[Path, set[str]]:
     """The projects of this machine, and what each is called. A name that is only a word (`backend`), a program or a skill is none:
     a rule that has it means something else."""
@@ -355,8 +349,6 @@ def _twice(source: Source) -> Iterator[Finding]:
             )
 
 
-# ---- Opposite things -----------------------------------------------------------------------------------------------------
-
 _QUESTION: Final = """You check a set of standing rules that an AI coding agent gets at every step. Your only job: find pairs of rules that contradict each other, and pairs that say the same twice.
 
 Two rules contradict each other only if there is an ordinary situation in which both apply to the same agent, and doing what the one says means breaking what the other says.
@@ -412,9 +404,6 @@ def _clashes(source: Source, pairs: object) -> Iterator[tuple[Row, Finding]]:
 
 def _short(words: str) -> str:
     return words if len(words) < 90 else f"{words[:88]}…"
-
-
-# ---- The look ------------------------------------------------------------------------------------------------------------
 
 
 def _file(config: paths.HarnessPaths) -> Path:

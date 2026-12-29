@@ -3423,11 +3423,6 @@ def lookup_fresh_visual_receipt(
     return rec, []
 
 
-# ---------------------------------------------------------------------------
-# Live QA Walkthrough Receipts (`wt-...`) — Deployment-Bound & Typed Evidence
-# ---------------------------------------------------------------------------
-
-
 def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result | None:
     if not name.startswith(prefix) or "/" in name or "\\" in name or ".." in name:
         raise HarnessError("receipt_artifact_invalid")

@@ -238,9 +238,6 @@ class _Piece(NamedTuple):
     handed: float
 
 
-# ---- Which pieces there are ---------------------------------------------------------------------------------------------
-
-
 class Look:
     """One look at everything for one project."""
 
@@ -510,8 +507,6 @@ class Look:
 
     def _recent(self, hand: _Hand) -> bool:
         return self.now - hand.when < HANDED_S
-
-    # ---- What each of them does -----------------------------------------------------------------------------------------
 
     def units(self) -> list[Unit]:
         found: list[Unit] = []
@@ -997,9 +992,6 @@ def _stands(has: Mapping[tuple[str, str], tuple[int, int]], own: Iterable[str], 
     return many >= _ENOUGH and sum(n for n, _ in its) >= _STANDS * many
 
 
-# ---- How they hang together ---------------------------------------------------------------------------------------------
-
-
 def _files(state: Path) -> neighbours_list.World | None:
     with suppress(*neighbours.broken()), neighbours.opened(state) as db:
         return neighbours_list.active(db) if db else None
@@ -1317,9 +1309,6 @@ def _helpers(graph: Graph) -> None:
             unit.why = f"its helpers work: {', '.join(names[:3])}" + (f" and {len(names) - 3} more" if len(names) > 3 else "")  # fmt: skip
 
 
-# ---- In words -----------------------------------------------------------------------------------------------------------
-
-
 _IS: Final = {
     **{WAITS: "waits", BUILDING: "is being built", READING: "is being read"},
     **{REPAIR: "is being repaired", READY: "is ready", GOING: "is going live", STUCK: "is stuck"},
@@ -1575,9 +1564,6 @@ def still(graph: Graph, me: Address, most: int = LINES) -> list[str]:
         if len(its) > shown[cause]:
             out.append(f"  … and {len(its) - shown[cause]} more: `harness desk graph --waits --all`")  # fmt: skip
     return [*out, *tail]
-
-
-# ---- As data ------------------------------------------------------------------------------------------------------------
 
 
 def public(

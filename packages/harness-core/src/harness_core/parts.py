@@ -204,9 +204,6 @@ def all_found(found: Outcome, text: str) -> list[str]:
     return names if good else []
 
 
-# --- where they run ---------------------------------------------------------------------------------------------------
-
-
 def run(
     argv: Sequence[str],
     count: int,
@@ -365,9 +362,6 @@ def _show(log: Path, label: str) -> None:
         stream.seek(max(0, log.stat().st_size - _SHOWN))
         with open(1, "wb", closefd=False) as to:
             to.write(f"--- {label}\n".encode() + stream.read())
-
-
-# --- where they were asked for ----------------------------------------------------------------------------------------
 
 
 def _rank(end: Outcome) -> int:

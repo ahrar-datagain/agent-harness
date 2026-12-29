@@ -775,7 +775,6 @@ def discover_design_specs(
     unresolved_slugs: list[tuple[str, str]] = []
     covered_routes: set[str] = set()
 
-    # 1. Resolve statically configured HTTP(S) `.harness.toml` `[ui].route_specs` FIRST (zero external CLI calls!).
     for r_key, target in configured.items():
         if norm_routes and r_key not in norm_routes:
             continue
@@ -837,7 +836,6 @@ def discover_design_specs(
                     }
                 )
 
-    # 2. Ticket context URLs (`colophon context view <KEY>`)
     if ticket_key.strip() and colophon_available:
         try:
             ctx = colophon_tickets.context_view(ticket_key.strip(), binary=binary)
@@ -856,7 +854,6 @@ def discover_design_specs(
         except HarnessError:
             pass
 
-    # 3. Auto-match Colophon sites against route tokens (highest overlap first, prefer unlisted/public)
     if norm_routes and colophon_sites:
         for r in norm_routes:
             r_toks = _route_tokens(r)
@@ -907,7 +904,6 @@ def discover_design_specs(
                         }
                     )
 
-    # 4. Explicit search query (`colophon search`)
     if query.strip() and colophon_available:
         try:
             hits = colophon_tickets.search_sites(query.strip(), limit=8, binary=binary)

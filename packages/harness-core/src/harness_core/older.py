@@ -222,9 +222,6 @@ def line_id(fault: str, many: int = 0) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"harness older\n{fault}" + f"\n{many}" * bool(many)))  # fmt: skip
 
 
-# ---- Which are the same ---------------------------------------------------------------------------------------------------
-
-
 def number(*of: object) -> str:
     """The number of a fault, made from where it is and what goes wrong. So two machines give one fault one number."""
     return digest([*of[:-1], re.findall(r"\w+", f"{of[-1]}".casefold())])[:8]
@@ -242,9 +239,6 @@ def same(a: Fault, b: Fault) -> bool:
     """Whether two reports say nearly the same words about one function, or about one file where neither names a function."""
     here, there = ((one.repo, one.path, one.place) for one in (a, b))
     return here == there and alike(a.what, b.what)
-
-
-# ---- What this machine keeps and tells -----------------------------------------------------------------------------------
 
 
 def store(state: Path) -> Path:

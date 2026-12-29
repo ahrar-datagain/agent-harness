@@ -98,9 +98,6 @@ def rules(place: Row, project: str) -> Rules | None:
     return Rules(**{name: its[name] for name in Rules._fields if name in its})
 
 
-# ---- The step in Colophon -----------------------------------------------------------------------------------------------
-
-
 def prepares(project: str) -> list[str]:
     """Put the mark into the tickets of this project: a step that only a person can take, with a column of its own on the board. It can be
     taken from wherever a ticket may go back to its beginning, and it leads to wherever one goes from there. Returns what is new. All
@@ -142,8 +139,6 @@ def prepares(project: str) -> list[str]:
     return new
 
 
-# ---- One look -----------------------------------------------------------------------------------------------------------
-
 _JUDGES: Final = """\
 You read a ticket that a person has written in a few sentences. You say whether a builder can begin with it, or whether one question to that \
 person has to come first.
@@ -180,9 +175,6 @@ def _question(row: Row, ticket: Row, found: str) -> str | None:
     if answer.get("begins") is not False or not isinstance(asked, str):
         return ""
     return threads.one_line(asked, 300) if asked.strip().endswith("?") else ""
-
-
-# ---- What the thread is told --------------------------------------------------------------------------------------------
 
 
 def _quoted(text: str) -> str:
@@ -249,9 +241,6 @@ def _changes(key: str, by: str, text: str) -> str:
     return f"{by} wants the order for {key} changed before it is built:\n\n{_quoted(text)}\n\nChange `{ORDER}`, all of it as it is then to be built. What they ask is answered in it as well. If you leave something of this out, say why in it, among what stays as it is. Then end your turn, and it goes into the ticket again."  # fmt: skip
 
 
-# ---- On the machine where the thread runs -------------------------------------------------------------------------------
-
-
 def begins(state: Path, said: Row) -> Row:
     """Begin the thread here. Whoever leads it is noted first: T3 only says that a person has begun it."""
     new = move_t3.New(**said["new"])
@@ -289,9 +278,6 @@ def ends(state: Path, said: Row) -> Row:
     return {"ok": True, "how": "stopped"}
 
 
-# ---- A lead says it, on whichever machine -------------------------------------------------------------------------------
-
-
 def says(config: paths.HarnessPaths, what: str, key: str, text: str) -> str:
     """`start` or `stop` a ticket, for whoever leads its project. A person in a shell of their own may as well. `hold` and `go` are for all
     tickets, and any lead may say them: nothing is lost by it."""
@@ -311,9 +297,6 @@ def _to_writer(config: paths.HarnessPaths, world: desk.World, said: Row) -> str:
     if not name or place is None:
         raise handed.No("starts_no_writer", "Nobody writes the tickets that this machine knows of, or there is no way from here to that machine.")  # fmt: skip
     return str(handed.there(config, place, {"do": "ticket", **said, "at": time.time()})["said"])  # fmt: skip
-
-
-# ---- One run of the program ---------------------------------------------------------------------------------------------
 
 
 class Starts:
@@ -348,8 +331,6 @@ class Starts:
         if row.get("why") != why or row.get("next", 0) <= self.now:
             row["why"], row["next"] = why, self.now + seconds
             self.keep()
-
-    # ---- What has been said ---------------------------------------------------------------------------------------------
 
     def hears(self, change: Row) -> None:
         """One change that Colophon tells of. Only what came from its screen marks a ticket, takes the mark away or closes it."""
@@ -478,8 +459,6 @@ class Starts:
         row = self.rows[key]
         ticket_back.hands(self.state, self.world, [_address(row)], f"start:{key}:{self.now:.0f}", text, self.now)  # fmt: skip
 
-    # ---- It ends --------------------------------------------------------------------------------------------------------
-
     def stops(self, key: str, why: str) -> None:
         row = self.rows[key]
         if row["stage"] == STOPPED or row.get("over"):
@@ -499,8 +478,6 @@ class Starts:
             return
         row["press"] = False
         self.to(key, STOPPED)
-
-    # ---- On the desk ----------------------------------------------------------------------------------------------------
 
     def offers(self) -> neighbours_list.World:
         """What every machine has, and how much room."""
@@ -560,8 +537,6 @@ class Starts:
         after = f"`harness tickets start {key}` begins it" if marked else f"Once that is gone, `harness tickets start {key}` tries it again"  # fmt: skip
         self.rows[key]["told"] = self.asks_lead(key, f"{key} is marked for an agent, and none has begun: {why}. {after}.")  # fmt: skip
         self.keep()
-
-    # ---- One step further -----------------------------------------------------------------------------------------------
 
     def goes(self, facts: Mapping[str, Facts], paused: Collection[str]) -> None:
         """Take every ticket as far as it gets now. What takes seconds is done for one ticket in each run, so that what people write to
@@ -702,8 +677,6 @@ class Starts:
         self.to(key, ASKS)
         colophon_tickets.call(["decision", "request", key, "--question", question, "--json"])  # fmt: skip
 
-    # ---- It begins ------------------------------------------------------------------------------------------------------
-
     def _claims(self, key: str, row: Row, its: Rules, ticket: Row, found: str, repos: Sequence[str]) -> None:  # fmt: skip
         """Everything with which the thread begins, noted before anybody is asked to begin it. From here on it is this thread and no
         other one."""
@@ -820,8 +793,6 @@ class Starts:
                 new={"title": row["new"]["title"]},
             )
 
-    # ---- The order and the yes ------------------------------------------------------------------------------------------
-
     def _plans(self, key: str, row: Row) -> bool:
         """What the thread has written goes into the ticket, below the words of the person. What it changes later does as well, so that no
         order stands there that nobody builds."""
@@ -895,8 +866,6 @@ class Starts:
                 row["told"] = told
                 self.keep()
 
-    # ---- What the feed has not told -------------------------------------------------------------------------------------
-
     def catches(self) -> None:
         """The tickets that have the mark, for when this program was away for longer than Colophon remembers its place."""
         on: list[str] = sorted(self.place.get("starts", {}))
@@ -914,8 +883,6 @@ class Starts:
                 past: list[Row] = colophon_tickets.call(["issue", "history", key, "--limit", "50", "--json"])  # fmt: skip
                 if last := next((c for c in past if c["kind"] == "transitioned" and c["changes"]["status"]["to"] == STEP), None):  # fmt: skip
                     self.hears({**last, "issue": one, "project": one["project"]})
-
-    # ---- What stands on the ticket --------------------------------------------------------------------------------------
 
     def shows(self, facts: Mapping[str, Facts]) -> dict[str, Want]:
         """What each ticket says until it is built. From then on it says what the work itself says."""
@@ -998,9 +965,6 @@ def _branch(key: str, title: str, nth: int) -> str:
     return (
         f"t3/{key.lower()}-{words[:40].strip('-') or 'ticket'}{f'-{nth}' * (nth > 1)}"
     )
-
-
-# ---- What people and leads set ------------------------------------------------------------------------------------------
 
 
 def heard(state: Path, said: Row) -> Row:

@@ -365,9 +365,6 @@ class Line:
         self.thread.join()
 
 
-# --- here -----------------------------------------------------------------------------------------------------------
-
-
 def _code() -> bytes:
     """The modules that the other end needs, as they are committed or released.
 
@@ -1122,9 +1119,6 @@ def _packed(repo: Path, tree: str, stop: Stop) -> Generator[bytes]:
                     yield block
         finally:
             sender.kill()
-
-
-# --- there ----------------------------------------------------------------------------------------------------------
 
 
 _CLEAN: Final = """

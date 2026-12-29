@@ -78,9 +78,6 @@ def _said(path: str, its: Sequence[Open]) -> list[str]:
     return [head, *map(line, its[:_SHOWN]), *([more] if more else [])]
 
 
-# ---- By a message --------------------------------------------------------------------------------------------------------
-
-
 def sends(state: Path, world: desk.World, who: Address, what: str, text: str, now: float) -> bool:  # fmt: skip
     """One message to a thread on any machine, once for the same `what`. False if it can't hear anything now."""
     if who_hears.reach(world, who).how not in (who_hears.STEP, who_hears.WAKE):

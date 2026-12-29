@@ -230,9 +230,6 @@ def _runs_since() -> tuple[bool, float]:
     return False, 0.0
 
 
-# ---- At the machine of whoever wrote it ---------------------------------------------------------------------------------
-
-
 def _call(row: tuple[str, str, str, str], here: str, runs: float) -> Call | None:
     item, thread, status, packed = row
     try:
@@ -573,8 +570,6 @@ def _after(row: Kept, said: object, why: str, now: float, first: float) -> tuple
     pause = {MOVED: 0, SOON: PAUSES[0][1]}.get(how, rests)
     return machine, dest, row.text, now + pause, 0, OPEN, why, row.id
 
-
-# ---- At the machine that it is for --------------------------------------------------------------------------------------
 
 AGENT: Final = "From another agent, not from your user. T3 on this machine did not answer when it was sent, so the harness has kept it and brings it now."  # fmt: skip
 OURS: Final = who_hears.OURS

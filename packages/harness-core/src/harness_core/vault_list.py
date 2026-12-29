@@ -47,9 +47,6 @@ def changed[T](v: Server, do: Callable[[], T]) -> T:
     raise no("busy")
 
 
-# ---- Which entry, and for whom ---------------------------------------------------------------------------------------
-
-
 def _named(name: str) -> str:
     if not NAME.fullmatch(name):
         raise no("name")
@@ -80,9 +77,6 @@ def _near(v: Server, me: Who, name: str) -> dict[str, str]:
     near += get_close_matches(name, names, 1, 0.6)
     near += [one for one in names if name in one or one in name]
     return {"near": one for one in near[:1]}
-
-
-# ---- What may be kept ------------------------------------------------------------------------------------------------
 
 
 class Whole(NamedTuple):
@@ -259,9 +253,6 @@ def _again(v: Server, held: Held, **change: Any) -> Held:
     return new
 
 
-# ---- Given by name ---------------------------------------------------------------------------------------------------
-
-
 def give(v: Server, me: Who, said: Row) -> Row:
     old = v.get(_named(said["name"]), why=_LOOK)
     if old.about:
@@ -326,9 +317,6 @@ def _unsaid(old: Held, me: Who, said: Row) -> Row:
         if _elsewhere(_page(old), page):
             raise no("only_a_person")
     return said
-
-
-# ---- Given without a name --------------------------------------------------------------------------------------------
 
 
 def _slug(label: str) -> str:
@@ -504,9 +492,6 @@ def sort(v: Server, me: Who, said: Row) -> Row:
     return done
 
 
-# ---- Where it may be typed -------------------------------------------------------------------------------------------
-
-
 def _same_site(me: Who, row: Held, old: Held, page: str) -> None:
     """The value of ``row`` goes under the name of ``old``, for ``page``. Else an agent could lead a password to a site for
     which nobody gave it, by putting it under another name for which a person has allowed more. Only what has just come from
@@ -557,9 +542,6 @@ def site(v: Server, me: Who, said: Row) -> Row:
     if (pages, trusted) != (about["pages"], about["trusts"]):
         _again(v, held, pages=pages, trusts=trusted, shut=sorted(shut))
     return {"pages": pages, "trusts": trusted, "id": about["id"]}
-
-
-# ---- Used ------------------------------------------------------------------------------------------------------------
 
 
 def use(v: Server, me: Who, name: str, what: str) -> Held:
@@ -652,9 +634,6 @@ def back(v: Server, me: Who, name: str) -> Row:
     }  # fmt: skip
     v.put(held._replace(values=older.values, about=new))
     return {"closes": closes}
-
-
-# ---- Looked at -------------------------------------------------------------------------------------------------------
 
 
 def _uses(v: Server) -> list[Row]:

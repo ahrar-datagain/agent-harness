@@ -57,9 +57,6 @@ def _store(root: Path) -> Path:
     return where_picture.kept_at(root, ".common.ways.json")
 
 
-# ---- Making -------------------------------------------------------------------------------------------------------------
-
-
 def _slug(said: str, most: int = 60) -> str:
     return re.sub(r"[^a-z0-9]+", "-", where_map.apart(said).lower()).strip("-")[:most].strip("-") or "way"  # fmt: skip
 
@@ -347,8 +344,6 @@ def keep(root: Path, wait_s: float = WAIT_S, *, pinned: tuple[where_shared.Progr
         files.atomic_write(at, json.dumps(kept, ensure_ascii=False).encode())
     return kept
 
-
-# ---- Answers ------------------------------------------------------------------------------------------------------------
 
 _SHOWN: Final = ("id", "name", "kind", "at", "part", "reads", "changes", "outside", "uses")  # fmt: skip
 

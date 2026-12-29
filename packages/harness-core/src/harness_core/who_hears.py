@@ -69,9 +69,6 @@ class Hears(NamedTuple):
     after: float = 0
 
 
-# ---- Who it is ----------------------------------------------------------------------------------------------------------
-
-
 @dataclass
 class _Known:
     """What every question needs, put together once. A person goes by the address that they have now."""
@@ -488,9 +485,6 @@ def not_known(world: World, x: Address) -> bool:
     return _above(world, _now(world, x), None) is None
 
 
-# ---- Who hears it -------------------------------------------------------------------------------------------------------
-
-
 def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str, str]:
     """How somebody hears of something now, and why. If they don't at all, only the reason why not."""
     machine = who[0]
@@ -790,9 +784,6 @@ def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
     return anybody and same(world, news.original or news.lead, whom)
 
 
-# ---- With T3 ------------------------------------------------------------------------------------------------------------
-
-
 def fresh(world: World, *, also: Collection[str] = (), since: float | None = None) -> bool:  # fmt: skip
     """Ask T3 again before acting. Include named recipients that may already be at rest, even before their first list.
     A lookup by title also needs those put to rest since the shared list's usual cutoff."""
@@ -976,9 +967,6 @@ def woken(state: Path, whom: Address) -> float:
     with migration_view.opened(desk.store(state)) as db:
         ask = "SELECT max(at) FROM desk_told WHERE thread = ? AND what GLOB 'woke:*'"
         return (db.execute(ask, (whom[1],)).fetchone()[0] or 0.0) if db else 0.0
-
-
-# ---- What the harness has to say itself ------------------------------------------------------------------------------
 
 
 def leads_part(state: Path, about: str, *, world: World | None = None) -> Address | None:  # fmt: skip

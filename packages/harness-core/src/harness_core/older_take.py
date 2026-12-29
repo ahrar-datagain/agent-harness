@@ -103,9 +103,6 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
     return new
 
 
-# ---- Out of a text -------------------------------------------------------------------------------------------------------
-
-
 def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:  # fmt: skip
     """The words of these texts, each fault with its place in Git, and what can't be taken. That is only said of who has written it, and not
     of who orders a report or passes it on. What is due the same day was seen in the piece itself, and the rest in the version from which
@@ -221,9 +218,6 @@ def clock(at: float) -> str:
     from datetime import datetime
 
     return datetime.fromtimestamp(at, words.zone()).strftime("%d %b %H:%M")
-
-
-# ---- Out of Git ----------------------------------------------------------------------------------------------------------
 
 
 def named(state: Path, world: desk.World, now: float) -> Row:

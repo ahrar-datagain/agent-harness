@@ -151,9 +151,6 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
     return Health("good", "", whole)
 
 
-# --- the line at session start -------------------------------------------------------------------------------------
-
-
 def line(*, now: datetime | None = None) -> str:
     """What is wrong with the daily text, for the start of every session and for a hand-off. Nothing while it is kept up, where
     there are no settings, or if the text is not for whoever asks. Settings that cannot be read are said. What starts the
@@ -172,8 +169,6 @@ def line(*, now: datetime | None = None) -> str:
         return f"History: {found.what} Tell your user: what Claude deletes before the next good run is lost. `harness history status` says more."
     return f"History: {found.what} The next run tries again."
 
-
-# --- the timer -----------------------------------------------------------------------------------------------------
 
 _NIGHTLY: Final = user_timer.Timer(
     "history",

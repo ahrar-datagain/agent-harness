@@ -192,8 +192,6 @@ class Known:
             self._stored = len(self._values)
         return self.which()
 
-    # --- finding them again ---------------------------------------------------------------------------------------------
-
     def clean(self, text: str) -> str:
         """``text`` with a note in the place of every remembered value."""
         if not self._values:
