@@ -10,7 +10,7 @@ The harness needs Git 2.54.0 or newer
 the verifier uses `git cat-file --batch-check` with `%(objectmode)` and
 `-Z` to read file modes and object IDs from the recorded tree. If Git
 cannot read that format, the test result still stands, but it cannot
-prove the tree, and a [strict check](#strict-landing-and-submission) does not pass. Run `harness doctor` and check repository access, then rerun
+prove the tree, and a [strict check](#strict-landing) does not pass. Run `harness doctor` and check repository access, then rerun
 `harness verify-changed --no-cache` on the same source paths.
 
 ## When a result can be used again

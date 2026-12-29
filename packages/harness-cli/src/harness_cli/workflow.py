@@ -529,10 +529,8 @@ def _run_work(
     )
     show_p.add_argument(
         "target",
-        nargs="?",
-        default="",
         metavar="TICKET",
-        help="Its number, such as EX-12, or a work item. Without one, the ticket of your own item.",
+        help="Its number, such as EX-12, or that of an old work item.",
     )
 
     ctx_p = sub.add_parser(
