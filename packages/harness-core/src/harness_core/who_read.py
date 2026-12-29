@@ -133,7 +133,8 @@ def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, rea
 
 
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
-    """What this machine tells the others, in two parts: what was said today, and all before. Nothing if they have it already."""
+    """What this machine tells the others, in two parts: what was said today, and all before. Nothing if they have it already.
+    One that nobody could take in must not hold up all that this machine says, so it is only counted."""
     with migration_view.opened(store(state)) as db:
         if db is None:
             return {}
@@ -145,7 +146,6 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
     said: dict[bool, list[Any]] = {True: [], False: []}
     for w in rows:
         w = w if older_read.safe(w.unit) else w._replace(unit="")
-        # One that nobody could take in must not hold up all that this machine says.
         with suppress(ValueError, TypeError):
             said[w.at >= midnight].append(neighbours_list.said_of(w.row()))
     if lost := len(rows) - len(said[True]) - len(said[False]):
@@ -250,7 +250,8 @@ class _About(NamedTuple):
 
 
 def asked(repo: Path, names: Sequence[str]) -> tuple[list[str], list[str]]:
-    """The commits that are meant, the oldest first, and what lies below all of them."""
+    """The commits that are meant, the oldest first, and what lies below all of them. One range can begin where another one
+    ends, so of several beginnings the one below all of them counts."""
     ranges = [name.split("..", 1) for name in names if ".." in name]
     ends = who_has.commits_of(repo, [x for both in ranges for x in both])
     single = who_has.commits_of(repo, [name for name in names if ".." not in name])
@@ -264,7 +265,6 @@ def asked(repo: Path, names: Sequence[str]) -> tuple[list[str], list[str]]:
         up = parity.read(repo, "rev-list", "--parents", "-1", base) if base else b""
         lows += up.decode().split()[1:]
     if len({*lows}) > 1:
-        # One range can begin where another one ends.
         lows = parity.read(repo, "merge-base", "--octopus", *lows, missing=True).decode().split()  # fmt: skip
     return [*(found | dict.fromkeys(single))], lows
 
