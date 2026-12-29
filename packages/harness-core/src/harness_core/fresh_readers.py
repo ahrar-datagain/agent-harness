@@ -11,6 +11,7 @@ seen from here, so that lead is asked, once. Whoever hands in and their lead rea
 
 import json
 import re
+import shlex
 import sys
 import time
 from collections import Counter, defaultdict
@@ -143,15 +144,15 @@ def _notes(state: Path, hand: Hand, **new: object) -> Hand:
     return hand._replace(**cast(dict[str, Any], new))
 
 
-def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], wrote: tuple[Collection[str], Collection[str]], may: Sequence[Sequence[object]], now: float, ticket: str = "") -> Hand:  # fmt: skip
+def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], wrote: readings.Writers, may: Sequence[Sequence[object]], now: float, ticket: str = "") -> Hand:  # fmt: skip
     """All that a reader of this hand-in needs, so that one can begin without its writer. `wrote` are the providers that have surely
     written it, none if nobody can say that, and those that perhaps have. `may` is what the review policy of its repository says of
     each model."""
     about = {
         "said": now,
         "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
-        "helped": readings.helped(mine) or {},
-        **{"by": [*by], "wrote": sorted(wrote[0]), "perhaps": sorted(wrote[1]), "may": [*map(list, may)]},
+        "helped": wrote.helped, "unknown": wrote.unknown,
+        **{"by": [*by], "wrote": sorted(wrote.wrote), "perhaps": sorted(wrote.perhaps), "may": [*map(list, may)]},
         "project": threads.about(mine[1])[0],
         "ticket": ticket,
     }  # fmt: skip
@@ -184,9 +185,15 @@ def allows(may: Iterable[Sequence[Any]], target: Row) -> bool:
     return bool(its) and all(its)
 
 
+def author(hand: Hand) -> tuple[str, str] | None:
+    """The turn that handed it in may have done only that."""
+    by, model = hand.about["by"]
+    return (by, model) if not hand.about["wrote"] or hand.about.get("unknown") or by in hand.about["wrote"] else None  # fmt: skip
+
+
 def nobody_may(hand: Hand) -> bool:
     """Whether this repository lets nobody read these files but the provider of the writer."""
-    return not any(ok and who != hand.about["by"][0] for who, _, _, ok in hand.about["may"])  # fmt: skip
+    return not any(ok and (who != hand.about["by"][0] or not author(hand)) for who, _, _, ok in hand.about["may"])  # fmt: skip
 
 
 _UNSURE: Final = "nobody can say for sure who has written it"
@@ -200,7 +207,7 @@ def needs_name(why: str) -> bool:
 def unsure(hand: Hand, target: Row) -> str:
     """Why nobody may read it whom its lead hasn't named: nobody can say who has written it, for example after a move."""
     by, model = hand.about["by"]
-    if hand.about["wrote"]:
+    if hand.about["wrote"] and not hand.about.get("unknown"):
         return ""
     if target == readings.ANY:
         return f"{_UNSURE}, so only a reader that its lead names may read it: `harness desk plan --reader TARGET`"
@@ -213,6 +220,8 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Call
     wrote, by = {*hand.about["wrote"]}, hand.about["by"][0]
     plan = its.plan(its.world.now(hand.lead), hand.unit)
     led = plan.target if plan else {}
+    named = str(led.get("providerInstanceId", ""))
+    unknown = not wrote or hand.about.get("unknown", False)
     avoid = readings.empty(its, now)
     avoid |= {(machine, who): until for machine, who, until, _ in hand.avoid if until > now}  # fmt: skip
 
@@ -222,30 +231,36 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Call
 
         def may(target: Row) -> bool:
             """If nobody can say for sure who has written it, only whom the lead has named may read it."""
-            named = all(target.get(key) == led.get(key) for key in ("providerInstanceId", "model"))  # fmt: skip
-            return (bool(wrote) or named) and allows(hand.about["may"], target)
+            matches = all(target.get(key) == led.get(key) for key in ("providerInstanceId", "model"))  # fmt: skip
+            return (not unknown or matches) and allows(hand.about["may"], target)
 
         repo: str = hand.about["piece"]["repo"]
-        no = (wrote or {by}) | {*hand.about["perhaps"]} - {str(led.get("providerInstanceId", ""))} | barred  # fmt: skip
+        no = (wrote or {by}) | {*hand.about["perhaps"]} - {named} | barred
         got = places.reader(config, repo, prefer=prefer, wrote=no, may=may, avoid=avoid.keys(), now=now, project=hand.about["project"])  # fmt: skip
         if got.machine:
             return got
-        read = {who for who, _, _, ok in hand.about["may"] if ok} - no
+        allowed = {who for who, _, _, ok in hand.about["may"] if ok} - (wrote or {by})
+        restricted = unknown or bool(allowed) and allowed <= set(hand.about["perhaps"])
+        only = (named if named in allowed - barred else "") if restricted else None
+        read = (allowed & {named} if restricted else allowed) - no
         ends_ = [until for (_, who), until in avoid.items() if until and who in read]
         return replace(
             got,
             until=min([*ends_, *([got.until] if got.until else [])], default=0.0),
-            why=". ".join([*_left_out(hand, no, barred, avoid), got.why]),
+            why=". ".join([*_left_out(hand, no, barred, avoid, only), got.why]),
         )
 
     return place
 
 
-def _left_out(hand: Hand, no: set[str], barred: set[str], avoid: Mapping[tuple[str, str], float]) -> list[str]:  # fmt: skip
+def _left_out(hand: Hand, no: set[str], barred: set[str], avoid: Mapping[tuple[str, str], float], named: str | None) -> list[str]:  # fmt: skip
     """Whom nobody has asked, and why. Otherwise it looks as if they had no room either, and a lead looks for it in the wrong place."""
     about = hand.about
     helped: Row = about.get("helped", {})
     whys: list[str] = []
+    if named is not None:
+        only = f"the named provider {named}" if named else "a reader its lead names"
+        whys.append(f"{_UNSURE}, so only {only} may read it. Its lead can choose with `harness desk plan --reader TARGET --unit {shlex.quote(hand.unit)}`")  # fmt: skip
     for who in sorted({who for who, _, _, ok in about["may"] if ok} - {about["by"][0]}):
         if who in about["wrote"]:
             how = f'has worked in a helper of its writer, "{threads.one_line(helped[who], 60)}"' if who in helped else "has written a part of it"  # fmt: skip
@@ -253,6 +268,8 @@ def _left_out(hand: Hand, no: set[str], barred: set[str], avoid: Mapping[tuple[s
             how = "has failed at this commit, or its own filter has stopped it there, so only its lead can name it for that"  # fmt: skip
         elif who in no:
             how = "may have written a commit without a name under it, so only its lead can name it"  # fmt: skip
+        elif named is not None and who != named:
+            how = "was not asked because its lead did not name it"
         elif ends_ := [until for (_, name), until in avoid.items() if name == who]:
             known_ = [until for until in ends_ if until]
             how = f"had an empty account or didn't begin{f', until {readings.clock(min(known_))}' if known_ else ''}"  # fmt: skip
@@ -880,7 +897,7 @@ class _Go:
             *([code] if code in CAUSES and code not in hand.causes else []),
         ]
         anew = code not in (FIRST, UNNAMED, SILENT) or bool(hand.avoid)
-        piece, by = _piece(hand), (hand.about["by"][0], hand.about["by"][1])
+        piece, by = _piece(hand), author(hand)
         old = self.its.of(hand.tip)
         step = readings.chosen(self.its, (self.here, hand.thread), hand.lead, hand.unit, piece, by, asks(self.config, self.its, hand, self.now), anew=anew)  # fmt: skip
         if step.why or not step.place:
@@ -1092,7 +1109,7 @@ def _judged(stand: Row, one: Reading, hand: Hand) -> Verdict | None:
     by, model = one.model.partition("/")[::2]
     child = readings.Child(one.id, stand["status"], "", one.reader, by, model, "", stand["began"], stand["answer"])  # fmt: skip
     ran = [(x[0], x[1]) if x else None for x in stand["ran"]]
-    said = readings.judged(child, one.tip, (hand.about["by"][0], hand.about["by"][1]), ran, "")  # fmt: skip
+    said = readings.judged(child, one.tip, author(hand), ran, "")  # fmt: skip
     if said and said.state != VOID and (both := readings.hands(ran) & {*hand.about["wrote"]}):  # fmt: skip
         return Verdict(VOID, [], f"{', '.join(sorted(both))} has read it and has written a part of it")  # fmt: skip
     return said
