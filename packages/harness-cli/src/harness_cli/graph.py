@@ -82,10 +82,10 @@ def _ticket(opts: argparse.Namespace, state: Path, world: desk.World, me: Addres
 
 
 def _piece(opts: argparse.Namespace, state: Path, world: desk.World, me: Address, project: str, repos: Collection[str], name: str) -> Said:  # fmt: skip
-    """One piece by itself. Who names no project means the one of their folder, or else the one in which somebody works on it."""
+    """One piece by itself. Who names no project means the one of their folder, or else the one in which somebody works on it. A
+    piece has the name of its thread, or the one under which it was handed in. The current titles come first: an old hand-in
+    must not push one of them out of the few projects that are opened."""
     words = name.casefold().split()
-    # A piece has the name of its thread, or the one under which it was handed in.
-    # Look among the current titles first. An old hand-in must not displace a current title from the few projects we open.
     titles = {
         who: title for who, (title, _) in world.titles.items() if who in world.projects
     }

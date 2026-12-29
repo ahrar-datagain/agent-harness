@@ -374,7 +374,7 @@ def pieces_of(text: str) -> tuple[str, list[list[str]], int]:
     commit 40 letters
     NAME = OWN > IN IN IN
     ```
-    Without `>` a piece went in as it was."""
+    Without `>` a piece went in as it was. What is too much counts like what nobody understands."""
     commit, rows, odd = "", list[list[str]](), 0
     for raw in text.splitlines():
         line = raw.strip()
@@ -394,7 +394,6 @@ def pieces_of(text: str) -> tuple[str, list[list[str]], int]:
             )
         else:
             odd += 1
-    # What is too much is named like what nobody understands.
     return commit, rows[:PIECES], odd + max(0, len(rows) - PIECES)
 
 
@@ -408,12 +407,13 @@ def _text(at: Path) -> str:
 
 
 def _check(at: Path, now: float) -> Row | None:
-    """One check: which version it is about, what is in it, and how it stands."""
+    """One check: which version it is about, what is in it, and how it stands. The times are looked up after all was read, so a
+    verdict that has just come is there the next time. A list that somebody has written or repaired later is about a version
+    that was there before its verdict."""
     commit, rows, odd = pieces_of(_text(at / "pieces.txt"))
     if not commit:
         return None
     hits = [_VERDICT.match(line) for line in _text(at / "verdict.txt").splitlines()]
-    # Only now, so that the time of all that was read is known. A verdict that has just come is there the next time.
     changed = _changed(at)
     began = changed.get("pieces.txt", now)
     state, when, tests = NONE, began, 0
@@ -430,7 +430,6 @@ def _check(at: Path, now: float) -> Row | None:
     ):
         state = CHECK
     about = {"name": threads.one_line(at.name, NAME), "commit": commit, "state": state}
-    # A list that somebody has written or repaired later is about a version that was there before its verdict.
     began = min(began, when)
     return {**about, "at": when, "began": began, "pieces": rows, "odd": odd, "tests": tests}  # fmt: skip
 
@@ -447,7 +446,8 @@ def _changed(folder: Path, only: Callable[[os.DirEntry[str]], bool] = bool) -> d
 
 
 def checks(folder: Path, now: float) -> list[Row]:
-    """The newest checks of this machine, each in a folder of its own with `pieces.txt` and, at its end, `verdict.txt`."""
+    """The newest checks of this machine, each in a folder of its own with `pieces.txt` and, at its end, `verdict.txt`. All of
+    it goes to every machine, so there is an end to it. The newest check always goes along."""
 
     def its(one: os.DirEntry[str]) -> bool:
         return one.is_dir(follow_symlinks=False) and not one.name.endswith(_ENDED)
@@ -461,7 +461,6 @@ def checks(folder: Path, now: float) -> list[Row]:
         # harness: allow-loop-io three small files of each check of the last days
         with suppress(FileNotFoundError):
             one = _check(folder / name, now)
-        # All of it goes to every machine, so there is an end to it. The newest check always goes along.
         if one and (room := room - len(one["pieces"])) < 0 and said:
             break
         said += [one] if one else []
@@ -603,30 +602,31 @@ class Board(NamedTuple):
 
     at: float
     pieces: list[Piece]
-    # Pieces whose thread is at work and hasn't said how far it is.
     working: list[str]
-    # How many pieces nobody has described, and how many went out before.
+    """Pieces whose thread is at work and hasn't said how far it is."""
     more: int
+    """How many pieces nobody has described."""
     earlier: int
-    # When the board will be silent, and until when versions wait right now.
+    """How many went out before."""
     quiet: list[Quiet]
+    """When the board will be silent."""
     held: float
+    """Until when versions wait right now."""
     bare: list[str]
-    # Units with one more part on its way of which nobody has said what is new.
     again: list[str]
-    # Units whose writers are asked for a sentence.
+    """Units with one more part on its way of which nobody has said what is new."""
     asks: list[str]
-    # What isn't there because nobody understands it. All the rest is right.
+    """Units whose writers are asked for a sentence."""
     trouble: list[str]
-    # Why nobody can say how things stand. Then nothing goes out, because the page would say what isn't so.
+    """What isn't there because nobody understands it. All the rest is right."""
     blind: list[str]
-    # Whether that may pass by itself.
+    """Why nobody can say how things stand. Then nothing goes out: the page would say what isn't so."""
     passes: bool
-    # When each commit was first seen to be out, what was said by then of the pieces that it brought, and of which of them it
-    # has to be said anew.
+    """Whether that may pass by itself."""
     out: dict[str, list[Any]]
-    # When a machine was last heard on which one of these pieces is on its way, or 0 if all of them are.
+    """By commit: when it was first seen out, what was said by then, and what has to be said anew."""
     unheard: float = 0
+    """When a machine was last heard on which one of these pieces is on its way, or 0 if all of them are."""
 
 
 class _Check(NamedTuple):
@@ -637,10 +637,12 @@ class _Check(NamedTuple):
     at: float
     began: float
     tests: int
-    # What the list calls the piece, its commit in this version, and the machine that has said so.
     called: str
+    """What the list calls the piece."""
     inside: str
+    """Its commit in this version."""
     machine: str
+    """The machine that has said so."""
 
 
 class _Far(NamedTuple):
@@ -660,17 +662,18 @@ class _Row(NamedTuple):
 
     key: str
     piece: Piece
-    # Whether a commit stands behind it, or only a word.
     handed: bool
-    # When it was handed in or put into a version last, or when that word was said.
+    """Whether a commit stands behind it, or only a word."""
     when: float
-    # The machine from which one hears how far it is.
+    """When it was handed in or put into a version last, or when that word was said."""
     machine: str
-    # When whoever builds it has said what it is, and when they said anything last.
+    """The machine from which one hears how far it is."""
     described: float = 0
+    """When whoever builds it has said what it is."""
     word: float = 0
-    # It is out, and one more part of it is on its way of which nobody has said what is new.
+    """When they said anything last."""
     again: bool = False
+    """It is out, and one more part of it is on its way of which nobody has said what is new."""
 
 
 def _parts(state: Path, config: paths.HarnessPaths, world: World, now: float) -> list[tuple[str, float, Row]]:  # fmt: skip
@@ -795,15 +798,15 @@ class _All:
         return [*newest.values()]
 
     def _add(self, machine: str, shift: float, said: Row) -> None:
+        """Units of two projects can have one name, so only the words of this lead's own agents count. Whoever goes on with a
+        unit in another thread has the same sentence, and the newest one counts."""
         for name, passes in (("wrong", False), ("unread", True)):
             if said.get(name):
                 self.blind.append((f"One of your machines says: {said[name]}", passes))
         for row in said.get("said", ()):
             who, when = self.world.now((machine, row["thread"])), row["at"] + shift
-            # Units of two projects can have one name, so only the words of this lead's own agents count.
             if who not in self.mine:
                 continue
-            # Whoever goes on with a unit in another thread has the same sentence. The newest one counts.
             for key in ((who, row["unit"]), (desk.NOBODY, _fold(row["unit"]))):
                 if self.said.get(key, (0.0, ""))[0] < when:
                     self.said[key] = when, row["text"]
@@ -826,11 +829,12 @@ class _All:
             self.units[tip[:SHORT]] = when, self.world.now(who), unit
 
     def _link(self) -> None:
-        """The list of a version often calls a piece otherwise than the desk does. The commit says that both are one."""
+        """The list of a version often calls a piece otherwise than the desk does. The commit says that both are one. `last` is
+        the last commit of each unit, `listed` what the lists call it, and `named` the unit behind a name. A name that several
+        units have says nothing."""
         for some in self.checks.values():
             some.sort(key=lambda one: one.began)
         self.names = {own: some[-1].called for own, some in self.checks.items()}
-        # The last commit of each unit, what the lists call it, and which units have a commit under one name.
         self.last: dict[tuple[Address, str], str] = {}
         self.listed: dict[tuple[Address, str], set[str]] = {}
         named: dict[str, set[tuple[Address, str]]] = {}
@@ -840,12 +844,12 @@ class _All:
                 name = _fold(self.names[own])
                 self.listed.setdefault((who, unit), set()).add(name)
                 named.setdefault(name, set()).add((who, unit))
-        # A name that several units have says nothing.
         self.named = {name: next(iter(its)) for name, its in named.items() if len(its) == 1}  # fmt: skip
 
     def _holds(self) -> list[tuple[_Check, set[str]]]:
         """The newest checks and what is in each of them, the newest first. A list only names what is new against the version
-        before it, and Git knows all of it."""
+        before it, and Git knows all of it. What is out holds nothing any more. A version that has passed and was left out when
+        a newer one went out is no longer what people get next."""
         its, listed = dict[str, _Check](), dict[str, set[str]]()
         for one in [one for some in self.checks.values() for one in some]:
             listed.setdefault(one.commit, set()).add(one.inside)
@@ -853,8 +857,6 @@ class _All:
                 its[one.commit] = one
         out = self.line.commit
         since = its[out].began if out in its else 0.0
-        # What is out holds nothing any more. A version that has passed and was left out when a newer one went out is no longer
-        # what people get next.
         live = [one for one in its.values() if one.commit[:SHORT] not in self.line.has and not (one.state == GREEN and one.began < since)]  # fmt: skip
         live = sorted(live, key=lambda one: -one.began)[:LIVE]
         # harness: allow-loop-io one question for each of the newest checks, of which `LIVE` count
@@ -885,7 +887,9 @@ class _All:
         return next((self.said[key] for key in keys if key in self.said), (0.0, ""))
 
     def far(self, tip: str, ready: float) -> _Far:
-        """How far a commit is that was handed in."""
+        """How far a commit is that was handed in. What has passed can go out with that version, also while a newer one that has
+        it too is still being checked. Whoever has put it into a version has let it go on, also if that check has ended without
+        a result."""
         short = tip[:SHORT]
         its = self.checks.get(short, [])
         gone = next((one.inside for one in its if one.inside in self.line.has), "")
@@ -893,7 +897,6 @@ class _All:
             return _Far(OUT, self.first[gone][0], inside=gone)
         mine = {short, *(one.inside for one in its)}
         if has := [one for one, has in self.holds if mine & has]:
-            # What has passed can go out with that version, also while a newer one that has it too is still being checked.
             last = next((one for one in has if one.state == GREEN), has[0])
             return _Far(last.state, last.at, tests=last.tests, machine=last.machine)
         from harness_core import readings
@@ -903,7 +906,6 @@ class _All:
             return _Far(BEING_READ, one.began or one.when, one.round)
         if one and one.state == readings.FIX:
             return _Far(BACK, ready, one.round, len(one.found))
-        # Whoever has put it into a version has let it go on, also if that check has ended without a result.
         if its or none or one and one.state == readings.GO:
             return _Far(READ, ready)
         return _Far(WAITS, ready)
@@ -940,20 +942,20 @@ class _All:
         return _Row(key, piece, handed, when, machine, at, word)
 
     def _from_lines(self) -> Generator[_Row]:
-        """What somebody has said at the desk."""
+        """What somebody has said at the desk. To the versions a commit can be nothing for people, and whoever has handed it in
+        calls it a piece all the same. If the lead has said that it is dealt with, and nobody goes on with it, nothing is left
+        to show."""
         for line in self.lines:
             who, taken = self.world.now(line.sender), self.world.mark(line.key).over >= line.at  # fmt: skip
             if line.ready and line.tip:
                 its = self.checks.get(line.tip[:SHORT], ())
                 name = its[-1].called if its else ""
                 if (one := self.known.get(_fold(name))) and not one.name:
-                    # To the versions this commit is nothing for people. Whoever has handed it in calls it a piece all the same.
                     name = ""
                 when = max(line.when, self._began(line.tip[:SHORT]))
                 yield self._row(who, line.unit, self.far(line.tip, line.when), when, name, word=line.when)  # fmt: skip
                 continue
             state = WAITS if line.ready else RESTS if self.rests(who) else BUILT
-            # The lead has said that it is dealt with, and nobody goes on with it. Nothing is left to show.
             if not taken or state == BUILT:
                 yield self._row(who, line.unit, _Far(state, line.when), line.when, handed=line.ready, word=line.when)  # fmt: skip
 
@@ -981,11 +983,14 @@ class _All:
 
     def rows(self) -> list[_Row]:
         """Of each piece what is out, and what is on its way. A part that only somebody works on is one more piece as soon as
-        they have said what it is. Until then only what is out stands there, and they are asked."""
+        they have said what it is. Until then only what is out stands there, and they are asked. Those without a key are nothing
+        for people: a person has said so. What was said before a piece went out was about what is out. What was handed in says
+        more than a word, what people get next more than all else, and what was handed in later more than what was earlier. When
+        a check has ended says nothing: that can be one of a commit repaired since. If the same words stand under what is out,
+        nobody has said yet what is new in this part."""
         groups: dict[str, list[_Row]] = {}
         for row in (*self._from_lines(), *self._from_versions()):
             groups.setdefault(row.key, []).append(row)
-        # A person has said of these that they are nothing for people.
         groups.pop("", None)
         found: list[_Row] = []
         for its in groups.values():
@@ -994,17 +999,13 @@ class _All:
             if last:
                 found.append(last)
             since = last.piece.since if last else 0.0
-            # What was said before it went out was about what is out.
             rest = [row for row in its if row.piece.state != OUT and (row.handed or row.word > since)]  # fmt: skip
             if rest:
-                # What was handed in says more than a word, what people get next more than all else, and what was handed in later
-                # more than what was earlier. When a check has ended says nothing: that can be one of a commit repaired since.
                 row = max(rest, key=lambda row: (row.handed, row.piece.state == GREEN, row.when))  # fmt: skip
                 there = last and self.now - since <= SHOWN_S and last.piece.says
                 if last and not row.handed and row.described <= since:
                     row = row._replace(piece=row.piece._replace(says=""))
                 elif there and row.piece.says in ("", there):
-                    # The same words stand under what is out. What is new in this part, nobody has said yet.
                     row = row._replace(piece=row.piece._replace(says=""), again=True)
                 found.append(row)
         return found

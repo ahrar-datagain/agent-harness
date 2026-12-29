@@ -93,7 +93,7 @@ _UNSURE: Final = re.compile(
     r"\d{3}\b|could not |publish failed|no answer|the answer|.*may have been added",
     re.I,
 )
-# What Cloudflare puts into every open page, new each time: one script, right before the end of the page.
+# What Cloudflare puts into every open page, new each time: one script, right before its end.
 _CLOUDFLARE: Final = re.compile(
     rb"<script>\(function\(\)\{[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/"
     rb"[^<]*</script>(?=\s*(</body\s*>|$))",
@@ -406,14 +406,14 @@ class Service:
     def get[T](
         self, url: str, use: Callable[[http.client.HTTPResponse], T], key: str = ""
     ) -> T:
-        """GET one address, and never follow a redirect: the key goes nowhere but where it is sent."""
+        """GET one address, and never follow a redirect: the key goes nowhere but where it is sent. Colophon takes 120 requests
+        a minute from one key, and says how long to wait then."""
         parts = urlsplit(url)
         connect = http.client.HTTPSConnection
         if parts.scheme != "https":
             if not url.startswith("http://127.0.0.1:"):
                 raise Stop("Colophon's address is not https.")
             connect = http.client.HTTPConnection
-        # Colophon takes 120 requests a minute from one key, and says how long to wait then.
         waits, busy = [1, 3, 9, 27], [60] * 30
         headers = {"Cache-Control": "no-cache"}
         if key:
@@ -422,7 +422,8 @@ class Service:
                 headers["Colophon-Workspace-Id"] = self.workspace
 
         def once() -> tuple[T] | list[int]:
-            """What ``use`` made of the answer, or how long to wait before each further try."""
+            """What ``use`` made of the answer, or how long to wait before each further try. A line that broke is only spoken of
+            when trying again does not help."""
             line = connect(parts.hostname or "", parts.port, timeout=60)
             try:
                 line.request("GET", url.partition(parts.netloc)[2], headers=headers)
@@ -438,7 +439,7 @@ class Service:
                         )
                     return waits if answer.status >= 500 else (use(answer),)
             except OSError, http.client.HTTPException:
-                return waits  # Said below when trying again does not help.
+                return waits
             finally:
                 line.close()
 
@@ -532,8 +533,8 @@ class Service:
     def door(
         self, url: str, name: str, sent: tuple[int, str], site_id: str, everyone: bool
     ) -> None:
-        """Open one address signed out, and stop at anything that should not be seen there."""
-        # An address that nobody asked for before, so no cache answers with an older one.
+        """Open one address signed out, and stop at anything that should not be seen there. The address is one that nobody asked
+        for before, so no cache answers with an older one."""
         once = f"{url}?once={secrets.token_hex(6)}"
         home = urlsplit(url).netloc
 
@@ -584,11 +585,12 @@ class Service:
             return self.read(path, name, sent[name], site_id)
 
         def all_of_them() -> list[bool]:
+            """No request goes on after a run that was stopped."""
             with ThreadPoolExecutor(4) as pool:
                 try:
                     return list(pool.map(same, both))
                 except BaseException:
-                    self._over.set()  # No request goes on after a run that was stopped.
+                    self._over.set()
                     raise
 
         version, there = sizes()
@@ -604,7 +606,7 @@ class Service:
         )
 
 
-# A full disk, a file that went away, or an answer of Colophon in a form that is new to us, beside our own.
+# A full disk, a file that went away, or an answer of Colophon in a new form, beside our own.
 _FAULTS: Final = (
     *(Stop, HarnessError, KeyboardInterrupt),
     *(OSError, sqlite3.Error, LookupError, TypeError, ValueError),
@@ -649,7 +651,8 @@ def due(
 
 
 def publish(call: Call) -> dict[str, Any]:
-    """Check, send, read back, try the door. The same call goes on wherever an earlier one was cut off."""
+    """Check, send, read back, try the door. The same call goes on wherever an earlier one was cut off. What a run has left that
+    was killed goes first. Once the walk is proven, no later fault changes that."""
     subject, lines = call.subject, list[str]()
     result: dict[str, Any] = {"state": "not_sent", "subject": subject, "lines": lines}
     result |= {"deletable": [], "open_alone": []}
@@ -669,7 +672,7 @@ def publish(call: Call) -> dict[str, Any]:
         lock = files.exclusive_lock(base / f"{subject}.lock", timeout_s=0)
         with lock:
             last = receipts.latest_walk(call.config, call.workspace, subject)
-            fs.owned_tree(area, root=base)  # Left by a run that was killed.
+            fs.owned_tree(area, root=base)
             try:
                 call.config.ensure_state_dir(area)
                 walk = take(
@@ -687,7 +690,6 @@ def publish(call: Call) -> dict[str, Any]:
     except _FAULTS as error:
         said = _reason(error)
     if service and result["state"] == "proven":
-        # The walk is proven by now, and no fault from here on changes that.
         try:
             runs = receipts.walks(call.config, call.workspace)[subject]
             found = walk_due.look(service, {subject: runs})
@@ -773,7 +775,10 @@ def _note(call: Call, result: dict[str, Any], say: Callable[[str], None]) -> Non
 
 
 def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
-    """Stop at a secret or a private name in anything that can be read as text, and say what was not read."""
+    """Stop at a secret or a private name in anything that can be read as text, and say what was not read. What a workspace
+    allows among its members never counts for a page that anyone can open. There only the names of those whose data the pictures
+    show may stand, and somebody said those out loud. One name lets that name through. A pattern of the list would let every
+    other name of it through too."""
     scan = WorkspaceScan(call.config)
     listed = bool(scan.private.literals() or scan.private.regexes())
     if call.everyone and not listed:
@@ -781,8 +786,6 @@ def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
             f"This machine has no list of private names ({call.config.leak_denylist}), and an open walk "
             "needs it. The owner keeps it: copy it from a machine that has it."
         )
-    # What a workspace allows among its members never counts for a page that anyone can open. There, only
-    # the names of those whose data the pictures show may stand, and somebody said those out loud.
     allows = not call.everyone and workspace_policy.allow_private_names(call.workspace)
     rules = scan.ruleset(call.workspace) if allows else leak.Ruleset.local(scan.private)
     told = {
@@ -790,7 +793,6 @@ def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
         for hit in leak.scan_text(rules, call.whose).hits
         if hit.is_denylist
     }
-    # One name lets that name through. A pattern of the list would let every other name of it through too.
     named = told & {f"denylist:L{line}" for line, _ in scan.private.literals()}
     texts = [name for name in walk.files if media.suffix(name) in TEXTS]
     hits = list(leak.scan_tree(rules, walk.copy, paths=texts).hits)
@@ -836,11 +838,11 @@ def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
 def _is_ours(
     service: Service, last: Mapping[str, Any], site: Mapping[str, Any]
 ) -> bool:
-    """Whether this project published the site: by its id, or by the content of a send that was cut off."""
+    """Whether this project published the site: by its id, or by the content of a send that was cut off. An upload that was cut
+    off can still arrive beside the next one. Then there are several versions, and Colophon says of each what it changed against
+    the one before: nothing."""
     if last["site_id"]:
         return last["site_id"] == site["id"]
-    # An upload that was cut off can still arrive beside the next one. Then there are several versions, and
-    # Colophon says of each what it changed against the one before: nothing.
     changes = [one["changes"] for one in site["versions"][:-1]]
     if any(one["added"] or one["removed"] or one["changed"] for one in changes):
         return False
@@ -889,14 +891,14 @@ def _try_doors(
     recordings: Recordings,
     everyone: bool,
 ) -> list[str]:
-    """Open the page, a picture and a recording signed out. Returns what was tried."""
+    """Open the page, a picture and a recording signed out. Returns what was tried. Those in the bucket were tried at their own
+    addresses. Here it is the way to them."""
     tried = ["index.html"]
     for kinds in (PICTURES, RECORDINGS):
         tried += [name for name in pages if media.suffix(name) in kinds][:1]
     for name in tried:
         url = f"{site['url']}{'' if name == 'index.html' else name}"
         service.door(url, name, pages[name], site["id"], everyone)
-    # Those in the bucket were tried at their own addresses. Here it is the way to them.
     home: str = site["url"]
     for name, file in recordings.known.items():
         url: str = file["url"]
@@ -1156,11 +1158,10 @@ def _send(
     walk: Walk,
     rules: leak.Ruleset,
 ) -> dict[str, Any]:
-    """One publish, then the site as it really is, whatever the program answered."""
+    """One publish, then the site as it really is, whatever the program answered. A private walk always names its access: were
+    the site deleted since we looked, Colophon would make a new one that anyone with the link can open. An open one never does.
+    A new site is open without that, and a page that the team made at this address meanwhile must not be opened."""
     before = site["versions"][0]["id"] if site and site["versions"] else None
-    # A private walk always names its access: were the site deleted since we looked, Colophon would make a
-    # new one that anyone with the link can open. An open one never does. A new site is open without that,
-    # and a page that the team made at this address meanwhile must not be opened.
     access = "" if call.everyone else "private"
     try:
         done = colophon_tickets.publish_folder(
@@ -1186,7 +1187,8 @@ def _send(
 
 
 def _still_same(folder: Path, sent: Files) -> list[str]:
-    """The files here that are still exactly what was read back, with no link anywhere on the way."""
+    """The files here that are still exactly what was read back, with no link anywhere on the way. What is gone or closed to us
+    is not ours to call deletable."""
     same: list[str] = []
     top = folder.resolve()
     for name, (_, digest) in sent.items():
@@ -1197,5 +1199,5 @@ def _still_same(folder: Path, sent: Files) -> list[str]:
                 if hashlib.file_digest(file, "sha256").hexdigest() == digest:
                     same.append(str(folder.absolute() / name))
         except OSError:
-            continue  # Gone or closed to us: not ours to call deletable.
+            continue
     return same

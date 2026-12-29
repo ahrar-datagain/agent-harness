@@ -176,8 +176,8 @@ class _Clock(NamedTuple):
     at: float
 
     def __call__(self, when: float) -> str:
+        """Without `at` a page is compared with another one, and then the day always stands there."""
         then = datetime.fromtimestamp(when, self.chosen.zone)
-        # Without a moment of its own a page is compared with another one, and then the day always stands there.
         today = self.at and datetime.fromtimestamp(self.at, self.chosen.zone).date()
         said = f"{then:%H:%M}" if then.date() == today else f"{then.day} {then:%b %H:%M}"  # fmt: skip
         return f'<time datetime="{then.isoformat(timespec="minutes")}">{said}</time>'
@@ -211,10 +211,11 @@ def _list(rows: list[str]) -> str:
 
 
 def _step(state: str, its: list[Piece], held: float, clock: _Clock) -> str:
+    """If all of them go out together, that is said once. What comes next is to be seen without a long way down, so older ones
+    fold away, also without a script."""
     name, means, mark = WORDS[state]
     notes = [_more(one, held, clock) for one in its]
     if state == board.GREEN and len({*notes}) == 1:
-        # All of them go out together. Then it is said once.
         means, notes = f"{notes[0][:1].upper()}{notes[0][1:]}.", [""] * len(its)
     rows = [
         f"<li><b>{_text(one.name)}</b><span>{note}</span>{f'<p>{_text(one.says)}</p>' if one.says else ''}</li>"
@@ -223,7 +224,6 @@ def _step(state: str, its: list[Piece], held: float, clock: _Clock) -> str:
     first = NEWEST if state == board.OUT else len(rows)
     more = _list(rows[first:])
     if more:
-        # What comes next is to be seen without a long way down. This works without a script.
         more = f"\n<details><summary>{len(rows) - first} more in the last 24 hours</summary>\n{more}</details>"  # fmt: skip
     means = f'<p class="hb-means">{means}</p>' if means else ""
     sign = f'<svg class="hb-{mark}" viewBox="0 0 12 12" aria-hidden="true">{_MARKS[mark]}</svg>'  # fmt: skip
@@ -259,7 +259,8 @@ def _step_of_way(name: str, states: tuple[str, ...], counts: dict[str, int]) -> 
 
 
 def draw(chosen: Settings, found: Board) -> str:
-    """The board, to be put between the two marks."""
+    """The board, to be put between the two marks. The moment and the end of a quiet time stand in the zone of the settings,
+    because a browser may be anywhere."""
     clock = _Clock(chosen, found.at)
     made = datetime.fromtimestamp(found.at, chosen.zone)
     counts = {state: 0 for state in board.WAY}
@@ -272,7 +273,6 @@ def draw(chosen: Settings, found: Board) -> str:
     ]
     if not steps:
         steps = ['<p class="hb-more">Nothing is being worked on right now that somebody has described.</p>']  # fmt: skip
-    # The moment stands in the zone of the settings, and so does the end of a quiet time. A browser may be anywhere.
     quiet = ",".join(
         f'[{begin * 1000:.0f},{end * 1000:.0f},"{ends.day} {ends:%b %H:%M}"]'
         for begin, end, _ in found.quiet
@@ -300,12 +300,12 @@ _NAMED: Final = re.compile(r"""\b(?:src|href)\s*=\s*["']([^"'#?]+)""", re.I)
 
 
 def _beside(folder: Path, page: str) -> dict[str, bytes]:
-    """The files that the page names in its own folder. Nothing else that lies there goes out."""
+    """The files that the page names in its own folder. Nothing else that lies there goes out. Colophon lists each under its plain
+    name, whatever way there the page writes."""
     found: dict[str, bytes] = {}
     for name in dict.fromkeys(_NAMED.findall(page)):
         if re.match(r"[a-z][a-z0-9+.-]*:|/|\$\{", name, re.I):
             continue
-        # Colophon lists it under its plain name, whatever way there the page writes.
         name = posixpath.normpath(html.unescape(name))
         at = folder / name
         inside = at.resolve().is_relative_to(folder.resolve())
