@@ -1,5 +1,3 @@
-"""Make private pages of changes that have gone live, on request, from the records of a project."""
-
 import argparse
 import json
 import re
@@ -139,7 +137,9 @@ def records(
         if re.fullmatch(r"[\w-]+", name)
     }
     for at, body in older_git.blobs(root, scripts):
-        if doc := re.match(rb'"""(.+?)"""', body, re.S):
+        if about := re.search(rb'^ABOUT = "([^"\n]+)"$', body, re.M):
+            scripts[at]["about"] = about[1].decode(errors="replace")
+        elif doc := re.match(rb'"""(.+?)"""', body, re.S):
             scripts[at]["about"] = (
                 " ".join(doc[1].decode(errors="replace").split())
                 .partition(". ")[0]
@@ -363,7 +363,9 @@ def _send(saved: Path, stage: Path, changes: dict[str, bytes]) -> list[str]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Make private pages of changes that have gone live, on request, from the records of a project."
+    )
     parser.add_argument("project")
     parser.add_argument("commit", nargs="+")
     parser.add_argument("--releases", type=Path)

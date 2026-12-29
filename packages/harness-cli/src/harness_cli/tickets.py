@@ -1,8 +1,3 @@
-"""Tickets show by themselves what is happening. Here you see what the program would write, and why something hasn't arrived.
-
-Nobody has to call it: an agent says what it says anyway, and the ticket follows. A lead can keep a project out until they have looked.
-A ticket that a person marks for an agent gets one by itself, in the projects where that is on. A lead does the same with `start`."""
-
 import argparse
 import json
 import time
@@ -155,7 +150,10 @@ def run(argv: Sequence[str]) -> int:
     if [*argv] == ["stay"]:
         ticket_stays.stay(ticket_stays.LIFE_S)
         return 0
-    parser = argparse.ArgumentParser(prog="harness tickets", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness tickets",
+        description="Tickets show by themselves what is happening. Here you see what the program would write, and why something hasn't arrived.\n\nNobody has to call it: an agent says what it says anyway, and the ticket follows. A lead can keep a project out until they have looked.\nA ticket that a person marks for an agent gets one by itself, in the projects where that is on. A lead does the same with `start`.",
+    )
     parser.add_argument("--json", action="store_true")
     does = parser.add_subparsers(
         dest="do", metavar="{show,leave,take,start,stop,starts,hold,go}"

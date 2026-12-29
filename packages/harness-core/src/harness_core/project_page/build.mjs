@@ -1,4 +1,3 @@
-// The page of your programs, one HTML file that loads nothing from elsewhere. README.md says how.
 import fs from 'node:fs'; import path from 'node:path';
 import { layMap } from './layout.mjs'; import { plain, title, piece } from './words.mjs';
 
@@ -7,7 +6,6 @@ const here = new URL('.', import.meta.url), R = f => fs.readFileSync(new URL(f, 
 const read = f => { if (!fs.existsSync(f)) return null; try { const b = JSON.parse(fs.readFileSync(f, 'utf8')); if (!b || typeof b !== 'object' || Array.isArray(b)) throw new Error('no object'); if (b.format !== undefined && b.format !== 1) throw new Error(`format ${b.format}, this page knows 1`); return b; } catch (e) { console.error(`${f} is left out: ${e.message}`); return null; } };
 const list = x => Array.isArray(x) ? x.filter(y => y && typeof y === 'object') : [], number = x => Number.isFinite(+x) ? +x : 0;
 
-// A part's number is its rank by size, so another commit can count otherwise. Its main files tell.
 function numbering(map, ways, parts, n) {
   const a = String(map?.commit ?? ''), b = String(ways?.commit ?? ''), steps = list(ways?.steps); if (!a || !b || a.startsWith(b) || b.startsWith(a)) return s => n(s.part);
   const file = s => { const at = String(s.at ?? ''), i = at ? parts.findIndex(p => (p.main_files ?? []).some(f => at === f || at.startsWith(f + ':'))) : -1; return i < 0 ? undefined : i; };
@@ -15,7 +13,6 @@ function numbering(map, ways, parts, n) {
   const holds = told.size > 0 && [...told].every(([k, i]) => n(k) === i);
   return s => file(s) ?? (told.has(String(s.part)) ? told.get(String(s.part)) : holds ? n(s.part) : undefined);
 }
-// places.json is the start of the next drawing, so that a part stays where a person knows it.
 function program(dir) {
   const at = path.join(data, dir), [map, ways, work, live] = ['map', 'ways', 'work', 'live'].map(k => read(path.join(at, k + '.json')));
   const parts = list(map?.parts), index = new Map(parts.map((p, i) => [String(p.id ?? i), i])), n = k => index.get(String(k)), kept = path.join(at, 'places.json');

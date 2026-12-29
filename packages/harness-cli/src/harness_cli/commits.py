@@ -1,7 +1,3 @@
-"""harness commits: every commit goes to one place by itself. Here a person sees whether it does.
-
-`take`, `give`, `notes` and `secret` are typed by nobody. Another machine of the same owner starts them there over ssh."""
-
 import argparse
 import json
 import shutil
@@ -230,7 +226,10 @@ def run(argv: Sequence[str]) -> int:
     if [*argv] == ["stay"]:
         shared_send.reader(stays=True)
         return 0
-    parser = argparse.ArgumentParser(prog="harness commits", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness commits",
+        description="harness commits: every commit goes to one place by itself. Here a person sees whether it does.\n\n`take`, `give`, `notes` and `secret` are typed by nobody. Another machine of the same owner starts them there over ssh.",
+    )
     does = ["status", "send", "service"]
     parser.add_argument("do", nargs="?", choices=does, default="status")
     parser.add_argument("--json", action="store_true")

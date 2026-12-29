@@ -1,7 +1,4 @@
-// The work that goes on: each ticket is a strip of the land, each piece a way from coast to coast.
-
 export const STATIONS = ['Begun', 'Built', 'Read by another', 'Repaired', 'Going live', 'Live'];
-// Where a piece stands between "begun" (0) and "live" (1).
 const AT = { building: .1, reading: .4, repair: .6, ready: .7, 'going live': .8, live: 1 };
 const DOES = { waits: 'Not begun yet', building: 'Being built', reading: 'Being read by another', repair: 'Being repaired', ready: 'Ready to go live', 'going live': 'Going live', live: 'Live', stuck: 'Stuck' };
 const THEN = { building: 'read by another', reading: 'going live, or repaired and read again', repair: 'read again', ready: 'going live', 'going live': 'live' };
@@ -9,17 +6,14 @@ const TIMES = ['', '', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh',
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
 const word = n => WORDS[n] ?? String(n), low = s => s[0].toLowerCase() + s.slice(1), text = v => typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '';
 const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
-// Above CROWD open pieces what only waits is folded, and at most ROOM moving ones are drawn.
 const CROWD = 14, ROOM = 36;
 
 const calm = s => s.length > 1 && s === s.toUpperCase() && /\p{L}/u.test(s) && !/^[A-Z][A-Z0-9]*-\d+$/.test(s) ? s[0] + s.slice(1).toLowerCase() : s;
-// The title of a thread without its marks: "Stopped: one place decides". Any other name stays.
 function named(s, ticket) {
   if (!s.includes(' · ')) return s; const cut = s.split(/\s+·\s+/).map(x => x.replace(/\s*\([A-Z][A-Z0-9]*-\d+(, *[A-Z0-9-]+)*\)/g, '').replace(/\.\.\.$/, '…').trim()).filter((x, i) => x && !(i && /^(Claude|Opus|Sonnet|Haiku|Fable|Codex|Gemini|gpt)\b/i.test(x)));
   if (cut[0] === ticket) cut.shift(); const [a, ...b] = cut.map((x, i) => i && calm(x) !== x ? x.toLowerCase() : calm(x)); return (b.length ? `${a}: ${b.join(', ')}` : a ?? '').replace(/^./, c => c.toUpperCase());
 }
 
-// Made safe to draw: no field has to be there, and a second piece with the same id is only counted.
 export function read(data) {
   const units = new Map(), twice = [];
   for (const raw of Array.isArray(data?.units) ? data.units : []) {
@@ -52,12 +46,10 @@ export function read(data) {
 const KIND = [['waits for you', 'wait for you'], ['is stuck', 'are stuck'], ['is moving', 'are moving'], ['is quiet', 'are quiet'], ['is ready to go live', 'are ready to go live'], ['waits to begin', 'wait to begin'], ['is live already', 'are live already']];
 const tally = (us, more) => { const n = KIND.map((_, r) => us.filter(u => u.rank === r).length); return list(n.map((k, r) => k ? `${low(word(k))}${more ? ' more' : ''} ${KIND[r][k > 1 ? 1 : 0]}` : '').filter(Boolean)); };
 const brief = us => [['wait', u => u.rank === 5 || u.rank === 0], ['ready', u => u.rank === 4], ['moving', u => u.rank < 4 && u.rank > 0], ['live', u => u.rank === 6]].map(([s, f]) => [us.filter(f).length, s]).filter(x => x[0]).map(([n, s]) => `${n} ${s === 'wait' && n === 1 ? 'waits' : s}`).join(', ');
-// null: before "begun".
 export const place = u => u.state in AT ? AT[u.state] : u.state === 'stuck' ? u.round > 1 ? .4 : .1 : null;
 
 const wave = (t, k) => 2.8 * Math.sin(t / 61 + k) + 2 * Math.sin(t / 27 + 2.1 * k) + 1.1 * Math.sin(t / 11 + 3 * k), f1 = v => v.toFixed(1), line = p => 'M' + p.map(([x, y]) => f1(x) + ' ' + f1(y)).join('L');
 
-// Geometry from numbers and words, without a page. What `opt` hasn't measured in px is guessed.
 export function lay(data, opt = {}) {
   const { units, twice } = read(data), all = [...units.values()], W = Math.max(280, opt.width ?? 1200), tall = W < 620, unfolded = new Set(opt.unfolded ?? []), chosen = units.get(opt.open);
   const live = all.filter(u => u.rank === 6), crowd = all.length - live.length > CROWD;

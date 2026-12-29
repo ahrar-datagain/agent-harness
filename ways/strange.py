@@ -1,8 +1,8 @@
-"""Somebody begins in a project of a kind that the harness has no settings for, changes one file and looks at it before the commit."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 from invented import HOME, git, harness
+
+ABOUT = "Somebody begins in a project of a kind that the harness has no settings for, changes one file and looks at it before the commit."
 
 TESTED = '{"scripts": {"test": "vitest", "lint": "eslint ."}}'
 # What lies there, and the file that is changed.

@@ -1,6 +1,6 @@
-"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key, an excuse in a comment, a mark that allows nothing and a file that another machine would lack are found. A loop over two names in the code passes."""
-
 from invented import SHOP, git, harness, shop
+
+ABOUT = "A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key, an excuse in a comment, a mark that allows nothing and a file that another machine would lack are found."
 
 shop()
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")

@@ -1,5 +1,3 @@
-"""Keep what was said in T3, Codex and Claude as plain text, and find it again."""
-
 import argparse
 import json
 import re
@@ -85,7 +83,9 @@ def _positive(text: str) -> int:
 
 def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="harness history", description=__doc__, allow_abbrev=False
+        prog="harness history",
+        description="Keep what was said in T3, Codex and Claude as plain text, and find it again.",
+        allow_abbrev=False,
     )
     actions = parser.add_subparsers(dest="action", required=True)
     write = actions.add_parser(

@@ -1,9 +1,3 @@
-"""What an agent hears from the harness: at the start, at a turn, after an edit, after a break and after a summary, as Claude, Codex and
-Gemini ask for it. The real listener answers, under an invented home.
-
-What takes a moment, such as the picture of the program or what a message names, comes with one of the next steps, because nobody waits
-for it. No model answers here, so a part of the program is called after its folder, and this Colophon only keeps what is sent to it."""
-
 import http.client
 import json
 import os
@@ -45,6 +39,8 @@ harness("before", "where", "--parts")
 os.environ.clear()
 os.environ.update(ENV)
 from harness_core import listener, paths  # noqa: E402
+
+ABOUT = "What an agent hears from the harness: at the start, at a turn, after an edit, after a break and after a summary, as Claude, Codex and Gemini ask for it."
 
 state = paths.resolve().state
 assert state.is_relative_to(HOME), state

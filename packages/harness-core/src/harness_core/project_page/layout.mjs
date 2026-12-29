@@ -1,11 +1,9 @@
-// Places the parts of a program on a land: areas follow the size, linked parts lie side by side.
 const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
 const rng = s => () => { s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const area = p => { let a = 0; for (let i = 0; i < p.length; i++) { const [x, y] = p[i], [u, v] = p[(i + 1) % p.length]; a += x * v - u * y; } return a / 2; };
 const centre = p => { let a = 0, cx = 0, cy = 0; for (let i = 0; i < p.length; i++) { const [x, y] = p[i], [u, v] = p[(i + 1) % p.length], k = x * v - u * y; a += k; cx += (x + u) * k; cy += (y + v) * k; } return [cx / (3 * a), cy / (3 * a)]; };
 const clip = (p, nx, ny, c) => { let cut = false; for (let i = 0; i < p.length; i++) if (nx * p[i][0] + ny * p[i][1] - c > 0) { cut = true; break; } if (!cut) return p;
   const o = []; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length], da = nx * a[0] + ny * a[1] - c, db = nx * b[0] + ny * b[1] - c; if (da <= 0) o.push(a); if (da < 0 && db > 0 || da > 0 && db < 0) { const t = da / (da - db); o.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]); } } return o; };
-// Most sites are too far to touch a cell, and its reach says so: sixty parts by all took 12 s.
 function cells(land, s) {
   const n = s.length, xs = new Float64Array(n), ys = new Float64Array(n), ws = new Float64Array(n), out = [];
   for (let i = 0; i < n; i++) { xs[i] = s[i].x; ys[i] = s[i].y; ws[i] = s[i].w; }
@@ -21,7 +19,6 @@ function cells(land, s) {
   return out;
 }
 
-// A convex land, a little different for every program.
 function shape(seed, W, H, n = 3.1) {
   const r = rng(seed), k = [2, 3, 5].map(f => [f, (r() - .5) * .16 / Math.sqrt(f - 1), r() * 6.28]), p = [];
   for (let i = 0; i < 90; i++) { const t = i / 90 * 2 * Math.PI, c = Math.cos(t), s = Math.sin(t); let q = (Math.abs(c) ** n + Math.abs(s) ** n) ** (-1 / n); for (const [f, a, o] of k) q *= 1 + a * Math.cos(f * t + o); p.push([q * c, q * s]); }
@@ -30,11 +27,8 @@ function shape(seed, W, H, n = 3.1) {
   const half = q => { const o = []; for (const c of q) { while (o.length > 1) { const [a, b] = o.slice(-2); if ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0) break; o.pop(); } o.push(c); } o.pop(); return o; };
   return [...half(q), ...half([...q].reverse())];
 }
-// A try stops once its areas are right. What is drawn gets all, and the next drawing begins there.
 const ROUNDS = 420;
-// A try costs the square of the parts, so many parts get fewer: sixty take a second, as twenty do.
 const triesFor = (n, from) => Math.max(4, Math.round((from ? 36 : 24) * Math.min(1, (16 / n) ** 2)));
-// stay: a person knows these places already, so there is one try, from exactly there.
 function place(d, W, H, damp, stretch, from, stay) {
   const n = d.parts.length, w = W / stretch, land = shape(hash(d.project), w, H), all = Math.abs(area(land));
   const m = d.parts.map(p => p.lines ** damp), sum = m.reduce((a, b) => a + b), want = m.map(x => x / sum * all);
@@ -67,7 +61,6 @@ function place(d, W, H, damp, stretch, from, stay) {
   if (!stay) { best.c = settle(best.s, ROUNDS); best.off = Math.max(...best.c.map((p, i) => Math.abs(Math.abs(area(p)) / want[i] - 1))); }
   return { cells: best.c.map(p => p.map(([x, y]) => [x * stretch, y])), at: best.s.map(a => [a.x / best.w, a.y / H]), off: best.off, turned: best.turned, land: land.map(([x, y]) => [x * stretch, y]) };
 }
-// Bays and bends move the whole plane, so borders stay shared. Flatter waves keep it from folding.
 function bend(seed, W, H, amp) {
   const r = rng(seed), g = [];
   const wave = (len, a, n) => { for (let i = 0; i < n; i++) { const t = r() * 6.283; g.push([Math.cos(t) / len * 6.283, Math.sin(t) / len * 6.283, r() * 6.283, a * (r() - .5) * 2, a * (r() - .5) * 2, len]); } };
@@ -81,7 +74,6 @@ function bend(seed, W, H, amp) {
 }
 const dense = (p, step) => p.flatMap((a, i) => { const b = p[(i + 1) % p.length], k = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / step)); return Array.from({ length: k }, (_, t) => [a[0] + (b[0] - a[0]) * t / k, a[1] + (b[1] - a[1]) * t / k]); });
 const inside = (p, x, y) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if (p[i][1] > y !== p[j][1] > y && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
-// The largest box for the name.
 function room(p, maxW, best = [1.15, 2.3]) {
   const g = 5, xs = p.map(a => a[0]), ys = p.map(a => a[1]), x0 = Math.min(...xs), y0 = Math.min(...ys), nx = Math.ceil((Math.max(...xs) - x0) / g), ny = Math.ceil((Math.max(...ys) - y0) / g);
   const h = Array(nx).fill(0); let top = [0];
@@ -90,10 +82,8 @@ function room(p, maxW, best = [1.15, 2.3]) {
   return [top[1] + 4, top[2] + 3, top[3] - 8, top[4] - 6];
 }
 const path = p => 'M' + p.map(([x, y]) => `${+x.toFixed(1)} ${+y.toFixed(1)}`).join('L') + 'Z';
-// (kept for the page: which parts touch)
 export function neighbours(c) { const key = c.map(p => p.map(a => a.map(v => Math.round(v)))); return c.map((_, i) => c.map((_, j) => j).filter(j => j !== i && key[i].filter(a => key[j].some(b => Math.abs(a[0] - b[0]) < 2 && Math.abs(a[1] - b[1]) < 2)).length > 1)); }
 
-// Gives the two lands and the places to hand in the next time. Main files tell which part is which.
 export function layMap(map) {
   const ids = map.parts.map(p => String(p.id)), at = new Map(ids.map((k, i) => [k, i]));
   const d = { project: String(map.project ?? ''), parts: map.parts.map(p => ({ lines: Math.max(1, +p.lines || 1) })),

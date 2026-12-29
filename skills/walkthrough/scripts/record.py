@@ -2,7 +2,6 @@
 # requires-python = ">=3.12,<3.14"
 # dependencies = ["playwright==1.66.0"]
 # ///
-"""Drive a trusted Playwright scenario in a fresh Linux virtual display."""
 
 from __future__ import annotations
 
@@ -41,7 +40,9 @@ def stop_group(process: subprocess.Popen[Any]) -> None:
 
 
 def options() -> argparse.Namespace:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(
+        description="Drive a trusted Playwright scenario in a fresh Linux virtual display."
+    )
     source = cli.add_mutually_exclusive_group(required=True)
     source.add_argument(
         "--calibrate", action="store_true", help="exercise synthetic content only"

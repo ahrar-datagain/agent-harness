@@ -1,10 +1,10 @@
-"""A version is built, installed into an empty home from its packages alone, and answers there."""
-
 import os
 import subprocess
 from pathlib import Path
 
 from invented import ENV, HOME, OUT, ROOT, SHOP, note, shop
+
+ABOUT = "A version is built, installed into an empty home from its packages alone, and answers there."
 
 built, place = Path(os.environ["DATA"]) / "built", HOME / "installed"
 
