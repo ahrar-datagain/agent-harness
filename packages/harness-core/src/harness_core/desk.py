@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS desk_lines(
   thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, ready INTEGER NOT NULL,
   text TEXT NOT NULL, unchecked TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL, file TEXT NOT NULL,
   at REAL NOT NULL, asked TEXT NOT NULL DEFAULT '', seen TEXT NOT NULL DEFAULT '', different TEXT NOT NULL DEFAULT '',
-  route TEXT NOT NULL DEFAULT '', said REAL NOT NULL DEFAULT 0, ticket TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread, unit)
+  route TEXT NOT NULL DEFAULT '', said REAL NOT NULL DEFAULT 0, ticket TEXT NOT NULL DEFAULT '',
+  progress TEXT NOT NULL DEFAULT '', progress_file TEXT NOT NULL DEFAULT '', reported REAL NOT NULL DEFAULT 0, PRIMARY KEY(thread, unit)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_asks(
   id TEXT PRIMARY KEY, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL,
@@ -204,6 +205,19 @@ class Line(NamedTuple):
     original: Address | None = None
     said: float = 0.0
     ticket: str = ""
+    progress: str = ""
+    progress_file: str = ""
+    reported: float = 0.0
+
+    @property
+    def updated(self) -> float:
+        return self.reported + (self.when - self.at) if self.reported else self.said
+
+    @property
+    def notice(self) -> Line:
+        if self.reported <= self.at:
+            return self
+        return self._replace(at=self.reported, when=self.updated)
 
     @property
     def note(self) -> bool:
@@ -430,6 +444,7 @@ class World:
                 "This folder has no known project. Name one with `harness desk units PROJECT`.",
             )
         newest: dict[str, Line] = {}
+        hands: dict[str, Line] = {}
         for line in self.lines:
             if line.note or line.sender[1].startswith(NOTICED):
                 continue
@@ -442,8 +457,16 @@ class World:
                     continue
             elif not project or self.projects.get(writer) != project:
                 continue
-            if line.unit not in newest or newest[line.unit].said < line.said:
+            if line.ready and line.tip and (line.unit not in hands or hands[line.unit].said < line.said):
+                hands[line.unit] = line
+            if line.unit not in newest or newest[line.unit].updated < line.updated:
                 newest[line.unit] = line
+        for unit, line in newest.items():
+            if line.progress:
+                newest[unit] = line._replace(text=line.progress, when=line.updated)
+            elif not line.ready and (hand := hands.get(unit)) and hand.tip == line.tip:
+                if self.now(hand.lead) == self.now(line.sender) and not self.dealt(hand):
+                    newest[unit] = hand._replace(text=line.text, when=line.when)
         return sorted(newest.values(), key=lambda x: (-x.when, x.unit))
 
     def said_by(self, mine: Address) -> tuple[list[Line], list[Ask]]:
@@ -643,6 +666,9 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
                 "route": "",
                 "original": None,
                 "ticket": "",
+                "progress": "",
+                "progress_file": "",
+                "reported": 0.0,
             }
             | row
             | whose
@@ -1059,7 +1085,7 @@ def for_prompt(state: Path, mine: Address) -> World | None:
     found.moves = found.moved.copy()
     for line in found.lines:
         who = found.now(line.sender)
-        if not line.note and (who not in found.last_line or line.said > found.last_line[who].said):
+        if not line.note and (who not in found.last_line or line.updated > found.last_line[who].updated):
             found.last_line[who] = line
     return found
 
@@ -1385,11 +1411,32 @@ def say(
             leads_now(db, naming, naming.now(lead), [mine], now)
         if text:
             columns = {row[1] for row in db.execute("PRAGMA table_info(desk_lines)")}
-            for name in ("asked", "seen", "different", "route", "ticket"):
+            for name in ("asked", "seen", "different", "route", "ticket", "progress", "progress_file"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
-            if "said" not in columns:
-                db.execute("ALTER TABLE desk_lines ADD COLUMN said REAL NOT NULL DEFAULT 0")
+            for name in ("said", "reported"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} REAL NOT NULL DEFAULT 0")
+        save = bool(text)
+        if text and not ready and report != ONCE and tip:
+            hand = db.execute(
+                "SELECT tip, lead, route, at, progress, progress_file, reported FROM desk_lines WHERE thread = ? AND unit = ? AND ready AND at > ?",
+                (thread, unit, now - KEPT_S),
+            ).fetchone()
+            if hand:
+                revision, recipient, sent, at, previous, previous_file, reported = hand
+                if now <= max(at, reported):
+                    save = False
+                elif revision == tip and sent == ONCE and recipient != to:
+                    place, report = unit + NOTE, ONCE
+                elif revision == tip:
+                    save = False
+                    if (previous, previous_file) != (text, file):
+                        db.execute(
+                            "UPDATE desk_lines SET progress = ?, progress_file = ?, reported = ? WHERE thread = ? AND unit = ?",
+                            (text, file, now, thread, unit),
+                        )
+        if save:
             db.execute(
                 "INSERT OR REPLACE INTO desk_lines "
                 "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different, route, said, ticket) "
@@ -1863,7 +1910,10 @@ def shown(line: Line, now: float, note: str = "") -> str:
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"
     read = f" · {note}" if note else ""
-    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
+    progress = f" · Latest report · {line.progress}" if line.progress else ""
+    if line.progress_file:
+        progress += f" · more: {line.progress_file}"
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}{progress}"
 
 
 NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
@@ -1879,10 +1929,11 @@ def differs(line: Line) -> str:
 
 def brief(line: Line, now: float, note: str = "") -> str:
     where = "".join(f" · {x}" for x in [f"{line.branch} {line.tip[:12]}".strip()] if x)
-    file = f" · more: {line.file}" if line.file else ""
+    more = line.progress_file if line.progress else line.file
+    file = f" · more: {more}" if more else ""
     word = "ready" if line.ready else "report"
     read = f" · {note}" if note else ""
-    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {threads.one_line(line.text, 180)}{differs(line)}{file}"
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.notice.when)} ago · {threads.one_line(line.progress or line.text, 180)}{differs(line)}{file}"
 
 
 def _all_the_same(text: str, *asks: Ask) -> str:
@@ -2208,7 +2259,7 @@ def _for_lead(
     }
     own = {name: text for name, text in own.items() if not found.mark(name).seen}
     unread = [ask for ask in asks if not found.read(ask, lead)]
-    fresh = [line for line in lines if not found.read(line, lead)]
+    fresh = [line for line in (x.notice for x in lines) if not found.read(line, lead)]
     sent = {x.id: x.when for x in unread if x.kind in KINDS}
     named = came(lead[1], sent | {x.short: x.when for x in fresh})
     known = [ask for ask in unread if ask.id in named]

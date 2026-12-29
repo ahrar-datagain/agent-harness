@@ -202,8 +202,9 @@ def _captains(ask: Ask) -> str:
         report = world.last_line.get(who)
         description = f" — {work}" if work else ""
         doing = ""
-        if report and not report.ready and report.text and threads.follow(world.moves, report.sender) == who and not world.dealt(report):
-            doing = f" Latest report “{threads.one_line(report.text)}”"
+        if report and threads.follow(world.moves, report.sender) == who and not world.dealt(report):
+            if latest := report.progress if report.ready else report.text:
+                doing = f" Latest report “{threads.one_line(latest)}”"
         destination = neighbours.send(*who, state, forward=True)
         lines.append(f"- {name}{description} ({threads.one_line(state)}).{doing} {destination}")
     return "\n".join(lines)

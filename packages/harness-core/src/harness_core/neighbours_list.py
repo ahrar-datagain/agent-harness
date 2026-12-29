@@ -55,6 +55,7 @@ NEW: Final = (
     "the before and after comparisons a reviewer gives for a change",
     "the share of the processor available to agents",
     "orders and findings behind a return to a linked reader",
+    "the latest progress report beside a hand-in",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -396,9 +397,16 @@ def _desk(said: Any) -> Row:
             "different": _texts(160)(row.get("different")),
             "ticket": _texts(30)(row.get("ticket")),
         }
+        progress: Row = {}
+        if row["ready"] and (status := literal(row.get("progress"))):
+            with suppress(*ODD):
+                progress = {"progress": status, "reported": _time(row["reported"])}
+                if row.get("progress_file"):
+                    progress["progress_file"] = _texts(400)(row["progress_file"])
         return {
             **{"thread": _id(row["thread"]), "lead": _addresses(row["lead"])},
             **route(row),
+            **progress,
             **{key: _texts(160)(row[key]) for key in ("unit", "unchecked")},
             **{name: value for name, value in claims.items() if value},
             **{key: _texts(400)(row[key]) for key in ("text", "file")},

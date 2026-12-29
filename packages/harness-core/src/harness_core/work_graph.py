@@ -603,7 +603,7 @@ class Look:
         steps = its["steps"] if its and not its["helps"] else ()
         if ahead := next((text for text, done in steps if not done), ""):
             return threads.one_line(ahead, _LETTERS)
-        said = [(line.when, line.text) for line in self.reports[address]]
+        said = [(line.updated, line.progress) if line.progress else (line.when, line.text) for line in self.reports[address]]
         said += [one for (who, _), one in self.says.items() if who == address]
         return threads.one_line(max(said, default=(0.0, ""))[1], _LETTERS)
 
