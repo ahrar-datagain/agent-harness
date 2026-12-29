@@ -61,7 +61,8 @@ _REMOTE: Final = re.compile(
     re.IGNORECASE,
 )
 """A repository's name in a remote. The host can have an alias. A company's GitHub is another one."""
-_RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
+GREEN: Final = frozenset(("SUCCESS", "NEUTRAL", "SKIPPED"))
+RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
 _HOLD: Final = re.compile(r"\bon[ -]hold until\b[\s:*_`]*(\S*)", re.IGNORECASE)
 _LABELS: Final = frozenset(("on hold", "on-hold"))
 _WRITES: Final = frozenset(("ADMIN", "MAINTAIN", "WRITE"))
@@ -78,15 +79,42 @@ class _Silent(Exception):
     """GitHub has not answered, or not with what was asked."""
 
 
+def _surroundings() -> dict[str, str]:
+    """Those of `gh` for the account that belongs to a checkout. A service has no `~/.local/bin` in its path, and what chooses it is there."""
+    env = {name: said for name, said in os.environ.items() if name not in _ITS_OWN}
+    return env | _CALM | {"PATH": f"{Path.home() / '.local/bin'}:{env.get('PATH', '')}"}
+
+
+def into(at: Path, branch: str) -> dict[str, Row] | None:
+    """Our open pull requests into this branch by their last commit, or None if GitHub doesn't answer."""
+    with suppress(OSError, subprocess.SubprocessError, ValueError):
+        ask = ["gh", "pr", "list", "--author", "@me", "--base", branch, "--json", "number,headRefOid,mergeable,statusCheckRollup"]  # fmt: skip
+        done = subprocess.run(ask, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, timeout=ANSWER_S)  # fmt: skip
+        return {one["headRefOid"]: one for one in json.loads(done.stdout)}
+    return None
+
+
+def squash(at: Path, number: int, tip: str) -> bool:
+    """Merge one as a single commit, if this is still its last. False if GitHub doesn't, or doesn't say so in time."""
+    with suppress(OSError, subprocess.SubprocessError):
+        ask = ["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", tip]
+        return not subprocess.run(ask, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, timeout=ALL_S).returncode  # fmt: skip
+    return False
+
+
+def checks(pull: Row) -> dict[str, str]:
+    """What each check of `into` has said. One that is at work has said nothing yet."""
+    return {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}  # fmt: skip
+
+
 def _gh(at: Path, query: str, *more: str) -> Row:
     """One question, from inside a checkout. What `gh` says of a failure is shown to nobody: it can name an account. For a part
     that it may not say, a repository for example, it fails and prints all the others."""
-    env = {name: said for name, said in os.environ.items() if name not in _ITS_OWN}
     try:
         with subprocess.Popen(
             ["gh", "api", "graphql", "-f", f"query={query}", *more],
             cwd=at,
-            env=env | _CALM,
+            env=_surroundings(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -221,7 +249,7 @@ def _red(node: Row) -> bool:
     """Whether a check has failed. One that a maintainer has to release first has not, and none that was skipped. GitHub
     calls all of them together failed for one that was only called off, so each is looked at for itself."""
     checks = _nodes(node["statusCheckRollup"] or {}, "contexts")
-    return any((one.get("conclusion") or one.get("state")) in _RED for one in checks)
+    return any((one.get("conclusion") or one.get("state")) in RED for one in checks)
 
 
 def judge(node: Row, login: str, rule: Row, now: float) -> tuple[Row | None, bool]:

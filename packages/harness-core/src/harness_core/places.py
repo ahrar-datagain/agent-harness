@@ -1548,7 +1548,7 @@ def _commit(repo: Path, ref: str, origin: bool) -> str:
             if cached:
                 return tip
             if tip:
-                _fetch(repo, branch)
+                fetch(repo, branch)
         tried = [far, *tried]
     for one in (*tried, "HEAD"):
         if said := places_trip.resolve_ref(repo, one):
@@ -1556,7 +1556,7 @@ def _commit(repo: Path, ref: str, origin: bool) -> str:
     raise Stays(f"{repo.name} has no commit yet")
 
 
-def _fetch(repo: Path, branch: str) -> None:
+def fetch(repo: Path, branch: str) -> None:
     """The newest of the server, as T3 asks for it as well. If it doesn't answer, what was known last counts."""
     ask = (
         "git",
