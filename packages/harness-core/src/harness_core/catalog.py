@@ -357,17 +357,38 @@ def _error(code: str, hint: str, candidates: tuple[str, ...] = ()) -> Report:
 
 
 def _apply_effort(model: _Model, requested: str) -> str | None:
-    """A mode of the provider's own may steer helpers or add a prompt, so it is never ranked."""
+    return _level(model.efforts, requested)
+
+
+def _level(
+    offered: Collection[str], requested: str, higher: bool = False
+) -> str | None:
     tier = requested.lower()
     if tier not in _TIERS:
-        return requested if requested in model.efforts else None
-    shared = {e.lower(): e for e in model.efforts if e.lower() in _TIERS}
+        return requested if requested in offered else None
+    shared = {e.lower(): e for e in offered if e.lower() in _TIERS}
+    if higher:
+        for level in _TIERS[_TIERS.index(tier) + 1 :]:
+            if level in shared:
+                return shared[level]
     if tier in shared:
         return shared[tier]
     if not shared:
         return None
     highest = max(shared, key=_TIERS.index)
     return shared[highest] if _TIERS.index(tier) > _TIERS.index(highest) else None
+
+
+def reader_options(
+    options: Report, level: str | None, key: str, tiers: Collection[str], same: bool
+) -> Report | None:
+    requested = level or options.get(key)
+    if not requested:
+        return options
+    if not isinstance(requested, str):
+        return None
+    applied = _level(tiers, requested, same)
+    return {**options, key: applied} if applied else None
 
 
 def nearest(effort: str, offered: Collection[str]) -> str:
@@ -845,6 +866,26 @@ class Catalog:
             for line, models in provider.lines.items()
             for model in models
         ]
+
+    def readers(self) -> list[Report]:
+        found: list[Report] = []
+        for instance in self.ready():
+            provider = self._get(instance)
+            lines: dict[str, list[str]] = {}
+            for line in (*provider.selectors, *provider.aliases):
+                if target := provider.choose(line, None)["target"]:
+                    lines.setdefault(target["model"], []).append(line)
+            for item in provider.by_slug.values():
+                found.append(
+                    {
+                        "providerInstanceId": instance,
+                        "model": item.slug,
+                        "lines": lines.get(item.slug, []),
+                        "effort": item.option or "",
+                        "tiers": list(item.efforts),
+                    }
+                )
+        return found
 
     def ready(self) -> list[str]:
         """The providers that T3 can start now: switched on, readable and signed in."""

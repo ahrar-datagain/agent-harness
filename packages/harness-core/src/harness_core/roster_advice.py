@@ -33,7 +33,6 @@ _FACTS = {
     "deprecation",
     "retirement",
 }
-_INDEPENDENCE = "Advice cannot judge independence. Use harness consult with the actual review scope."
 
 
 def _require(condition: object) -> None:
@@ -453,6 +452,7 @@ def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
                 }
             )
     targets["named"] = named
+    targets["readers"] = snapshot.readers()
     return targets
 
 
@@ -652,7 +652,9 @@ class Advice:
         if order["review_due"]:
             warnings.append("Preference order is due for review.")
         if kind in {"review", "evaluate"}:
-            warnings.append(_INDEPENDENCE)
+            warnings.append(
+                "Use harness consult with the files to apply the project’s review policy."
+            )
         if target is None:
             warnings.append(
                 "No eligible line. Inspect the candidates and refresh the provider data."

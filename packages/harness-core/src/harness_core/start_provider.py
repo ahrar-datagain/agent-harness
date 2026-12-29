@@ -113,9 +113,10 @@ def fixed(call: Row) -> bool:
     return bool(
         call.get("reviewPullRequest")
         or call.get("role") == "review"
+        or goes_on.reads(title)
         or goes_on.stays(title)
         or title.lower().startswith("second opinion")
-        or task.startswith("# Cross-Provider ")
+        or task.startswith(("# Review Brief", "# Second Opinion Brief"))
         or goes_on.reads(task.partition("\n")[0])
         or task.lstrip().startswith("[reading ")
         or re.search(

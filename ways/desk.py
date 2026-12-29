@@ -8,11 +8,13 @@ import json
 import re
 import sqlite3
 import subprocess
+import time
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 from invented import HOME, SHOP, git, harness, note, put, shop, t3
 
-from harness_core import fresh_readers, neighbours_look, paths
+from harness_core import fresh_readers, move_t3, neighbours_look, paths, readings
 
 shop()
 t3(
@@ -64,16 +66,88 @@ harness(
     "PRICES",
     me=lead,
 )
+(SHOP / ".harness.toml").write_text("""
+[[review.allowed_models]]
+providerInstanceId = "codex"
+line = "gpt-astra"
+effort = "high"
+[[review.allowed_models]]
+providerInstanceId = "claudeAgent"
+line = "claude-opus"
+effort = "high"
+""")
 git("switch", "-qc", "prices")
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
-git("commit", "-qam", "Show the right prices\n\nCo-Authored-By: Claude <noreply@anthropic.com>")  # fmt: skip
+git("commit", "-qam", "Show the right prices")
 git("switch", "-q", "mine")
 git("merge", "--no-ff", "-qm", "Join prices", "prices")
 harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", "--people", "Each price in the list is the right one.", me=helper)  # fmt: skip
 harness("9-reader", "desk", "say", "--unit", "PRICES", "--people", "The price on the list now matches the price you pay.", me=helper)  # fmt: skip
 harness("9-reader", "desk", me=lead)
-prices = fresh_readers._hands(paths.resolve().state, "unit = ?", "PRICES")[0].about
-note("9-reader", f"Providers that wrote PRICES after the join: {prices['wrote']}. Possible others: {prices['perhaps']}.")  # fmt: skip
+home = HOME / ".t3"
+(home / "userdata/settings.json").write_text("{}")
+(home / "caches").mkdir(exist_ok=True)
+stamp = datetime.now(UTC).isoformat()
+effort = {
+    "id": "effort",
+    "type": "select",
+    "options": [{"id": level} for level in ("high", "xhigh", "max")],
+}
+model = {"slug": "claude-opus-5-6", "capabilities": {"optionDescriptors": [effort]}}
+profile = {
+    "instanceId": "claudeAgent",
+    "driver": "claudeAgent",
+    "enabled": True,
+    "installed": True,
+    "status": "ready",
+    "checkedAt": stamp,
+    "models": [model],
+    "usageLimits": {
+        "checkedAt": stamp,
+        "windows": [{"kind": "weekly", "usedPercent": 15}],
+    },
+}
+(home / "caches/claudeAgent.json").write_text(json.dumps(profile))
+config = paths.resolve()
+neighbours_look.look(config, asked=())
+
+
+def launch(new: move_t3.New) -> bool:
+    with sqlite3.connect(home / "userdata/statev2.sqlite") as db:
+        put(
+            db,
+            "orchestration_v2_projection_messages",
+            message_id=new.order,
+            thread_id=new.thread,
+            role="user",
+            payload_json=json.dumps({"text": new.text}),
+        )
+        put(
+            db,
+            "orchestration_v2_projection_runs",
+            run_id=new.order,
+            thread_id=new.thread,
+            ordinal=1,
+            status="running",
+            payload_json=json.dumps(
+                {
+                    "startedAt": datetime.now(UTC).isoformat(),
+                    "userMessageId": new.order,
+                    "modelSelection": new.model,
+                }
+            ),
+        )
+    return True
+
+
+with patch.object(move_t3, "launch", launch):
+    fresh_readers.look(config)
+prices = fresh_readers._hands(config.state, "unit = ?", "PRICES")[0]
+reader = readings.everywhere(config.state, time.time())["readings"]
+note(
+    "9-reader",
+    f"Claude handed in PRICES. Only Claude can begin. Reader within two minutes (configured high): {[one['target'] for one in reader if one['tip'] == prices.tip and 0 < one['began'] - prices.at <= 120]}",
+)
 harness("9-reader", "readings", "--days", "1", me=lead)
 harness("9-mine", "desk", "mine", helper, me=dispatch)
 harness("9-mine", "desk", "mine", helper, "--yes", me=dispatch)

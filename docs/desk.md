@@ -351,7 +351,7 @@ still use the newest turn, so a thread that has already resumed gets no second s
 | The account has room again in less than 20 minutes | It is left to T3 |
 
 It gets one message: when and why it stopped, with whom it worked until then and with whom it works from now on, because its
-title goes on naming the old model, and that it signs its commits with the new one from now on. It goes on where it stopped. **Each
+title goes on naming the old model. It goes on where it stopped. **Each
 message to a thread that stands still begins a turn that ends at once, so nobody has read it.** If any came in, the message
 says how many since when, and to read them first and answer what asks something. It quotes none of them.
 
@@ -363,14 +363,14 @@ has signed in with another account. T3 does that with its own sign-ins. If it ca
 others, then what names a release in its title, then the others as they have stopped. So a very large number at once takes longer
 than ten minutes.
 
-**These stay with their own provider:** readers, by their title; one whose title says why it is with its provider ("Claude because
+**These stay with their own provider:** one whose title says why it is with its provider ("Claude because
 …"); one whose beginner nobody knows; and one in whose conversation something looks like a password, a key or a code, as far as
 T3 would hand it on. **A provider whose own filter has stopped a thread before** doesn't get it, and every other one may. To
 Gemini goes only what has fewer than 60 messages and 200,000 letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
 moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
 
 **If somebody has set a thread that stands still to another provider and written nothing,** that one comes first among the others. All of
-this holds for it as well, so a reader waits for the word of its lead there too. If it may go nowhere, it goes back to its own provider
+this holds for it as well. If it may go nowhere, it goes back to its own provider
 once that has room.
 
 **A machine can keep an account for readers.** Then nobody else goes to that provider by itself, and waits. Its `host.toml` says it:
@@ -395,19 +395,7 @@ stay = ["mcp:launch:…"]
 Such a thread waits for its own provider. Its lead reads that at once, also if it is only for minutes, and gets no offer, and `harness move thread` leaves it where it is. **If the
 file can't be read, all threads of that project stay.**
 
-**A reader goes on once whoever waits for it says with whom.** Only they know who wrote what it reads, and it must not run on that
-provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
-So their line has the finished call with the provider that has room now: `harness desk let-go-on ID --with claude`. The reader's own
-machine then looks for a secret once more, gives it the provider with the same effort, starts it and takes along what waits for it. It
-also tells the reader to give back what its new provider has written, because a reader often has orders from several writers. A machine
-with an older harness doesn't know that call, so its line names the two calls for T3 with the thread instead. If the lead names several
-and some of them can't go on that way, the others do, and the answer says who can't and why. If Codex is among the ways, the line says for what it is
-no good: its own filter stops a thread that reads who may see what, or a sign-in. If nobody has room, if its conversation holds something
-like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
-says of what kind it is and in which message or command it stands, never the text. What waits in its queue is searched again at
-every look and once more right before the start, because somebody can write to it until then. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
-comes and goes. For readings that
-the harness has started itself, [another one begins by itself](readings.md#if-the-reader-cant-read).
+For [a reading started by the harness](readings.md#if-the-reader-cant-read), another reader begins by itself.
 
 **What waits in the queue of a thread goes along to its new provider,** whoever has let the thread go on. With [some of them](waiting-messages.md#what-the-thread-reads)
 T3 keeps the old provider, and would take the thread back with it. So the thread's own machine gives those the new one, as T3
@@ -421,14 +409,10 @@ or ten minutes after the first at the latest:
 
 > 4 THREADS ARE STUCK since 14:45 IST: Codex's account has no room left. They go on by themselves in 18 h at the latest, at 08:00 IST.
 > A message to one only fails too.
-> - These read what others wrote, and there is room with Claude: REVIEW K2, REVIEW K7. One answer for all:
->   `harness desk let-go-on 3f2a91 77c0de --with claude`. Leave out the ID of each that would read what that provider has written.
 > - ORDERS: no other provider has room that may take it.
 
 Their own machine lets them go on then, at its pace. A thread that its project has named stays all the same, and so does one whose
-history holds something like a secret. **A lead's word opens that provider and closes no other.** For a reader it holds as long as that
-provider has room, and with nobody else. If it has none, the other ways are offered again. Whoever writes goes on with whoever has
-room. Whenever a thread can't go on as its lead has said, the lead hears that and why, once for each such word. What was tried before
+history holds something like a secret. **A lead's word opens that provider and closes no other.** Whenever a thread can't go on as its lead has said, the lead hears that and why, once for each such word. What was tried before
 the word counts no more, so it also lets a thread go on that has stopped after three starts.
 
 **Who hears of it** is the subject captain for an assigned writer. For other threads the last sender also hears it
