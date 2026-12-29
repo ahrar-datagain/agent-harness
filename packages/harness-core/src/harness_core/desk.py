@@ -425,8 +425,12 @@ class World:
     spoke: list[tuple[float, Address, Address, float]] = field(
         default_factory=list[tuple[float, Address, Address, float]]
     )
-    """Who has said something to whom, in a report, a question or a message, or T3 in the place of a helper that has ended: when by our
-    clock, by whom, to whom, and when by the clock there."""
+    """Who has written to whom in T3, or T3 itself in the place of a helper that has ended: when by our clock, by whom, to whom, and when by
+    the clock there."""
+    reported: list[tuple[float, Address, Address, float]] = field(
+        default_factory=list[tuple[float, Address, Address, float]]
+    )
+    """The same of what was said on a desk, also when something newer has taken its place there."""
     still: dict[Address, tuple[bool, str]] = field(
         default_factory=dict[Address, tuple[bool, str]]
     )
@@ -531,9 +535,10 @@ class World:
         return ask.at > line.at and (ask.kind == DONT or ask.when > end)
 
     def rests(self, who: Address) -> bool:
-        """Whether its last turn has ended by itself and it isn't on its way to another machine. Before somebody is woken T3 is asked again
-        (`who_hears.fresh`), and by then it can have gone on, been stopped or been settled."""
-        return self.states.get(who, self.rested.get(who)) in ENDED and who not in self.moving  # fmt: skip
+        """Whether it is open, its last turn has ended by itself, and it isn't on its way to another machine. Whoever is settled owes nothing,
+        also if T3 did that by itself: it settles a task once its result is there, and brings that to whoever gave it. Before somebody is
+        woken T3 is asked again (`who_hears.fresh`), and by then it can have gone on, been stopped or been settled."""
+        return self.states.get(who) in ENDED and who not in self.moving
 
     def _wanted(self, ask: Ask) -> bool:
         """Whether a thread that stands still has anything left to do. Whoever has handed in has nothing, unless its reader has said no or
@@ -837,7 +842,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     for when, thread, to in said.get("past", ()):
         world.past.append((when + shift, (machine, thread), address(to)))
     for when, thread, to in said.get("spoke", ()):
-        world.spoke.append((when + shift, (machine, thread), address(to), when))
+        world.reported.append((when + shift, (machine, thread), address(to), when))
     for what, (seen, over, text, first) in said.get("marks", {}).items():
         if what.startswith(GOES):
             seen, over = seen + shift, over + shift
@@ -917,24 +922,30 @@ def _rests(world: World) -> None:
     """A thread stands still and owes its lead an answer: they have written to it, and since then it has said nothing to them, no report,
     question, hand-in or message, and T3 hasn't told them of its end either. As long as something is out that will wake it, it only waits:
     something of its own (`still`), a reader at its piece, or a helper that works, waits itself or is just about to be told of. Its lead
-    hears it once for each order, however often it rests after that. The time of an order is by the clock where it was written: by ours it
-    differs a little after each exchange, and the same order would count as a new one. Who was stopped by hand or put away owes nothing."""
+    hears it once for each order, however often it rests after that. Only a message in its conversation is an order. A note on its desk wakes
+    nobody and asks nothing, but what the thread itself says there is an answer. The time of an order is by the clock where it was written:
+    by ours it differs a little after each exchange, and the same order would count as a new one. Who was stopped by hand or put away owes
+    nothing."""
     from harness_core import readings, who_hears
 
     states, now_ = {**world.rested, **world.states}, cache(world.now)
-    last: dict[tuple[Address, Address], tuple[float, float]] = defaultdict(lambda: (0, 0))  # fmt: skip
-    own = [(x.said, x.sender, x.lead, x.at) for x in world.lines]
-    own += [(x.when, x.sender, x.lead, x.at) for x in world.asks if x.kind in KINDS]
-    for when, sender, to, at in chain(world.spoke, own):
+    orders: dict[tuple[Address, Address], tuple[float, float]] = defaultdict(lambda: (0, 0))  # fmt: skip
+    said: dict[tuple[Address, Address], float] = defaultdict(float)
+    for when, sender, to, at in world.spoke:
         both = now_(sender), now_(to)
-        last[both] = max(last[both], (when, at))
+        orders[both] = max(orders[both], (when, at))
+    own = [(x.said, x.sender, x.lead) for x in world.lines]
+    own += [(x.when, x.sender, x.lead) for x in world.asks if x.kind in KINDS]
+    for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):  # fmt: skip
+        both = now_(sender), now_(to)
+        said[both] = max(said[both], when)
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
         if not lead or not world.rests(who):
             continue
-        wrote, at = last[lead, who]
-        if wrote > last[who, lead][0]:
+        wrote, at = orders[lead, who]
+        if wrote > said[who, lead]:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
             owes[who] = Ask(id_, who, unit, lead, RESTS, words, "", at, 0, world.last.get(who, world.at))  # fmt: skip
@@ -2118,7 +2129,7 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     ago, way = since(now - ask.when), neighbours.send(*ask.sender, state)
     if ask.kind == RESTS:
         last = f' Its last words: "{ask.text}"' if ask.text else ""
-        return f"{ask.unit} RESTS since {ago}, nothing will wake it, and it hasn't answered what you wrote to it at {clock(ask.at)}.{last} If it is to go on: {way}"
+        return f"{ask.unit} RESTS since {ago}, nothing will wake it, and it hasn't answered its last order, from {clock(ask.at)}.{last} If it is to go on: {way}"
     if ask.kind == WENT:
         return f"{ask.unit} {ask.text}. There is nothing to do."
     if ask.kind == LIMIT and ask.meanwhile == AGAIN:
