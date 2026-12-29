@@ -116,7 +116,7 @@ def project(world: desk.World, me: Address, *, child: Address | None = None) -> 
             repos = {desk.before_git(world.here, own.project)}
         world.roots[str(root.resolve())] = repos
     same = {name for name, place in places.items() if place.project == own.project and not place.left}
-    if child and (child[0] != me[0] or child[1] not in same):
+    if child and (child[0] != me[0] or child[1] not in same or child in world.children):
         return set()
     missing = {name for name in same if (world.here, name) not in world.led}
     for name, (_, started) in (desk.begun(missing) if missing else {}).items():
@@ -144,7 +144,7 @@ def assignment(world: desk.World, me: Address, repos: Collection[str], subject: 
     scope = set(repos)
     if not scope or scope != set(world.repos.get(me, ())) or me[0] != world.here or world.now(me) != me:
         return None
-    if world.trouble or world.unread or world.lost or me in world.done or me in world.queue_held or me in world.moving:
+    if world.trouble or world.unread or world.lost or me in world.children or me in world.done or me in world.queue_held or me in world.moving:
         return None
     parts = {(desk.PART, repo) for repo in scope}
     if any(not part[1] or not desk.is_project(part) for part in parts):
@@ -186,8 +186,11 @@ def record(state: Path, choice: Assignment, repos: Collection[str], now: float) 
     lead = "\t".join(choice.lead)
     parts = json.dumps([f"{desk.PART}\t{repo}" for repo in set(repos)])
     with desk.writing(state) as db:
-        taken = """SELECT 1 FROM desk_heirs WHERE old IN (SELECT value FROM json_each(?)) OR old IN (?, ?) LIMIT 1"""
-        if db.execute(taken, (parts, lead, desk.LED + desk.key(*choice.lead) + "\t" + lead)).fetchone():
+        taken = """SELECT 1 FROM desk_heirs
+                   WHERE old IN (SELECT value FROM json_each(?1)) OR old = ?2 OR new = ?2
+                      OR (old GLOB ?3 AND substr(old, instr(old, char(9)) + 1) = ?2)
+                   LIMIT 1"""
+        if db.execute(taken, (parts, lead, desk.LED + "*")).fetchone():
             return False
         db.execute("INSERT INTO desk_heirs(old, new, at) SELECT value, ?, ? FROM json_each(?)", (lead, now, parts))
     return True

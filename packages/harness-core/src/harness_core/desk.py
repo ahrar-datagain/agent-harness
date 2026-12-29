@@ -308,6 +308,7 @@ class World:
     origins: dict[Address, tuple[str, Collection[str]]] = field(default_factory=dict[Address, tuple[str, Collection[str]]])
     handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
     roots: dict[str, Collection[str]] = field(default_factory=dict[str, Collection[str]])
+    children: set[Address] = field(default_factory=set[Address])
     fresh: bool = False
     known: Any = field(default=None, repr=False, compare=False)
     newest: dict[tuple[Address, str], Line] = field(default_factory=dict[tuple[Address, str], Line])
@@ -777,6 +778,8 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     found.tickets[machine] = shift, said.get("tickets", {})
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
+        if row.get("parent") or row.get("helper") or id_.startswith("thread:subagent:"):
+            found.children.add((machine, id_))
         found.repos[machine, id_] = row["repos"]
         if machine == found.here and row.get("folder") and row["repos"]:
             found.roots[row["folder"]] = row["repos"]
