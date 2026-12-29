@@ -52,6 +52,7 @@ NEW: Final = (
     "on which ticket a hand-in and its reading stand",
     "the writer targets each machine offers for new work",
     "which models and efforts a caller can keep for new work",
+    "the before and after comparisons a reviewer gives for a change",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"

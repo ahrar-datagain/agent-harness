@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import (
+    board,
     desk,
     migration_view,
     neighbours,
@@ -685,12 +687,17 @@ _REAL: Final = re.compile(rf"\bMADE\W+(?i:nothing)\b.*\bSEEN\b|\bHERE\W+[1-9][\d
 _TWICE: Final = re.compile(r"\bTWICE\W+\w")
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 
-BLOCK: Final = """\
+FOR_PEOPLE: Final = """\
+For people: <what the owner, or a person who uses the program, can do or see now that they couldn't before, in their words, or nothing. What only agents notice is nothing>
+Shown: <what> | <before> | <now> (1–4 rows, only this change in their words. Omit for pictures.)"""
+
+BLOCK: Final = f"""\
 END YOUR ANSWER LIKE THIS, with the heading and the ```, or nothing counts as read.
 
+{FOR_PEOPLE}
 ## Verdict
 ```
-VERDICT {id} FIX {tip}
+VERDICT {{id}} FIX {{tip}}
 HIGH <file:line> · <what> · <the day on which it happens>
 ```
 
@@ -820,6 +827,27 @@ class Verdict(NamedTuple):
     found: list[str]
     why: str
     until: float = 0
+    shown: board.Shown = board.Shown()
+
+
+def _for_people(lines: list[str]) -> board.Shown:
+    people = ""
+    rows: list[tuple[str, str, str]] = []
+    for line in lines:
+        label, _, value = line.strip().partition(":")
+        if label == "For people" and value.strip() and not value.lstrip().startswith("<"):
+            with suppress(HarnessError, OSError, ValueError):
+                people = board.fits(threads.one_line(value, board.SAID))
+                rows.clear()
+        elif label == "Shown" and people and len(rows) < board.COMPARISONS:
+            cells = value.split("|")
+            if len(cells) == 3 and not value.lstrip().startswith("<"):
+                with suppress(HarnessError, OSError, ValueError):
+                    what, before, now = (board.fits(threads.one_line(cell, board.WIDTH)) for cell in cells)
+                    rows.append((what, before, now))
+    if people and board.unnoticed(people):
+        return board.Shown(board.NOTHING)
+    return board.Shown(people, rows=tuple(rows))
 
 
 def verdict(answer: str, id_: str, tip: str) -> Verdict:
@@ -837,7 +865,12 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     open_ = [f"{one[1]} {threads.one_line(one[2], 600)}" for one in found if real(answer, one[2])]
     if hit[2] == "FIX" and not open_:
         return Verdict(VOID, [], NAMELESS)
-    return Verdict(GO if hit[2] == "GO" and not open_ else FIX, open_[:FOUND], _beside(answer))
+    return Verdict(
+        GO if hit[2] == "GO" and not open_ else FIX,
+        open_[:FOUND],
+        _beside(answer),
+        shown=_for_people(answer.splitlines()[:at]),
+    )
 
 
 def real(answer: str, finding: str, beside: bool = False) -> bool:
@@ -916,6 +949,20 @@ def judged(child: Child, tip: str, here: str) -> Verdict | None:
     return verdict(child.answer, child.id, tip)
 
 
+def show(state: Path, titles: Mapping[str, Verdict], now: float) -> None:
+    ids = [id_ for id_, said in titles.items() if said.shown.people]
+    if not ids:
+        return
+    try:
+        with migration_view.opened(store(state)) as db:
+            ask = """SELECT id, thread, unit, tip FROM readings WHERE id IN (SELECT value FROM json_each(?))
+                     AND ended = ? AND state IN ('go', 'fix')"""
+            kept = [(thread, unit, tip, titles[id_].shown) for id_, thread, unit, tip in db.execute(ask, (json.dumps(ids), now))] if db else []
+        board.reviewed(state, kept, now)
+    except broken() as exc:
+        logging.getLogger(__name__).warning("Could not keep the reviewer's title (%s)", type(exc).__name__)
+
+
 def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tuple[str, str]]:
     with migration_view.opened(store(state)) as db:
         ask = f"SELECT id, tip, began, state FROM readings WHERE thread = ? AND {STILL}"
@@ -923,13 +970,16 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
     if not waits:
         return []
     changed: list[tuple[Any, ...]] = []
+    titles: dict[str, Verdict] = {}
     for child in children(mine):
         if child.id not in waits:
             continue
         tip, began, was = waits[child.id]
         said = judged(child, tip, mine[0])
-        state_, found, why, until = said or (OPEN, [], "", 0.0)
+        state_, found, why, until, _ = said or Verdict(OPEN, [], "")
         if state_ != was or (said and was == OPEN) or not began:
+            if said:
+                titles[child.id] = said
             by = (
                 "\t".join(child.address) if child.address[1] else "",
                 f"{child.provider}/{child.ran or child.model}",
@@ -946,6 +996,7 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
                 WHERE id = ? AND {STILL}""",
             changed,
         )
+    show(state, titles, now)
     return [(row[-1], row[0]) for row in changed]
 
 

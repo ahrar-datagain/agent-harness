@@ -1,10 +1,11 @@
+import json
 import os
 import re
 import sqlite3
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     desk,
@@ -21,6 +22,7 @@ SHORT: Final = 12
 SAID: Final = 160
 ROWS: Final = 12
 WIDTH: Final = 100
+COMPARISONS: Final = 4
 NOTHING: Final = "nothing"
 _BIG: Final = 1 << 18
 
@@ -34,6 +36,9 @@ CREATE TABLE IF NOT EXISTS desk_handed(
 CREATE TABLE IF NOT EXISTS desk_shown(
   thread TEXT NOT NULL, unit TEXT NOT NULL, tip TEXT NOT NULL, people TEXT NOT NULL, before TEXT NOT NULL, now TEXT NOT NULL,
   at REAL NOT NULL, PRIMARY KEY(thread, unit, tip)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS desk_examples(
+  thread TEXT NOT NULL, unit TEXT NOT NULL, tip TEXT NOT NULL, rows TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(thread, unit, tip)
 ) STRICT, WITHOUT ROWID;
 """
 
@@ -51,21 +56,42 @@ def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bo
     return other is not None
 
 
+type Examples = tuple[tuple[str, str, str], ...]
+
+
 class Shown(NamedTuple):
     people: str = ""
     before: str = ""
     now: str = ""
+    rows: Examples = ()
 
 
-def _keep(db: sqlite3.Connection, mine: Address, unit: str, tip: str, its: Shown, now: float) -> None:
+type Descriptions = list[tuple[str, str, str, Shown]]
+
+
+def _keep(db: sqlite3.Connection, changes: Descriptions, now: float) -> None:
+    data = json.dumps([(thread, unit, tip[:SHORT], shown.people, shown.before, shown.now, shown.rows) for thread, unit, tip, shown in changes])
     db.execute(
-        """INSERT INTO desk_shown(thread, unit, tip, people, before, now, at) VALUES(?, ?, ?, ?, ?, ?, ?)
+        """INSERT INTO desk_shown(thread, unit, tip, people, before, now, at)
+           SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 5, ? FROM json_each(?) WHERE true
            ON CONFLICT(thread, unit, tip) DO UPDATE SET at = excluded.at,
              people = iif(excluded.people = '', people, excluded.people),
              before = iif(excluded.now = '', before, excluded.before), now = iif(excluded.now = '', now, excluded.now)""",
-        (mine[1], unit, tip, *its, now),
+        (now, data),
+    )
+    db.execute(
+        """INSERT OR REPLACE INTO desk_examples(thread, unit, tip, rows, at)
+           SELECT value ->> 0, value ->> 1, value ->> 2, value -> 6, ? FROM json_each(?) WHERE value ->> 3 <> ''""",
+        (now, data),
     )
     db.execute("DELETE FROM desk_shown WHERE at < ?", (now - KEPT_S,))
+    db.execute("DELETE FROM desk_examples WHERE at < ?", (now - KEPT_S,))
+
+
+def reviewed(state: Path, changes: Descriptions, now: float) -> None:
+    if changes:
+        with desk.writing(state, also=_DDL) as db:
+            _keep(db, changes, now)
 
 
 def adds(state: Path, mine: Address, unit: str, its: Shown, now: float) -> bool:
@@ -73,7 +99,7 @@ def adds(state: Path, mine: Address, unit: str, its: Shown, now: float) -> bool:
         ask = "SELECT tip FROM desk_handed WHERE thread = ? AND unit = ? ORDER BY at DESC LIMIT 1"
         last = db.execute(ask, (mine[1], unit)).fetchone()
         if last:
-            _keep(db, mine, unit, last[0], its, now)
+            _keep(db, [(mine[1], unit, last[0], its)], now)
     return last is not None
 
 
@@ -88,7 +114,7 @@ def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Sho
             "INSERT OR IGNORE INTO desk_handed(thread, unit, tip, at) VALUES(?, ?, ?, ?)",
             row,
         )
-        _keep(db, mine, unit, tip[:SHORT], its, now)
+        _keep(db, [(mine[1], unit, tip, its)], now)
         db.execute("DELETE FROM desk_handed WHERE at < ?", (now - WORK_S,))
 
 
@@ -113,10 +139,17 @@ def _said(state: Path) -> Row:
         ask = "SELECT * FROM desk_people ORDER BY at DESC LIMIT ?"
         found["said"] = [dict(row) for row in db.execute(ask, (desk.MOST,))]
         ask = "SELECT * FROM desk_handed ORDER BY at DESC LIMIT ?"
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'desk_shown'").fetchone():
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'desk_examples'").fetchone():
+            ask = """SELECT h.*, s.people, s.before, s.now, e.rows FROM desk_handed h
+                     LEFT JOIN desk_shown s USING(thread, unit, tip) LEFT JOIN desk_examples e USING(thread, unit, tip)
+                     ORDER BY h.at DESC LIMIT ?"""
+        elif db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'desk_shown'").fetchone():
             ask = "SELECT h.*, s.people, s.before, s.now FROM desk_handed h LEFT JOIN desk_shown s USING(thread, unit, tip) ORDER BY h.at DESC LIMIT ?"
         rows = db.execute(ask, (2 * desk.MOST,))
         found["handed"] = [{key: row[key] for key in row.keys() if row[key]} for row in rows]
+        for hand in found["handed"]:
+            if "rows" in hand:
+                hand["rows"] = json.loads(hand["rows"])
     return found
 
 
@@ -140,12 +173,29 @@ def _received(said: Any) -> str:
     return "\n".join(rows) if fits else ""
 
 
+def _examples(rows: Any) -> Examples:
+    if not isinstance(rows, (list, tuple)):
+        return ()
+    found: list[tuple[str, str, str]] = []
+    for item in cast(list[Any], rows)[:COMPARISONS]:
+        if isinstance(item, (list, tuple)):
+            row = cast(list[Any], item)
+            if len(row) == 3 and all(isinstance(cell, str) and cell.strip() and len(cell) <= WIDTH and cell.isprintable() for cell in row):
+                found.append((row[0], row[1], row[2]))
+    return tuple(found)
+
+
 def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Shown]:
     parts = {**world.boards, world.here: (0.0, _said(state))}
     handed = [(row["at"] + shift, machine, row) for machine, (shift, said) in parts.items() for row in said.get("handed", ())]
     handed.sort(key=lambda item: item[0], reverse=True)
     return {
-        ((machine, row["thread"]), row["unit"], row["tip"]): Shown(row.get("people", ""), row.get("before", ""), row.get("now", ""))
+        ((machine, row["thread"]), row["unit"], row["tip"]): Shown(
+            row.get("people", ""),
+            row.get("before", ""),
+            row.get("now", ""),
+            rows=_examples(row.get("rows")),
+        )
         for _, machine, row in handed
     }
 
@@ -176,7 +226,9 @@ def plain(said: Any, form: Forms) -> Row:
         whose = {"thread": id_(row["thread"]), "unit": text(row["unit"])}
         its = {"people": text(row.get("people"))}
         its |= {name: _received(row.get(name)) for name in ("before", "now")}
-        shows = {name: said for name, said in its.items() if said}
+        shows: Row = {name: said for name, said in its.items() if said}
+        if rows := _examples(row.get("rows")):
+            shows["rows"] = rows
         return {**whose, "tip": row["tip"], "at": time_(row["at"]), **shows}
 
     return {"said": form.those(said["said"], described_), "handed": form.those(said["handed"], handed_)}

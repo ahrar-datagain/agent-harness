@@ -47,9 +47,9 @@ model or a healthy connector alone cannot establish service capacity.
    after a successful job. Use the existing read-only host tools.
 5. **Verified.** Find direct evidence of the intended behavior on that build
    and check its health window. Use approved private walkthrough evidence
-   for QA and permitted read-only observations for production. A healthy
-   process alone cannot verify a feature. Never submit production data to
-   prove a release.
+   for the requested target. On live systems, rely only on permitted
+   read-only observations. A healthy process alone cannot verify a feature.
+   Never submit live data to prove a release.
 
 Follow [the evidence examples](references/evidence.md) when a change moved,
 a dependency lagged or evidence conflicts. Recheck moving references before
