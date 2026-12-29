@@ -66,7 +66,8 @@ ready goes out without waiting for one that came later.
 
 A place that was away gets what is live as soon as it answers. But nothing goes there by itself if somebody has sent something by hand meanwhile, to this place
 or to another one. The lead hears that once, and the next version goes to all places again. By hand counts, at a place that nobody could see, what the
-version doesn't contain, and what is older than what was seen there last.
+version doesn't contain, and what is older than what was seen there last before this version. At a place that had the version, it is by hand as well if the one before runs there
+again and the harness hasn't taken it back itself.
 
 **It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
 Then the lead is asked at once. The same if nobody can say whether it is worse.
