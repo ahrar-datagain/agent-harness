@@ -623,7 +623,7 @@ class _Look:
             broken.add("could not note who gave the threads their work")
         stops: list[Row] = []
         try:
-            stops = stopped.read(seen.threads, state, now)
+            stops = stopped.read(seen.threads, state, now, rested)
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add(desk.NO_STOPS)
         live = kept.get("live", (0.0, {}))[1]

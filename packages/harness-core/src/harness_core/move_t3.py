@@ -32,7 +32,9 @@ _NO_LAUNCH: Final = "OrchestrationV2ThreadLaunchError"
 _BUSY: Final = "still running background agents or commands"
 
 type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "orchestration.launchThread", "server.refreshProviders"]
-type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"]
+type Order = Literal[
+    "run.interrupt", "thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"
+]
 type Give = Callable[[str, Mapping[str, object]], object]
 
 
@@ -289,10 +291,12 @@ def read_limits(instances: Iterable[str]) -> None:
                 asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True, "fresh": True}, _READS_S)
 
 
-def order(thread: str, what: Order, may: Callable[[], bool] | None = None) -> None:
+def order(thread: str, what: Order, may: Callable[[], bool] | None = None) -> bool:
     with _orders(what, {"stopDelegatedTasks": False} if what == "thread.stop" else {}) as give:
-        if may is None or may():
-            give(thread, {})
+        if may is not None and not may():
+            return False
+        give(thread, {})
+        return True
 
 
 def stop(thread: str, why: str) -> None:
@@ -432,11 +436,15 @@ def _stuck(page: Mapping[str, Any]) -> str:
     return str(runs[0]["id"])
 
 
-def resume(thread: str, run: str, model: Mapping[str, object], notice: str, may: Callable[[], bool]) -> bool:
-    key = f"harness:limit:{run}"
+def resume(thread: str, run: str, model: Mapping[str, object], notice: str, may: Callable[[], bool | str], pause: str = "") -> bool:
+    key = f"harness:resume:{run}" if pause else f"harness:limit:{run}"
     source = {"text": notice} if notice else {"manualContinuationOfRunId": run}
-    with _orders("message.dispatch", _MESSAGE) as give:
-        if not may():
+    with _signed_in() as asked:
+        interrupt = _known(asked, "run.interrupt", {"runId": _NOBODY}) if pause else None
+        give = _known(asked, "message.dispatch", _MESSAGE)
+        if interrupt and may() == "starting":
+            interrupt(thread, {"commandId": key + ":pause", "runId": run, "reason": pause, "holdQueue": True})
+        if may() != ("interrupted" if pause else True):
             return False
         give(thread, {"commandId": key, "messageId": f"{key}:message", "modelSelection": model, "dispatchMode": {"type": "start_immediately"}, **source})
     return True
