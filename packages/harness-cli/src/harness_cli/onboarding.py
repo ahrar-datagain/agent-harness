@@ -731,26 +731,15 @@ def ui_policy_check(workspace: Path) -> Check:
             str(exc),
             "Correct the UI policy and run doctor again.",
         )
-    version = (
-        "joined"
-        if policy.version_url_joined
-        else "absolute"
-        if policy.version_url
-        else "unset"
-    )
     proof = policy.require_visual_proof or policy.require_visual_review
-    unread = (
-        f". Nothing reads {', '.join(policy.unread)} any more: a walk goes out with `harness ui publish`"
-        if policy.unread
-        else ""
-    )
+    old = [*(f"ui.{key}" for key in policy.unread), *workspace_policy.unread(workspace)]
+    unread = f". Nothing reads {', '.join(old)} any more" if old else ""
     return Check(
         "workspace",
         "workspace.ui_policy",
         "ok",
         f"UI source={Path(policy.source).name} visual={str(proof).lower()} "
-        f"review={str(policy.require_visual_review).lower()} "
-        f"evaluator={str(policy.require_evaluator).lower()} version={version}{unread}",
+        f"review={str(policy.require_visual_review).lower()}{unread}",
     )
 
 
@@ -957,7 +946,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     # 4. Stale/merged linked worktrees
     checks.append(_worktree_check(ws, config, project))
     inventory = parity.leftovers_snapshot(config, ws)
-    parity.require_workspace(inventory)
     for repo in inventory["repos"]:
         if repo.get("line_source") == "no_remote":
             checks.append(
@@ -1066,7 +1054,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                     f"Colophon signed in, but its project list could not be read ({list_refused})."
                     if list_refused
                     else "Colophon signed in, but no project key mapped for this workspace.",
-                    'Add `[work] project = "KEY"` to .harness.toml or run `harness work config --project KEY`.',
+                    'Add `[work] project = "KEY"` to .harness.toml.',
                     True,
                 )
             )

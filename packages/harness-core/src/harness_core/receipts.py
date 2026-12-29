@@ -1,8 +1,7 @@
 """Deterministic Tree-SHA Verification Receipts and flake history.
 
 Keys verification receipts by `(canonical_workspace, repo, git_tree_sha, targets_hash,
-files_digest, policy_hash)` in SQLite WAL so `harness verify-changed`, `harness land-check`
-and `harness work submit` can:
+files_digest, policy_hash)` in SQLite WAL so `harness verify-changed` and `harness land-check` can:
 - Reuse a fresh passing receipt in milliseconds when the exact verified tree and
   policy have not changed.
 - Track flaky steps (same tree SHA both passing and failing) and repeated failures.
@@ -305,14 +304,6 @@ def put_rules_in(conn: sqlite3.Connection, rules: Mapping[str, str]) -> None:
         conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {rule}")
 
 
-def take_rules_out(conn: sqlite3.Connection, rules: Collection[str]) -> list[str]:
-    """Remove a store's rules, in the caller's transaction. The next write puts them in again."""
-    for name in rules:
-        # harness: allow-loop-io a fixed, short list of schema statements
-        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
-    return sorted(rules)
-
-
 @contextmanager
 def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> Any:
     path = db_path(config, workspace)
@@ -457,14 +448,13 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             )
             _number_capture_verdicts(conn)
             put_rules_in(conn, RULES)
-            _listen(conn)
             try:
                 os.chmod(path, 0o600)
             except OSError:
                 pass
         yield conn
         if write:
-            _commit(config, workspace, conn)
+            conn.execute("COMMIT")
     except BaseException:
         if write:
             try:
@@ -474,14 +464,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         raise
     finally:
         conn.close()
-
-
-def drop_store_rules(config: paths.HarnessPaths, workspace: Path) -> list[str]:
-    """Take the rules out of this workspace's runs and reviews. Returns their names, none without a store."""
-    if not db_path(config, workspace).is_file():
-        return []
-    with open_db(config, workspace, write=True) as conn:
-        return take_rules_out(conn, RULES)
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -648,16 +630,8 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
         return None
 
 
-def _git_object_id(
-    repo: Path, ref: str, kind: str, *, must_answer: bool = False
-) -> str | None:
-    """The ID of the commit or tree a ref names here. A ref is never read as an option.
-
-    None is Git's answer that the ref names no such object. Where Git gives no answer,
-    because it ran out of time or could not be started, that is not the same thing:
-    with `must_answer` it is `live_tree_resolution_failed`, so nothing is decided on a
-    guess. Without it the caller reads None, as it did.
-    """
+def _git_object_id(repo: Path, ref: str, kind: str) -> str | None:
+    """The ID of the commit or tree a ref names here. A ref is never read as an option."""
     try:
         proc = subprocess.run(
             [
@@ -676,68 +650,15 @@ def _git_object_id(
             check=False,
         )
     except OSError, subprocess.SubprocessError:
-        if must_answer:
-            raise HarnessError(
-                "live_tree_resolution_failed",
-                detail={"repo": repo.name, "reason": "git_did_not_answer"},
-            ) from None
         return None
     if proc.returncode == 0 and proc.stdout.strip():
         return proc.stdout.strip()
     return None
 
 
-def git_tree_sha_for_commit(
-    repo: Path, ref: str = "HEAD", *, must_answer: bool = False
-) -> str | None:
+def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:
     """Read the exact git tree SHA of a committed ref (e.g. a branch or worktree HEAD)."""
-    return _git_object_id(repo, ref, "tree", must_answer=must_answer)
-
-
-def git_commit_id(repo: Path, ref: str = "HEAD") -> str | None:
-    """The full ID of the commit that a ref or a shortened ID names in this repository.
-
-    None means the repository has no such commit. A Git that does not answer is never
-    read as that: it raises `live_tree_resolution_failed`.
-    """
-    return _git_object_id(repo, ref, "commit", must_answer=True)
-
-
-def git_commit_by_id(repo: Path, typed: str) -> str | None:
-    """The one commit here whose ID is this or begins with this. No ref is looked at.
-
-    Git reads fewer than four characters as a name only, although it lists the objects
-    that begin with them. None means no such commit, or more than one. A Git that does
-    not answer raises, as for `git_commit_id`.
-    """
-    if not re.fullmatch(r"[0-9A-Fa-f]{4,64}", typed):
-        return None
-    out = ""
-    for args in (
-        ["rev-parse", f"--disambiguate={typed}"],
-        ["cat-file", "--batch-check=%(objecttype) %(objectname)"],
-    ):
-        try:
-            out = subprocess.run(
-                ["git", "-C", str(repo), *args],
-                input=out,
-                capture_output=True,
-                text=True,
-                timeout=5,
-                env=offline(),
-                check=True,
-            ).stdout
-        except OSError, subprocess.SubprocessError:
-            raise HarnessError(
-                "live_tree_resolution_failed",
-                detail={"repo": repo.name, "reason": "git_did_not_answer"},
-            ) from None
-    commits = [
-        line.removeprefix("commit ")
-        for line in out.splitlines()
-        if line.startswith("commit ")
-    ]
-    return commits[0] if len(commits) == 1 else None
+    return _git_object_id(repo, ref, "tree")
 
 
 def targets_hash_for(targets: Sequence[str]) -> str:
@@ -751,58 +672,6 @@ def targets_hash_for(targets: Sequence[str]) -> str:
 def canonical_repo_key(repo: Path, workspace: Path) -> str:
     """Return a stable repository identifier shared across root checkouts and linked worktrees."""
     return radar.repo_key(repo, workspace)
-
-
-def _git_all_dirty_paths(repo: Path) -> tuple[bool, list[str]]:
-    """Return `(ok, dirty_paths)` for every modified, staged, deleted, renamed, or untracked file (`-z -uall`).
-
-    Returns `(False, [])` on git errors or timeouts so callers fail closed instead of silently
-    falling back to `HEAD`. Preserves exact filenames including leading/trailing spaces.
-    """
-    if not (repo / ".git").exists():
-        return (True, [])
-    try:
-        proc = subprocess.run(
-            [
-                *("git", "-C", str(repo), "status", "--porcelain=v1", "-z", "-uall"),
-                "--ignore-submodules=none",
-            ],
-            capture_output=True,
-            timeout=30,
-            env=offline(),
-            check=False,
-        )
-    except OSError, subprocess.SubprocessError:
-        return (False, [])
-    if proc.returncode != 0:
-        return (False, [])
-    if not proc.stdout:
-        return (True, [])
-    entries = proc.stdout.split(b"\0")
-    out: list[str] = []
-    i = 0
-    while i < len(entries):
-        rec = entries[i]
-        i += 1
-        if len(rec) < 4:
-            continue
-        status = rec[:2]
-        path = rec[3:].decode("utf-8", errors="surrogateescape")
-        if path:
-            out.append(path)
-        if b"R" in status or b"C" in status:
-            if i < len(entries):
-                old_p = entries[i].decode("utf-8", errors="surrogateescape")
-                if old_p:
-                    out.append(old_p)
-                i += 1
-    return (True, sorted(set(out)))
-
-
-def uncommitted_paths(repo: Path) -> list[str] | None:
-    """Every path of a repository that is modified, staged, deleted or untracked. None when Git cannot say."""
-    known, names = _git_all_dirty_paths(repo)
-    return names if known else None
 
 
 # How much of a command line the folders asked about may take. Beyond it Git lists the
@@ -992,280 +861,49 @@ def paths_given(workspace: Path, raw: str) -> set[str]:
     }
 
 
-def _touched(ws: Path, raw_paths: Sequence[str]) -> dict[Path, set[str]]:
-    """Each repository these paths lie in, with its own paths. Every repository, with none, when they lie in none."""
-    repos = _by_depth(radar.discover_repos(ws))
-    grouped: dict[Path, set[str]] = {}
-    for rel in _expand_target_paths(ws, raw_paths, repos):
-        for full in _places(ws, rel):
-            owner = _owner(full, repos)
-            if owner is not None:
-                grouped.setdefault(owner, set()).add(full.relative_to(owner).as_posix())
-    return grouped or {repo: set() for repo in repos}
+def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list[str]]:
+    """These files by the key of the repository each lies in now. Git is asked nothing.
 
-
-def touched_repos(workspace: Path, raw_paths: Sequence[str] = ()) -> dict[str, Path]:
-    """The repositories `workspace_live_repo_trees` reads for these paths, by key."""
+    A file in no repository is under "", and so is a folder that holds one. A file with a link in its path lies in the repository of
+    each link and where it leads."""
     ws = workspace.resolve()
-    return {canonical_repo_key(repo, ws): repo for repo in _touched(ws, raw_paths)}
-
-
-class Lying(NamedTuple):
-    """How the files of an item lie in what is judged.
-
-    `by_repo` has them by the key of the repository each lies in, as they were given. A
-    file in no repository is under "", and so is a folder that holds a repository: no
-    single tree has it. One with a link in its path lies in the repository of each link
-    and where it leads. `leads_to` is that place, for every file inside the workspace.
-    `folders` are those that are a folder there.
-    """
-
-    by_repo: dict[str, list[str]] = {}
-    leads_to: dict[str, str] = {}
-    folders: frozenset[str] = frozenset()
-
-
-def how_files_lie(
-    workspace: Path, files: Sequence[str], trees: Mapping[str, str] | None = None
-) -> Lying:
-    """Where each of these files lies, and what it is there.
-
-    `trees` has the tree of each repository that is judged by a commit. There a path is
-    what that tree says, whatever lies in the checkout: a link, a folder, a file, or
-    nothing. In every other repository it is what lies on the disk. It looks for the
-    repositories once. Git is asked twice for a repository in `trees`, and twice more
-    for each link on the way to a file, however many files there are.
-    """
-    ws = workspace.resolve()
-    # Names, not path objects: every folder above a thousand files is looked up here.
-    root, by_commit = str(ws), trees or {}
-    repos = {str(repo): repo for repo in radar.discover_repos(ws)}
-    keys = {at: canonical_repo_key(repo, ws) for at, repo in repos.items()}
-    judged = {
-        at: _TreeEntries(repos[at], by_commit[key])
-        for at, key in keys.items()
-        if key in by_commit
+    root = str(ws)
+    keys = {
+        str(repo): canonical_repo_key(repo, ws) for repo in radar.discover_repos(ws)
     }
-    above_a_repository = {str(up) for repo in repos.values() for up in repo.parents}
+    above_a_repository = {str(up) for repo in keys for up in Path(repo).parents}
 
     @functools.cache
     def owner_of(at: str) -> str:
         """The repository this path lies in: the nearest one above it. Empty for none."""
-        if at in repos:
+        if at in keys:
             return at
         up = os.path.dirname(at)
         return "" if up == at else owner_of(up)
 
     @functools.cache
-    def on_the_way(at: str) -> tuple[tuple[str, _TreeEntries | None, str], ...]:
-        """Each folder down to a path and the path, with the tree that says what it is and its name there."""
-        up, owner = os.path.dirname(at), owner_of(at)
-        before = () if at == root or up == at else on_the_way(up)
-        entries = judged.get(owner) if at != owner else None
-        return (*before, (at, entries, at[len(owner) + 1 :] if entries else ""))
-
-    @functools.cache
-    def on_disk(at: str) -> str | None:
-        return os.readlink(at) if os.path.islink(at) else None
-
-    lies: dict[str, set[str]] = {file: set() for file in files}
-    seen: dict[str, set[str]] = {file: set() for file in files}
-    ends: dict[str, str] = {}
-    going = {file: os.path.normpath(f"{root}/{file}") for file in files}
-    while going:
-        asked: dict[_TreeEntries, set[str]] = {}
-        for at in going.values():
-            for _, entries, name in on_the_way(at):
-                if entries is not None:
-                    asked.setdefault(entries, set()).add(name)
-        for entries, names in asked.items():
-            # harness: allow-loop-io one read for each judged repository, however many files
-            entries.read(names)
-        further: dict[str, str] = {}
-        for file, at in going.items():
-            place, leads = at, None
-            for up, entries, name in on_the_way(at):
-                held = on_disk(up) if entries is None else entries.link(name)
-                if held is not None and up not in seen[file]:
-                    place, leads = up, held
-                    break
-            owner = "" if place in above_a_repository else owner_of(place)
-            lies[file].add(keys[owner] if owner else "")
-            if leads is None:
-                ends[file] = at
-                continue
-            seen[file].add(place)
-            to = os.path.join(os.path.dirname(place), leads)
-            further[file] = os.path.normpath(to + at[len(place) :])
-        going = further
+    def links_to(at: str) -> tuple[str, ...]:
+        """Each link among the folders down to a path and the path itself."""
+        up = os.path.dirname(at)
+        before = () if at == root or up == at else links_to(up)
+        return (*before, at) if os.path.islink(at) else before
 
     by_repo: dict[str, list[str]] = {}
-    for file, held_by in lies.items():
-        for key in held_by:
-            by_repo.setdefault(key, []).append(file)
-
-    def is_folder(at: str) -> bool:
-        _, entries, name = on_the_way(at)[-1]
-        return os.path.isdir(at) if entries is None else entries.is_folder(name)
-
-    return Lying(
-        by_repo,
-        {
-            file: at[len(root) + 1 :]
-            for file, at in ends.items()
-            if at.startswith(f"{root}/")
-        },
-        frozenset(file for file, at in ends.items() if is_folder(at)),
-    )
-
-
-class _TreeEntries:
-    """What some paths are in one tree. Each round of paths is one read."""
-
-    def __init__(self, repo: Path, tree: str) -> None:
-        self._repo, self._tree = repo, tree
-        self._modes: dict[str, str] = {}
-        self._links: dict[str, str] = {}
-        self._asked: set[str] = set()
-
-    def link(self, name: str) -> str | None:
-        return self._links.get(name)
-
-    def is_folder(self, name: str) -> bool:
-        """A folder, or a submodule: neither is a file of this tree."""
-        return self._modes.get(name) in ("040000", "160000")
-
-    def read(self, names: Collection[str]) -> None:
-        new = sorted(set(names) - self._asked)
-        self._asked.update(new)
-        if not new:
-            return
-        fits = sum(len(os.fsencode(name)) + 1 for name in new) <= _FOLDERS_ON_A_LINE
-        # Beyond a command line the whole tree is listed, and the paths are found in it.
-        which = [self._tree, "--", *new] if fits else ["-r", self._tree]
-        found: dict[str, tuple[str, str]] = {}
-        # Of a folder that something is asked in, `-t` shows the folder too.
-        listed = self._git(["ls-tree", "-z", "-t", "--full-tree", *which])
-        for entry in filter(None, listed.split(b"\0")):
-            about, _, name = entry.partition(b"\t")
-            mode, _, oid = about.decode().split(" ")
-            found[os.fsdecode(name)] = (mode, oid)
-        here = {name: found[name] for name in new if name in found}
-        self._modes.update((name, mode) for name, (mode, _) in here.items())
-        links = {name: oid for name, (mode, oid) in here.items() if mode == "120000"}
-        if links:
-            held = self._git(["cat-file", "--batch"], "\n".join(links.values()) + "\n")
-            for name in links:
-                told = held.partition(b"\n")[0].rsplit(b" ", 1)[1]
-                if told == b"missing":
-                    # A partial clone has not fetched it. Where the link leads is not known.
-                    raise HarnessError(
-                        "live_tree_resolution_failed",
-                        paths=(name,),
-                        detail={"repo": self._repo.name, "reason": "object_missing"},
-                    )
-                size = int(told)
-                body = held.partition(b"\n")[2]
-                self._links[name], held = os.fsdecode(body[:size]), body[size + 1 :]
-
-    def _git(self, args: Sequence[str], given: str = "") -> bytes:
-        try:
-            return subprocess.run(
-                ["git", "-C", str(self._repo), "--literal-pathspecs", *args],
-                input=given.encode(),
-                capture_output=True,
-                timeout=20,
-                env=offline(),
-                check=True,
-            ).stdout
-        except OSError, subprocess.SubprocessError:
-            raise HarnessError(
-                "live_tree_resolution_failed",
-                detail={"repo": self._repo.name, "reason": "git_did_not_answer"},
-            ) from None
-
-
-def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list[str]]:
-    """These files by the repository each lies in now (`Lying.by_repo`). Git is asked nothing."""
-    return how_files_lie(workspace, files).by_repo
-
-
-def repositories_not_here(
-    workspace: Path, files: Sequence[str]
-) -> dict[str, list[str]]:
-    """The repositories these files lie in that this folder has no checkout of, each with its files.
-
-    A task folder can hold some of the workspace's repositories. Which one a file lies
-    in is then read from the workspace's main folder, by the file's name.
-    """
-    ws = workspace.resolve()
-    home = radar.canonical_workspace(ws)
-    if home == ws:
-        return {}
-    there = _by_depth(radar.discover_repos(home))
-    present = {canonical_repo_key(repo, ws) for repo in radar.discover_repos(ws)}
-    absent: dict[str, list[str]] = {}
     for file in files:
-        for full in _places(ws, file):
-            if not full.is_relative_to(ws):
-                continue
-            owner = _owner(home / full.relative_to(ws), there)
-            key = canonical_repo_key(owner, home) if owner is not None else ""
-            if key and key not in present and file not in absent.get(key, ()):
-                absent.setdefault(key, []).append(file)
-    return dict(sorted(absent.items()))
-
-
-def workspace_live_repo_trees(
-    workspace: Path,
-    raw_paths: Sequence[str] = (),
-    *,
-    skip: Collection[str] = (),
-    uncommitted: set[str] | None = None,
-) -> tuple[str, str, dict[str, str]]:
-    """Return live `(repo_key, tree_sha, repo_trees)` bound to full live working-tree state.
-
-    Expands directory targets and always overlays ALL dirty/untracked files (`git status -uall`)
-    in every scoped repository so edits outside declared `item.files` and new untracked
-    directories immediately invalidate stale proofs.
-
-    A repository whose key is in `skip` is not read at all and is not in the answer:
-    a caller that judges it by a commit takes nothing from its checkout. `uncommitted`
-    is given the key of each one where Git's own status is not empty. Its tree does not
-    tell: a change that is staged and then undone in the file is in no tree here.
-    """
-    ws = workspace.resolve()
-    grouped = _touched(ws, raw_paths)
-    repo_trees: dict[str, str] = {}
-    for repo in sorted(grouped, key=lambda p: str(p)):
-        label = canonical_repo_key(repo, ws)
-        if label in skip:
-            continue
-        ok_dirty, dirty_paths = _git_all_dirty_paths(repo)
-        if not ok_dirty:
-            raise HarnessError(
-                "live_tree_resolution_failed",
-                detail={"repo": label, "reason": "git_status_failed"},
-            )
-        if dirty_paths and uncommitted is not None:
-            uncommitted.add(label)
-        merged_paths = sorted(grouped[repo] | set(dirty_paths))
-        tsha = _git_tree_sha_for_paths(repo, merged_paths)
-        if not tsha and (repo / ".git").exists():
-            # Never silently fall back to committed HEAD when live tree resolution fails!
-            # A repository without a commit has no tree. One whose Git is silent has one.
-            head_tree = git_tree_sha_for_commit(repo, "HEAD", must_answer=True)
-            if head_tree or merged_paths:
-                raise HarnessError(
-                    "live_tree_resolution_failed",
-                    detail={"repo": label, "reason": "git_write_tree_failed"},
-                )
-        if tsha:
-            repo_trees[label] = tsha
-    if repo_trees:
-        return (*tree_subject(repo_trees), repo_trees)
-    r_key = canonical_repo_key(ws, ws)
-    return r_key, _sha256_bytes(f"empty:{r_key}".encode())[:40], {}
+        at, seen, lies = os.path.normpath(f"{root}/{file}"), set[str](), set[str]()
+        while True:
+            link = next((one for one in links_to(at) if one not in seen), None)
+            place = at if link is None else link
+            owner = "" if place in above_a_repository else owner_of(place)
+            lies.add(keys[owner] if owner else "")
+            if link is None:
+                break
+            seen.add(link)
+            to = os.path.join(os.path.dirname(link), os.readlink(link))
+            at = os.path.normpath(to + at[len(link) :])
+        for key in lies:
+            by_repo.setdefault(key, []).append(file)
+    return by_repo
 
 
 # Everything recorded before the first row that still has days left, or everything.
@@ -1613,15 +1251,12 @@ def lookup_fresh_receipt(
     require_tests: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
-    by: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """Return the latest receipt for this exact fingerprint iff it is fresh, passing, and satisfies `require_tests`.
 
     Always selects the latest attempt across ALL modes first (never filtering on `ok = 1` or `run_tests = 1`
     in SQL) so a newer failure — even from a `--no-tests` run — strictly invalidates any earlier passing receipt.
     Local steps can answer what ran in this checkout. They cannot establish proof of the tree.
-    `by` asks for the latest one that a thread with one of these IDs made. A failure of
-    anybody after it still counts.
     """
     ts = int(time.time()) if now is None else now
     cutoff = ts - max(0, max_age_s)
@@ -1636,7 +1271,6 @@ def lookup_fresh_receipt(
                      AND targets_hash = ?
                      AND files_digest = ?
                      AND policy_hash = ?
-                     AND (NOT ? OR thread_id IN (SELECT value FROM json_each(?)))
                    ORDER BY created_at DESC, rowid DESC
                    LIMIT 1""",
                 (
@@ -1645,8 +1279,6 @@ def lookup_fresh_receipt(
                     fingerprint.targets_hash,
                     fingerprint.files_digest,
                     fingerprint.policy_hash,
-                    bool(by),
-                    json.dumps(sorted(by)),
                 ),
             ).fetchone()
             if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:
@@ -1832,14 +1464,6 @@ def get_receipts(
             }
         except sqlite3.Error as exc:
             raise HarnessError("receipt_read_failed") from exc
-
-
-def get_receipt(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    receipt_id: str,
-) -> dict[str, Any] | None:
-    return get_receipts(config, workspace, [receipt_id]).get(receipt_id)
 
 
 def latest_passing_ts(
@@ -2382,54 +2006,19 @@ def _read_runs(notes: Iterable[_Note]) -> RunModels:
     return t3_runs.models_at(pairs) if pairs else {}
 
 
-def lineage_runs(
-    captures: Iterable[Mapping[str, Any]], rows: Sequence[sqlite3.Row]
-) -> RunModels:
-    """What the host recorded for every model these captures and producers did not save.
-
-    The model behind a saved record is asked for by that record's own thread and time,
-    never by the caller's. A caller with many captures reads once and passes the answer on.
-
-    A capture is asked about until its assigned verdict is recorded, which keeps the
-    answer (`_capture_note`). A producer is asked about each time: a host that no longer
-    has its run leaves every family that host offers barred.
-    """
-    try:
-        produced = _producer_notes(rows)
-    except HarnessError as exc:
-        if exc.code != "work_provenance_incomplete":
-            raise
-        # A producer row that cannot be read is `item_producers`' answer, not a read.
-        produced = []
-    return _read_runs(
-        [
-            *(_capture_note(c) for c in captures if c.get("author_model") is not None),
-            *produced,
-        ]
-    )
-
-
 def item_producers(
     rows: Sequence[sqlite3.Row],
     runs: RunModels | None = None,
-    *,
-    capture: Mapping[str, Any] | None = None,
 ) -> EvaluationProducers:
     """Who produced the item these rows are about, as the one object every verdict is judged against.
 
-    `rows` are the item's parties. With `capture` its author
-    is a producer too. A producer that can be of any family is an answer, not an error:
+    `rows` are the item's parties. A producer that can be of any family is an answer, not an error:
     `unknown` names it. `runs` is the `lineage_runs` answer of a caller that
     read the host once.
     """
     threads = {str(r["thread_id"]).strip() for r in rows} - {""}
-    if capture is not None:
-        threads.update(cast(list[str], capture.get("author_ids", [])))
     try:
-        notes = [
-            *([_capture_note(capture)] if capture is not None else []),
-            *_producer_notes(rows),
-        ]
+        notes = _producer_notes(rows)
     except HarnessError as exc:
         if exc.code != "work_provenance_incomplete":
             raise
@@ -2457,22 +2046,6 @@ def item_producers(
         models.get("capture", ""),
         unknown,
     )
-
-
-# The way on where a producer can be of any family: the item keeps its producers.
-FRESH_ITEM: Final = (
-    "start a fresh item from a thread on a recognised host, such as codex or claude"
-)
-
-
-def unknown_producer(role: str) -> str:
-    """Who can be of any model family, as a person reads it."""
-    who = {
-        "owner": "this item's owner",
-        "submitter": "whoever handed this item in",
-        "capture": "the author of its capture",
-    }.get(role, "one of this item's producers")
-    return f"nothing recorded for {who} says which vendors' models it can have run on"
 
 
 def _actor_aliases(raw: object) -> frozenset[str]:
@@ -2518,13 +2091,11 @@ def _verdict_error(
     reviewer_thread: str,
     run_id: str,
     reviewer_ids: frozenset[str],
-    producers: EvaluationProducers | None = None,
 ) -> str:
-    """The one independence check, for a code review, a visual review and an evaluation.
+    """The one independence check.
 
     A local assignment binds declarations to each other. It authenticates nobody.
-    Whoever only dispatches is excluded by its IDs. A family is excluded because
-    of who produced the work: the item's producers, or the author when no item is known.
+    Whoever only dispatches is excluded by its IDs, and the author's family by the author.
     """
     issuer = str(dispatch.get("issuer_thread") or "").strip()
     issuer_ids = _actor_aliases(dispatch.get("issuer_ids_json"))
@@ -2540,21 +2111,15 @@ def _verdict_error(
     )
     if not reviewer_ids.isdisjoint(excluded):
         return "self_review_rejected"
-    conflict = (
-        producers.conflict(reviewer_ids, target)
-        if producers is not None
-        else _lineage_conflict(
-            resolve_model_families(
-                dispatch["author_provider"],
-                model=str(dispatch.get("author_model") or ""),
-            ),
-            target,
-        )
+    conflict = _lineage_conflict(
+        resolve_model_families(
+            dispatch["author_provider"],
+            model=str(dispatch.get("author_model") or ""),
+        ),
+        target,
     )
     if conflict:
         return conflict
-    if producers is not None:
-        excluded |= producers.threads
     run = run_id.strip()
     if not run:
         return "reviewer_run_id_required"
@@ -2578,7 +2143,6 @@ def _complete_dispatch(
     reviewer_run_id: str,
     verdict: str,
     now: int,
-    producers: EvaluationProducers | None = None,
 ) -> sqlite3.Row:
     """Consume one assignment inside the transaction that records its outcome."""
     if not dispatch_id:
@@ -2593,7 +2157,6 @@ def _complete_dispatch(
         raise HarnessError("review_dispatch_already_used", detail=detail)
     from harness_core import work
 
-    # Nor of a reviewer's. What they reject stays rejected all the same.
     if verdict == "pass" and not all(
         map(work.usable_id, (caller_thread, reviewer_thread))
     ):
@@ -2606,9 +2169,6 @@ def _complete_dispatch(
             author_model=str(row["author_model"] or "")
             if "author_model" in row.keys()
             else "",
-            # An evaluation's author can have saved no model. Its producers' families
-            # were read for it, and they are what the reviewer must differ from.
-            author_families=sorted(producers.families) if producers else (),
             reviewer_provider=reviewer_provider,
             author_thread=row["author_thread"],
             reviewer_thread=reviewer_thread,
@@ -2627,9 +2187,7 @@ def _complete_dispatch(
     ):
         raise HarnessError("review_dispatch_mismatch", detail=detail)
     reviewer_ids = radar.owner_ids(reviewer_thread)
-    error = _verdict_error(
-        dict(row), reviewer_thread, reviewer_run_id, reviewer_ids, producers
-    )
+    error = _verdict_error(dict(row), reviewer_thread, reviewer_run_id, reviewer_ids)
     if error:
         raise _refusal(error, **detail)
     updated = conn.execute(
@@ -2687,7 +2245,6 @@ def create_review_dispatch(
         raise HarnessError("review_dispatch_incomplete")
     from harness_core import work
 
-    # Whether the reviewer is somebody else could not be told of an ID nobody can read.
     actor = work.identified(actor)
     target_families = resolve_model_families(clean_target, model=target_model)
     # The caller is the author and declares its own host. Its family is what its
@@ -3308,15 +2865,6 @@ def verify_capture_artifacts_on_disk(
     return (len(errors) == 0, errors)
 
 
-def _delete_captures(conn: sqlite3.Connection, kind: str, stale: Iterable[str]) -> None:
-    """The store keeps verdicts independently of these rows, including for older callers."""
-    v = _VERDICT_TABLES[kind]
-    conn.execute(
-        f"DELETE FROM {v.table} WHERE {v.key} IN (SELECT value FROM json_each(?))",
-        (json.dumps(sorted(stale)),),
-    )
-
-
 def _prune_visual_receipts(
     conn: sqlite3.Connection,
     config: paths.HarnessPaths,
@@ -3344,7 +2892,10 @@ def _prune_visual_receipts(
         _remove_artifacts(
             config, visual_proof_dir(config, workspace), stale_ids, "vis-"
         )
-        _delete_captures(conn, "visual", stale_ids)
+        conn.execute(
+            "DELETE FROM visual_receipts WHERE visual_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(stale_ids)),),
+        )
 
 
 def _compute_visual_manifest_sha(
@@ -3493,7 +3044,6 @@ _REVIEWER_FIELDS: Final = (
 def _assignment_problem(
     dispatch: Mapping[str, Any] | None,
     rec: Mapping[str, Any],
-    producers: EvaluationProducers | None,
 ) -> str:
     """Checks shared by every kind when a recorded verdict is used."""
     if not dispatch:
@@ -3510,7 +3060,6 @@ def _assignment_problem(
             rec["reviewer_thread"],
             rec["reviewer_run_id"],
             _actor_aliases(dispatch.get("reviewer_ids_json")),
-            producers,
         )
     except HarnessError as exc:
         return exc.code
@@ -3519,13 +3068,12 @@ def _assignment_problem(
 def _verdict_problem(
     rec: Mapping[str, Any],
     dispatch: Mapping[str, Any] | None,
-    producers: EvaluationProducers | None = None,
 ) -> str:
     """Why a capture's recorded pass does not count now. Empty when it does."""
     if not rec["cross_provider"] or rec["review_verdict"] != "pass":
         return "review_dispatch_required"
     subject = _ReviewSubject.capture(rec)
-    problem = _assignment_problem(dispatch, rec, producers)
+    problem = _assignment_problem(dispatch, rec)
     if problem or not dispatch:
         return problem
     if not (
@@ -3538,7 +3086,6 @@ def _verdict_problem(
         and is_independent_reviewer_actor(
             author_provider=rec["author_provider"],
             author_model=str(dispatch.get("author_model", "")),
-            author_families=sorted(producers.families) if producers else (),
             reviewer_provider=rec["reviewer_provider"],
             reviewer_model=rec["reviewer_model"],
             author_thread=dispatch["author_thread"],
@@ -3561,10 +3108,9 @@ def _problem_note(problem: str, what: str) -> str:
 def _review_matches_capture(
     rec: Mapping[str, Any],
     dispatch: Mapping[str, Any] | None,
-    producers: EvaluationProducers | None = None,
 ) -> bool:
     """Check the persisted assignment again at the point of use."""
-    return not _verdict_problem(rec, dispatch, producers)
+    return not _verdict_problem(rec, dispatch)
 
 
 def record_visual_review(
@@ -3787,13 +3333,8 @@ def is_authenticated_capture_pass(
     config: paths.HarnessPaths,
     workspace: Path,
     rec: Mapping[str, Any] | None,
-    producers: EvaluationProducers | None = None,
 ) -> bool:
-    """Return True iff `rec` carries an authenticated independent passing review dispatch.
-
-    Screenshots name no item: `producers` are those of the item they are used for, if they
-    are used for one.
-    """
+    """Return True iff `rec` carries an authenticated independent passing review dispatch."""
     if rec is None or str(rec.get("review_verdict", "")).strip().lower() != "pass":
         return False
     disp_id = str(rec.get("dispatch_id", "")).strip()
@@ -3801,7 +3342,7 @@ def is_authenticated_capture_pass(
         return False
     try:
         return _review_matches_capture(
-            rec, get_review_dispatch(config, workspace, disp_id), producers
+            rec, get_review_dispatch(config, workspace, disp_id)
         )
     except HarnessError as exc:
         if exc.code in (
@@ -3812,119 +3353,21 @@ def is_authenticated_capture_pass(
         raise
 
 
-VERDICT_NAMES: Final = {
-    "evaluate": "walkthrough evaluation",
-    "visual": "visual review",
-    "review": "code review",
-}
+class Rejection(NamedTuple):
+    """A rejection of the pictures of one tree that still stands."""
 
-
-@dataclass(frozen=True)
-class TreeVerdict:
-    """The newest rejection of one kind on one tree, and the newest assigned pass there.
-
-    `evaluated_id` is the newest assigned code review, newer than any rejection, that
-    was given paths covering every file asked about. `passed_scoped` says whether the
-    newest pass records its paths at all. `unreadable_id` is the newest assigned pass,
-    newer than any that covers those files, whose stored paths cannot be read: it
-    covers nothing, and nothing else on the tree is read differently because of it.
-
-    `no_judge` names the producer of the item asked about whose family cannot be
-    known. Then no pass counts for that item, whoever gave it.
-
-    `rejected_paths` and `rejected_for` are the paths the rejected code review was given
-    and the thread that asked for it. They can be another item's, so they are for the
-    screen only. `rejected_elsewhere` says that none of the paths is a file asked about.
-    """
-
-    kind: str
-    repo: str
-    tree_sha: str
     rejected_id: str
     rejected_by: str
     rejected_summary: str
-    passed_id: str
-    stands: bool
-    evaluated_id: str = ""
-    passed_scoped: bool = False
-    unreadable_id: str = ""
-    no_judge: str = ""
-    rejected_for: str = ""
-    rejected_paths: tuple[str, ...] = ()
-    rejected_elsewhere: bool = False
+    repo: str
 
-    def reason(self, of: str = "") -> str:
-        """The rejection by kind, ID and repository, and every way it clears.
-
-        `of` says what a pass has to be of, where one of the tree is not enough.
-        """
-        said = VERDICT_NAMES[self.kind]
-        rejected = (
-            f"{said} {self.rejected_id} on {self.repo} was rejected by"
-            f" {self.rejected_by or 'unknown'}."
-        )
-        if self.no_judge:
-            # Another review could not help, so it is not offered.
-            return (
-                f"{rejected} No pass can clear it for this item:"
-                f" {unknown_producer(self.no_judge)}. It stands until that tree"
-                f" changes. Or {FRESH_ITEM}."
-            )
+    def reason(self) -> str:
         return (
-            f"{rejected} It stands until that tree changes or a newer independent"
-            f" {said} passes {of or 'it'}."
+            f"visual review {self.rejected_id} on {self.repo} was rejected by"
+            f" {self.rejected_by or 'unknown'}. It stands until that tree changes or a"
+            " newer independent visual review passes it."
         )
 
-
-class _VerdictTable(NamedTuple):
-    table: str
-    key: str
-    verdict: str
-    summary: str
-    rejecting: tuple[str, ...]
-    # Oldest first. For captures this is the fallback before the store numbered verdicts.
-    order: tuple[str, ...]
-    # What ties a recorded pass to the assignment it was given under.
-    assigned: str
-
-
-_VERDICT_TABLES: Final = {
-    "evaluate": _VerdictTable(
-        "walkthrough_receipts",
-        "walkthrough_id",
-        "review_verdict",
-        "review_summary",
-        ("fail",),
-        ("updated_at", "created_at", "attempt_seq", "rowid"),
-        "d.kind='evaluate' AND d.receipt_id=w.walkthrough_id"
-        " AND d.manifest_sha=w.manifest_sha",
-    ),
-    "visual": _VerdictTable(
-        "visual_receipts",
-        "visual_id",
-        "review_verdict",
-        "review_summary",
-        ("fail",),
-        ("updated_at", "created_at", "rowid"),
-        "d.kind='visual' AND d.receipt_id=w.visual_id AND d.manifest_sha=w.manifest_sha",
-    ),
-    "review": _VerdictTable(
-        "review_receipts",
-        "review_id",
-        "verdict",
-        "summary",
-        ("changes_requested", "fail"),
-        # A review row is written when its verdict is recorded: its own order is exact.
-        ("rowid",),
-        "d.kind='review' AND d.repo=w.repo AND d.tree_sha=w.tree_sha AND w.authenticated=1",
-    ),
-}
-_ON_TREE: Final = (
-    "repo=json_extract(t.value,'$[0]') AND tree_sha=json_extract(t.value,'$[1]')"
-)
-_TREES: Final = ":trees"
-_COVERS: Final = "covers_item_files"
-_JUDGES: Final = "independent_of_item"
 
 _CAPTURE_FIELDS: Final = (
     "repo, tree_sha, review_verdict, cross_provider, dispatch_id, manifest_sha, "
@@ -3934,183 +3377,39 @@ _CAPTURE_FIELDS: Final = (
 
 def _capture_rules() -> dict[str, str]:
     """An old writer updates the same column, and an old cleaner deletes the same row."""
+    fields = ", ".join("NEW." + f for f in _CAPTURE_FIELDS.split(", "))
+    same = "kind='visual' AND repo=OLD.repo AND tree_sha=OLD.tree_sha"
     rules = {
         "keep_capture_assignment": """BEFORE DELETE ON review_dispatches
             WHEN EXISTS (SELECT 1 FROM capture_verdicts WHERE dispatch_id=OLD.dispatch_id)
-            BEGIN SELECT RAISE(IGNORE); END"""
-    }
-    for kind in ("visual", "evaluate"):
-        v = _VERDICT_TABLES[kind]
-        fields = ", ".join("NEW." + f for f in _CAPTURE_FIELDS.split(", "))
-        for action, event in (
-            ("insert", "INSERT"),
-            ("update", "UPDATE OF review_verdict"),
-        ):
-            rules[f"{kind}_verdict_{action}"] = f"""AFTER {event} ON {v.table}
-                WHEN NEW.review_verdict IN ('pass','fail')
-                BEGIN
-                  INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
-                  VALUES ('{kind}', NEW.{v.key}, {fields});
-                END"""
-        # A remaining pass needs the last rejection and the passes after it.
-        # Which of those passes can clear it depends on the item's producers.
-        same = f"kind='{kind}' AND repo=OLD.repo AND tree_sha=OLD.tree_sha"
-        rules[f"{kind}_verdict_prune"] = f"""AFTER DELETE ON {v.table}
+            BEGIN SELECT RAISE(IGNORE); END""",
+        "visual_verdict_prune": f"""AFTER DELETE ON visual_receipts
             WHEN OLD.review_verdict IN ('pass','fail')
             BEGIN
               UPDATE capture_verdicts SET detached=1
-                WHERE kind='{kind}' AND receipt_id=OLD.{v.key};
+                WHERE kind='visual' AND receipt_id=OLD.visual_id;
               DELETE FROM capture_verdicts WHERE {same} AND detached=1 AND seq < COALESCE(
                 CASE WHEN EXISTS (SELECT 1 FROM capture_verdicts WHERE {same}
                                   AND review_verdict='pass' AND detached=0)
                      THEN (SELECT seq FROM capture_verdicts WHERE {same}
                             AND review_verdict='fail' ORDER BY seq DESC LIMIT 1)
                 END, 9223372036854775807);
-            END"""
+            END""",
+    }
+    for action, event in (
+        ("insert", "INSERT"),
+        ("update", "UPDATE OF review_verdict"),
+    ):
+        rules[f"visual_verdict_{action}"] = f"""AFTER {event} ON visual_receipts
+                WHEN NEW.review_verdict IN ('pass','fail')
+                BEGIN
+                  INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
+                  VALUES ('visual', NEW.visual_id, {fields});
+                END"""
     return rules
 
 
 RULES.update(_capture_rules())
-
-
-class Against(NamedTuple):
-    """Something that was recorded and speaks against work that may be closed and certified.
-
-    It is about the files in `paths` on these `trees`, by repository. Where it does not
-    say its files, they are those of the item it was recorded for (`work_id`), and where
-    it names none, any. `alone` says that it is about that item and no other.
-    """
-
-    said: str
-    work_id: str
-    trees: Mapping[str, str]
-    paths: Sequence[str] | None
-    alone: bool
-
-
-class _Speaks(NamedTuple):
-    """When a row of a table speaks against somebody's work, and what it says, as SQL about the row `r`."""
-
-    key: str
-    when: str
-    said: str
-    event: str = "INSERT"
-    work_id: str = "''"
-    trees_json: str = "NULL"
-    targets_json: str = "NULL"
-    alone: str = "0"
-
-
-# Every kind of record in this store that a close is refused for, by the table it is written to. Whoever writes
-# one takes the certificate of the items it is about, in the same step (`_commit`).
-AGAINST: Final = {
-    "receipts": _Speaks(
-        "receipt_id",
-        "r.ok=0",
-        "'failed run'",
-        trees_json="r.trees_json",
-        targets_json="r.targets_json",
-    ),
-    "review_receipts": _Speaks(
-        "review_id",
-        "r.verdict IN ('changes_requested','fail')",
-        "'rejected code review'",
-        trees_json="(SELECT json_group_object(repo, tree_sha) FROM review_trees"
-        " WHERE review_id=r.review_id)",
-        targets_json="r.targets_json",
-    ),
-    "capture_verdicts": _Speaks(
-        "receipt_id",
-        "r.review_verdict='fail' AND r.kind IN ('visual','evaluate')",
-        "'rejected ' || iif(r.kind='visual', 'visual review', 'walkthrough evaluation')",
-        work_id="COALESCE((SELECT work_id FROM walkthrough_receipts"
-        " WHERE r.kind='evaluate' AND walkthrough_id=r.receipt_id),"
-        " (SELECT work_id FROM review_dispatches WHERE dispatch_id=r.dispatch_id), '')",
-    ),
-    # A close asks only for those of its own item. Each is finished after it was begun.
-    "walkthrough_receipts": _Speaks(
-        "walkthrough_id",
-        "r.state='failed' AND r.work_id != ''",
-        "'failed walkthrough'",
-        event="UPDATE OF state",
-        work_id="r.work_id",
-        alone="1",
-    ),
-}
-
-
-def _listen(conn: sqlite3.Connection) -> None:
-    """Have this connection note the ID of whatever it writes that speaks against somebody's work.
-
-    SQLite notes it, so no function that records something can forget to.
-    """
-    conn.execute("CREATE TEMP TABLE against(id TEXT)")
-    for table, speaks in AGAINST.items():
-        # harness: allow-loop-io a fixed, short list of schema statements
-        conn.execute(
-            f"CREATE TEMP TRIGGER {table}_against AFTER {speaks.event} ON main.{table}"
-            f" WHEN {speaks.when.replace('r.', 'NEW.')}"
-            f" BEGIN INSERT INTO against VALUES(NEW.{speaks.key}); END"
-        )
-
-
-def _against(conn: sqlite3.Connection, ids: Collection[str]) -> list[Against]:
-    """What these records speak against."""
-    if not ids:
-        return []
-    rows = conn.execute(
-        " UNION ALL ".join(
-            f"""SELECT {of.said} || ' ' || r.{of.key} AS said, {of.work_id} AS work_id,
-                       r.repo, r.tree_sha, {of.trees_json} AS trees_json,
-                       {of.targets_json} AS targets_json, {of.alone} AS alone
-                  FROM {table} r
-                 WHERE {of.when} AND r.{of.key} IN (SELECT value FROM json_each(:ids))"""
-            for table, of in AGAINST.items()
-        ),
-        {"ids": json.dumps(sorted(ids))},
-    )
-    return [
-        Against(
-            row["said"],
-            row["work_id"],
-            _trees_of(row),
-            _stored(row, "targets_json", list),
-            bool(row["alone"]),
-        )
-        for row in rows
-    ]
-
-
-def _commit(
-    config: paths.HarnessPaths, workspace: Path, conn: sqlite3.Connection
-) -> None:
-    """Commit what was recorded, and with it take the certificates that it speaks against.
-
-    The items are in a store of their own, and SQLite has no commit for two. So both are
-    held until both are written: first this one, then the items, and nobody takes them
-    the other way round. Where this one cannot be written, no certificate is gone. A
-    process that ends between the two leaves a certificate, which the next close of the
-    item takes.
-    """
-    against = _against(
-        conn, {row["id"] for row in conn.execute("SELECT id FROM against")}
-    )
-    if not against:
-        conn.execute("COMMIT")
-        return
-    from harness_core import work
-
-    with work.without_certificates(config, workspace, against):
-        conn.execute("COMMIT")
-
-
-def recorded_against(
-    config: paths.HarnessPaths, workspace: Path, ids: Collection[str]
-) -> list[Against]:
-    """What these records from before speak against."""
-    # To write, so the store of an older version has every table.
-    with open_db(config, workspace, write=True) as conn:
-        return _against(conn, ids)
 
 
 def _number_capture_verdicts(conn: sqlite3.Connection) -> None:
@@ -4136,53 +3435,20 @@ def _number_capture_verdicts(conn: sqlite3.Connection) -> None:
         ON capture_verdicts(kind,repo,tree_sha,seq) WHERE review_verdict='fail'""")
     conn.execute("""CREATE INDEX IF NOT EXISTS capture_live_pass
         ON capture_verdicts(kind,repo,tree_sha) WHERE review_verdict='pass' AND detached=0""")
-    for kind in ("visual", "evaluate"):
-        v = _VERDICT_TABLES[kind]
-        # harness: allow-loop-io One migration per capture table, including reinstallation.
-        conn.execute(f"""INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
-            SELECT '{kind}', {v.key}, {_CAPTURE_FIELDS} FROM {v.table} c
-            WHERE review_verdict IN ('pass','fail') AND NOT EXISTS (
-              SELECT 1 FROM capture_verdicts WHERE kind='{kind}' AND receipt_id=c.{v.key})
-            ORDER BY {", ".join(v.order)}""")
+    conn.execute(f"""INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
+        SELECT 'visual', visual_id, {_CAPTURE_FIELDS} FROM visual_receipts c
+        WHERE review_verdict IN ('pass','fail') AND NOT EXISTS (
+          SELECT 1 FROM capture_verdicts WHERE kind='visual' AND receipt_id=c.visual_id)
+        ORDER BY updated_at, created_at, rowid""")
 
 
-def _judging(
-    producers: EvaluationProducers,
-) -> Callable[[str | None, str | None, str | None, str | None], int]:
-    """Whether the reviewer of one completed assignment is an independent judge of the item.
-
-    It is `EvaluationProducers.conflict`, asked once for each pass looked at. A family
-    is worked out once for each host and model, so the work does not grow with the
-    item's parties.
-    """
-    families: dict[tuple[str, str], frozenset[str] | None] = {}
-
-    def judges(
-        thread: str | None, ids_json: str | None, host: str | None, model: str | None
-    ) -> int:
-        try:
-            reviewer = _actor_aliases(ids_json) | {thread or ""}
-        except HarnessError:
-            # An assignment whose reviewer cannot be read shows no independence.
-            return 0
-        named = (host or "", model or "")
-        if named not in families:
-            families[named] = resolve_model_families(named[0], model=named[1])
-        return int(not producers.conflict(reviewer - {""}, families[named]))
-
-    return judges
-
-
-def covers_files(
-    files: Sequence[str], *, every: bool = True
-) -> Callable[[Iterable[str]], bool]:
-    """Whether some paths cover every one of these files, or with `every=False` any of them.
+def covers_files(files: Sequence[str]) -> Callable[[Iterable[str]], bool]:
+    """Whether some paths cover every one of these files.
 
     A path covers a file when it is that file or a folder above it. No paths cover
     nothing, and nothing covers an empty list of files. The work is the paths plus
     the files times their depth, not their product.
     """
-    enough = all if every else any
     # Each file with every folder above it, in the workspace's own form for a path.
     chains = [
         ["/".join(parts[:depth]) for depth in range(len(parts), 0, -1)]
@@ -4191,7 +3457,7 @@ def covers_files(
 
     def covered(paths_given: Iterable[str]) -> bool:
         given = set(paths_given)
-        return bool(chains) and enough(not given.isdisjoint(c) for c in chains)
+        return bool(chains) and all(not given.isdisjoint(c) for c in chains)
 
     return covered
 
@@ -4208,383 +3474,52 @@ def touching(paths: Iterable[str]) -> Callable[[Iterable[str]], bool]:
     return lambda files: any(map(one, files))
 
 
-def _covering(
-    files: Mapping[str, Sequence[str]],
-    members: Collection[str],
-    unreadable: dict[str, tuple[int, str]],
-) -> Callable[[int, str, str, str | None], int]:
-    """Whether the paths one review recorded cover every one of these files (`covers_files`).
-
-    Asked for one of several repositories, it is about the files in that one. Asked for
-    any other name, it is about all of them.
-
-    Stored paths that are not a list of text cover nothing. The newest such review of
-    each repository is left in `unreadable`, by its row and ID, for the caller to name.
-    """
-    covered = {
-        member: covers_files(files.get(member, ()))
-        for member in (members if len(members) > 1 else ())
-    }
-    every = covers_files([file for own in files.values() for file in own])
-
-    def covers(row: int, review_id: str, repo: str, targets_json: str | None) -> int:
-        if targets_json is None or not files:
-            return 0
-        try:
-            given = json.loads(targets_json)
-        except ValueError, RecursionError:
-            given = None
-        if not isinstance(given, list) or not all(
-            isinstance(path, str) for path in cast(list[object], given)
-        ):
-            if row > unreadable.get(repo, (0, ""))[0]:
-                unreadable[repo] = (row, review_id)
-            return 0
-        return int(covered.get(repo, every)(cast(list[str], given)))
-
-    return covers
-
-
-def _tree_verdicts_sql(
-    kind: str,
-    passes: bool,
-    scoped: bool = False,
-    judged: bool = False,
-    by_repository: bool = False,
-    of_files: bool = False,
-    numbered: bool = False,
-) -> str:
-    """One kind's newest rejection and newest assigned pass for every tree asked about.
-
-    Each is a seek on (repository, tree, verdict, assigned or not) in verdict order, so
-    neither grows with a tree's history. No index is named: a store an older build wrote
-    has none, and there the same statement scans.
-
-    `of_files` says that the verdict is wanted for an item's files. A code review then
-    counts only as a pass of those files: the newest assigned one whose recorded paths
-    cover them, by the function `tree_verdicts` registers on its connection. That one
-    seek decides both what clears a rejection and what evaluates the item. It steps over
-    the newer passes on the same tree that do not cover them, and `covering_row` says
-    where it stopped. `scoped` says that this store records paths at all. In one that
-    does not, no pass is a pass of any files.
-
-    `judged` says an item is being decided: a pass then counts only when its reviewer
-    is an independent judge of that item, by the other function registered there.
-
-    `by_repository` says that this store keeps a review's repositories one by one
-    (`review_trees`). A rejection is then found on each of them. A pass is found where
-    the one review holds every tree listed with the tree asked about. The rows an older
-    build wrote are read as they are: under the name of all their repositories together.
-    """
-    v = _VERDICT_TABLES[kind]
-    each = by_repository and kind == "review"
-    joined = " AND w.by_repository=0" if each else ""
-    if numbered and kind != "review":
-        joined = f" AND w.kind='{kind}'"
-        v = v._replace(
-            table="capture_verdicts",
-            key="receipt_id",
-            order=("seq",),
-            assigned=v.assigned.replace(f"w.{v.key}", "w.receipt_id"),
-        )
-    newest = ", ".join(f"{column} DESC" for column in v.order)
-    # One seek per rejecting verdict, assigned and not, then the newest of those.
-    seeks = " UNION ALL ".join(
-        f"""SELECT * FROM (SELECT {", ".join(v.order)} FROM {v.table} w
-              WHERE {_ON_TREE} AND {v.verdict}='{said}' AND cross_provider={flag}{joined}
-              ORDER BY {newest} LIMIT 1)"""
-        + (
-            f""" UNION ALL SELECT * FROM (SELECT r.rowid FROM review_trees x
-              JOIN review_receipts r ON r.review_id=x.review_id
-             WHERE x.{_ON_TREE.replace(" tree_sha=", " x.tree_sha=")}
-               AND x.verdict='{said}' AND x.cross_provider={flag}
-             ORDER BY x.seq DESC LIMIT 1)"""
-            if each
-            else ""
-        )
-        for said in v.rejecting
-        for flag in (0, 1)
-    )
-
-    independent = (
-        f" AND {_JUDGES}(d.reviewer_thread, d.reviewer_ids_json,"
-        " d.target_provider, d.target_model)"
-        if judged
-        else ""
-    )
-
-    def counted(also: str = "") -> str:
-        """The newest pass given under a completed assignment by an independent judge."""
-        if not passes:
-            return "SELECT NULL"
-        given = f"""d.state='completed' AND d.verdict='pass'
-               AND d.evaluator_identity_source='self_declared' AND {v.assigned}{independent}{also}"""
-        found = f"""SELECT w.rowid FROM {v.table} w
-              JOIN review_dispatches d ON d.dispatch_id=w.dispatch_id
-             WHERE w.{_ON_TREE.replace(" tree_sha=", " w.tree_sha=")} AND w.{v.verdict}='pass'
-               AND w.cross_provider=1 AND {given}{joined}
-             ORDER BY {", ".join(f"w.{column} DESC" for column in v.order)} LIMIT 1"""
-        if not each:
-            return found
-        # A seek on the first of the trees asked about, and the others looked up by the
-        # review. It steps over a newer review that does not hold them all.
-        return f"""SELECT rowid FROM (SELECT * FROM ({found}) UNION ALL
-            SELECT * FROM (SELECT w.rowid FROM review_trees x
-              JOIN {v.table} w ON w.review_id=x.review_id
-              JOIN review_dispatches d ON d.dispatch_id=w.dispatch_id
-             WHERE x.repo=json_extract(t.value,'$[2][0][0]')
-               AND x.tree_sha=json_extract(t.value,'$[2][0][1]')
-               AND x.verdict='pass' AND x.cross_provider=1 AND {given}
-               AND NOT EXISTS (SELECT 1 FROM json_each(t.value,'$[2]') o WHERE NOT EXISTS (
-                     SELECT 1 FROM review_trees y WHERE y.review_id=x.review_id
-                        AND y.repo=json_extract(o.value,'$[0]')
-                        AND y.tree_sha=json_extract(o.value,'$[1]')))
-             ORDER BY x.seq DESC LIMIT 1)) ORDER BY rowid DESC LIMIT 1"""
-
-    def order_of(row: str) -> str:
-        return ", ".join(f"{row}.{column}" for column in v.order)
-
-    covering = passes and scoped and of_files and kind == "review"
-    # The pass a rejection is compared with. An item's files are cleared by a pass of
-    # those files, and by nothing where this store cannot say what a pass was given.
-    clears = "e" if covering else "NULL" if of_files and kind == "review" else "p"
-    evaluated = (
-        f"""COALESCE(CASE WHEN f.rowid IS NULL OR ({order_of("e")}) > ({order_of("f")})
-                               THEN e.{v.key} END,'') AS evaluated_id,
-                 p.targets_json IS NOT NULL AS passed_scoped,
-                 COALESCE(e.rowid,0) AS covering_row"""
-        if covering
-        else "'' AS evaluated_id, 0 AS passed_scoped, 0 AS covering_row"
-    )
-    covered_by = (
-        f"""
-            LEFT JOIN {v.table} e ON e.rowid=({
-            counted(
-                " AND w.targets_json IS NOT NULL"
-                f" AND {_COVERS}(w.rowid, w.{v.key}, json_extract(t.value,'$[0]'),"
-                " w.targets_json)"
-            )
-        })"""
-        if covering
-        else ""
-    )
-    return f"""SELECT '{kind}' AS kind, json_extract(t.value,'$[0]') AS repo,
-                 json_extract(t.value,'$[1]') AS tree_sha,
-                 COALESCE(f.{v.key},'') AS rejected_id,
-                 COALESCE(f.rowid,0) AS rejected_row,
-                 COALESCE(f.reviewer_provider,'') AS rejected_by,
-                 COALESCE(f.{v.summary},'') AS rejected_summary,
-                 {
-        "f.targets_json" if scoped and kind == "review" else "NULL"
-    } AS rejected_paths,
-                 {
-        "COALESCE(f.author_thread,'')" if scoped and kind == "review" else "''"
-    } AS rejected_for,
-                 COALESCE(p.{v.key},'') AS passed_id,
-                 f.rowid IS NOT NULL{
-        ""
-        if clears == "NULL"
-        else f" AND ({clears}.rowid IS NULL OR ({order_of('f')}) > ({order_of(clears)}))"
-    } AS stands,
-                 {evaluated}
-            FROM json_each({_TREES}) t
-            LEFT JOIN {v.table} f ON f.rowid=(
-                 SELECT {v.order[-1]} FROM ({seeks}) ORDER BY {newest} LIMIT 1)
-            LEFT JOIN {v.table} p ON p.rowid=({counted()}){covered_by}
-           WHERE f.rowid IS NOT NULL OR p.rowid IS NOT NULL"""
-
-
-def tree_verdicts(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    repo_trees: Mapping[str, str],
-    *,
-    producers: EvaluationProducers | None = None,
-    files: Mapping[str, Sequence[str]] | None = None,
-) -> dict[tuple[str, str], TreeVerdict]:
-    """By kind and repository: the newest rejection on each tree, and whether it stands.
-
-    A rejection stands until a newer pass of the same kind is recorded on the same tree
-    against a completed assignment under this build's checks. The store numbers verdicts
-    when they are given. Captures predating numbering keep their former order.
-    It is evidence about the tree: whose item it was recorded for plays no part.
-
-    `producers` are the producers of the item being decided. A pass counts for that
-    item, to clear a rejection or to evaluate it, only when its reviewer is an
-    independent judge of it (`EvaluationProducers.conflict`), whatever item the pass
-    was recorded for. Where a producer's family cannot be known no pass counts, and
-    every verdict says so in `no_judge`. Without `producers` no item is being decided
-    and every assigned pass counts.
-
-    `files` are the files of the item being decided (`files_by_repository`). A code
-    review is a pass of them only when the paths it was given cover every one of them.
-    Only such a pass evaluates the item, and only such a pass clears a rejection for it:
-    in each repository, one that covers the item's files there. An item that names no
-    files has nothing that a pass could cover, so none does either. A review that
-    records no paths, and any review in a store from before they were recorded, covers
-    nothing. So does one whose stored paths cannot be read: it is named in
-    `unreadable_id` and every other verdict on the tree reads as it would without it.
-    A rejection is about the tree, whatever its paths were. Without `files` no item is
-    being decided, and any pass of the tree clears one.
-
-    One statement, however many repositories, verdicts, IDs, files or paths.
-    """
-    pairs = sorted((repo, tree) for repo, tree in repo_trees.items() if repo and tree)
-    if not pairs:
-        return {}
-    # Each tree with the trees one pass has to hold for it: itself alone, or, for the
-    # name of all the repositories together, every one of them. That name is the one the
-    # others make together. A comma in it says nothing: a repository can have one.
-    whole = max(pairs, key=lambda pair: len(pair[0]))
-    alone = [pair for pair in pairs if pair != whole]
-    if len(alone) < 2 or tree_subject(dict(alone)) != whole:
-        alone = pairs
-    asked = [
-        (repo, tree, [(repo, tree)] if (repo, tree) in alone else alone)
-        for repo, tree in pairs
-    ]
-    named = {f for own in (files or {}).values() for f in own}
-    unreadable: dict[str, tuple[int, str]] = {}
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return {}
-        try:
-            conn.execute("BEGIN")
-            # A store that an older build wrote does not say how a reviewer was
-            # identified. Its rejections are found. No pass of it can clear one.
-            identified = {"evaluator_identity_source", "reviewer_ids_json"} <= {
-                r["name"] for r in conn.execute("PRAGMA table_info(review_dispatches)")
-            }
-            review_columns = {
-                r["name"] for r in conn.execute("PRAGMA table_info(review_receipts)")
-            }
-            assigned = {"dispatch_id", "authenticated"} <= review_columns
-            # A store from before a kind of evidence existed holds no verdict of that kind.
-            tables = {
-                r["name"]
-                for r in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
-            kinds = [k for k, v in _VERDICT_TABLES.items() if v.table in tables]
-            if not kinds:
-                return {}
-            conn.create_function(
-                _COVERS,
-                4,
-                _covering(files or {}, {repo for repo, _ in alone}, unreadable),
-            )
-            if producers is not None:
-                conn.create_function(_JUDGES, 4, _judging(producers))
-            rows = conn.execute(
-                " UNION ALL ".join(
-                    _tree_verdicts_sql(
-                        kind,
-                        identified and (kind != "review" or assigned),
-                        "targets_json" in review_columns,
-                        producers is not None,
-                        "review_trees" in tables and "by_repository" in review_columns,
-                        files is not None,
-                        "capture_verdicts" in tables,
-                    )
-                    for kind in kinds
-                ),
-                {_TREES[1:]: json.dumps(asked)},
-            ).fetchall()
-        except sqlite3.Error as exc:
-            raise HarnessError("receipt_read_failed") from exc
-
-    def unread(r: sqlite3.Row) -> str:
-        """The damaged review the covering seek passed over. An older one says nothing."""
-        row, review_id = unreadable.get(r["repo"], (0, ""))
-        return review_id if r["kind"] == "review" and row > r["covering_row"] else ""
-
-    # A pass of all the repositories together evaluates the item only while it is newer
-    # than the newest rejection on each of them.
-    rejected = {r["repo"]: r["rejected_row"] for r in rows if r["kind"] == "review"}
-    together = {repo: held for repo, _, held in asked if len(held) > 1}
-
-    def evaluated(r: sqlite3.Row) -> str:
-        held = together.get(r["repo"], ()) if r["kind"] == "review" else ()
-        newest = max((rejected.get(member, 0) for member, _ in held), default=0)
-        return "" if held and newest > r["covering_row"] else r["evaluated_id"]
-
-    def given(r: sqlite3.Row) -> tuple[tuple[str, ...], bool]:
-        try:
-            stored = json.loads(r["rejected_paths"] or "null")
-        except ValueError, RecursionError:
-            stored = None
-        if not isinstance(stored, list) or not named:
-            return (), False
-        paths = tuple(str(path) for path in cast(list[object], stored))
-        return paths, not touching(paths)(named)
-
-    return {
-        (r["kind"], r["repo"]): TreeVerdict(
-            r["kind"],
-            r["repo"],
-            r["tree_sha"],
-            r["rejected_id"],
-            r["rejected_by"],
-            r["rejected_summary"],
-            r["passed_id"],
-            bool(r["stands"]),
-            evaluated(r),
-            bool(r["passed_scoped"]),
-            unread(r),
-            producers.unknown if producers is not None else "",
-            r["rejected_for"],
-            *given(r),
-        )
-        for r in rows
-    }
-
-
 def standing_rejection(
     config: paths.HarnessPaths,
     workspace: Path,
     *,
-    kind: str,
     repo: str,
     tree_sha: str,
     capture: Mapping[str, Any] | None = None,
     holds: bool = False,
-    work_id: str = "",
-    _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
-) -> TreeVerdict | None:
-    """The rejection of this kind that stands on the tree, if one does.
+) -> Rejection | None:
+    """The newest rejection of the pictures of this tree, as long as no newer independent pass was given for them.
 
-    `capture` is the caller's own evidence and `holds` says whether its pass satisfies
-    the full independence check. When that pass is the one that would clear the
-    rejection and it does not hold, the rejection stands: a pass that has stopped
-    counting clears nothing.
-
-    `work_id` names the item being decided: only a pass by an independent judge of
-    it clears anything for it. A caller that already read the verdicts passes
-    `_verdicts`. For a code review that is not enough: what clears it is a pass of the
-    item's files, which only `tree_verdicts` is told, so none is answered for here.
-    """
-    if kind == "review" and work_id.strip():
-        raise HarnessError("review_needs_the_items_files")
-    if _verdicts is None:
-        from harness_core import work
-
-        verdicts: Mapping[tuple[str, str], TreeVerdict] = tree_verdicts(
-            config,
-            workspace,
-            {repo: tree_sha},
-            producers=work.item_producers(config, workspace, work_id)
-            if work_id.strip()
-            else None,
-        )
-    else:
-        verdicts = _verdicts
-    verdict = verdicts.get((kind, repo))
-    if verdict is None or not verdict.rejected_id or verdict.tree_sha != tree_sha:
+    `capture` is the caller's own evidence, and `holds` says whether its pass is still an independent one. If that is the pass that
+    would clear the rejection and it doesn't hold, the rejection stands."""
+    with open_db(config, workspace) as conn:
+        if (
+            conn is None
+            or not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
+            ).fetchone()
+        ):
+            return None
+        try:
+            row = conn.execute(
+                """WITH mine AS (SELECT * FROM capture_verdicts
+                     WHERE kind='visual' AND repo=? AND tree_sha=?),
+                   passed AS (SELECT m.seq, m.receipt_id FROM mine m
+                     JOIN review_dispatches d ON d.dispatch_id=m.dispatch_id
+                     WHERE m.review_verdict='pass' AND m.cross_provider=1
+                       AND d.state='completed' AND d.verdict='pass' AND d.kind='visual'
+                       AND d.evaluator_identity_source='self_declared'
+                       AND d.receipt_id=m.receipt_id AND d.manifest_sha=m.manifest_sha
+                     ORDER BY m.seq DESC LIMIT 1)
+                   SELECT f.receipt_id, f.reviewer_provider, f.review_summary, f.seq,
+                          (SELECT seq FROM passed), (SELECT receipt_id FROM passed)
+                     FROM mine f WHERE f.review_verdict='fail' ORDER BY f.seq DESC LIMIT 1""",
+                (repo, tree_sha),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise HarnessError("receipt_read_failed") from exc
+    if row is None:
         return None
-    key = _VERDICT_TABLES[kind].key
-    own = capture is not None and verdict.passed_id == capture.get(key)
-    return verdict if verdict.stands or (own and not holds) else None
+    rejected, by, summary, at, passed_at, passed = row
+    own = capture is not None and passed == capture.get("visual_id")
+    if at > (passed_at or 0) or (own and not holds):
+        return Rejection(rejected, by, summary, repo)
+    return None
 
 
 def lookup_fresh_visual_receipt(
@@ -4601,13 +3536,12 @@ def lookup_fresh_visual_receipt(
     require_cross_provider: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
-    _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate whether the latest visual receipt for `(repo, tree_sha)` satisfies all proof invariants.
 
     Returns `(receipt_if_valid, reasons)`. A newer failed capture or a `fail` visual review
     verdict always invalidates earlier passing visual proof, and a `fail` verdict on the same
-    `(repo, tree_sha)` stands across re-captures until a newer independent pass (`tree_verdicts`).
+    `(repo, tree_sha)` stands across re-captures until a newer independent pass (`standing_rejection`).
     """
     ts = int(time.time()) if now is None else now
     rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
@@ -4641,12 +3575,10 @@ def lookup_fresh_visual_receipt(
         standing = standing_rejection(
             config,
             workspace,
-            kind="visual",
             repo=repo,
             tree_sha=tree_sha,
             capture=rec,
             holds=not problem,
-            _verdicts=_verdicts,
         )
         if standing is not None:
             reasons.append(f"Earlier {standing.reason()}")

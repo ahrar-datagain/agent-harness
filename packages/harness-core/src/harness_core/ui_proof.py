@@ -8,7 +8,7 @@ bolted-on top bar, or broken layout:
 - Colophon design-spec discovery (`colophon list`, `colophon search`, `colophon context view`,
   plus `.harness.toml` `[ui].route_specs`).
 - Deterministic Tree-SHA Visual Proof Receipts stored in SQLite (`receipts.py`) for
-  `harness consult --visual`, `harness land-check --require-visual`, and `harness work submit`.
+  `harness consult --visual` and `harness land-check --require-visual`.
 """
 
 from __future__ import annotations
@@ -25,17 +25,15 @@ import subprocess
 import time
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, NamedTuple, NoReturn, cast
-from urllib.parse import urljoin, urlparse
+from typing import Any, Final, NoReturn, cast
+from urllib.parse import urlparse
 
 from harness_core import (
     colophon_tickets,
-    damaged_names,
     files,
     fs,
-    parity,
     paths,
     radar,
     receipts,
@@ -90,10 +88,14 @@ _VIEWPORT_RE: Final = re.compile(r"^(\d{3,4})x(\d{3,4})$")
 _BLOCKED_METADATA_HOSTS: Final[frozenset[str]] = frozenset(
     {"metadata.google.internal", "metadata.goog", "169.254.169.254"}
 )
-# Settings of the browser captures and walks that this program made until version 10. A project
-# may still have them: they are accepted as they are, nothing reads them, and `harness doctor`
-# says so (`UiPolicy.unread`).
+# What the program did with these until December 2026 is gone. A project may still have them: they are accepted as they are, nothing
+# reads them, and `harness doctor` says so (`UiPolicy.unread`).
 _UNREAD: Final = (
+    "require_evaluator",
+    "version_url",
+    "allowed_origins",
+    "frontend_repo",
+    "backend_repo",
     "require_walkthrough",
     "assertions",
     "storage_state",
@@ -111,20 +113,12 @@ _UNREAD: Final = (
 class UiPolicy:
     require_visual_proof: bool = False
     require_visual_review: bool = False
-    require_evaluator: bool = False
     base_url: str = ""
     viewports: tuple[tuple[int, int], ...] = ((1440, 900),)
     has_explicit_viewports: bool = False
     route_specs: tuple[tuple[str, str], ...] = ()
     ignore_routes: tuple[str, ...] = ()
-    allowed_origins: tuple[str, ...] = ()
-    version_url: str = ""
     source: str = "default"
-    frontend_repo: str = ""
-    backend_repo: str = ""
-    version_url_joined: bool = False
-    # The table of the settings that the addresses above come from.
-    addresses: str = "[ui]"
     # What the project has set and nothing reads any more.
     unread: tuple[str, ...] = ()
 
@@ -215,23 +209,18 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
     ui, path = workspace_policy.section_with_source(workspace, "ui")
     if path is None:
         return UiPolicy()
-    return _parse_ui_policy(ui, path)
-
-
-def _parse_ui_policy(ui: dict[str, Any], path: Path, *, prefix: str = "ui") -> UiPolicy:
     defaults = UiPolicy()
 
     def bad(key: str, reason: str = "invalid_value") -> NoReturn:
         raise HarnessError(
             "workspace_policy_invalid",
-            detail={"file": path.name, "key": f"{prefix}.{key}", "reason": reason},
+            detail={"file": path.name, "key": f"ui.{key}", "reason": reason},
         )
 
     for key in ui:
         if key not in (*UiPolicy.__dataclass_fields__, *_UNREAD) or key in (
             "source",
             "has_explicit_viewports",
-            "version_url_joined",
             "unread",
         ):
             bad(key, "unknown_key")
@@ -274,35 +263,6 @@ def _parse_ui_policy(ui: dict[str, Any], path: Path, *, prefix: str = "ui") -> U
         base = http(base, "base_url")
         if "?" in base or "#" in base:
             bad("base_url", "expected_base_url")
-    version = text("version_url")
-    joined = False
-    if version:
-        if (
-            version.startswith("//")
-            or "\\" in version
-            or any(ch.isspace() for ch in version)
-        ):
-            bad("version_url", "invalid_http_url")
-        if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", version):
-            if not base:
-                bad("version_url", "relative_url_requires_base_url")
-            version = urljoin(base.rstrip("/") + "/", version)
-            joined = True
-            if _origin_of(version) != _origin_of(base):
-                bad("version_url", "origin_changed")
-        version = http(version, "version_url")
-
-    origins = strings("allowed_origins")
-    for idx, origin in enumerate(origins):
-        key = f"allowed_origins.{idx}"
-        parsed = urlparse(http(origin, key))
-        if (
-            parsed.path not in ("", "/")
-            or parsed.params
-            or parsed.query
-            or parsed.fragment
-        ):
-            bad(key, "expected_origin")
 
     viewports: list[tuple[int, int]] = []
     for idx, raw in enumerate(strings("viewports")):
@@ -334,7 +294,6 @@ def _parse_ui_policy(ui: dict[str, Any], path: Path, *, prefix: str = "ui") -> U
     return UiPolicy(
         require_visual_proof=flag("require_visual_proof"),
         require_visual_review=flag("require_visual_review"),
-        require_evaluator=flag("require_evaluator"),
         base_url=base,
         viewports=tuple(viewports) or defaults.viewports,
         has_explicit_viewports=bool(viewports),
@@ -342,255 +301,9 @@ def _parse_ui_policy(ui: dict[str, Any], path: Path, *, prefix: str = "ui") -> U
         ignore_routes=tuple(
             route(r, "ignore_routes") for r in strings("ignore_routes")
         ),
-        allowed_origins=origins,
-        version_url=version,
-        version_url_joined=joined,
-        frontend_repo=text("frontend_repo"),
-        backend_repo=text("backend_repo"),
         source=str(path),
         unread=tuple(key for key in _UNREAD if key in ui),
     )
-
-
-@dataclass(frozen=True)
-class LandingEnvironment:
-    addresses: UiPolicy
-    required: tuple[str, ...]
-    repos: dict[str, tuple[str, ...]]
-    members: frozenset[str] = frozenset()
-
-    def lines(self, repo: str) -> tuple[str, ...]:
-        return self.repos.get(repo, self.required) if repo in self.members else ()
-
-
-def _environment_error(key: str, reason: str) -> NoReturn:
-    raise workspace_policy.invalid(".harness.toml", key, reason)
-
-
-def _deployment_lines(value: object, key: str) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        _environment_error(key, "expected_array")
-    lines: dict[str, None] = {}
-    for i, raw in enumerate(cast(list[object], value)):
-        field = f"{key}.{i}"
-        if not isinstance(raw, str) or (
-            raw.startswith("refs/") and not raw.startswith(parity.REMOTE)
-        ):
-            _environment_error(field, "expected_remote_line")
-        line = raw.removeprefix(parity.REMOTE)
-        if (
-            "/" not in line
-            or line.endswith(("/HEAD", "."))
-            or ".." in line
-            or "@{" in line
-            or any(c in " ~^:?*[\\" or not c.isprintable() for c in line)
-            or any(
-                not part or part.startswith(".") or part.endswith(".lock")
-                for part in line.split("/")
-            )
-        ):
-            _environment_error(field, "expected_remote_line")
-        if line in lines:
-            _environment_error(field, "duplicate_line")
-        lines[line] = None
-    return tuple(lines)
-
-
-def validate_landing(section: Mapping[str, Any]) -> dict[str, LandingEnvironment]:
-    """Pure shape check. Addresses follow exactly the same rules as flat UI policy."""
-    for key in section:
-        if key != "environments":
-            _environment_error("land." + key, "unknown_key")
-    values = section.get("environments")
-    if not isinstance(values, dict) or not values:
-        _environment_error("land.environments", "expected_nonempty_table")
-    profiles: dict[str, LandingEnvironment] = {}
-    for name, value in cast(dict[str, object], values).items():
-        prefix = "land.environments." + name
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
-            _environment_error("land.environments", "invalid_environment")
-        if not isinstance(value, dict):
-            _environment_error(prefix, "expected_table")
-        raw = dict(cast(dict[str, object], value))
-        requirements = _deployment_lines(
-            raw.pop("require_deployed_on", []), prefix + ".require_deployed_on"
-        )
-        overrides = raw.pop("repos", {})
-        if not isinstance(overrides, dict):
-            _environment_error(prefix + ".repos", "expected_table")
-        repos = {
-            repo: _deployment_lines(lines, prefix + ".repos." + repo)
-            for repo, lines in cast(dict[str, object], overrides).items()
-        }
-        for option in raw:
-            if option not in {"base_url", "version_url", "allowed_origins"}:
-                _environment_error(prefix + "." + option, "unknown_key")
-        if "base_url" not in raw:
-            _environment_error(prefix + ".base_url", "missing_base_url")
-        addresses = _parse_ui_policy(raw, Path(".harness.toml"), prefix=prefix)
-        origins = {_origin_of(origin) for origin in addresses.allowed_origins}
-        if len(origins) != len(addresses.allowed_origins):
-            _environment_error(prefix + ".allowed_origins", "duplicate_origin")
-        origins.add(_origin_of(addresses.base_url))
-        if addresses.version_url and _origin_of(addresses.version_url) not in origins:
-            _environment_error(prefix + ".version_url", "origin_not_allowed")
-        profiles[name] = LandingEnvironment(addresses, requirements, repos)
-    return profiles
-
-
-def validate_deployment_lines(
-    root: Path,
-    profiles: dict[str, LandingEnvironment],
-    ui: UiPolicy,
-    *,
-    check_refs: bool,
-) -> None:
-    """Bind explicit members or UI roles. Inspect each participating Git store at most once."""
-    if not any(profile.required or profile.repos for profile in profiles.values()):
-        return
-    members = {repo.name: repo for repo in radar.discover_repos(root)}
-    roles = {value for value in (ui.frontend_repo, ui.backend_repo) if value}
-    by_repo: dict[str, dict[str, str]] = {}
-    missing_scope = ""
-    for name, profile in profiles.items():
-        key = f"land.environments.{name}"
-        selected = set(profile.repos) or roles
-        if not selected and profile.required:
-            if len(members) != 1:
-                missing_scope = missing_scope or key + ".require_deployed_on"
-                continue
-            selected = set(members)
-        profiles[name] = profile = replace(profile, members=frozenset(selected))
-        for repo in sorted(selected):
-            field = "repos." + repo if repo in profile.repos else "require_deployed_on"
-            if repo not in members:
-                if repo in profile.repos:
-                    _environment_error(f"{key}.{field}", "unknown_repository")
-                if profile.required:
-                    _environment_error(
-                        "ui.frontend_repo"
-                        if repo == ui.frontend_repo
-                        else "ui.backend_repo",
-                        "unknown_repository",
-                    )
-            for index, line in enumerate(profile.lines(repo)):
-                option = f"{key}.{field}.{index}"
-                requested = by_repo.setdefault(repo, {})
-                if line in requested:
-                    _environment_error(option, "ambiguous_environment")
-                requested[line] = option
-    if missing_scope:
-        _environment_error(missing_scope, "missing_repository_scope")
-    if not check_refs:
-        return
-    for repo, requested in by_repo.items():
-        try:
-            broken: dict[str, parity.Way] = {}
-            refs, _ = parity.ref_inventory(members[repo], broken=broken)
-        except HarnessError, OSError:
-            _environment_error(
-                next(iter(requested.values())), "ref_inventory_unavailable"
-            )
-        for line, option in requested.items():
-            hidden = damaged_names.REST in broken and parity.REMOTE + line not in refs
-            if parity.REMOTE + line in broken or hidden:
-                _environment_error(option, "unreadable_remote_line")
-            if parity.REMOTE + line not in refs:
-                _environment_error(option, "unresolved_remote_line")
-
-
-def deployment_environment(
-    workspace: Path,
-    repo: str,
-    line: str,
-    *,
-    purpose: workspace_policy.Purpose = "land",
-) -> str:
-    """Select by destination ref name, never by its current commit."""
-    profiles = workspace_policy.landing_profiles(workspace, purpose=purpose)
-    for name, profile in profiles.items():
-        if line.removeprefix(parity.REMOTE) in profile.lines(repo):
-            return name
-    return ""
-
-
-class DeploymentsAsked(NamedTuple):
-    """What the settings say about deploying some repositories, each by its key.
-
-    `environments` has the environment that the line a repository lands on has to be
-    deployed in, or "" where they say it is never deployed (`repos.<name> = []`). One
-    they say nothing about is not there. `lines` has the line of each repository that
-    has to be deployed. `unplaced` has, for one whose line cannot be told, the lines
-    the settings name for it: nothing says that it lands on none of them. Beside them it
-    says how a branch comes back that Git cannot read, where that is the reason.
-    """
-
-    environments: dict[str, str]
-    lines: dict[str, str]
-    unplaced: dict[str, tuple[list[str], str]]
-
-
-def deployments_asked(
-    workspace: Path,
-    members: Collection[str],
-    *,
-    purpose: workspace_policy.Purpose,
-    landed_on: Mapping[str, Sequence[str]] | None = None,
-    commits: Mapping[str, str] | None = None,
-) -> DeploymentsAsked:
-    """What the settings say about deploying each of these repositories.
-
-    A commit is held to every line that really has it, and so to the first of them that
-    has to be deployed: those of `landed_on`, which somebody wrote down, what the root
-    follows while the branch it is on has the commit, and the remote lines that have it.
-    Where none is known it is the line a landing would use now, which can depend on what
-    the root has checked out. Without such settings nothing is looked for.
-    """
-    ws = workspace.resolve()
-    profiles = workspace_policy.landing_profiles(ws, purpose=purpose).values()
-    asked = DeploymentsAsked({}, {}, {})
-    if not any(profile.required or profile.repos for profile in profiles):
-        return asked
-    for repo in radar.discover_repos(ws):
-        key = receipts.canonical_repo_key(repo, ws)
-        if key not in members:
-            continue
-        # The settings name a repository by the folder of its root checkout.
-        root = radar.canonical_workspace(repo)
-        named = sorted({line for p in profiles for line in p.lines(root.name)})
-        if not named:
-            if any(p.repos.get(root.name) == () for p in profiles):
-                asked.environments[key] = ""
-            continue
-        lines = list((landed_on or {}).get(key, ()))
-        broken: dict[str, parity.Way] = {}
-        refs, upstreams = parity.ref_inventory(root, broken=broken)
-        checked_out = parity.worktrees(root)[0].get("branch", "")
-        commit = (commits or {}).get(key, "")
-        could = [checked_out, *(parity.REMOTE + line for line in named)]
-        having = parity.refs_with(root, commit, could) if commit else []
-        if not lines or checked_out in having:
-            override = parity.line_override(parity.policy(ws), root.name)
-            now, _ = parity.resolve_line(refs, upstreams, checked_out, override, broken)
-            lines.append(now or "")
-        lines.extend(ref for ref in having if ref != checked_out)
-        for line in filter(None, lines):
-            found = deployment_environment(ws, root.name, line, purpose=purpose)
-            if found:
-                asked.environments[key], asked.lines[key] = found, line
-                break
-        # One that nobody can read could have the commit all the same.
-        could.append(damaged_names.REST)
-        hidden = [str(way) for ref, way in broken.items() if ref in could]
-        if key not in asked.environments and (hidden or not all(lines)):
-            asked.unplaced[key] = named, ". ".join(hidden)
-    return asked
-
-
-def deployments_required(workspace: Path, *, purpose: workspace_policy.Purpose) -> bool:
-    """Whether the settings require a deployment for any line of any repository here."""
-    profiles = workspace_policy.landing_profiles(workspace, purpose=purpose).values()
-    return any(p.required or any(p.repos.values()) for p in profiles)
 
 
 def _strip_jsonc_comments(text: str) -> str:
@@ -1588,18 +1301,13 @@ def evaluate_visual_gate(
         if tree_sha
         else None
     )
-    # A recorded `fail` visual review verdict ALWAYS blocks (and stands across re-captures on
-    # the exact same `(repo, tree_sha)` until a newer independent pass clears it)!
-    verdicts = receipts.tree_verdicts(config, ws, {repo_key: tree_sha})
     sticky_rej = receipts.standing_rejection(
         config,
         ws,
-        kind="visual",
         repo=repo_key,
         tree_sha=tree_sha,
         capture=latest_any,
         holds=receipts.is_authenticated_capture_pass(config, ws, latest_any),
-        _verdicts=verdicts,
     )
     rejected: tuple[str, str, str] | None = None
     if latest_any is not None and latest_any.get("review_verdict") == "fail":
@@ -1674,7 +1382,6 @@ def evaluate_visual_gate(
             require_review=eff_require_review,
             require_cross_provider=eff_require_review,
             now=now,
-            _verdicts=verdicts,
         )
     elif default_routes:
         reasons = ["Could not resolve git tree SHA to match a visual proof receipt."]
@@ -1693,7 +1400,6 @@ def evaluate_visual_gate(
                 require_review=eff_require_review,
                 require_cross_provider=eff_require_review,
                 now=now,
-                _verdicts=verdicts,
             )
             if valid_receipt is None:
                 reasons = [
@@ -1889,21 +1595,3 @@ def format_visual_receipt_text(rec: Mapping[str, Any] | None, *, repo: str = "")
         if cap.get("before") == NOTHING:
             lines.append("      before: nothing, this screen is new")
     return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# Typed Unit-Aware Assertion Engine & Trusted Live QA Walkthrough Producer
-# ---------------------------------------------------------------------------
-
-
-def _origin_of(url: str) -> str:
-    p = urlparse(url)
-    scheme = p.scheme.lower()
-    host = (p.hostname or "").lower()
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    port = p.port
-    default_port = 443 if scheme == "https" else 80
-    if port is None or port == default_port:
-        return f"{scheme}://{host}"
-    return f"{scheme}://{host}:{port}"

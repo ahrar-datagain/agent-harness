@@ -328,7 +328,7 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
         )
     left = record.get("left", [])
     said += _few([one for one in left if one.endswith(move.GOES_ALONG)], record)
-    said += record.get("unseen", []) + record.get("items", [])
+    said += record.get("unseen", [])
     said += [one for one in left if not one.endswith(move.GOES_ALONG)]
     for key in ("stashes", "used", "newer", "unread"):
         said += record.get(key, [])

@@ -15,14 +15,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 from urllib.parse import quote
 
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
     from harness_core.t3_runs import ModelAt
-    from harness_core.ui_proof import LandingEnvironment
 
 _FILENAME = ".harness.toml"
 _ALIASES = {"review": ("review", "consult"), "work": ("colophon", "work", "tickets")}
@@ -41,13 +40,9 @@ TABLES = frozenset(
         "ui",
         "leak",
         "parity",
-        "land",
         "verify",
         "memory",
         "moves",
-        # Of a command and a reminder that are gone. A project that still has them must not lose all its other settings.
-        "candidate",
-        "handoff",
         "migrations",
         "neighbours",
         "copies",
@@ -58,6 +53,8 @@ TABLES = frozenset(
         "ways",
     }
 )
+# Of commands and a reminder that are gone. A project that still has one must not lose all its other settings, and doctor names it.
+_UNREAD = {"land": "", "candidate": "", "handoff": "", "parity": "enforce"}
 # In doubt these have an answer of their own. Private names are checked (`allow_private_names`), and the notes are given to
 # nobody (`memory.stores`).
 ANSWERED = frozenset({"leak", "memory"})
@@ -100,15 +97,6 @@ class InDoubt(HarnessError):
 type Owner = Path | tuple[Path, ...]
 
 
-@dataclass(frozen=True)
-class _Validated:
-    warning: str = ""
-    deployment_error: HarnessError | None = None
-    landing: dict[str, LandingEnvironment] = field(
-        default_factory=dict[str, "LandingEnvironment"]
-    )
-
-
 @dataclass
 class _Invocation:
     model_reads: dict[tuple[str, str, str], ModelAt | None] = field(
@@ -121,11 +109,10 @@ class _Invocation:
     )
     warnings: set[str] = field(default_factory=set[str])
     report_warnings: bool = True
-    shape_only: bool = False
     shows: bool = False
     validating: set[Owner] = field(default_factory=set[Owner])
-    checked: dict[Owner, _Validated | HarnessError] = field(
-        default_factory=dict[Owner, _Validated | HarnessError]
+    checked: dict[Owner, str | HarnessError] = field(
+        default_factory=dict[Owner, str | HarnessError]
     )
 
 
@@ -135,13 +122,9 @@ _invocation: ContextVar[_Invocation | None] = ContextVar(
 
 
 @contextmanager
-def command_scope(
-    *, report_warnings: bool = True, shape_only: bool = False
-) -> Generator[None]:
+def command_scope(*, report_warnings: bool = True) -> Generator[None]:
     """Keep nested gate reads consistent. A retry or another caller takes a fresh snapshot."""
-    token = _invocation.set(
-        _Invocation(report_warnings=report_warnings, shape_only=shape_only)
-    )
+    token = _invocation.set(_Invocation(report_warnings=report_warnings))
     try:
         yield
     finally:
@@ -575,35 +558,12 @@ def invalid(source: str, key: str, reason: str = "invalid_value") -> HarnessErro
     )
 
 
-type Purpose = Literal["inspect", "environment", "land"]
-
-
-def _for_command(workspace: Path, purpose: Purpose) -> _Validated:
-    """A later strict reader cannot inherit a warning as a successful validation."""
-    if _invocation.get() is None:
-        with command_scope():
-            return _for_command(workspace, purpose)
-    checked = _validated(workspace)
-    if problem := checked.deployment_error:
-        if purpose == "land" or (
-            purpose == "environment"
-            and problem.detail.get("reason") != "missing_repository_scope"
-        ):
-            raise problem.with_traceback(None) from None
-        _warn(checked.warning)
-    return checked
-
-
-def validate(workspace: Path, *, purpose: Purpose = "inspect") -> str:
-    """Validate shape everywhere, and enforce deployment refs on their consumers."""
-    return _for_command(workspace, purpose).warning
-
-
-def _validated(workspace: Path) -> _Validated:
+def validate(workspace: Path) -> str:
+    """Look at the shape of every table. The answer is a warning, or nothing."""
     scope = _invocation.get()
     if scope is None:
         with command_scope():
-            return _validated(workspace)
+            return validate(workspace)
     loc = _located(workspace)
     owner = loc.path or loc.roots
     if owner in scope.checked:
@@ -613,7 +573,7 @@ def _validated(workspace: Path) -> _Validated:
         return result
     if owner in scope.validating:
         # A domain validator may ask for its own section of this snapshot.
-        return _Validated()
+        return ""
     scope.validating.add(owner)
     try:
         checked = _validate_document(workspace, loc)
@@ -626,15 +586,15 @@ def _validated(workspace: Path) -> _Validated:
     return checked
 
 
-def _validate_document(workspace: Path, loc: Location) -> _Validated:
+def _validate_document(workspace: Path, loc: Location) -> str:
     if loc.path is None and not any(
         _present(root / file) for root in loc.roots for file in _LEGACY.values()
     ):
-        return _Validated()
+        return ""
     doc = _read(loc.path) if loc.path else {}
     unknown: list[str] = []
     for name, section in doc.items():
-        known = name in TABLES
+        known = name in TABLES or name in _UNREAD
         if not isinstance(section, dict) and (
             known
             or not isinstance(section, list)
@@ -649,31 +609,12 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
 
     consult.load_policy(workspace)
     colophon_tickets.read_workspace_config(workspace)
-    ui = ui_proof.load_ui_policy(workspace)
+    ui_proof.load_ui_policy(workspace)
     if "leak" in doc:
         allow_private_names(workspace)
     if "walks" in doc:
         recordings_in_bucket(workspace)
-    profiles: dict[str, LandingEnvironment] = {}
-    problem = None
     try:
-        if loc.path is not None and "land" in doc:
-            profiles = ui_proof.validate_landing(doc["land"])
-            scope = _invocation.get()
-            assert scope is not None
-            try:
-                ui_proof.validate_deployment_lines(
-                    loc.path.parent, profiles, ui, check_refs=not scope.shape_only
-                )
-            except HarnessError as exc:
-                if exc.detail.get("reason") not in {
-                    "unresolved_remote_line",
-                    "unreadable_remote_line",
-                    "ref_inventory_unavailable",
-                    "missing_repository_scope",
-                }:
-                    raise
-                problem = exc.with_traceback(None)
         if "parity" in doc:
             from harness_core import parity
 
@@ -712,17 +653,20 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
     if unknown:
         warning = f"workspace_policy_unknown_table file={_FILENAME} tables={','.join(sorted(unknown))}"
         _warn(warning)
-    if problem:
-        warning = str(problem)
-    return _Validated(warning, problem, profiles)
+    return warning
 
 
-def landing_profiles(
-    workspace: Path, *, purpose: Purpose = "land"
-) -> dict[str, LandingEnvironment]:
-    """Reuse the command's validated profile map without a second Git lookup."""
-    location(workspace)
-    return _for_command(workspace, purpose).landing
+def unread(workspace: Path) -> list[str]:
+    """What this project has set and nothing reads any more."""
+    found = (
+        (table, option, table_as_written(workspace, table))
+        for table, option in _UNREAD.items()
+    )
+    return [
+        f"{table}.{option}".rstrip(".")
+        for table, option, there in found
+        if there is not None and (not option or option in there)
+    ]
 
 
 def section_key(workspace: Path, table: str, option: str) -> str:

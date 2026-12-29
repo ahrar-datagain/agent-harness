@@ -12,7 +12,6 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -26,7 +25,7 @@ from harness_core.processes import finish_group
 from harness_core.skills import tree
 
 type Row = dict[str, Any]
-type TopicComparison = Literal["not_requested", "ancestry", "requested"]
+type TopicComparison = Literal["not_requested", "requested"]
 PROTECTED_BRANCHES = frozenset(
     {"main", "master", "qa", "shared-line", "develop", "production", "prod"}
 )
@@ -53,8 +52,6 @@ def validate_parity(section: Mapping[str, Any]) -> Row:
     for key in section:
         if key not in {"line", "enforce", "repos", "regenerable_dirs", "display_limit"}:
             bad("parity." + key)
-    if type(section.get("enforce", True)) is not bool:
-        bad("parity.enforce")
     if not isinstance(section.get("repos", {}), dict):
         bad("parity.repos")
     repo_lines: Row = section.get("repos", {})
@@ -88,7 +85,6 @@ def validate_parity(section: Mapping[str, Any]) -> Row:
         ):
             bad("parity.regenerable_dirs")
     return {
-        "enforce": True,
         "repos": {},
         "display_limit": limit,
         "regenerable_dirs": names,
@@ -367,12 +363,9 @@ def checked_checkout(path: Path, *, main: Path | None = None) -> Path:
     return root
 
 
-def checked_workspace(workspace: Path, *, children: bool = True) -> Path:
-    """A plain task folder can contain unrelated mirrors. Only inspect real Git children.
-
-    Without `children` the caller checks the one it works in. The others are not its own.
-    """
-    ws, broken = usable(workspace, children=children)
+def checked_workspace(workspace: Path) -> Path:
+    """A plain task folder can contain unrelated mirrors. Only inspect real Git children."""
+    ws, broken = usable(workspace)
     for exc in broken.values():
         raise exc
     return ws
@@ -398,14 +391,12 @@ def apart[T](
     return found, broken
 
 
-def usable(
-    workspace: Path, *, children: bool = True
-) -> tuple[Path, dict[Path, Broken]]:
+def usable(workspace: Path) -> tuple[Path, dict[Path, Broken]]:
     """As `checked_workspace`, but it says of each repository in a plain folder why it cannot be used, and refuses none."""
     ws = checked_path(workspace)
     if os.path.lexists(ws / ".git"):
         return checked_checkout(ws), {}
-    _, broken = apart(radar.discover_repos(ws) if children else (), checked_checkout)
+    _, broken = apart(radar.discover_repos(ws), checked_checkout)
     for repo, exc in broken.items():
         if isinstance(exc, UnsafeCheckout):
             exc.repo = repo.name
@@ -560,23 +551,6 @@ def read(
     )
 
 
-def refs_with(repo: Path, commit: str, refs: Sequence[str]) -> list[str]:
-    """Which of these refs have this commit, in one read. A ref that is not here has nothing.
-
-    The caller has found the commit here. Git refuses one that is not, and so does this.
-    """
-    asked = [ref for ref in refs if ref]
-    if not asked:
-        # Without a name Git would answer for every ref there is.
-        return []
-    said = read(
-        repo, "for-each-ref", "--format=%(refname)", f"--contains={oid(commit)}", *asked
-    )
-    # A name is also taken for the folder of longer ones.
-    having = set(os.fsdecode(said).splitlines())
-    return [ref for ref in asked if ref in having]
-
-
 def overlooked(
     repo: Path, above: Mapping[str, Sequence[str]], without: Collection[str]
 ) -> set[str]:
@@ -617,49 +591,6 @@ def ahead_behind(repo: Path, one: str, other: str) -> tuple[int, int]:
         len(ahead) - len(overlooked(repo, ahead, [other])),
         len(behind) - len(overlooked(repo, behind, [one])),
     )
-
-
-def reached(
-    repo: Path,
-    head: str,
-    commits: Collection[str],
-    *,
-    trees: dict[str, str] | None = None,
-) -> set[str]:
-    """Which commits the pinned head holds, in as many reads for one as for all.
-
-    A dropped candidate cannot answer for its peers. Keep missing objects out
-    of rev-list, and let callers distinguish them by their absent tree.
-    """
-    if not commits:
-        return set()
-    ids = sorted({oid(head), *(oid(commit) for commit in commits)})
-    inputs = [ref for commit in ids for ref in (commit, commit + "^{tree}")]
-    rows = (
-        read(
-            repo,
-            "cat-file",
-            "--batch-check=%(objecttype) %(objectname)",
-            data=lines(inputs),
-        )
-        .decode("ascii")
-        .splitlines()
-    )
-    known: dict[str, str] = {}
-    if len(rows) != len(inputs):
-        raise HarnessError("parity_scan_failed")
-    for index, commit in enumerate(ids):
-        answer, tree = rows[2 * index : 2 * index + 2]
-        if answer == commit + " missing" and commit != head:
-            continue
-        if answer != "commit " + commit or not tree.startswith("tree "):
-            raise HarnessError("parity_scan_failed")
-        known[commit] = oid(tree.removeprefix("tree "))
-    wanted = set(known).intersection(commits)
-    wanted -= outside(repo, sorted(wanted), [head]).keys()
-    if trees is not None:
-        trees.update(known)
-    return wanted
 
 
 def stands_on(checkout: Path) -> str:
@@ -1001,120 +932,23 @@ class RefState(NamedTuple):
     remarks: list[str]
 
 
-def read_refs(
-    repo: Path, unit: UnitRefs | None = None, *, decides: bool = False
-) -> RefState:
-    """For one landing or close, and for whoever else `decides` something by them, also what Git does not say itself."""
+def read_refs(repo: Path, *, decides: bool = False) -> RefState:
+    """For whoever `decides` something by them, also what Git does not say itself."""
     from harness_core import damaged_names
 
-    # A close may already have read these to choose its source. Start
-    # there so _recheck also sees a ref created during that choice.
-    if unit and unit.initial and repo in unit.initial:
-        return unit.initial[repo]
     warned: list[str] = []
     raw = _refs(repo, warned)
     refs, upstreams = ref_inventory(repo, raw)
     trees = worktrees(repo)
     broken = damaged_names.headless(trees)
     remarks: list[str] = []
-    broken |= _damaged(repo, warned, refs, decides or unit is not None, remarks)
+    broken |= _damaged(repo, warned, refs, decides, remarks)
     return RefState(raw, refs, upstreams, trees, broken, remarks)
 
 
-@dataclass(frozen=True)
-class UnitRefs:
-    """The operation's named inputs. No paths or ref names come from display rows."""
-
-    source: str = ""
-    into: str = ""
-    checkout: Path | None = None
-    item: Row | None = None
-    initial: Mapping[Path, RefState] | None = None
-
-    def dependencies(
-        self,
-        repo: Path,
-        key: str,
-        trees: list[dict[str, str]],
-        refs: Mapping[str, str],
-    ) -> tuple[set[str], set[str]] | None:
-        names: set[str] = set()
-        paths = {str(repo)}
-        if self.item is not None:
-            names.add("refs/stash")
-            for source in self.item.get("scope", {}).get(key, ()):
-                paths.add(source["checkout"])
-                if source["branch"]:
-                    names.add("refs/heads/" + source["branch"])
-            if self.item.get("branch"):
-                names.add("refs/heads/" + self.item["branch"])
-        if self.checkout is not None:
-            paths.update((str(self.checkout), str(self.checkout.parent / repo.name)))
-        for is_source, spelling in ((True, self.source), (False, self.into)):
-            if not spelling:
-                continue
-            if is_source:
-                candidate = Path(os.path.abspath(spelling))
-                options = (str(candidate), str(candidate / repo.name))
-                paths.update(options)
-                if any(t["worktree"] in options for t in trees):
-                    continue
-            # Revision expressions, abbreviated IDs and names outside the
-            # inventoried namespaces cannot be reduced to a local branch.
-            if (
-                not re.fullmatch(r"[\w./-]+", spelling)
-                or ".." in spelling
-                or re.fullmatch(r"[a-fA-F0-9]{4,64}", spelling)
-            ):
-                return None
-            if spelling.startswith(("refs/heads/", REMOTE)):
-                names.add(spelling)
-            elif spelling.startswith(("refs/", "heads/", "remotes/", "tags/")):
-                return None
-            else:
-                # A tag or remote HEAD may satisfy a shorthand absent from
-                # this inventory. Only narrow a known, unambiguous spelling.
-                local, remote = "refs/heads/" + spelling, REMOTE + spelling
-                if (local in refs) == (remote in refs):
-                    return None
-                names.update((local, remote))
-        for t in trees:
-            if t["worktree"] in paths and t.get("branch"):
-                names.add(t["branch"])
-            if t.get("branch") in names:
-                paths.add(t["worktree"])
-        return names, paths
-
-
-def _recheck(
-    repo: Path,
-    inventory: bytes,
-    initial_refs: Mapping[str, str],
-    trees: list[dict[str, str]],
-    override: str,
-    unit: UnitRefs | None,
-    result: Row,
-) -> list[str]:
+def _recheck(repo: Path, inventory: bytes, trees: list[dict[str, str]]) -> list[str]:
     """Two bulk reads even when many local refs or participants are present."""
     current, live = _refs(repo), worktrees(repo)
-    selected = (
-        unit.dependencies(repo, result["repo"], trees, initial_refs)
-        if unit is not None
-        else None
-    )
-    names, paths = selected if selected is not None else (set[str](), set[str]())
-    if selected is not None:
-        # A new upstream or higher-priority fallback can change which line wins.
-        branch = trees[0].get("branch", "")
-        if result["line"]:
-            names.add(result["line"])
-        if inventory != current:
-            refs, upstreams = ref_inventory(repo, current)
-            # A name that can no longer be read is a change in any case.
-            line, _ = resolve_line(refs, upstreams, branch, override, ())
-            if line:
-                names.add(line)
-        result["ref_scope"] = {"refs": sorted(names), "worktrees": sorted(paths)}
     if current == inventory and trees == live:
         return []
 
@@ -1123,12 +957,9 @@ def _recheck(
         for record in raw.splitlines():
             _, raw_name, _, _ = record.split(b"\0")
             name = os.fsdecode(raw_name)
-            if selected is None or name in names:
-                rows[name] = record
+            rows[name] = record
         for t in registrations:
-            path = t["worktree"]
-            if selected is None or path in paths or t.get("branch") in names:
-                rows[path] = t
+            rows[t["worktree"]] = t
         return rows
 
     before, after = facts(inventory, trees), facts(current, live)
@@ -1173,71 +1004,14 @@ def about_here(snapshot: Row, issue: Row) -> bool:
     }
 
 
-def _item_line(
-    ws: Path,
-    repo: Path,
-    name: str,
-    unit: UnitRefs | None,
-    line: str | None,
-    refs: Mapping[str, str],
-) -> tuple[str, str] | None:
-    """A landing fixes the destination. Pushing a topic upstream alone never does."""
-    if unit is None or unit.item is None:
-        return None
-    recorded: object = unit.item.get("landed_on", {})
-    if not isinstance(recorded, dict):
-        raise HarnessError("parity_line_missing")
-    if name in recorded:
-        saved = cast(Row, recorded)[name]
-        if (
-            not isinstance(saved, str)
-            or not saved.startswith(REMOTE)
-            or "/" not in saved.removeprefix(REMOTE)
-        ):
-            raise HarnessError("parity_line_missing")
-        return saved, "landed_on"
-    if not line or line in FALLBACK_LINES:
-        return None
-    bound = {s["branch"] for s in unit.item.get("scope", {}).get(name, ())}
-    if line.removeprefix(REMOTE).partition("/")[2] not in bound:
-        return None
-
-    from harness_core import proof_plan
-
-    trusted = REMOTE + proof_plan.approved_settings(ws, [repo])[repo].line
-    if trusted not in refs:
-        return line, "untrusted"
-    return (trusted, "approved") if trusted != line else None
-
-
 def _in_the_way(
-    repo: Path,
-    name: str,
-    line: str | None,
-    unit: UnitRefs | None,
-    trees: list[dict[str, str]],
-    refs: Mapping[str, str],
-    broken: Mapping[str, Way],
+    repo: Path, line: str | None, broken: Mapping[str, Way]
 ) -> list[tuple[str, str, list[str], str, str]]:
-    """The names that nobody can read, or for one landing or close those that it depends on. The line is always that.
-
-    Each as an issue: its code, the command, the name and what is wrong. The last is both in one sentence."""
+    """The names that nobody can read, each as an issue: its code, the command, the name and what is wrong. The last is both in one
+    sentence."""
     from harness_core.damaged_names import REST, shown
 
-    named = unit.dependencies(repo, name, trees, refs) if unit and broken else None
-    own: Collection[str | None] = broken.keys()
-    if named is not None:
-        names, folders = named
-        own = {line, *names, *folders}
-        # What nobody sees can only be one that is missing. Most repositories have no stash, and Git takes a branch before
-        # a line that is called the same.
-        spare = {
-            REMOTE + ref.removeprefix("refs/heads/") for ref in names & refs.keys()
-        }
-        if {line, *names} - {*refs, *spare, "refs/stash"}:
-            own.add(REST)
     look = shlex.join(["git", "-C", str(repo), "refs", "verify"])
-    # Who knows no name of it can rely on nothing that is missing.
     codes = {line: "line_missing", REST: "names_unreadable"}
     return [
         (
@@ -1248,7 +1022,6 @@ def _in_the_way(
             str(way),
         )
         for ref, way in broken.items()
-        if ref in own
     ]
 
 
@@ -1264,18 +1037,7 @@ def _without_line(
 ) -> None:
     """What is to be done where the line is not here: fetch it, or publish one."""
     cmd, head = "git -C " + shlex.quote(str(repo)) + " ", result["head_oid"] or ""
-    if source == "landed_on" and line:
-        remote, _, target = line.removeprefix(REMOTE).partition("/")
-        fetch = ["git", "-C", str(repo), "fetch", remote]
-        renamed = shlex.join([*fetch, f"<new-name>:{line}"])
-        issue(
-            "line_missing",
-            shlex.join([*fetch, f"refs/heads/{target}:{line}"]),
-            message=f"The recorded landing line {line} is missing locally."
-            f" If the branch was renamed, fetch its new name with `{renamed}`."
-            " Otherwise fetch the recorded branch.",
-        )
-    elif not override:
+    if not override:
         remotes = read(repo, "remote").splitlines()
         result["line_source"] = "line_unpublished" if remotes else "no_remote"
         result["local_branches_absent_remote"] = sum(
@@ -1321,7 +1083,6 @@ def _scan(
     now: int,
     advisory: bool,
     comparison: TopicComparison,
-    unit: UnitRefs | None,
 ) -> Row:
     # Settings name a repository by its folder, and everything else by its key.
     folder, name = repo.name, radar.repo_key(repo, ws)
@@ -1383,7 +1144,7 @@ def _scan(
     try:
         checked_checkout(repo, main=repo)
         # A hook only shows, and has no time.
-        state = read_refs(repo, unit, decides=not advisory)
+        state = read_refs(repo, decides=not advisory)
         inventory, refs, upstreams, trees, broken, result["remarks"] = state
         root = trees[0]
         branch = root.get("branch", "")
@@ -1401,16 +1162,7 @@ def _scan(
                 if folder in settings["repos"]
                 else "parity.line",
             )
-        if destination := _item_line(ws, repo, name, unit, line, refs):
-            line, source = destination
-            override = line
-            if source == "untrusted":
-                issue(
-                    "line_missing",
-                    cmd + "remote -v",
-                    message=f"{line} is the item's source. No trusted destination is known.",
-                )
-        for told in _in_the_way(repo, name, line, unit, trees, refs, broken):
+        for told in _in_the_way(repo, line, broken):
             issue(*told[:3], message=told[3])
             result["damaged"][told[2][0]] = told[4]
             if told[0] == "names_unreadable":
@@ -1561,15 +1313,8 @@ def _scan(
             "branch": own.get("branch", "").removeprefix("refs/heads/") or None,
             "behind": here_behind,
         }
-        selected = (
-            unit.dependencies(repo, name, trees, refs)
-            if unit and unit.item is not None
-            else None
-        )
         for idx, t in enumerate(trees):
             path = Path(t["worktree"])
-            if selected and path != here and str(path) not in selected[1]:
-                continue
             b = t.get("branch", "").removeprefix("refs/heads/")
             missing = "prunable" in t or not os.path.lexists(path)
             if idx and not advisory:
@@ -1719,7 +1464,7 @@ def _scan(
                     leftovers,
                     message="Review with checkout-audit.",
                 )
-        changed = _recheck(repo, inventory, refs, trees, override, unit, result)
+        changed = _recheck(repo, inventory, trees)
         if changed:
             issue(
                 "changed_during_scan",
@@ -1749,23 +1494,19 @@ def leftovers_snapshot(
     lease_minutes: int | None = None,
     advisory: bool = False,
     topics: TopicComparison = "requested",
-    unit: UnitRefs | None = None,
-    only: Collection[Path] | None = None,
     shown: bool = False,
 ) -> Row:
-    """What is open in the repositories of a workspace, or in `only` some of them.
+    """What is open in the repositories of a workspace.
 
     The settings and the claims are always those of the whole workspace. If it is only `shown`, one that is broken is
     named and hides none of the others. Whoever decides something by it gets none of them then.
     """
-    if unit is not None and (topics != "ancestry" or advisory):
-        raise HarnessError("parity_invalid_unit_scope")
-    if topics not in ("not_requested", "ancestry", "requested"):
+    if topics not in ("not_requested", "requested"):
         raise HarnessError("parity_invalid_topic_comparison")
     # Hooks never walk topic history, even if a caller requests comparisons.
     comparison = "not_requested" if advisory else topics
     try:
-        asked, broken = usable(workspace, children=only is None)
+        asked, broken = usable(workspace)
         for exc in () if shown else broken.values():
             raise exc
         ws = radar.canonical_workspace(asked)
@@ -1773,7 +1514,6 @@ def leftovers_snapshot(
         return {
             "workspace": str(workspace),
             "canonical_workspace": str(workspace),
-            "enforce": True,
             "regenerable_dirs": [],
             "display_limit": DEFAULT_DISPLAY_LIMIT,
             "compact_directories": advisory,
@@ -1784,14 +1524,10 @@ def leftovers_snapshot(
             "repos": [],
         }
     ts = int(time.time()) if now is None else now
-    if only is not None:
-        repos = [repo for repo in radar.discover_repos(ws) if repo in only]
-    else:
-        try:
-            repos = members(ws)
-        except HarnessError:
-            # The scan of the workspace itself says what Git cannot read there.
-            repos = radar.discover_repos(ws)
+    try:
+        repos = members(ws)
+    except HarnessError:
+        repos = radar.discover_repos(ws)
     repos = [repo for repo in repos if asked / repo.relative_to(ws) not in broken]
     issues = [_issue(repo, exc) for repo, exc in broken.items()]
     try:
@@ -1829,7 +1565,7 @@ def leftovers_snapshot(
     def scan(repo: Path) -> Row:
         here = asked / repo.relative_to(ws)
         return _scan(
-            repo, here, ws, settings, records, cutoff, ts, advisory, comparison, unit
+            repo, here, ws, settings, records, cutoff, ts, advisory, comparison
         )
 
     if len(repos) > 1:
@@ -1853,7 +1589,6 @@ def leftovers_snapshot(
     return {
         "workspace": str(workspace),
         "canonical_workspace": str(ws),
-        "enforce": settings["enforce"],
         "display_limit": settings["display_limit"],
         "regenerable_dirs": settings["regenerable_dirs"],
         "compact_directories": advisory,
@@ -1882,47 +1617,10 @@ def _incomplete(issues: Sequence[Row]) -> bool:
     )
 
 
-def _supports_topics(snapshot: Row, *, require_patches: bool) -> bool:
-    # Legacy summaries without a level were either full or advisory.
-    level = snapshot.get("topic_comparison", "requested")
-    return not snapshot.get("compact_directories") and (
-        level == "requested" or (level == "ancestry" and not require_patches)
-    )
-
-
-def _scoped(snapshot: Row) -> bool:
-    return any("ref_scope" in repo for repo in snapshot["repos"])
-
-
-def require_workspace(snapshot: Row) -> None:
-    if _scoped(snapshot):
-        raise HarnessError("parity_workspace_evidence_required")
-
-
 def full_inventory(snapshot: Row) -> bool:
-    """Check physical completeness and the decision's required topic evidence."""
-    return (
-        snapshot["complete"]
-        and not _scoped(snapshot)
-        and _supports_topics(snapshot, require_patches=True)
-    )
-
-
-def unit_snapshot(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    now: int | None = None,
-    unit: UnitRefs = UnitRefs(),
-    only: Collection[Path] | None = None,
-) -> Row:
-    """Verify the level here. Callers handle physical issues for the affected members."""
-    snap = leftovers_snapshot(
-        config, workspace, now=now, topics="ancestry", unit=unit, only=only
-    )
-    if not _supports_topics(snap, require_patches=False):
-        raise HarnessError("parity_topic_evidence_required")
-    return snap
+    """Whether it has everything, the comparison of the topics too. A summary without a level is of an older version."""
+    asked = snapshot.get("topic_comparison", "requested") == "requested"
+    return snapshot["complete"] and asked and not snapshot.get("compact_directories")
 
 
 NONE_HERE = "parity_no_repositories"

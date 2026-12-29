@@ -557,8 +557,6 @@ def run_radar(argv: Sequence[str]) -> int:
 
     # status / who (no paths)
     snap = radar.snapshot(config, ws, self_thread=actor.thread_id, compare_topics=check)
-    if check:
-        parity.require_workspace(snap["leftovers"])
     if as_json:
         if not check:
             snap["leftovers"] = parity.display_snapshot(snap["leftovers"])
@@ -925,13 +923,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         "--workspace", type=Path, help="Workspace root (auto-detected by default)."
     )
     cli.add_argument(
-        "--work",
-        dest="work_id",
-        default="",
-        metavar="ID",
-        help="Verify every file of this work item, open or closed, and any path given. Nothing is recorded on the item.",
-    )
-    cli.add_argument(
         "--no-tests",
         action="store_true",
         help="Skip mapped unit tests (lint/typecheck/sensors only).",
@@ -963,7 +954,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     if opts.unmapped:
         if (
             opts.paths
-            or opts.work_id
             or opts.no_tests
             or opts.no_cache
             or opts.no_flaky_retry
@@ -985,15 +975,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     targets = _quick_files(
         ws, opts.paths, opts.json, explicit=opts.workspace is not None
     )
-    if opts.work_id:
-        from harness_core import work
-
-        try:
-            targets = work.files_to_run(config, ws, actor, opts.work_id, targets)
-        except work.LocalRefusal as exc:
-            told = {"ok": False, "status": "usage_error", "hint": exc.said}
-            print(json.dumps(told) if opts.json else exc.said)
-            return 2
     report = verify.verify_changed(
         config,
         ws,

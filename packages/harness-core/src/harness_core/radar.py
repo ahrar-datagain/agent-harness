@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
@@ -540,7 +540,7 @@ def resolve_workspace(start: Path | None = None) -> Path:
     """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers).
 
     A plain folder belongs to the marked workspace around it. Otherwise whoever works in `docs/` beside the repositories
-    of a project would see none of its claims, locks and open work. What everybody has, such as the home folder, is the
+    of a project would see none of its claims and locks. What everybody has, such as the home folder, is the
     workspace of nothing that lies in it, whatever mark it has."""
     base = _folder_of(start)
     # The walk upwards and the look at the parent can visit the same siblings. A later
@@ -662,7 +662,7 @@ def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
 
 
 class Around(NamedTuple):
-    """The folder around a workspace, for which claims, locks and open work in this workspace can be kept as well."""
+    """The folder around a workspace, for which claims and locks in this workspace can be kept as well."""
 
     folder: Path
     below: str  # How the paths of this workspace begin there.
@@ -1296,15 +1296,14 @@ def _unread_around(
     for what, kind, table in (
         ("claims", "radar", "claims"),
         ("locks", "locks", "resource_locks"),
-        ("open work", "work", "work_items"),
     ):
-        # Locks and open work are read there only by a workspace that they can be about.
+        # Locks are read there only by a workspace that they can be about.
         if not there.shared and kind != "radar":
             continue
         if (path := there.store(config, kind)).is_file():
             try:
                 with closing(files.open_sqlite(path, timeout=1.0)) as db:
-                    # harness: allow-loop-io three stores, whatever is in them
+                    # harness: allow-loop-io two stores, whatever is in them
                     db.execute(f"SELECT rowid FROM {table} LIMIT 1").fetchone()
             except _UNREAD:
                 unread.append((what, path))
@@ -1733,9 +1732,7 @@ def snapshot(
     from harness_core import locks as locks_mod
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
-    from harness_core import work as work_mod
 
-    work_summary = work_mod.read_summary(config, ws)
     active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not for_hook)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
@@ -1827,7 +1824,6 @@ def snapshot(
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
             for w in scratch
         ],
-        "work": work_summary,
         "stuck_threads": stuck_threads,
         "stale_worktrees": stale_wts,
     }
@@ -1967,7 +1963,7 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
     from harness_core import clash_left, workspace_policy
 
     found: dict[str, str] = {}
-    with workspace_policy.command_scope(shape_only=True, report_warnings=False):
+    with workspace_policy.command_scope(report_warnings=False):
         try:
             found["policy"] = workspace_policy.validate(workspace)
         except HarnessError as exc:
@@ -2037,7 +2033,6 @@ def build_brief(
     peers = [t for t in cast(list[dict[str, Any]], data["threads"]) if not t["is_self"]]
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
-    work_summary = cast(dict[str, Any] | None, data.get("work"))
     stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
@@ -2064,8 +2059,6 @@ def build_brief(
     )
 
     reminders: list[str] = [*data["lost_commits"]]
-    if work_summary and not advisory:
-        reminders.extend(work_summary.get("waiting_tickets", []))
     if data["around_missing"] and not advisory:
         unread = ", ".join(data["around_missing"])
         reminders.append(
@@ -2163,7 +2156,6 @@ def build_brief(
         and not stuck_threads
         and not stale_wts
         and unclaimed < 20
-        and not work_summary
     ):
         return "", data
 
@@ -2231,22 +2223,6 @@ def build_brief(
         lines.append(
             f"Shared checkout has {unclaimed} unclaimed dirty files ({hot}) — commit by path only."
         )
-    if work_summary and work_summary.get("active_count") and not advisory:
-        unsync = (
-            f", {work_summary['unsynced']} pending sync"
-            if work_summary.get("unsynced")
-            else ""
-        )
-        kept = (
-            f" {work_summary['kept_count']} of them kept for {folder}: "
-            f"`harness work {shlex.quote(f'--workspace={folder}')} status`."
-            if (folder := work_summary.get("kept_for"))
-            else ""
-        )
-        lines.append(
-            f"Work: {work_summary['active_count']} active ({work_summary['top_id']}: "
-            f"{work_summary['top_title']} [{work_summary['top_status']}]{unsync}).{kept}"
-        )
     if stuck_threads:
         st_str = ", ".join(
             f"{s['thread_id']} ({s['consecutive_failures']} fails)"
@@ -2288,16 +2264,11 @@ def land_check(
     review_packet: bool = False,
     strict: bool = False,
     use_receipt: bool = True,
-    submitting: bool = False,
     require_visual: bool = False,
-    on_behalf_of: Collection[str] = (),
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation.
-
-    The claims of the threads in `on_behalf_of` stop nothing: the check is made for them.
-    """
+    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation."""
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
     from harness_core import routes
@@ -2317,7 +2288,7 @@ def land_check(
     visible, me = reported_claims(claims, viewer=actor.thread_id, viewer_host=contact)
     mine = {me} if any(c.thread_id == me for c in visible) else own_ids
     for c in visible:
-        if c.thread_id not in mine and c.thread_id not in on_behalf_of:
+        if c.thread_id not in mine:
             peer_map.setdefault(c.path, []).append(c)
 
     collisions: list[dict[str, Any]] = []
@@ -2373,9 +2344,7 @@ def land_check(
         if strict and not collisions:
             from harness_core.strict_verification import StrictCheck
 
-            coverage = StrictCheck(
-                config, ws, existing, grouped, deleted=deleted, submit=submitting
-            )
+            coverage = StrictCheck(config, ws, existing, grouped, deleted=deleted)
         fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
         cached = receipts_mod.lookup_fresh_receipt(
             config,
@@ -3062,7 +3031,7 @@ def context(
         from harness_core import watchdog as watchdog_mod
         from harness_core import workspace_policy
 
-        with workspace_policy.command_scope(shape_only=True, report_warnings=False):
+        with workspace_policy.command_scope(report_warnings=False):
             brief_text, found = build_brief(
                 cfg,
                 ws,

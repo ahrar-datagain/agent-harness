@@ -81,8 +81,7 @@ To allow a name in a private workspace, list it as a literal. Regular
 expressions (`re:`), secret and credential checks still apply. Set
 `private_names = "block"` or remove the key to restore the default.
 
-The setting applies to `land-check`, `consult`, `work start`,
-`submit`, `done`, `sync` and an explicit `leak scan`
+The setting applies to `land-check`, `consult`, `work add` and an explicit `leak scan`
 in an unprotected product repository. Linked checkouts can inherit their original container's
 policy. An invalid setting stops the check.
 

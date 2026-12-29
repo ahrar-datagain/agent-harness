@@ -22,7 +22,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -141,7 +141,6 @@ def cached_file_facts(
     parser_version: str,
     extract: Callable[[str, str], list[dict[str, Any]]],
     now: int | None = None,
-    read_only: bool = False,
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Batch-read and batch-write file facts keyed by parser, path and blob SHA-256."""
     if not file_entries:
@@ -184,8 +183,6 @@ def cached_file_facts(
             continue
         syms = extract(rp, text)
         results[(rk, rp)] = syms
-        if read_only:
-            continue
         misses.append(
             {
                 "repo_key": rk,
@@ -248,24 +245,9 @@ def build_work_context(
     ts = int(time.time()) if now is None else now
 
     # 1. Resolve the active work item (read-only, zero raw prompt replay).
-    decision: dict[str, Any] | None = None
-    undecided = ""
     active_item: dict[str, Any] | None = None
-    try:
+    with suppress(HarnessError, sqlite3.Error):
         active_item = work.read_item(config, ws, actor, work_id)
-        # Whether a close would pass is a decision, also where it is only shown.
-        workspace_policy.settled(ws)
-        decision = work.evaluate_completion_decision(
-            config,
-            ws,
-            actor,
-            work_id=str(active_item["id"]),
-            allow_cross_thread=True,
-        )
-    except workspace_policy.InDoubt as exc:
-        undecided = f"Nobody can say whether a close would pass. {exc.said}"
-    except HarnessError, sqlite3.Error:
-        decision = None
 
     # 2. Resolve target file paths (explicit targets > active work files > thread Radar claims > dirty files).
     norm_targets: list[str] = []
@@ -398,24 +380,6 @@ def build_work_context(
         evidence_gaps.append(
             f"Missing passing visual proof for bare route(s): {', '.join(capture_routes[:5])}."
         )
-    if undecided:
-        evidence_gaps.append(undecided)
-    if decision is not None and not decision.get("ok"):
-        for r in cast(list[str], decision.get("reasons", []))[:6]:
-            evidence_gaps.append(r)
-    elif decision is not None:
-        # The close would pass. Say before it what it would lack to be certified.
-        stated = cast(dict[str, Any], decision["certification"])
-        if decision["judged_at"]:
-            evidence_gaps.append(decision["judged_at"])
-        worth = (
-            "certified" if stated["state"] == "certified" else "verified, not certified"
-        )
-        evidence_gaps.extend(
-            f"A close now would be {worth}: {r}"
-            for r in cast(list[str], stated["reasons"])[:3]
-        )
-
     # 8. Ranked suggested next files (two-step query pattern: inspect map -> read exact 4-6 files).
     suggested_files: list[str] = []
     for rel in norm_targets[:6]:
@@ -436,7 +400,6 @@ def build_work_context(
         "route_queries": route_queries,
         "duration_ms": duration_ms,
         "active_work": active_item,
-        "decision": decision,
         "ui": {
             "affected_routes": ui_impact.get("affected_routes", []),
             "default_capture_routes": capture_routes,

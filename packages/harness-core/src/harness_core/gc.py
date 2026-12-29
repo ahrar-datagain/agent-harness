@@ -301,11 +301,9 @@ def cleanup_worktrees_and_branches(
     """Remove what the line has: checkouts and branches of which it holds every commit."""
     cfg = config or paths.resolve()
     if snapshot is not None:
-        parity.require_workspace(snapshot)
         snap = snapshot
     else:
         snap = parity.leftovers_snapshot(cfg, workspace)
-        parity.require_workspace(snap)
     report: dict[str, Any] = {
         "applied": apply,
         "stale_worktrees": [],
@@ -615,7 +613,6 @@ def run_gc(
         config, ws, include_scratch=True, shm_root=shm_root, now=int(ts)
     )
 
-    parity.require_workspace(snap["leftovers"])
     if any(
         i["code"] == "parity_unsafe_checkout" or parity.is_config_error(i["code"])
         for i in snap["leftovers"]["issues"]

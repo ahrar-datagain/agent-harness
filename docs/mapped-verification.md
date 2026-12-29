@@ -122,14 +122,7 @@ that the earlier run cannot count. Comments, key order, repeated test names
 and unrelated sections do not change this comparison. Rows predating the
 path-specific digest need a matching workspace settings digest or a fresh
 run. A change that was already present when work began and stays in place
-through verification and close cannot be detected this way.
-
-For settings outside Git, hand-in and close compare the effective workspace
-mappings and commands with the digest saved at work start. A change prints
-both digests and their observation times in one warning. This warning never
-blocks a hand-in or a close. Older items have no starting digest and get no warning. Resuming
-an existing item preserves its original observation. The warning records
-neither the contents of the file nor the exact moment it was edited.
+through verification cannot be detected this way.
 
 The grade from `proof_plan.recorded` describes the original run. Reading
 it does not recheck the proof or look for a later failure. A null
@@ -325,9 +318,9 @@ nested root other than `src` can be missed, as can dynamic imports,
 indirect calls, custom discovery and JavaScript/TypeScript imports.
 An import alone does not show that a test exercised the changed behavior.
 
-## Strict landing and submission
+## Strict landing
 
-`harness land-check --strict` and `harness work submit --strict` check
+`harness land-check --strict` checks
 which selected test files ran and passed in the recorded attempt. A
 matching filename, workspace mapping or import does not show that the
 test called the changed code. For example, a test with the same name in
@@ -351,8 +344,7 @@ member prefix there even when running a strict check from the member checkout.
 
 An explicit test must itself run. A skipped or filtered-out file cannot
 supply evidence. A cached result missing current file evidence triggers
-one fresh verification. If the run passed but evidence is missing, a strict
-submission leaves the work item, receipt history and outbound queue untouched.
+one fresh verification.
 Failed, timed-out and unverified attempts still enter verification history.
 
 What the tests read in a repository has to match the tree being checked. An
@@ -360,10 +352,9 @@ edit that is not in the check refuses it, also when files outside that
 repository are checked with it. A folder without Git, such as the one around
 several repositories, has no commit to compare its files with. A strict check
 runs their tests, does not compare the files and names them in its note. That
-alone refuses nothing. If the approved settings of a repository ask for a test
-that was not selected, `harness work submit --strict` refuses for that reason,
-with such files in the check or without them. `harness land-check --strict` does
-not compare those settings.
+alone refuses nothing. `harness land-check --strict` does
+not compare the approved settings of a repository, which can ask for a test
+that was not selected.
 
 A file counts as one in a folder without Git only if no `.git` of any kind stands
 between the two. A workspace sees the repositories right below it. If there is one

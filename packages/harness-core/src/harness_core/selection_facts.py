@@ -37,41 +37,17 @@ def _events(
     with closing(files.open_sqlite(path, timeout=0.25)) as src:
         src.execute("PRAGMA trusted_schema=OFF")
         rows = src.execute(
-            """SELECT id,ts,thread_id,kind,ok,
+            """SELECT id,ts,thread_id,ok,
           CASE WHEN kind='verify_changed' AND json_extract(meta,'$.cache_hit')=0
-               THEN json_extract(meta,'$.receipt_id') END,
-          CASE WHEN kind='land_branch' THEN json_extract(meta,'$.applied') END,
-          CASE WHEN kind='work_attempt' AND json_extract(meta,'$.first') AND json_extract(meta,'$.own')
-               THEN json_array(json_extract(meta,'$.unit'),json_extract(meta,'$.outcome'),
-                 (SELECT group_concat(value) FROM json_each(meta,'$.reasons'))) END
+               THEN json_extract(meta,'$.receipt_id') END
           FROM events WHERE id>? AND id<=? ORDER BY id LIMIT ?""",
             (after, until, size + 1),
         ).fetchall()
     facts: list[Fact] = []
-    for seq, ts, thread, kind, ok, receipt, applied, first in rows[:size]:
-        if first:
-            # Only what the owner of a unit handed in first. Somebody else did not write it.
-            unit, outcome, why = json.loads(first)
-            good = {"accepted": 1, "returned": 0}.get(outcome)
-            verdict = f"{outcome} {why or ''}".strip()
-            facts.append(("submit", unit, thread, "", ts, seq, good, verdict, 1))
-        elif kind == "verify_changed" and isinstance(receipt, str) and receipt:
+    for seq, ts, thread, ok, receipt in rows[:size]:
+        if isinstance(receipt, str) and receipt:
             facts.append(
                 ("verify", link_key(receipt), thread, "", ts, seq, ok, None, 0)
-            )
-        elif ok and (kind == "work_landed" or (kind == "land_branch" and applied == 1)):
-            facts.append(
-                (
-                    "land" if kind == "land_branch" else "work_land",
-                    link_key(str(seq)),
-                    thread,
-                    "",
-                    ts,
-                    seq,
-                    ok,
-                    None,
-                    0,
-                )
             )
     return facts, rows[min(size, len(rows)) - 1][0] if rows else after, len(rows) > size
 

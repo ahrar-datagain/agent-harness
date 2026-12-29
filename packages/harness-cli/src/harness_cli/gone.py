@@ -14,8 +14,19 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "`harness ui publish FOLDER`.",
     ("land",): "`harness land` is gone: check the change with `harness land-check PATHS`, bring it onto the line with "
     "`git merge --ff-only`, and close its item with `harness work done ITEM --sha COMMIT`.",
-    ("work", "land"): "`harness work land` is gone: `harness work done ITEM --sha COMMIT` closes an item by the commit "
-    "that has landed.",
+    ("work", "land"): "`harness work land` is gone: `git merge --ff-only` brings a change onto the line, and its ticket hears of it by itself.",
+    ("work", "start"): "`harness work start` is gone: `harness work place \"WHAT IT IS\" --files PATH` says who has it already, "
+    "`colophon issue create` opens a ticket, and what you do on it shows there by itself.",
+    ("work", "verify"): "`harness work verify` is gone: `harness verify-changed PATHS` checks what you changed.",
+    ("work", "submit"): "`harness work submit` is gone: `harness desk say \"WHAT IT IS\" --ready` hands in your commit and brings the reader.",
+    ("work", "done"): "`harness work done` is gone: `harness desk say \"WHAT IT IS\" --ready` hands in your commit, and the ticket closes by "
+    "itself when it runs. `colophon issue` closes one by hand.",
+    ("work", "sync"): "`harness work sync` is gone: what you do shows on its ticket by itself, and `harness tickets` says what hasn't arrived.",
+    ("verify-changed", "--work"): "`--work` of `harness verify-changed` is gone with the work items: name the files.",
+    ("verify", "--work"): "`--work` of `harness verify` is gone with the work items: name the files.",
+    ("consult", "--work-id"): "`--work-id` of `harness consult` is gone with the work items: name the files.",
+    ("work", "config"): "`harness work config` is gone: write `project = \"KEY\"` under `[work]` in the `.harness.toml` of the project, and give "
+    "all else to `colophon issue create`.",
     ("work", "handoff"): "`harness work handoff` is gone: whoever leads in another thread's place runs `harness desk "
     "take-over THREAD` there once, and a helper gets what it needs with its next piece by itself.",
     ("team",): "`harness team` is gone: `harness desk` has what your agents handed in or asked, `harness desk units` how far each "
@@ -24,8 +35,7 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "T3's own `t3_thread_send` and through `harness desk`.",
     ("hooks", "team"): "`harness hooks team` is gone: who else changes the same place comes by itself, and "
     "`harness radar` shows it when asked.",
-    ("hooks", "ticket"): "`harness hooks ticket` is gone: `harness work` acts on a ticket and says itself what is "
-    "missing.",
+    ("hooks", "ticket"): "`harness hooks ticket` is gone: what you do shows on its ticket by itself.",
     ("ui", "capture"): "`harness ui capture` is gone: take the pictures in the browser of your walk and hand them in "
     "with `harness ui attach --route ROUTE --image PNG`.",
     ("ui", "walkthrough"): "`harness ui walkthrough` is gone: walk the page as the `walkthrough` skill says, and put "

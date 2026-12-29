@@ -11,9 +11,8 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Container, Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -335,7 +334,9 @@ def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
         names = f"({'|'.join(map(re.escape, sorted(stems)))})"
         lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+{names}( as [[:alnum:]_]+)?,?$"  # fmt: skip
         asked = "grep", "--untracked", "-lzwE", "-e", lines[0], "-e", lines[1], "--", "*.py"  # fmt: skip
-        if found := [*filter(None, git(repo, *asked, missing=True).decode().split("\0"))]:
+        if found := [
+            *filter(None, git(repo, *asked, missing=True).decode().split("\0"))
+        ]:
             only = rf'"([\w.]+\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
             steps.append(_run_step("still-imported", repo, ws, [*pyright, *found], timeout=90, only=only))  # fmt: skip
     return steps
@@ -484,15 +485,6 @@ def verify_changed(
     known_flaky: set[tuple[str, str, str]] = (
         receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
     )
-    pending: list[Callable[[], None]] = []
-
-    def record_retry[**P](
-        write: Callable[P, None], *args: P.args, **kwargs: P.kwargs
-    ) -> None:
-        if strict_check and strict_check.submit:
-            pending.append(partial(write, *args, **kwargs))
-        else:
-            write(*args, **kwargs)
 
     def _run_test_with_flaky_retry(plan: verify_plan.Plan) -> StepResult:
         name = plan.name
@@ -502,8 +494,7 @@ def verify_changed(
             and retry_flaky
             and (res.repo, name, fingerprint.targets_hash) in known_flaky
         ):
-            record_retry(
-                receipts.record_step_attempt,
+            receipts.record_step_attempt(
                 config,
                 ws,
                 repo=res.repo,
@@ -514,17 +505,6 @@ def verify_changed(
                 duration_ms=res.duration_ms,
             )
             retry_res = plan.execute().after_retry(res)
-            record_retry(
-                telemetry.record,
-                config,
-                ws,
-                actor,
-                "flaky_test_retry",
-                ok=retry_res.ok,
-                duration_ms=retry_res.duration_ms,
-                rule=name,
-                meta={"repo": res.repo, "recovered": retry_res.ok},
-            )
             if retry_res.ok:
                 flaky_warnings.append(
                     f"FLAKY TEST RECOVERED ON RETRY: {res.repo}/{name} failed first attempt "
@@ -655,8 +635,6 @@ def verify_changed(
         strict_check.validate(
             {"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps
         )
-        if strict_check.submit and all_ok and not strict_check.satisfied:
-            return {"ok": False, "steps": step_dicts, "receipt_id": None}
     live_plan = (
         proof_plan.record(
             ws,
@@ -674,36 +652,8 @@ def verify_changed(
         if tests_executed
         else None
     )
-    if (
-        strict_check
-        and strict_check.submit
-        and all_ok
-        and live_plan
-        and live_plan.get("settings_issue")
-    ):
-        strict_check.satisfied = False
-        strict_check.note = ""
-        strict_check.failures.append(
-            dict(
-                category="verify",
-                rule=proof_plan.POLICY_DIRTY,
-                path=".harness.toml",
-                line=1,
-                message=proof_plan.explain(
-                    proof_plan.LOCAL,
-                    {"proof_plan": live_plan},
-                    targets=targets,
-                    command="harness verify --no-cache",
-                ),
-                fix="Satisfy the checks required by the landing line before submitting.",
-                command="",
-            )
-        )
-        return {"ok": False, "steps": step_dicts, "receipt_id": None}
     if strict_check and live_plan and not strict_check.check_inputs(live_plan):
         return {"ok": False, "steps": step_dicts, "receipt_id": None}
-    for write in pending:
-        write()
     failed_in = {"" if s.name == "test-plan" else s.repo for s in steps if not s.ok}
     if comparison.errors:
         failed_in.add("")

@@ -603,7 +603,7 @@ def collect(
         for item, row in zip(all_items, rows, strict=True):
             files = _names(item.row["files_json"])
             if files:
-                groups = work_scope._grouped(root, members, files)  # pyright: ignore[reportPrivateUsage]
+                groups = work_scope.grouped(root, members, files)
                 if groups.keys() <= by_member.keys():
                     row["files"] = {
                         by_member[m]: sorted(

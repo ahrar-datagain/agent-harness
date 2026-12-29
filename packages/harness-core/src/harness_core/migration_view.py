@@ -49,7 +49,6 @@ LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
 # First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
 _ORDER: Final = "held ring clash alike numbers function far out parent older again table unseen".split()
-_TICKET: Final = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 MOVED: Final = "_moved"
 """As `radar.MOVED`, which a turn loads only where it is needed."""
 
@@ -338,17 +337,14 @@ def far(slot: Row) -> str:
 
 
 def whose(r: Row) -> str:
-    """Where a migration is, and of which ticket or thread."""
-    of = r.get("unit") or listed(r.get("threads", []), 1)
+    """Where a migration is, and of which thread."""
+    of = listed(r.get("threads", []), 1)
     name = f"{r['number']} {r['name']}".rstrip()
     return f"{name} is on {at(r)}" + (f", of {of}" if of else "")
 
 
 def foreign(whom: str, r: Row, before: bool = False) -> bool:
-    """Whether a migration is clearly of another ticket or thread. If nothing says so or not, it is as it was `before`."""
-    mine, theirs = ({*_TICKET.findall(t)} for t in (whom, r.get("unit", "")))
-    if mine and theirs:
-        return not mine & theirs
+    """Whether a migration is clearly of another thread. If nothing says so or not, it is as it was `before`."""
     if (threads := r.get("threads")) and re.fullmatch(r"\S+:\S+", whom):
         return whom not in threads
     return before
@@ -542,6 +538,7 @@ def four(m: Row, me: Collection[str]) -> Row:
     place = next(iter(m["places"]), "")
     rows = [r for r in m["migrations"] if r["places"]]
     here = [r for r in rows if place in r["places"]]
+    me = {*me} - {""}
     mine = _mine(m, me)
     mine_ids = {id(r) for r in mine}
     others = [] if "inherited" in m else [r for r in here if id(r) not in mine_ids]
@@ -551,10 +548,10 @@ def four(m: Row, me: Collection[str]) -> Row:
 
     follows = _follows(near, rows)
 
-    # A number can also be given to the ticket of this branch.
-    ids = {*me, *(p["unit"] for p in m["places"].values())} - {""}
     warnings = [
-        w for w in _sorted(m) if place in w["places"] or ids & {*w["slot"].values()}
+        w
+        for w in _sorted(m)
+        if place in w["places"] or not {*w["slot"].values()}.isdisjoint(me)
     ]
     red = [w for w in warnings if w["red"]]
     plain = [say(w, place) for w in warnings if not w["red"]]
@@ -575,11 +572,11 @@ def four(m: Row, me: Collection[str]) -> Row:
     ]
     # In the order of time, so what comes after one's own is news.
     left = [s for s in m["reserved"] if not s["now"]]
-    last = max((n for n, s in enumerate(left) if s["given_by"] in ids), default=None)
+    last = max((n for n, s in enumerate(left) if s["given_by"] in me), default=None)
     plain += [
         f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile{far(s)}"
         for s in left[len(left) if last is None else last :]
-        if not s["given_by"] and s["owner_thread"] not in ids
+        if not s["given_by"] and s["owner_thread"] not in me
     ]
     inherited = m.get("inherited", 0)
     if place and len(tips := own_ends(m, place)) > 1:
@@ -598,7 +595,7 @@ def four(m: Row, me: Collection[str]) -> Row:
         reserved=[
             s["revision"] + f" (given by {s['given_by']})" * bool(s["given_by"])
             for s in left
-            if s["owner_thread"] in ids
+            if s["owner_thread"] in me
         ],
         others=_chain(others),
         after=[
@@ -770,7 +767,6 @@ def _open(r: Row) -> str:
         f"follows {listed(r['parents']) or unknown}",
         f"of {r['owner'] or 'nobody knows whom'}",
         f"on {listed(r['places'])}" if r["places"] != [r["owner"]] else "",
-        r["unit"],
         listed(r["threads"], 2),
         f"changed {changed}",
         f"not committed on {listed(r['loose'])}" if r["loose"] else "",

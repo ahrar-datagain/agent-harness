@@ -236,9 +236,7 @@ class StrictCheck:
         grouped: dict[Path, list[str]],
         *,
         deleted: dict[Path, set[str]],
-        submit: bool,
     ) -> None:
-        self.submit = submit
         self.ws = ws
         self.config = config
         self.grouped = grouped
@@ -335,8 +333,6 @@ class StrictCheck:
         self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None
     ) -> bool:
         """Return False on an unusable cached step so the caller can refresh once."""
-        if self.submit and proof_plan.settings_unproved(receipt):
-            return False
         recorded = cast(dict[str, Any], receipt.get("proof_plan") or {})
         if gaps is None and _compared(recorded, self.beside) is None:
             return False
@@ -406,18 +402,14 @@ class StrictCheck:
             fix = "Check file access and Git clean filters before trying again."
         else:
             message = "The tests used inputs that did not match the tree being checked."
-            args = shlex.join(
-                f"--files={name}" if self.submit else name for name in names
-            )
+            args = shlex.join(names)
             fix = f"Include {args} in this check, or commit or revert the edits."
             if proof["path_count"] > len(names):
                 fix += f" Only {len(names)} of {proof['path_count']} inputs are shown."
         self.failures.append(
             dict(
                 category="verify",
-                rule=reason
-                if self.submit
-                else "strict." + reason.removeprefix("proof_"),
+                rule="strict." + reason.removeprefix("proof_"),
                 path=names[0] if names else ".",
                 line=1,
                 message=message,
@@ -435,7 +427,6 @@ class StrictCheck:
             self.plans,
             self.policy,
             selected_imports=self.selected_imports,
-            read_only=self.submit,
         )
 
     def _assess(self, observed: set[str], gaps: dict[str, Any] | None) -> None:

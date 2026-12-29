@@ -223,7 +223,7 @@ def _items(items: Collection[str], here: Path) -> Iterator[Line]:
     # It takes long to load, and nearly no number is one.
     from harness_core import paths, work
 
-    with work.open_db(paths.resolve(), radar.resolve_workspace(here), write=False) as db:  # fmt: skip
+    with work.open_db(paths.resolve(), radar.resolve_workspace(here)) as db:  # fmt: skip
         ask = "SELECT id, title, status FROM work_items WHERE id IN (SELECT value FROM json_each(?))"  # fmt: skip
         for id_, title, status in db.execute(ask, (json.dumps([*items]),)) if db else ():  # fmt: skip
             yield id_, f"{id_} is a work item of this folder: {threads.one_line(str(title), 160)} ({status})."  # fmt: skip

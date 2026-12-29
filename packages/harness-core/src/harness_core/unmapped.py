@@ -159,7 +159,6 @@ def import_gaps(
     policy: verify_policy.VerifyPolicy,
     *,
     selected_imports: dict[str, set[str]] | None = None,
-    read_only: bool = False,
 ) -> dict[str, Any]:
     """Index tests once per checkout, independent of the number of sources."""
     declared = declared_tests(policy)
@@ -211,7 +210,6 @@ def import_gaps(
                 entries,
                 parser_version="python-imports-v2",
                 extract=parse_imports,
-                read_only=read_only,
             )
         except HarnessError, OSError, ValueError, TypeError:
             # Cache access is advisory. Retain the answer from the live files.
