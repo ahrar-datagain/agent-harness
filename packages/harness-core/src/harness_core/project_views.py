@@ -362,7 +362,7 @@ class _Run:
         with suppress(HarnessError, OSError, ValueError):
             drawn = _drawing(at)
         of = {(repo, path): id_ for repo, path, id_ in drawn.get("parts", ())}
-        graph, _ = work_graph.whole(self.config.state, one.name, one.whole, of, world)
+        graph, _ = work_graph.whole(self.config.state, one.name, one.whole, of, world, page=True)  # fmt: skip
         commit = {"commit": drawn["map"]["commit"]} if drawn else {}
         found = {kind: body for kind in ("map", "ways") if (body := cast(Row, drawn.get(kind)))}  # fmt: skip
         found |= {"work": work_graph.work(graph) | commit, "live": work_graph.live(self.config.state, graph, one.repos)}  # fmt: skip
