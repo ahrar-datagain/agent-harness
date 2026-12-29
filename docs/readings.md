@@ -242,6 +242,7 @@ above. **A yes that is missed costs a question, and a false one puts something l
   named by its last commit alone leaves the others open.
 - **Only a verdict of a reader whom the harness has asked lets a commit in,** onto the main line and out. There it is known that somebody of another
   provider has read it. This command also shows the lines that anybody can write.
+  Where `[live]` names a `line`, only a no from a reader the harness asked counts against the exact commit they refused.
 - **A no ends only with a later yes from its reader or the replacement who got its points.** The replacement's GO counts,
   and so does what they write by hand from that GO onward. The yes must name the refused commit or a repair on top of it
   with exactly the same piece name. Everything the yes names must be in this version, even when the original reader

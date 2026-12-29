@@ -30,6 +30,7 @@ from harness_core import (
     promised,
     reach,
     readings,
+    running,
     t3_runs,
     threads,
     ways_found,
@@ -419,6 +420,9 @@ def ready(
     lead = its.world.now(mine_[-1].lead)
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
     base, open_, first = own_changes.began(repo, line["branch"], line["tip"])
+    if base and (prior := its.of(base)) and prior.unit == unit and prior.base and running.taken_back(repo, base, running.of(state, repo).line):  # fmt: skip
+        base = prior.base
+        open_.update(parity.outside(repo, [prior.tip], [base]))
     called = own_changes.identity(repo)
     before = any(one.tip == line["tip"] and its.world.now(one.sender) != its.world.now(mine) for one in its.world.lines)  # fmt: skip
     own = first and not before and 0 < threads.born(mine[1]) <= first and _alone(mine[1], repo)  # fmt: skip
