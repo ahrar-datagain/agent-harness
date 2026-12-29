@@ -63,8 +63,7 @@ Check `harness roster advise --kind writer --json` in each checkout.
   target comes before the caller's default.
   New work returns to the preferred provider when its machine reports room again.
 - For reviews use [the independent reader](readings.md) or `harness consult` with the actual
-  scope. The preference applies after exclusions. The hook keeps manual review and second-opinion
-  targets because the launch alone cannot establish who wrote the piece.
+  scope. The temporary preference breaks ties after the reader’s availability and the preference for another provider.
 - Existing threads, follow-ups and rechecks stay on their existing provider.
   T3's own interface, provider-native helpers, and any launch without a timely
   [hook](listener.md) response are outside this choice.

@@ -778,7 +778,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
     cli.add_argument(
         "--review-packet",
         action="store_true",
-        help="Emit a context-rich, architecture-grounded review packet for cross-provider critique.",
+        help="Emit a context-rich, architecture-grounded review packet for review.",
     )
     opts = cli.parse_args(list(argv))
     config = paths.resolve()

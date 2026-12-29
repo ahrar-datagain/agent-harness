@@ -111,7 +111,7 @@ def _usage() -> str:
         f"  readings    How long hand-ins waited until a reader looked at them, what for, and which wait now\n"
         f"  handed      Start a command here or on another machine, and its end comes back by itself (run, stop, show)\n"
         f"  ui          Put a finished walk on Colophon (publish, status), and pages, pictures and verdicts for a reader (routes, attach, record)\n"
-        f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
+        f"  consult     Pick an available reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
         f"  run         Wait for room on this machine, then run a command in a service that ends all of it\n"
         f"  live        What of this project is live, what is ready, what is on its way, and what went back and why (go, yes, no)\n"
