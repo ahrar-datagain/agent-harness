@@ -1279,14 +1279,16 @@ def mine(config: paths.HarnessPaths, how: Plan) -> bool:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    from harness_core import landing, live_setup, older
+    from harness_core import landing, live_pair, live_setup, older
 
     config, roots = paths.resolve(), older.repositories(state)
     live_setup.look(config, world, roots, now)
-    for root in {*roots.values()}:
+    ids = {root: repo for repo, root in roots.items()}
+    for root in ids:
         with suppress(HarnessError, OSError):
             if (how := _goes_live(root)) and live_setup.permitted(config, root, how, world):
-                landing.begins(config, root, now)
+                since = live_pair.since(root, how, ids, world, now) if how.staging is True or how.via else now
+                landing.begins(config, root, since)
                 if mine(config, how):
                     if how.put:
                         due(config, root, how, world, now)

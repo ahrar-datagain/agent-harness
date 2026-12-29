@@ -147,7 +147,11 @@ def run(argv: Sequence[str]) -> int:
     if (how.staging or how.via) and args.action == "go" and args.lands:
         if args.unseen or args.ahead or not live.mine(config, how):
             parser.error("landing requires the release machine and no overrides")
-        landing.of(config, root).all()
+        joins = landing.of(config, root)
+        before = joins.kept.get("came_as", {})
+        joins.all()
+        if isinstance(joins, landing.Pulls) and before != joins.kept.get("came_as", {}):
+            live.begin((root / how.via).resolve())
         return 0
     if how.via and args.action == "go" and args.by_itself and not args.ahead:
         root = (root / how.via).resolve()

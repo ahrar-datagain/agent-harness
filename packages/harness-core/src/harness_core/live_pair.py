@@ -4,7 +4,7 @@ import re
 from collections.abc import Collection, Mapping
 from pathlib import Path
 
-from harness_core import calm_git, desk, landing, parity, paths, readings
+from harness_core import calm_git, desk, landing, live, parity, paths, readings
 from harness_core.promotion import Version
 
 PREFIX = "live.pair."
@@ -58,6 +58,16 @@ def groups(world: desk.World, repos: Version) -> dict[str, dict[str, str]]:
             when[name] = mark.first
     scope = set(repos)
     return {name: sets[name] for name in sorted(sets, key=when.__getitem__) if set(sets[name]) == scope and key(sets[name]) == name}
+
+
+def since(root: Path, how: live.Plan, ids: Mapping[Path, str], world: desk.World, now: float) -> float:
+    primary = (root / how.via).resolve()
+    project = live.plan(primary) if how.via else how
+    if project.staging is not True:
+        return now
+    repos = tuple(ids.get((primary / path).resolve(), "") for path in project.repositories)
+    tips = {parts[ids[root]] for parts in groups(world, repos).values() if ids[root] in parts}
+    return min((line.when for line in world.latest() if line.ready and line.tip in tips and not world.dealt(line)), default=now)
 
 
 def landed(config: paths.HarnessPaths, root: Path, base: str) -> dict[str, str]:
