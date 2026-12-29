@@ -51,6 +51,7 @@ NEW: Final = (
     "which open faults a live commit names",
     "a helper's turn that nobody of its piece began",
     "when the commit of each reading was handed in",
+    "since when a turn that hasn't begun waits for its start",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -250,8 +251,8 @@ def _thread(said: Row) -> Row:
         **{"project": short(said["project"]), "branch": long(said["branch"])},
         **{"folder": long(said["folder"]), "last": _time(said["last"])},
         "began": _time(said.get("began", 0)),
-        # Some readers insert a zero for a field lost in transit. Only an explicit mark proves no start.
         **({"no_start": True} if said.get("no_start") is True else {}),
+        **({"asked": _time(said["asked"])} if said.get("asked") else {}),
         **{key: bool(said[key]) for key in ("finished", "own")},
         "parent": _id_or_none(said["parent"]),
         "repos": _ids(said["repos"]),
@@ -1214,9 +1215,9 @@ def _by_our_clock(offer: Row, shift: float) -> Row:
 
 
 def _by_now(row: Row, shift: float, now: float) -> Row:
-    """A thread by our clock, and whether it hangs. What T3 calls the beginning of a turn that hasn't begun is when it was asked for."""
-    last, began = row["last"] + shift, row.get("began", 0)
-    state = threads.stands(row["state"], began + shift if began else last, now)
+    """A thread by our clock, and whether it hangs. An older harness doesn't say since when its turn waits."""
+    last, since = row["last"] + shift, row.get("asked") or row.get("began", 0)
+    state = threads.stands(row["state"], since + shift if since else last, now)
     return {**row, "last": last, "state": state}
 
 

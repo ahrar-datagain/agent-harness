@@ -324,10 +324,11 @@ def above(world: World, lead: Address, writer: Address) -> bool:
 
 
 def over(world: World, lead: Address, who: Address) -> bool:
-    """Whether this one decides about the pieces of `who`: as a lead above them, or because they lead the whole project."""
+    """Whether this one decides about the pieces of `who`: as a lead above them, or because they lead the whole project. Of a closed thread
+    that no list knows any more its hand-ins say which project that is. They never say who hears of something."""
     if above(world, lead, who):
         return True
-    repos = world.repos.get(_now(world, who))
+    repos = _place(world, who)[1] or world.handed_in.get(world.now(who), ())
     return bool(repos) and whose(world, belongs(world, repos)) == whose(world, lead)
 
 
@@ -814,6 +815,7 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
         world.projects,
         world.last,
         world.began,
+        world.asked,
         world.titles,
         world.rested,
     ):
@@ -840,6 +842,8 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
                 world.repos.get(who) or world.origins.get(who, ("", ()))[1],
             )
         world.began[who], world.titles[who] = one.began, (one.title, one.last)
+        if one.asked:
+            world.asked[who] = one.asked
         if one.moving:
             world.moving.add(who)
         if one.finished:

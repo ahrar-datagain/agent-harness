@@ -395,8 +395,8 @@ class World:
     titles: dict[Address, tuple[str, float]] = field(
         default_factory=dict[Address, tuple[str, float]]
     )
-    # When the newest turn of a thread began, and for whom T3 holds back messages in its queue.
     began: dict[Address, float] = field(default_factory=dict[Address, float])
+    asked: dict[Address, float] = field(default_factory=dict[Address, float])
     queue_held: set[Address] = field(default_factory=set[Address])
     moving: set[Address] = field(default_factory=set[Address])
     words: list[Assignment] = field(default_factory=list[Assignment])
@@ -414,6 +414,7 @@ class World:
     origins: dict[Address, tuple[str, Collection[str]]] = field(
         default_factory=dict[Address, tuple[str, Collection[str]]]
     )
+    handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
     roots: dict[str, Collection[str]] = field(
         default_factory=dict[str, Collection[str]]
     )
@@ -844,6 +845,10 @@ def _pieces(state: Path, world: World, wait: float) -> None:
         its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)  # fmt: skip
         world.verdicts = {tip: one.state for (tip, whose), one in its.tips.items() if not whose and one.state != readings.VOID}  # fmt: skip
         named = {one.unit for one in its.stops if one.unit}
+        for line in world.newest.values():
+            if line.unit in named and (repo := world.mark(_itself(line)).said):
+                for who in {world.now(line.sender), world.now(line.lead)} - {NOBODY}:
+                    world.handed_in.setdefault(who, set()).add(repo)
         for one in (*world.newest.values(), *world.asks):
             if one.unit in named:
                 lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)  # fmt: skip
@@ -891,6 +896,8 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
             found.began[machine, id_] = row["began"] + shift
         elif row.get("no_start"):
             found.began[machine, id_] = 0
+        if row.get("asked"):
+            found.asked[machine, id_] = row["asked"] + shift
         if row["finished"]:
             found.done.add((machine, id_))
         else:
