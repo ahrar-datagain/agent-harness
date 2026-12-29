@@ -87,10 +87,15 @@ def _probe(row: Mapping[str, Any]) -> Row:
     return json.loads(proc.stdout)
 
 
-def _limited(name: str) -> Row:
+def _limited(name: str, address: str = "", windows: bool = False) -> Row:
     if not machines.NAME.fullmatch(name):
         raise Stays("no verified host name")
-    return {"ssh": name, "python": "", "uv": "", "folder": "", "checkouts": [], "limited": True, "discovered": True}
+    row: Row = {"ssh": name, "python": "", "uv": "", "folder": "", "checkouts": [], "limited": True, "discovered": True}
+    if address:
+        row["address"] = address
+        if windows:
+            row["shell"] = "wsl.exe -- bash -ls"
+    return row
 
 
 def _allowed(config: paths.HarnessPaths, peer: Mapping[str, Any], stores: Mapping[str, str]) -> dict[str, str]:
@@ -108,15 +113,31 @@ def _allowed(config: paths.HarnessPaths, peer: Mapping[str, Any], stores: Mappin
 
 
 def _receive(config: paths.HarnessPaths, name: str, row: Mapping[str, Any], links: Mapping[str, linked_places.Link], stores: Mapping[str, str]) -> Row:
+    result = _probe(row)
+    allowed = _allowed(config, row, stores)
+    native = row.get("shell") and result.get("native")
+    found: Row = {}
+    if not native or row.get("discovered"):
+        found = _report(name, row, result, links, allowed, native=False)
+        if not found:
+            return {}
+    if native:
+        with suppress(*_ERRORS):
+            found.update(_report(name, row, result, links, allowed, native=True))
+    return found
+
+
+def _report(name: str, row: Mapping[str, Any], result: Row, links: Mapping[str, linked_places.Link], allowed: Mapping[str, str], *, native: bool) -> Row:
     from harness_core import places_native
 
-    result = _probe(row)
-    native = bool(row.get("shell") and result.get("native"))
     target = result["native"]["environmentId"] if native else result["id"]
-    link = links.get(target)
-    if not link or link.access != "full-access" or (row.get("discovered") and link.host != name):
+    if not (link := links.get(target)) or link.access != "full-access":
         return {}
-    allowed = _allowed(config, row, stores)
+    if row.get("discovered"):
+        address = row.get("address")
+        matches = address in link.addresses if address else link.host == name
+        if not link.host or not matches or link.windows != bool(row.get("shell")):
+            return {}
     info = result["offer"]
     projects: list[Row] = []
     if native:
@@ -127,7 +148,7 @@ def _receive(config: paths.HarnessPaths, name: str, row: Mapping[str, Any], link
             return {}
         info = info | result["native"] | {"projects": projects}
     else:
-        info["projects"] = [p for p in info["projects"] if p["repos"] and allowed.keys() >= set(p["repos"])]
+        info = info | {"projects": [p for p in info["projects"] if p["repos"] and allowed.keys() >= set(p["repos"])]}
     now = time.time()
     offer = neighbours_list.received_offer(info, now - result["at"])
     if not offer or not offer.get("host", {}).get("id") or not 0 <= now - offer["host"].get("at", 0) < machine_sample.STALE:
@@ -139,6 +160,8 @@ def _receive(config: paths.HarnessPaths, name: str, row: Mapping[str, Any], link
     else:
         offer["running"] = max(0, int(result["running"]))
         offer["readers"] = max(0, int(result["readers"]))
+    if row.get("shell") and row.get("discovered"):
+        offer["via_wsl"] = True
     return {target: {"offer": offer, "name": name, "at": now, "auto": bool(row.get("discovered")), "route": neighbours_list.digest(row)}}
 
 
@@ -157,10 +180,21 @@ def refresh(config: paths.HarnessPaths) -> None:
     candidates = {name: row for name, row in peers.items() if row.get("shell") and missing}
     if missing:
         candidates.update(extra)
+    aliases = linked_places.aliases(config.home) if missing else {}
+    by_address: dict[str, set[str]] = {}
+    for name, address in aliases.items():
+        by_address.setdefault(address, set()).add(name)
+    reserved = known_hosts | registered | peers.keys() | extra.keys()
     for key in missing:
         link = links[key]
-        if machines.NAME.fullmatch(link.host) and link.host not in known_hosts | registered and link.host not in peers and link.host not in extra:
-            candidates[link.host] = _limited(link.host)
+        if not machines.NAME.fullmatch(link.host) or link.host in reserved:
+            continue
+        matches = {name for ip in link.addresses for name in by_address.get(ip, ())}
+        if len(matches) > 1 or (link.windows and not matches):
+            continue
+        name = next(iter(matches), link.host)
+        if name not in reserved and (matches or name not in aliases):
+            candidates[name] = _limited(name, aliases.get(name, ""), link.windows)
     received: Row = {}
     with ThreadPoolExecutor(max_workers=8) as pool:
         replies = [pool.submit(_receive, config, name, row, links, stores) for name, row in candidates.items()]
@@ -179,17 +213,20 @@ def expand(db: Any, world: neighbours_list.World) -> None:
     links = linked_places.current(routes=False)
     world.offers[here] = world.offers[here] | {"links": [key for key, link in links.items() if link.access == "full-access"]}
     now = time.time()
-    for key, link in links.items():
+    connected = rows.get("connected", {})
+    for key, link in sorted(links.items(), key=lambda item: bool(connected.get(item[0], {}).get("offer", {}).get("native"))):
         if key == here:
             continue
         world.machines.setdefault(key, (link.label, 0, 0))
         if key in world.offers or link.access != "full-access":
             continue
-        row = rows.get("connected", {}).get(key)
+        row = connected.get(key)
         if row and 0 <= now - row["at"] < machine_sample.STALE:
             offer = row["offer"]
             if guest := offer.get("native"):
                 current = world.offers.get(guest)
+                if offer.get("via_wsl") and not current:
+                    continue
                 if current and current.get("host", {}).get("id") != offer["host"]["id"]:
                     continue
                 if current:
@@ -203,14 +240,19 @@ def routes(config: paths.HarnessPaths, world: neighbours_list.World, ways: dict[
     peers = machines.load(config)
     if world.routes:
         helpers = machines.only_helpers(config)
+        aliases = linked_places.aliases(config.home) if any(auto for _, auto, _ in world.routes.values()) else {}
+        configured = peers.keys() | helpers.keys()
         for key, (name, auto, route) in world.routes.items():
-            if world.offers[key].get("native"):
+            if auto and name not in configured:
+                peer = _limited(name)
+                if neighbours_list.digest(peer) != route:
+                    peer = _limited(name, aliases.get(name, ""), bool(world.offers[key].get("via_wsl")))
+                peers[name] = peer
+            elif world.offers[key].get("native"):
                 if not peers.get(name, {}).get("shell"):
                     continue
             elif name not in peers and name in helpers:
                 peers[name] = helpers[name]
-            elif auto and name not in peers:
-                peers[name] = _limited(name)
             else:
                 continue
             if neighbours_list.digest(peers[name]) == route:
