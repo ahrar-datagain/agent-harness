@@ -468,6 +468,7 @@ def verify_changed(
                 "import_gaps": gaps,
                 "workspace": str(ws),
                 "targets": targets,
+                "deleted_old_comments": [],
                 "sensor_findings": cached["sensor_findings"],
                 "steps": cached["steps"],
                 "actionable_failures": [],
