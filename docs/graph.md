@@ -47,13 +47,16 @@ From the wish to live, EX-12:
   a line it is when the ticket was opened, and the answer says that.
 - **A part** is a version that was seen running, with a commit whose title names the ticket. If the title names none, a line that has nothing but
   the ticket in it counts too. A ticket that is only mentioned, as in `Only-with:`, doesn't. A commit that names no ticket isn't found.
-- **The yes** is that of [any reader](readings.md#who-has-read-which-commit), as the release asks for it: for each commit the first one after which nobody
-  said no, and for the part the one that came last. What somebody has put together anew is found by half of its lines, as in the graph.
+- **The yes** is that of [any reader](readings.md#who-has-read-which-commit), as the release asks for it: for each commit the first one with which no refusal was
+  left, and for the part the one that came last. A no holds until the reader who said it takes it back, for a repair that was live by then too. What is said
+  later doesn't count.
+  What somebody has put together anew is found by half of its lines, as in the graph. A commit that only takes lines out can't be found like that. It is not known
+  if a reader had a piece that touches all of its files.
 - **For a reader** it waited from the hand-in until the reader with that yes began. Both are only recorded for readers that a hand-in brings by itself.
-  Whoever was asked by hand has a yes, and nobody noted when they began.
+  Whoever was asked by hand has a yes, and nobody noted when they began. The hand-in is always that of the commit with this yes, never that of another one.
 - **For the release** it waited from the yes until it was live, or from the last commit after the yes: work that went on is no waiting.
-- **Nobody read it** is only said of the last two days, and only if every machine that has readers was heard since then. Else it is not known. If the last word before it
-  went live was a no, it says that.
+- **Nobody read it** is only said of the last two days, and only if every machine that has readers was heard since then. Else it is not known. If a no was left when it
+  went live, it says that.
 
 Nothing is estimated: what no record says is `null` in the data. **Ask on the machine that brings the versions out,** because only that one has seen
 them run. It keeps the last 400, and the answer says since when.

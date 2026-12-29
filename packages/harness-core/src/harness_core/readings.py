@@ -171,8 +171,9 @@ _NAME: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 
 class Reading(NamedTuple):
-    """One reading of one commit. `at` is by the clock of the writer's machine, and `when` by the clock here. It begins with its reader, so
-    `handed` says when the commit was handed in, by the writer's clock too. 0 if no queue had it, or an older harness doesn't tell it."""
+    """One reading of one commit. `when`, `ended` and `handed` are by the clock here, and `began` is by that of the reader's machine, where T3
+    notes it. A reading is made for its reader, so `handed` says when the commit was handed in: 0 if no queue had it, or an older harness
+    doesn't tell it."""
 
     id: str
     writer: Address
@@ -395,8 +396,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
             "providerInstanceId": by,
             "model": model,
         }
-        whose["ended"] = row["ended"] + shift if row.get("ended") else 0.0
-        whose["handed"] = row.get("handed") or 0.0
+        whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}  # fmt: skip
         about = row | whose
         known.add(Reading(**{name: about[name] for name in Reading._fields}))
     for row in said.get("plans", ()):

@@ -270,6 +270,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         texts.lacks("desk_empty", "Say in one sentence what is ready, or what the file is about.")  # fmt: skip
     if not opts.text and not asks and not opts.people and not opts.before:
         texts.lacks("desk_empty", 'Say what holds now: harness desk say "..."')
+    if comes and not opts.ready and (opts.text or asks):
+        texts.lacks("desk_outputs_alone", "What came out before and now belongs to a commit that is handed in. Say --before and --now with --ready, or alone: then they go to the last commit you handed in.")  # fmt: skip
     text = texts(opts.text, "the line", more=_FILE) if opts.text else ""
     file = texts(opts.file, "the file", _FILES) if opts.file else ""
     unit = texts(opts.unit, "the unit", _UNIT) if opts.unit else ""
@@ -563,7 +565,7 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     my_lines, my_asks = world.said_by(mine)
     notes = core.on_desk(state, world, [*lines, *my_lines], now)
     out = [*dict.fromkeys(desk.together(world, asks, now).values())]
-    shows = board.for_people(world)
+    shows = board.for_people(state, world)
     for line in lines:
         out.append(desk.shown(line, now, notes.get(line.key, "")))
         out += board.beside(shows.get(_handed_in(line)))
@@ -625,7 +627,7 @@ def _for_a_person(state: Path, mine: Address, now: float) -> Said:
     world = _world(state, mine)
     lines, asks = world.of(mine)
     out = [*dict.fromkeys(desk.together(world, asks, now).values())]
-    shows = board.for_people(world)
+    shows = board.for_people(state, world)
     for line in lines:
         out += [desk.shown(line, now), *board.beside(shows.get(_handed_in(line)))]
     if out:

@@ -1335,7 +1335,10 @@ def build_consult_packet(
                         f"  - `{tag}`: `{se['path']}`{pair.format(old)}",
                         scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`{pair.format('<VISUAL_PROOF_PNG>')}",
                     )
-                if any("before" in se for se in shot_entries):
+                if any(
+                    se.get("before", ui_proof.NOTHING) != ui_proof.NOTHING
+                    for se in shot_entries
+                ):
                     _add_line(
                         "- **BEFORE and AFTER:** Open both pictures of a pair and compare them. The verdict is about the one AFTER the change only."
                     )
