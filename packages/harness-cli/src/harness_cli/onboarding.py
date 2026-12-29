@@ -684,7 +684,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             if gone := git_packs.lost(repo):
                 code = "workspace.lost_commits"
                 checks.append(Check("workspace", code, "you", str(gone), gone.way))
-    checks.extend(Check("workspace", "workspace.clash_memory", "you", said, clash_left.PAGE) for said in clash_left.memories(repos))
+    checks.extend(Check("workspace", "workspace.clash_memory", "you", said, "See `git rerere status` and `git diff`.") for said in clash_left.memories(repos))
 
     unread = ""
     own = child_repos
@@ -864,7 +864,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             "workspace.check_setup",
             "you" if unknown else "ok",
             how,
-            "Write it into the project's AGENTS.md or CLAUDE.md, and every agent knows it." if unknown else "",
+            "If the project has tests, add a test target to Makefile or a test script to package.json." if unknown else "",
             unknown,
         )
     )
@@ -986,7 +986,7 @@ def inspect(
                 "checkout.protect",
                 "you",
                 "To check commits and pushes in a project,",
-                "follow docs/protect-a-repository.md.",
+                "review `harness leak protect --dry-run` there before running `harness leak protect`.",
                 True,
             )
         )

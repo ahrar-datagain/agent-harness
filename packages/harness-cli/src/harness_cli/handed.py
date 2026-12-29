@@ -14,6 +14,7 @@ from harness_core import (
     desk,
     handed,
     in_hand,
+    neighbours,
     paths,
     screen,
     threads,
@@ -120,7 +121,7 @@ def _end(opts: argparse.Namespace, config: paths.HarnessPaths, _: Address, now: 
     if result == handed.HIDDEN:
         result = f"The name of its file {result}"
     id_ = handed.ends(config.state, opts.name, opts.code, said, result, now)
-    handed.tell_soon(config.state)
+    neighbours.wakes_at(config.state, now)
     return {"ok": True, "id": id_}, ["Whoever handed it out hears it now."]
 
 
@@ -291,7 +292,7 @@ def run(argv: Sequence[str]) -> int:
     )
     go.add_argument("--result", default="", metavar="FILE", help="a file that is to be there at the end. You hear whether it is")
     go.add_argument("--full-speed", action="store_true", help="it doesn't give way to the agents there. Only for what somebody waits for")
-    go.add_argument("command", nargs=argparse.REMAINDER)
+    go.add_argument("command", nargs=argparse.REMAINDER, help="run the job in the foreground and save any output you need beyond two days")
     begin = sub.add_parser("begin", allow_abbrev=False, help="something else is out")
     begin.add_argument("name")
     end = sub.add_parser("end", allow_abbrev=False, help="it has ended")

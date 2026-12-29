@@ -55,7 +55,7 @@ def add(sub: Any) -> Mapping[str, Any]:
     how = plan.add_mutually_exclusive_group()
     how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever can begin now. Or as JSON, the target that T3's delegate_task takes")
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")
-    how.add_argument("--nobody", action="store_true", help="nobody has to read it")
+    how.add_argument("--nobody", action="store_true", help="waive review, which can let the change land even while a manual review is pending")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")
     stop = sub.add_parser(
         "stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more"
@@ -189,14 +189,15 @@ def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:
     units = _units(opts.units)
     readings.says(state, mine, units, stops, now)
-    desk.spread(state, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
+    answered = [] if stops else _answered(state, its, mine, units, now)
+    desk.spread(state, now)
     whose = "" if mine[1] else ", whoever leads it"
     named = ", ".join(units) or ("every unit" if whose else "all your units")
     if not stops:
         still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]
-        out += _answered(state, its, mine, units, now)
+        out += answered
         if not units and (left := its.dropped_by(mine)):
             out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")
         if still:
@@ -227,21 +228,14 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
 
 
 def _answered(state: Path, its: readings.Known, lead: Address, units: Collection[str], now: float) -> list[str]:
-    said, out = "Go on, with new rounds", list[str]()
+    out = list[str]()
     for ask in its.world.of(lead)[1] if lead[1] else ():
         about = ask.kind == desk.STUCK and ask.text.startswith(readings.STOOD)
         if about and (ask.unit in units or not units):
+            said = f"Go on, with new rounds. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`."
             desk.answer(state, its.world, lead, ask.id, said, now)
-            to = its.world.now(ask.sender)
-            if held := desk.held(its.world, to):
-                out.append(f"{ask.unit} {held}")
-            elif desk.state_of(its.world, to) not in desk.WORKS:
-                wakes = desk.message(
-                    its.world,
-                    to,
-                    f'To "{ask.text}": {said}. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`.',
-                )
-                out.append(f"{ask.unit} rests. This wakes them: {wakes}")
+            if desk.state_of(its.world, its.world.now(ask.sender)) not in desk.WORKS:
+                out.append(desk.answer_comes(its.world, ask, said))
     return out
 
 

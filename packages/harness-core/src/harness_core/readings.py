@@ -292,8 +292,8 @@ def store(state: Path) -> Path:
     return state / "readings" / "readings.sqlite3"
 
 
-def writing(state: Path, wait: float = 5) -> Any:
-    return migration_view.writing(state, store(state), wait, also=_DDL)
+def writing(state: Path, wait: float = 5, reads: bool = False) -> Any:
+    return migration_view.writing(state, store(state), wait, _DDL, reads)
 
 
 def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:
@@ -1231,7 +1231,7 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     one = max(came, key=lambda x: x.when, default=None)
     if not one or len(said := shared(its, one, mine) or heard(its, one)) >= room:
         return ""
-    with writing(state, desk.HOOK_S) as db:
+    with writing(state, desk.HOOK_S, reads=True) as db:
         db.execute("INSERT OR IGNORE INTO reading_heard(thread, id, at) VALUES(?, ?, ?)", (mine[1], one.id, now))
     return said
 
@@ -1252,7 +1252,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         return ""
     its = known(state, desk.glimpse(state, here), now)
     by_id = {one.id: one for one in its.readings}
-    texts: list[tuple[str, str, str]] = []
+    texts: list[tuple[str, tuple[str, str], str]] = []
     for id_, state_, began, halted, task_ in rows:
         if not (one := by_id.get(id_)):
             continue
@@ -1264,22 +1264,22 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
                 said += f" {line.tip[:12]}, which you have handed in since, " + (
                     'waits for the repair. If it is in there already, say "ready" once more.' if waits_ else "is read next by itself."
                 )
-            texts.append(("told = 2", id_, said))
+            texts.append(("told = 2", (id_, state_), said))
         elif began and not halted and task_ and its.stopped(its.world.now(one.lead), one.unit):
             said = f"The reading of {one.unit} was stopped. End its reader now: `task_cancel(taskId={json.dumps(task_)})`. Its verdict, if one still comes, starts nothing."
-            texts.append(("halted = 1", id_, said))
+            texts.append(("halted = 1", (id_, state_), said))
     out: list[str] = []
-    done: dict[str, list[str]] = {}
-    for column, id_, said in texts:
+    done: dict[str, list[tuple[str, str]]] = {}
+    for column, was, said in texts:
         if len(said) >= room:
             break
         room -= len(said) + 1
         out.append(said)
-        done.setdefault(column, []).append(id_)
+        done.setdefault(column, []).append(was)
     if done:
-        with writing(state, desk.HOOK_S) as db:
-            for column, ids in done.items():
-                ask = f"UPDATE readings SET {column} WHERE id IN (SELECT value FROM json_each(?))"
+        with writing(state, desk.HOOK_S, reads=True) as db:
+            for column, its_ in done.items():
+                ask = f"UPDATE readings SET {column} WHERE (id, state) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))"
                 # harness: allow-loop-io two columns at most
-                db.execute(ask, (json.dumps(ids),))
+                db.execute(ask, (json.dumps(its_),))
     return "\n".join(out)

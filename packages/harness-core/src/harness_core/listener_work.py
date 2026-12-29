@@ -17,6 +17,7 @@ from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
 from harness_core import needs, skill_advice, unsaid
+from harness_core.migration_view import Reads
 
 type Row = dict[str, Any]
 
@@ -225,8 +226,15 @@ def _waiting(ask: Ask) -> str:
     return waiting.at_event(event, ask.payload, ask.state, ask.later, ask.cut)
 
 
-def _notices(ask: Ask) -> str:
-    return _joined(read() for read in ask.later)
+def _notices(ask: Ask) -> Row:
+    from harness_core import migration_view
+
+    found: list[tuple[str, Reads]] = []
+    for look in ask.later:
+        with migration_view.reads_later() as reads:
+            if said := look():
+                found.append((said, reads))
+    return {"found": found}
 
 
 def _sent(ask: Ask) -> str:
@@ -739,7 +747,7 @@ def _fits(name: str, ask: Ask) -> bool:
     return not isinstance(folder, str) or not folder or needs.fits(name, Path(folder), step)
 
 
-def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
+def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[], bytes]) -> None:
     from harness_core import paths
 
     for name, value in head["env"].items():
@@ -757,6 +765,14 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
 
     def cut(at: str) -> None:
         says({"cut": at})
+
+    def notes() -> None:
+        from harness_core import desk, migration_view
+
+        says({"went": True})
+        if went := json.loads(hears()):
+            migration_view.note_read(went)
+            desk.spread(ask.state, time.time())
 
     ask = Ask(
         provider,
@@ -776,12 +792,14 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             continue
         if ask.routed and part in (_picture, _where, _drawn, _slow):
             continue
-        if part is _notices and not ask.later:
+        if part is _notices and not ask.later and not head.get("news"):
             continue
         began, said = _spent(), cast("str | Row", "")
         with unsaid.noted(name):
+            if part is _notices and head.get("news"):
+                notes()
             said = part(ask) if _fits(name, ask) else ""
-        if part is _checks:
+        if part in (_checks, _notices):
             if said:
                 says({"part": name, "ms": round(_spent() - began, 3), **cast(Row, said)})
             continue
@@ -812,6 +830,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
                 break
         if part is _captains and event != "SessionStart" and time.monotonic() >= ask.deadline:
             ask.ready()
+    if ask.later:
+        with unsaid.noted("notices"):
+            notes()
     if tried := head.get("looks"):
         from harness_core import improve
 
@@ -835,7 +856,7 @@ def _work(line: socket.socket) -> None:
         for n, row in enumerate(asks, 1):
             head: Row = json.loads(row)
             with unsaid.noted(head["event"]):
-                _does(head, asks.read(head["n"]), says)
+                _does(head, asks.read(head["n"]), says, asks.readline)
             for forget in forgets:
                 forget()
             with suppress(ChildProcessError):

@@ -23,9 +23,7 @@ _ABOUT: Final = """\
   harness desk graph TICKET          its open pieces, and from the wish to live: each part, when it went live and how long it only waited
   harness desk graph --waits         what stands still, by cause and time, and who can do something about it now
   harness desk graph PROJECT --all   another project by its name in T3, and every piece
-  harness desk graph --json          the same as `work` and `live`, in the form in which Colophon takes it
-
-It is worked out each time, and nobody keeps it. What is wrong in it is wrong in one of its sources: docs/graph.md."""
+  harness desk graph --json          the same as `work` and `live`, in the form in which Colophon takes it"""
 
 
 def _means(world: desk.World, text: str) -> tuple[str, str]:
