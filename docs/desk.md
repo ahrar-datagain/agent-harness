@@ -124,6 +124,8 @@ harness desk mine --yes           # take responsibility for the selected writers
 harness desk mine ID --yes        # also of one whose thread is closed, if something of it still lies on a desk
 ```
 
+Where hand-ins don't [land by themselves](parity.md#onto-the-line), the hook or `harness desk` reminds you once per conversation who joins the work and who can push.
+
 **You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then
 [it stands on the ticket](work-tickets.md#what-happens-shows-on-the-ticket-by-itself), so nobody takes the piece for forgotten.
 

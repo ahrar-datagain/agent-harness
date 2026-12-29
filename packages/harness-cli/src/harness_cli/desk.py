@@ -641,7 +641,7 @@ def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     }, out
 
 
-def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     if not mine[1]:
         return _for_a_person(state, mine, now)
     with suppress(*core.broken()):
@@ -661,6 +661,8 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
             out.append(hint)
     new = [line for line in lines if not world.read(line, mine)]
     desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
+    if not opts.json:
+        out += desk.who_joins(state, world, mine, lines, now)
     if (heir := world.now(mine)) != mine:
         out.append(desk.heir_of(mine, heir))
     my_asks = [ask for ask in my_asks if world.open(ask)]
