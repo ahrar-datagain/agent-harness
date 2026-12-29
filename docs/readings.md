@@ -245,7 +245,7 @@ ticket looks there first for what has one cause.
 
 ### When a line is over
 
-**A commit on the live line names its number,** on a line of its own in its message, with a space between several:
+**A commit on the live line names its number,** on a line of its own in its message, with a space between several. Words can follow behind them:
 
 ```
 Mends: 3fa1b2c4 77b0c1d2

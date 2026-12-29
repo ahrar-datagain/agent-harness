@@ -111,7 +111,8 @@ def _all(state: Path) -> Row:
     with migration_view.opened(store(state), 0.25) as db:
         ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"  # fmt: skip
         rows = db.execute(ask).fetchall() if db else []
-    return {name: json.loads(said) for name, said in rows}
+    its: Row = {name: json.loads(said) for name, said in rows}
+    return {name: one for name, one in its.items() if not one.get("ticket") or KEY.fullmatch(one["ticket"])}  # fmt: skip
 
 
 def _ours(found: Iterable[str], keys: Collection[str]) -> list[str]:
