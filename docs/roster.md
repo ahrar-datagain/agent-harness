@@ -20,7 +20,7 @@ in the declared order, each alternative and the reasons for exclusion.
 The order is a dated working preference from the lead. It carries no owner
 mandate. Use the actual work scope with `harness consult` to establish review
 or evaluation independence. Advice alone cannot establish independence.
-It never dispatches, switches a model, starts a trial or records a choice.
+It never dispatches, switches a model or starts a trial.
 
 The other supported kinds are `hard_change`, `review`, `evaluate`,
 `plan_challenge`, `audit`, `research`, `design`, `docs` and `probe`.
@@ -33,11 +33,11 @@ does not reorder candidates. Keep the decision details in the agent workflow.
 
 Advice reads the last completed local sync once. Run `harness roster sync`
 separately to populate or finish the store. Evidence is shown by provider
-instance and resolved line. It never changes the order. Stops cover all
-runs over 14 days. Switches use only runs with a known switch status.
-Verification and model-attributed verdicts cover the requested kind over
-90 days, each with its own observed sample size. A missing sample appears
-as unavailable (`null` in JSON). A measured zero appears as `0/n`.
+instance and resolved line: how often it stopped in the last 14 days, and why.
+It never changes the order. Switches use only runs with a known switch status.
+A missing sample appears as unavailable (`null` in JSON). A measured zero
+appears as `0/n`. How a finished piece was judged stands with its reading, and
+nobody records it by hand.
 
 ## The version in use
 
@@ -137,10 +137,6 @@ What is wrong is said for as long as it lasts:
   exception: a failure from before the word that was found only after it is said too, until
   one of its runs is corrected,
 - a choice that T3 does not list,
-- a version that T3 calls old and that stays in use, because no writing goes to the newer
-  one by itself. Either none goes to the line, or the newer one does not offer the effort
-  that writing asks for. A writer that somebody starts on it is what helps, and the line
-  names it,
 - a line with every version left.
 
 `noted` takes a line away and changes nothing else. The line shows the command with a mark
@@ -164,9 +160,8 @@ by, and taking one back never touches the other.
    is the earliest moment, not a deadline. The next look after it finds it, and every
    message about a trial says when that is.
 2. A run on it finished since then.
-3. One hand-in of written code since then was marked clean, with `roster handback`.
-   Hand-ins without a mark are named, with the command. A missing mark is unknown, never
-   clean, and the version stays on trial.
+
+Whether its work was good is no part of that. Whoever sees that it isn't leaves the version with `back`.
 
 **Or it was at work here before the record of its line began.** That is asked once, by
 the first look that finds a version in use, of each version that is not newer than that
@@ -178,10 +173,8 @@ line gave before too. After that look nobody passes in this way any more, whatev
 happens to the other versions. If the run that showed it is corrected, another one from
 before that look can take its place.
 
-**A version fails** when it plainly does not work here:
+**A version fails** when it plainly does not work here, and that means one thing:
 
-- It broke the same rule of ours in two threads. The lead records this with
-  `roster outcome ... --cause model --broke RULE`.
 - It does not start: two threads failed, and a run of another model of the same
   provider began and finished between those two. Threads that start in the same
   minute fail together when the provider's program is down. A run counts as a
@@ -197,10 +190,8 @@ Every version is judged, also one that a person chose, that T3 does not list or 
 passed. What it did badly counts for its whole life, also from before its first sight
 here, until a person takes it back in.
 
-**A fact falls when one of its runs is corrected**, that is when the run is there and no
-longer shows what it was taken for. Correct a wrong judgment with `roster handback` or
-`roster outcome`. Nothing else is needed: each of them looks right after it, and says what
-that changed. A run that is only too old to be kept says nothing, so its fact stays. Runs
+**A fact falls when one of its runs is corrected**, that is when T3 shows the run otherwise
+than before and it is no longer what it was taken for. A run that is only too old to be kept says nothing, so its fact stays. Runs
 are kept for 180 days, or 50,000 of them. A version that did not start twice and does now
 stays failed until a person takes it back in, because those two runs did fail.
 
@@ -212,10 +203,6 @@ is settled when the run is read in and kept with it, so what T3 lists later chan
 nothing. While T3's list cannot be read, it stays open. Every other run counts for nothing
 and stops nothing: one that another model had a part in, one that was asked for by another
 name, one that T3 shows otherwise than it was recorded, or one with a time in the future.
-
-A judgment counts while the attempt, the names that answered and the judgment itself are
-what they were when somebody gave it. A clean mark also belongs to the kind of work: if
-somebody records another kind, the hand-in is named as unmarked again.
 
 Limits, network failures and content filters are none of these. Whether a version
 is better or worse at the work decides nothing here. The order of lines is a person's and
@@ -230,8 +217,7 @@ A person's word that comes while nothing can be judged counts as it is. No versi
 it. If the runs are only old, it can still find that one failed.
 
 The day is measured by the clock of this machine. If that is wrong by most of a day while
-a line is looked at, a trial can be too short. A finished run and a clean hand-in are
-needed all the same.
+a line is looked at, a trial can be too short. A finished run is needed all the same.
 
 ### Where it is kept
 
@@ -242,8 +228,7 @@ checks every value once more.
 
 A look is one transaction. Everything is read again inside it, so two sessions that look at
 once find the same. Our runs are another record. They are read in before that and are never
-locked, so a judgment can be corrected while another session looks. Whoever corrects one
-waits for that session and then looks again.
+locked.
 
 A session that may only read, or that starts while another one writes, says what is due.
 The next session that can write finds the same and writes it.
