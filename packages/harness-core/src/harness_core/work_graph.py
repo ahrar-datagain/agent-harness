@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
+    board,
     colophon_tickets,
     desk,
     files,
@@ -176,6 +177,7 @@ class Unit:
     # Who leads it, from whoever gave it its work up to whoever leads the project.
     over: Sequence[Address] = ()
     parts: list[int] = field(default_factory=list[int])
+    people: str = ""
 
 
 class Link(NamedTuple):
@@ -222,6 +224,7 @@ class Graph:
     old: list[str] = field(default_factory=list[str])
     # Of whom nothing new is known right now.
     trouble: list[str] = field(default_factory=list[str])
+    titles: dict[str, str] = field(default_factory=dict[str, str])
 
 
 class _Hand(NamedTuple):
@@ -257,6 +260,11 @@ class Look:
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}  # fmt: skip
         self.rests = {(machine, id_): (shift, one) for machine, (shift, said) in world.tickets.items() for id_, one in said.get("rests", {}).items()}  # fmt: skip
         self.says: dict[tuple[Address, str], tuple[float, str]] = {}
+        self.shown = {
+            (threads.follow(world.moves, who), unit, tip): shown.people
+            for (who, unit, tip), shown in board.for_people(state, world).items()
+            if shown.people and not desk.NOTHING.match(shown.people)
+        }
         self.hands: dict[tuple[Address, str], _Hand] = {}
         self.lines: dict[tuple[Address, str], desk.Line] = {}
         self.fixes: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
@@ -536,6 +544,10 @@ class Look:
         builds = who in self.builds or bool(its and its["steps"] and not its["helps"])
         return not builds and goes_on.reads(self.world.titles.get(who, ("", 0))[0])
 
+    def sentence(self, key: tuple[Address, str]) -> str:
+        """Only the sentence for this commit. A description of the thread can be about other work."""
+        return self.shown.get((*key, self.hands[key].tip[: board.SHORT]), "")
+
     def finished(self, key: tuple[Address, str]) -> tuple[float, str]:
         """Since when a hand-in is live or dealt with by its lead, and which of these. Nothing for one that is on the line and doesn't run."""
         line, hand = self.lines.get(key), self.hands[key]
@@ -750,6 +762,7 @@ class Look:
         """What became of a hand-in, and what comes next."""
         line, read = self.lines.get((who.address, unit)), self.reads.of(hand.tip)
         one = self._unit(who, unit, line)
+        one.people = self.sentence((who.address, unit))
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
         one.ticket = next((x.ticket for x in (line, read) if x and x.tip == hand.tip and x.ticket), one.ticket)  # fmt: skip
         lead, whom = one.lead or self.lead, self._hears(one)
@@ -1207,7 +1220,9 @@ def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mappin
     for key in its.lines:
         when, how = its.finished(key) if key in its.hands else (0.0, "")  # pyright: ignore[reportPrivateUsage]  # fmt: skip
         if how == desk.LIVE:
-            told[key[1]] = max(when, told.get(key[1], 0.0))
+            if when >= told.get(key[1], 0.0):
+                told[key[1]] = when
+                graph.titles[key[1]] = its.sentence(key)
         elif how and world.at - when < OLD_S * 4:
             (graph.unseen if how == _UNSEEN else graph.back).append((key[1], when))
     graph.before = sorted(told.items(), key=lambda one: -one[1])
@@ -1699,13 +1714,17 @@ def live(state: Path, graph: Graph, first: Collection[str] = ()) -> Row:
             if last:
                 has, all_ = sum(at == runs.tip for at in last.places.values()), len(last.places) + len(last.away)  # fmt: skip
                 found |= {"since": round(last.seen_at), "on": has, "of": all_}
-                # Which places those are, and what a command said there, stays with us.
                 away = {"still has the version before": len(last.places) - has, "can't be seen right now": len(last.away)}  # fmt: skip
                 found["rest"] = ", ".join(f"{n} {what}" for what, n in away.items() if n)  # fmt: skip
             break
     ahead = [unit for state_ in (GOING, READY, READING, REPAIR) for unit in graph.units if unit.state == state_]  # fmt: skip
-    fine = public([*(unit.name for unit in ahead), *(name for name, _ in (*graph.before, *graph.unseen, *graph.back))])  # fmt: skip
-    found["next"] = [{"name": fine.get(unit.name, unit.ticket), "state": unit.state, "since": round(unit.since)} | ({"unsure": graph.unsure} if graph.unsure and unit.state == READY else {}) for unit in ahead]  # fmt: skip
+    fine = public([*(unit.people for unit in ahead), *graph.titles.values(), *(name for name, _ in (*graph.before, *graph.unseen, *graph.back))])  # fmt: skip
+    found["next"] = [{"name": fine[unit.people], "state": unit.state, "since": round(unit.since)} | ({"unsure": graph.unsure} if graph.unsure and unit.state == READY else {}) for unit in ahead if unit.people in fine]  # fmt: skip
     found |= {what: [{"name": fine[name], "at": round(at)} for name, at in its if name in fine] for what, its in (("unseen", graph.unseen), ("back", graph.back)) if its}  # fmt: skip
-    found["before"] = [{"name": fine[name], "at": round(at)} for name, at in graph.before if name in fine][:_BEFORE]  # fmt: skip
+    found["before"] = [
+        {"name": fine[name], "at": round(at)}
+        | ({"says": says} if (says := fine.get(graph.titles.get(name, ""))) else {})
+        for name, at in graph.before
+        if name in fine
+    ][:_BEFORE]
     return found
