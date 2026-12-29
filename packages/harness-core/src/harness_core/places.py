@@ -5,7 +5,7 @@ import re
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar
@@ -870,7 +870,9 @@ def _reserve(
             )
         if not offers:
             raise Stays("no processor or reader place is free for this model")
-        best = min(offers, key=lambda row: row[0])[1]
+        best = min(offers, key=lambda row: (row[1].priority if reading else 0, row[0]))[
+            1
+        ]
         if not confirming and not reading and len(offers) == 1:
             best = best._replace(allow_full=True)
         if (
@@ -1118,7 +1120,6 @@ class Place:
     machine: str = ""
     project: str = ""
     target: Row = field(default_factory=dict[str, Any])
-    until: float = 0.0
     why: str = ""
     reservation: str = ""
 
@@ -1128,20 +1129,18 @@ def reader(
     repo: str,
     *,
     prefer: Row,
-    wrote: Collection[str],
-    may: Callable[[Row], bool],
+    provider: str,
+    models: Sequence[Sequence[Any]],
+    barred: Collection[str],
     avoid: Collection[tuple[str, str]],
     now: float,
     project: str = "",
 ) -> Place:
-    """A fresh, independent review. This is for actual dispatch, never a preview. The writer here can hand in before the first
-    offer after an update."""
-    from harness_core import consult, limits_read, receipts, roster_advice
+    from harness_core import catalog
 
-    wish = start_provider.Preference() if prefer else start_provider.read(config, now)
-    blocked = set(map(consult.normalize_provider, wrote))
-    if not repo or not blocked or "unknown" in blocked:
-        return Place(why="the repository or the writing providers are unknown")
+    wish = start_provider.read(config, now)
+    if not repo:
+        return Place(why="the repository is unknown")
     try:
         with neighbours.opened(config.state) as db:
             if not db:
@@ -1163,20 +1162,13 @@ def reader(
         if len(local) != 1:
             return Place(why="the repository does not identify one project here")
         wanted = set(local[0]["repos"])
-        if wish.covers(wanted) or not home.get("fresh"):
-            snapshot = Catalog()
-            ready = snapshot.ready()
-            all_.offers[here] = {
-                **home,
-                "providers": ready,
-                "fresh": roster_advice.placement_targets(snapshot),
-                "reader_slots": places_files.rules(config).reader_slots,
-                **limits_read.said(snapshot, ready, state=config.state),
-            }
+        all_.offers[here] = {
+            **home,
+            **_local_limits(config, writers=True),
+            "reader_slots": places_files.rules(config).reader_slots,
+        }
         peers = machines.load(config)
         chosen: list[_Choice] = []
-        resets: list[float] = []
-        trouble: set[str] = set()
         for machine, said in all_.offers.items():
             if not said or not (
                 machine == here or said.get("takes") or said.get("reader_slots")
@@ -1195,7 +1187,6 @@ def reader(
                 else neighbours_place.why_not(all_, machine, here, wanted, now)
             )
             if why:
-                trouble.add(why)
                 continue
             matched = (
                 local[0]
@@ -1204,70 +1195,68 @@ def reader(
             )
             if not matched or set(matched["repos"]) != wanted:
                 continue
-            offered = list[Row](said.get("fresh", {}).get("review", ()))
-            preferred = (
-                bool(prefer)
-                and prefer.get("environmentId", machine) == machine
-                and prefer.get("projectId", matched["id"]) == matched["id"]
-                and version_key(prefer.get("model", ""))
-                in said.get("capacity", {}).get(prefer.get("providerInstanceId"), {})
-            )
-            if preferred:
-                offered.insert(
-                    0,
-                    {
-                        k: prefer[k]
-                        for k in ("providerInstanceId", "model", "options")
-                        if k in prefer
-                    },
+            fresh = said.get("fresh", {})
+            offered = fresh.get("readers") or fresh.get("review", ())
+            for row in offered:
+                instance, model = row["providerInstanceId"], row["model"]
+                if instance in barred or {
+                    (machine, instance),
+                    ("", instance),
+                    (machine, ""),
+                }.intersection(avoid):
+                    continue
+                named = (
+                    prefer.get("providerInstanceId") == instance
+                    and prefer.get("model") == model
+                    and prefer.get("environmentId", machine) == machine
+                    and prefer.get("projectId", matched["id"]) == matched["id"]
                 )
-            for index, target in enumerate(offered):
-                instance, model = target["providerInstanceId"], target["model"]
-                if (machine, instance) in avoid or not may(target):
+                lines = row.get("lines", ("default", catalog.model_line(model)))
+                fits = [
+                    spec
+                    for spec in models
+                    if spec[0] == instance and (spec[1] == model or spec[2] in lines)
+                ]
+                if not fits or not all(spec[3] for spec in fits):
                     continue
-                families = receipts.resolve_model_families(instance, model=model)
-                if not families or blocked.intersection(
-                    map(consult.normalize_provider, (instance, *families))
-                ):
-                    continue
-                if why := account(said, instance, model, now, READER_LIMIT):
-                    trouble.add(why)
-                    if (
-                        amount := used(said, instance, model, now)
-                    ) is not None and amount >= READER_LIMIT:
-                        if until := _until(said, instance, model, READER_LIMIT):
-                            resets.append(until)
-                    continue
+                spec = next((x for x in fits if x[1] == model), fits[0])
+                same = instance == provider
+                level, options = spec[4:]
+                if named:
+                    options = {**prefer.get("options", {}), **options}
+                if "tiers" not in row:
+                    options = {**row.get("options", {}), **options}
+                else:
+                    options = catalog.reader_options(
+                        options, level, row["effort"], row["tiers"], same
+                    )
+                    if options is None:
+                        continue
+                target = {
+                    "providerInstanceId": instance,
+                    "model": model,
+                    "options": options,
+                }
                 chosen.append(
                     _Choice(
                         machine,
                         matched["id"],
                         target,
-                        preferred and index == 0,
-                        index,
+                        priority=0 if named else 2 if same else 1,
                         owner=wish.covers(wanted) and instance == wish.provider,
                     )
                 )
         if not chosen:
-            reason = (
-                "; ".join(sorted(trouble))
-                or "check the review policy and machine offers"
-            )
-            return Place(
-                until=min(resets, default=0.0),
-                why=screen.line("No independent reader available. " + reason, HINT),
-            )
+            return Place()
         key = places_trip.key(now)
         choice = _reserve(
             config, all_, here, chosen, now, key, reading=True, allow_busy=True
         )
         return Place(choice.machine, choice.project, choice.target, reservation=key)
-    except Stays as no:
-        return Place(why=str(no))
+    except Stays:
+        return Place()
     except (TypeError, KeyError, *neighbours.broken()):
-        return Place(
-            why="could not verify the project, review policy or current account limits"
-        )
+        return Place(why="could not verify the project or the offered readers")
 
 
 def _helper_model(target: Row, parent: Row) -> Row:
