@@ -53,10 +53,10 @@ _SKIPPED: Final = ("CloudStorage", "Mobile Documents")
 
 class Rule(NamedTuple):
     owner: str
-    # Whether it comes back by itself, or can be made or fetched again: yes, no or partly.
     again: str
-    # From the root, or below the home folder with ~/. A * stands for one name.
+    """Whether it comes back by itself, or can be made or fetched again: yes, no or partly."""
     paths: tuple[str, ...]
+    """From the root, or below the home folder with `~/`. A `*` stands for one name."""
 
 
 RULES: Final = (
@@ -126,18 +126,18 @@ class _Node(NamedTuple):
 
 
 class Settings(NamedTuple):
-    # Whose a folder is.
     owners: dict[str, str]
+    """Whose a folder is."""
 
 
 def settings(config: paths.HarnessPaths) -> Settings:
     """What disk.toml says of this machine. It is a file of its own, because an older harness beside this one refuses
-    host.toml with a part that it does not know."""
+    host.toml with a part that it does not know. `clean` is what an older version asked here. The temporary folder is cleared
+    every hour on every machine now."""
     raw = host.read(config.disk_toml)
     try:
         said: Any = tomllib.loads(raw.decode("utf-8")) if raw is not None else {}
         named: Any = said.pop("owners", {})
-        # What an older version asked here. The temporary folder is cleared every hour on every machine now.
         said.pop("clean", None)
         if said:
             raise ValueError
@@ -152,13 +152,13 @@ def settings(config: paths.HarnessPaths) -> Settings:
 
 
 def rules(config: paths.HarnessPaths) -> list[Rule]:
-    """The rules of the harness, the projects of T3, and a person's own words."""
+    """The rules of the harness, the projects of T3, and a person's own words. The home folder as a project would claim all that
+    nobody claims."""
     from harness_core import threads
 
     found = [*RULES]
     projects, _ = threads.for_work()
     for _, at in projects:
-        # The home folder as a project would claim all that nobody claims.
         if Path(at) not in (config.home, Path("/")):
             found.append(_project(at, config.home))
     for at, name in settings(config).owners.items():

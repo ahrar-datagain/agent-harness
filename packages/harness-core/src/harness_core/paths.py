@@ -122,7 +122,8 @@ def _xdg(env: Mapping[str, str], var: str, default: Path | None) -> Path | None:
 
 
 def _required(path: Path | None) -> Path:
-    assert path is not None  # the callers pass a default
+    """For callers that pass a default."""
+    assert path is not None
     return path
 
 
@@ -257,12 +258,11 @@ def resolve(
     state_dir: str | None = None,
 ) -> HarnessPaths:
     """The harness's directories from the environment. ``state_dir`` is the user's ``[paths] state_dir`` (it replaces
-    the whole harness state directory; ``~/`` is the home)."""
+    the whole harness state directory; ``~/`` is the home). The user selects the base of the settings, so links in that one are
+    followed. The harness's own folder beneath it stays as it is, so private file checks can still reject links inside it."""
     environ: Mapping[str, str] = os.environ if env is None else env
     kind = current_platform(platform)
     home = _home(environ).resolve()
-    # The user selects this base. Keep the application tree beneath it
-    # unresolved so private file checks can still reject links inside it.
     config = (
         _required(_xdg(environ, "XDG_CONFIG_HOME", home / ".config")).resolve() / APP
     )

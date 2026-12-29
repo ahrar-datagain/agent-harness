@@ -758,7 +758,7 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
     plan, last = its.plan(now(lead), unit), its.of(piece.tip)
     named = plan.target if plan and plan.target != ANY and not another(*by, plan.target) else {}  # fmt: skip
     led = str(named.get("providerInstanceId", ""))
-    failed = {one.model.partition("/")[0]: one.when for one in before if one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
+    failed = {one.model.partition("/")[0]: one.ended for one in before if one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
     verdicts = [one for one in before if one.state in (GO, FIX)]
     had = [one for one in before if one.reader[1].startswith(OURS) and (not plan or one.when > plan.when)]  # fmt: skip
     last_ = {one.reader: one for one in before}

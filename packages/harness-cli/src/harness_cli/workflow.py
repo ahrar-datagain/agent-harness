@@ -182,6 +182,7 @@ def run_lock(argv: Sequence[str]) -> int:
 
 
 def run_migration(argv: Sequence[str]) -> int:
+    """If one repository can't be read, that is a failure only for whoever has asked for that one alone."""
     if [*argv] == ["answer"]:
         return migration_giver.serve()
     sub_common = argparse.ArgumentParser(add_help=False)
@@ -347,7 +348,6 @@ def run_migration(argv: Sequence[str]) -> int:
         {"repo": repo.name, "why": parity.said_of(repo, exc)}
         for repo, exc in broken.items()
     ]
-    # Whoever has asked for that one alone has got nothing.
     code = 1 if unread and repo_rel else 0
     if as_json:
         said = {"workspace": str(ws), "migrations": items, "maps": maps}

@@ -44,6 +44,7 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.broad_git_stage",
     "arch.conflict_marks",
     "arch.comment",
+    "arch.travels_without",
 )
 
 _MODEL_VERSION = re.compile(
@@ -1005,15 +1006,7 @@ def scan_paths(
     if TRAVELS not in cfg.disabled_rules:
         from harness_core import travels
 
-        findings += [
-            SensorFinding(
-                TRAVELS,
-                gap.path,
-                gap.line,
-                gap.says,
-                f"Add it to the list that [travels] in {travels.SETTINGS} names. If this line never runs there, it goes into the function that needs it, and why into [travels.stays].",
-            )
-            for gap in travels.gaps(ws, {*rel_paths})
-        ]
+        gaps = travels.gaps(ws, {*rel_paths})
+        findings += [SensorFinding(TRAVELS, *gap) for gap in gaps]
 
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))

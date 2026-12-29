@@ -126,12 +126,13 @@ def _parents(world: desk.World, *also: Address) -> None:
 
 
 def _lead(state: Path, world: desk.World, mine: Address, given: Address | None) -> tuple[str, Address]:  # fmt: skip
+    """A new writer can come before its first list, so its repositories are looked up here, and those of the given lead may be
+    at an earlier address. If a ticket has started the thread, whoever leads the project may have come since, and until then its
+    words stand in the ticket."""
     if given and not world.repos.get(mine):
-        # A new writer can precede its first list. The recipient's repositories may be at an earlier address.
         world.repos[mine], world.known = desk.works_in(Path.cwd()), None
     title, lead = desk.lead_of(state, world, mine)
     if (made := mine[1].startswith(desk.MADE)) and lead in (None, desk.NOBODY):
-        # A ticket has started it. Whoever leads the project may have come since, and until then its words stand in the ticket.
         lead = ticket_starts.leads_of(world, desk.works_in(Path.cwd())) or desk.NOBODY
     lead = given or lead
     if not lead or (lead == desk.NOBODY and not made):
@@ -614,9 +615,9 @@ def _handed_in(line: desk.Line) -> tuple[Address, str, str]:
 
 
 def _world(state: Path, mine: Address) -> desk.World:
+    """A person has perhaps just settled a lead, so that is asked anew. If T3 can't say more, it isn't known."""
     world = desk.world(state, mine[0])
     if not mine[1]:
-        # A person has perhaps just settled a lead. If T3 can't say more, it isn't known.
         who_hears.fresh(world)
     return world
 
@@ -667,13 +668,13 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
 
 
 def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    """The same word once more is no news later, so what could not go on the last time is said here."""
     whose = {name.lower(): (instance, name) for instance, name in goes_on.NAMES.items()}
     instance, name = whose[opts.with_]
     asks, not_ = desk.go_on(state, _world(state, mine), mine, opts.ids, instance, now)  # fmt: skip
     desk.spread(state, now)
     units = ", ".join(dict.fromkeys(ask.unit for ask in asks))
     out = f"{units}: from their own machine, at most {goes_on.MOST} in a minute, with {name}. If it has no room, or a conversation holds something like a secret, your desk says so."
-    # The same word once more is no news later, so this is said here.
     again = [f"{ask.unit} could not when that was said before: {ask.text}." for ask in asks if f"{goes_on.SAID}{name}," in ask.text]  # fmt: skip
     return {"ok": True, "ids": [ask.id for ask in asks], "with": instance}, [out, *again, *(f"Not {one}" for one in not_)]  # fmt: skip
 

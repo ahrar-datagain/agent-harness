@@ -52,7 +52,7 @@ def _fast_read_json(path: Path) -> dict[str, Any]:
 
 
 def _stripe(slot: Path) -> Path:
-    # Bounded permanent lock files even with many short-lived native sessions.
+    """Only a few lock files that stay, however many short sessions come and go."""
     return slot.parent / (".slot-" + slot.stem[:2] + ".lock")
 
 
@@ -138,7 +138,8 @@ def remember_target(
 
 
 def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
-    """Only explicit GC visits other threads. Recheck age under the writer's lock."""
+    """Only explicit GC visits other threads. Recheck age under the writer's lock. A session that ends meanwhile has taken its
+    own file away."""
     root = config.state / "radar/watchdog"
     if not root.is_dir():
         return 0
@@ -168,7 +169,7 @@ def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
                     path.unlink()
             total += 1
         except FileNotFoundError:
-            continue  # Concurrent SessionEnd already reclaimed this file.
+            continue
     return total
 
 

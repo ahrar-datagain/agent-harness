@@ -136,7 +136,8 @@ def _key(config: paths.HarnessPaths) -> str:
 
 
 def _wrong_words(call: Call) -> str:
-    """What is wrong with what was asked for, before anything is read or copied."""
+    """What is wrong with what was asked for, before anything is read or copied. A prefix may end anywhere in the printed ID,
+    also at a dash."""
     if not re.fullmatch(r"(?=.{4,48}$)[a-z0-9]+(-[a-z0-9]+)*", call.subject):
         return "A subject has 4 to 48 small letters, digits and single hyphens."
     if _DATE.search(call.subject):
@@ -153,7 +154,6 @@ def _wrong_words(call: Call) -> str:
         key, colon, prefix = value.partition(":")
         if not colon or not colophon_tickets.ISSUE_KEY_RE.fullmatch(key):
             return "Use --shows KEY:OUTCOME, for example --shows SHOP-5:9bd6d814."
-        # A prefix may end anywhere in the printed UUID, including at a dash.
         shape = re.sub(r"[0-9a-fA-F]", "0", prefix)
         if len(prefix) < 8 or not str(UUID(int=0)).startswith(shape):
             return (
@@ -168,14 +168,14 @@ def _wrong_words(call: Call) -> str:
 
 
 def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
-    """Resolve object prefixes directly. A branch or tag with a hexadecimal name is no build."""
+    """Resolve object prefixes directly. A branch or tag with a hexadecimal name is no build. The first line of the page's words
+    has its markup, so only the two readings of the text count. A shorter number printed there must itself identify this
+    build."""
     requested = {name.lower() for name in call.ran}
     if not requested:
         return []
-    # The first line includes the markup. Only the two readings of the page text count.
     words = walk.words["index.html" + ONE_LINE].partition("\n")[2]
     named = set(re.findall(r"\b[0-9a-f]{7,64}\b", words.lower()))
-    # A shorter number printed on the page must itself identify this build.
     prefixes = requested | {
         n[:i] for n in requested for i in range(7, len(n)) if n[:i] in named
     }
@@ -251,7 +251,8 @@ def _reuse_pins(
     shows: list[Row],
 ) -> None:
     """Choose pins for one ticket revision. Colophon hides removed links and never reuses
-    their IDs. A repeat keeps its old ID. A different page renews a standing pin."""
+    their IDs. A repeat keeps its old ID. A different page renews a standing pin. An absent link may still be in flight: without
+    an unlink since its first declaration both versions must use the same ID."""
     links: dict[str, Row] | None = None
     removed = 0
     for one in shows:
@@ -263,8 +264,6 @@ def _reuse_pins(
         if not keep:
             if links is None:
                 page, links = _ticket_rows(key, workspace, one["version"])
-                # An absent link may still be in flight. No unlink since its first
-                # declaration means both versions must use the same ID.
                 history = page["history"]
                 removed = next((h["issue_version"] for h in history if h["removed"]), 0)
                 if not removed and page.get("history_next"):
@@ -325,6 +324,8 @@ def _local_proof(call: Call, walk: Walk) -> _Requested:
 
 
 def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str], None], site: str, unchanged: str) -> Row:  # fmt: skip
+    """Which outcomes the walk shows and which builds ran. The links of one ticket are read at the same revision, before the
+    next ticket."""
     if not request.outcomes and not request.builds:
         return {}
     shows: list[Row] = []
@@ -351,7 +352,6 @@ def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str],
                         f"--shows {key}:{prefix} needs at least eight letters of exactly one current outcome of {key}.\n{available}"
                     )
                 chosen.add(matches[0])
-            # Read the links at this revision before looking at another ticket.
             selected = [
                 dict(
                     ticket=key,
@@ -926,6 +926,12 @@ def _run(
     result: dict[str, Any],
     say: Callable[[str], None],
 ) -> Service:
+    """Comparing recordings can take minutes, so the ticket is read only afterwards, before anything is sent. First goes every
+    recording, whole and open to nobody else than its walk, then the page that shows them. The record of one that was refused is
+    kept for whoever cleans up, and without files it can never claim an address. An address that somebody made meanwhile is
+    recognised next time only by what is in it. In the end the site is looked at once more, because somebody can open, end or
+    change an address while its files are read. The result is kept before it is said, and without the list of files: that is
+    true now, and not when it is read again."""
     rules = _screen(call, walk, say)
     request = _local_proof(call, walk)
     service = Service(call.config, call.stopping)
@@ -955,7 +961,6 @@ def _run(
         if LINES in now.removed:
             there = read_lines(service.text(f"sites/{site['id']}/files/{LINES}"))
     now = _together(now, recordings.against(there))
-    # Comparing recordings can take minutes. Read the ticket only afterwards, before sending anything.
     counts = [len(now.added), len(now.changed), len(now.removed)]
     unchanged = "" if any(counts) else now.version
     proof = _proof(
@@ -993,7 +998,6 @@ def _run(
         f" against version {number(site, now.version)}" if site and now.version else ""
     )
     say("Changes{}: {} added, {} changed, {} removed".format(old, *counts))
-    # Of a walk that is new here, every file is an added one. That needs no list.
     for mark, some in (("+", now.added), ("~", now.changed), ("-", now.removed)):
         for name in some if now.version else ():
             say(f"  {mark} {name}")
@@ -1010,7 +1014,6 @@ def _run(
     save = partial(receipts.save_walk, call.config, call.workspace, call.subject)
     row = save(record)
     done, before = "Already there", site
-    # First every recording, whole and open to nobody else than its walk. Then the page that shows them.
     with recordings.open_alone(there, result["open_alone"]):
         try:
             if recordings.missing:
@@ -1026,7 +1029,6 @@ def _run(
                 site = _send(call, service, before, walk, rules)
         except Refused:
             if recordings.arrived:
-                # Kept for whoever cleans up. Without files it can never claim an address.
                 save(record | recordings.record(last) | {"files": {}}, row=row)
             else:
                 result["state"] = "not_sent"
@@ -1034,7 +1036,6 @@ def _run(
             raise
         record |= recordings.record(last)
         if done == "Sent":
-            # An address that somebody made meanwhile is recognised next time only by what is in it.
             is_same = (
                 site["id"] == before["id"] if before else len(site["versions"]) == 1
             )
@@ -1069,7 +1070,6 @@ def _run(
         f"Read back: {len(walk.files)} of {len(walk.files)} files are there, unchanged."
     )
     tried = _try_doors(service, site, pages, recordings, call.everyone)
-    # Looked at once more: somebody can open, end or change an address while its files are read.
     before = site
     site = service.json(f"sites/{site['id']}")
     if (
@@ -1103,7 +1103,6 @@ def _run(
     told.append(
         f"Nothing was deleted. Record: harness ui status --receipt walk-{call.subject}"
     )
-    # Kept before it is said. The list of files is not kept: it is true now, and not when it is read again.
     proven = f"Proven on {day(datetime.now().astimezone().isoformat())}."
     again = (
         "For a fresh list of files you may delete, run harness ui publish again without --shows or --ran. "
