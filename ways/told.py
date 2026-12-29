@@ -173,7 +173,6 @@ try:
     colophon.write_text(f'''#!{sys.executable}
 import shutil, sys
 match sys.argv[1:]:
-    case ["help", *_]: print("colophon project view put KEY KIND --file FILE")
     case ["project", "view", "put", _, kind, "--file", file, *_]: print("{{}}", shutil.copy(file, {str(page)!r} + "/" + kind) and "")
     case ["issue", "list", *_]: print("[]")
     case _: sys.exit("no answer")
