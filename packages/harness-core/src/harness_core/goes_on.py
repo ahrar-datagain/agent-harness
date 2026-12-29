@@ -380,7 +380,7 @@ def _seconds(said: object) -> float:
 _READS: Final = re.compile(
     r"""^\W*(?:(?:outside|second|final|last|fresh|independent|cross-provider)\s+)*
         (?:review(?:er|s)?|readers?|reading|reads|evaluation|attack)\b(?!['’]s)
-      | ·\s*reads\b
+      | ^\W*read\s*· | ·\s*reads\b
       | \b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
         (?:reads|readers?|reviews?|reviewer|challenges|judges|evaluates)\b
       | ·\s*(?:outside|independent)\s+reader\b(?!['’]s)
@@ -388,7 +388,9 @@ _READS: Final = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _WRITES: Final = re.compile(
-    r"(?:^[^·]*\b|(?:[·,:(&]|\band|\bthen)\s*)(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?|build(?:s|ing)?|writes?)\b(?!\s+nothing\b)",
+    r"^(?!\W*(?:reader\s+of|reviews?|reads)\b)[^·]*\b(?:fix|repair)\b|"
+    r"(?:^|[·,;:/(&–—-]|\b(?:and|then|also|but)\b)\s*(?:\w+ly\s+)?"
+    r"(?:fix(?:es|ed|ing)?|(?:mend|repair)(?:s|ed|ing)?|(?:re)?build(?:s|ing)?|writ(?:es?|ing))\b(?!\s+nothing\b)",
     re.IGNORECASE,
 )
 _PINNED: Final = re.compile(
@@ -403,6 +405,8 @@ _READER: Final = "it is a reader, which must not run on the provider of whoever 
 
 def reads(title: str) -> bool:
     """Whether a thread with this title only reads what others have written."""
+    if re.match(r"^reading [0-9a-f]{8} · ", title):
+        return True
     return bool(_READS.search(title) and not _WRITES.search(title))
 
 
