@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final, NamedTuple
 
 from harness_core import desk, migration_view, neighbours, older, older_read, pieces, readings, t3_runs, threads, who_hears
@@ -17,8 +17,8 @@ _R: Final = "orchestration_v2_projection_runs"
 _M: Final = "orchestration_v2_projection_messages"
 _P: Final = "projection_projects"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _T: dict.fromkeys(("thread_id", "project_id", "deleted_at"), "TEXT"),
-    _P: dict.fromkeys(("project_id", "title", "deleted_at"), "TEXT"),
+    _T: dict.fromkeys(("thread_id", "project_id", "deleted_at", "payload_json"), "TEXT"),
+    _P: dict.fromkeys(("project_id", "title", "deleted_at", "workspace_root"), "TEXT"),
     _R: dict.fromkeys(("thread_id", "run_id", "payload_json", "status", "completed_at"), "TEXT") | {"ordinal": "INTEGER"},
     _M: dict.fromkeys(("thread_id", "run_id", "message_id", "role", "created_at", "payload_json"), "TEXT") | {"streaming": "INTEGER"},
 }
@@ -27,7 +27,8 @@ _INDEXES: Final = {
     _M + "_thread_created_idx": ("thread_id", "created_at", "message_id"),
 }
 _FINAL: Final = f"""
-    SELECT t.thread_id, p.project_id, p.title, r.run_id, r.ordinal, r.status, json_extract(r.payload_json, '$.startedAt'),
+    SELECT t.thread_id, p.project_id, p.title, p.workspace_root, json_extract(t.payload_json, '$.worktreePath'),
+           r.run_id, r.ordinal, r.status, json_extract(r.payload_json, '$.startedAt'),
            json_extract(m.payload_json, '$.text'), a.message_id, CASE WHEN NOT a.streaming THEN json_extract(a.payload_json, '$.text') END
       FROM json_each(?) k CROSS JOIN {_T} t ON t.thread_id = k.value
       JOIN {_P} p ON p.project_id = t.project_id AND p.deleted_at IS NULL
@@ -85,7 +86,19 @@ def agrees(order: Order, id_: str, answer: str) -> bool:
     return verdict.state == order.state and recorded(verdict.found, order.findings)
 
 
-def _matches(order: Order, project: str, answer: str, wanted: Mapping[str, str]) -> list[str]:
+def relative(path: str, roots: Collection[str]) -> str | None:
+    if not path:
+        return path
+    file = PurePosixPath(path)
+    if ".." in file.parts or str(file) != path:
+        return None
+    if not file.is_absolute():
+        return path
+    paths = {str(file.relative_to(root)) for root in roots if root and root != "/" and file.is_relative_to(root)}
+    return paths.pop() if len(paths) == 1 else None
+
+
+def _matches(order: Order, project: str, answer: str, wanted: Mapping[str, str], roots: Collection[str] = ()) -> list[str]:
     clean = pieces.prose(answer)
     found: list[str] = []
     for section in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH):
@@ -100,7 +113,8 @@ def _matches(order: Order, project: str, answer: str, wanted: Mapping[str, str])
                 number = older.number(project, item.piece or order.ticket or order.unit, what)
             else:
                 number = older.number("", item.path, item.line, what)
-            if number in wanted and _entry(item.weight, what, item.path, item.line) == wanted[number]:
+            path = relative(item.path, roots)
+            if path is not None and number in wanted and _entry(item.weight, what, path, item.line) == wanted[number]:
                 found.append(number)
     return found
 
@@ -116,7 +130,7 @@ def answered(ask: Row) -> Row:
     found: Row = {}
     records: Row = {}
     last = ""
-    for name, project, title, run, ordinal, status, start, prompt, message, answer in rows:
+    for name, project, title, root, checkout, run, ordinal, status, start, prompt, message, answer in rows:
         prompt = prompt or ""
         again = prompt.startswith(who_hears.OURS) and prompt.endswith("Write it again in its form, under the same heading.")
         id_ = last if again else readings.marked(prompt) if prompt.startswith("[reading ") else ""
@@ -141,8 +155,8 @@ def answered(ask: Row) -> Row:
             records.setdefault(id_, []).append([run, prompt, answer])
         if not agrees(order, id_, answer):
             continue
-        matches = _matches(order, threads.one_line(title, 80), answer, ask["wanted"])
-        stamp = digest([project, run, ordinal, prompt, message, answer, previous])
+        matches = _matches(order, threads.one_line(title, 80), answer, ask["wanted"], (root, checkout))
+        stamp = digest([project, root, checkout, run, ordinal, prompt, message, answer, previous])
         found[id_] = [[number, stamp] for number in matches]
     if ask.get("history"):
         return {"request": digest(ask), "records": {key: records[key] for key in found if key in records}, "last": last}
