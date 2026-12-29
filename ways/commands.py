@@ -124,7 +124,11 @@ harness("numbers", "numbers", "count")
 harness("numbers", "numbers")
 harness("numbers", "numbers", "--json")
 
-history.with_name("rules.md").write_text("# General rules\n\n## Work\n\n- Work by path.\n  <!-- why: shared files | whose: the owner -->\n\n<!-- end -->\n")
+history.with_name("rules.md").write_text(
+    "# General rules\n\n## Work\n\n- Work by path.\n  <!-- why: shared files | whose: the owner -->\n\n"
+    "- Check which files the other writer owns.\n  <!-- why: overlapping changes | whose: the lead | when: delegate, edit -->\n\n<!-- end -->\n"
+)
 history.with_name("starts.toml").write_text(f'provider = "codex"\nuntil = 2099-01-01T00:00:00+05:30\n[repos]\n"{own_changes.identity(SHOP)}" = "Shop"\n')
 harness("rules", "rules", "show", "--for", "codex")
 harness("rules", "rules", "show", "--for", "leads")
+harness("rules", "rules", "why", "other writer")

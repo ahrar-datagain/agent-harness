@@ -92,7 +92,7 @@ def main(argv: Sequence[str] | None = None, *, typed: str = "") -> int:
     config = paths.resolve()
     try:
         return _does(config, args, given, typed)
-    except (Wrong, HarnessError, OSError) as exc:
+    except (Wrong, UnicodeDecodeError, HarnessError, OSError) as exc:
         print(render(exc) if isinstance(exc, HarnessError) else f"It didn't work: {exc}.", file=sys.stderr)
         return 1
 
