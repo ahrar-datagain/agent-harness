@@ -80,13 +80,11 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             del told[code]
         for one in found.values():
             kind = desk.WORD if one.code.startswith(_QUESTIONS) else desk.STUCK
-            unit = "OUR MACHINES" if one.about else one.folder.name if one.folder else "THE HARNESS"  # fmt: skip
-            if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):  # fmt: skip
+            unit = "OUR MACHINES" if one.about else one.folder.name if one.folder else "THE HARNESS"
+            if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):
                 told[one.code] = one.text
     at = now - SOON_S + SETTLED_S if slept else now
-    files.atomic_write(
-        file, json.dumps({"at": at, "told": told, "noticed": why}).encode()
-    )
+    files.atomic_write(file, json.dumps({"at": at, "told": told, "noticed": why}).encode())
     ways_pictures.expire(config, now)
     ways_try.clear(config)
     if slept:
@@ -102,11 +100,9 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
     found = {code: same[0] for code, same in kinds.items()}
     for code, same in kinds.items():
         if len(same) > 1:
-            more = (
-                f" That is one of {len(same)} like it. `harness doctor` shows them all."
-            )
+            more = f" That is one of {len(same)} like it. `harness doctor` shows them all."
             text, room = same[0].text, desk.LETTERS - len(more)
-            found[code] = same[0]._replace(text=f"{text if len(text) <= room else f'{text[: room - 1]}…'}{more}")  # fmt: skip
+            found[code] = same[0]._replace(text=f"{text if len(text) <= room else f'{text[: room - 1]}…'}{more}")
     return found
 
 
@@ -120,16 +116,16 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     open_ = late.said(config).get(here, {}).get("threads", {})
     used = _used([id_ for id_, one in open_.items() if one["last"] > since])
     kept = [asdict(one) | {"section": MACHINES} for one in onboarding.history_checks()]
-    for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):  # fmt: skip
+    for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):
         code, step = str(one["code"]), str(one["next"])
-        if one["state"] not in ("you", "fix") or one["note"] or one["section"] in ("checkout", "workspace"):  # fmt: skip
+        if one["state"] not in ("you", "fix") or one["note"] or one["section"] in ("checkout", "workspace"):
             continue
         if code == "t3.vault":
             continue
         of = {_OF[part] for part in code.split(".") if part in _OF}
         if not (of & used if of else used or one["section"] != "t3"):
             continue
-        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith(("rules.", late.HOOK)) else MACHINES  # fmt: skip
+        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith(("rules.", late.HOOK)) else MACHINES
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
         if code.startswith(versions.BEHIND):
@@ -138,27 +134,23 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
                 yield Line(code, "", f"{one['message']} {step}")
             continue
         if code.startswith(late.SILENT):
-            found = {who_hears.leads_part(config.state, about): about for about in ("", MACHINES)}  # fmt: skip
-            read = {whom[0]: about for whom, about in found.items() if whom and whom[0] != code.removeprefix(late.SILENT)}  # fmt: skip
+            found = {who_hears.leads_part(config.state, about): about for about in ("", MACHINES)}
+            read = {whom[0]: about for whom, about in found.items() if whom and whom[0] != code.removeprefix(late.SILENT)}
             if not read or (last := [*read][-1]) != here:
                 continue
             about = read[last]
-        step = (
-            step
-            if len(step) < desk.LETTERS / 2
-            else f"On {at}, `harness doctor` says how."
-        )
+        step = step if len(step) < desk.LETTERS / 2 else f"On {at}, `harness doctor` says how."
         yield Line(_id(code), about, _fits(f"On {at}: {one['message']}", step))
     for id_, root in threads.for_work()[0]:
         if Path(root).is_dir():
             for kind, text in radar.troubles(config, Path(root)).items():
-                yield Line(_id(f"project.{id_}.{kind}"), "", f"On {at}, {Path(root).name}: {text}"[: desk.LETTERS], Path(root))  # fmt: skip
+                yield Line(_id(f"project.{id_}.{kind}"), "", f"On {at}, {Path(root).name}: {text}"[: desk.LETTERS], Path(root))
     try:
         for key, root, text in project_views.still(config.state, time.time()):
-            yield Line(f"views.still.{key}", "", _fits(text, f"On {at}, `harness desk graph --send` sends it now or says why not."), root)  # fmt: skip
+            yield Line(f"views.still.{key}", "", _fits(text, f"On {at}, `harness desk graph --send` sends it now or says why not."), root)
     except (HarnessError, sqlite3.Error, OSError, ValueError, LookupError) as exc:
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-        yield Line("views.still", "", f"On {at} nobody can say whether the pages of the projects stand still ({why}).")  # fmt: skip
+        yield Line("views.still", "", f"On {at} nobody can say whether the pages of the projects stand still ({why}).")
 
 
 def _fits(text: str, step: str) -> str:
@@ -180,6 +172,6 @@ def _used(ids: list[str]) -> set[str]:
     runs = "orchestration_v2_projection_runs"
     columns: dict[str, str] = {"thread_id": "TEXT", "provider_instance_id": "TEXT"}
     index = {f"{runs}_thread_instance_idx": tuple(columns)}
-    ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {runs}_thread_instance_idx ON r.thread_id = k.value"  # fmt: skip
+    ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {runs}_thread_instance_idx ON r.thread_id = k.value"
     with t3_runs.table_reader({runs: columns}, index, functions=()) as db:
-        return {str(one).split("_")[0] for (one,) in db.execute(ask, (json.dumps(ids),))}  # fmt: skip
+        return {str(one).split("_")[0] for (one,) in db.execute(ask, (json.dumps(ids),))}

@@ -50,9 +50,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         ),
         "ordinal": "INTEGER",
     },
-    _REQUESTS: dict.fromkeys(
-        ("thread_id", "status", "kind", "payload_json", "created_at"), "TEXT"
-    ),
+    _REQUESTS: dict.fromkeys(("thread_id", "status", "kind", "payload_json", "created_at"), "TEXT"),
     _THREADS: {"thread_id": "TEXT", "payload_json": "TEXT"},
 }
 _TITLES: Final = {_THREADS: {"thread_id": "TEXT", "title": "TEXT"}}
@@ -142,11 +140,7 @@ def observed(config: HarnessPaths, runs: list[Row]) -> list[Row]:
     return [
         {
             "name": _name(r.get("label") or r.get("for"), rules, "run"),
-            **(
-                {"seconds": age}
-                if type(age := r.get("since_s")) is int and age >= 0
-                else {}
-            ),
+            **({"seconds": age} if type(age := r.get("since_s")) is int and age >= 0 else {}),
         }
         for r in runs
     ]
@@ -158,18 +152,14 @@ def _t3(out: Row, ids: list[str]) -> dict[str, str]:
     if ids:
         columns[_THREADS] = {**columns[_THREADS], **_TITLES[_THREADS]}
     try:
-        with t3_runs.table_reader(
-            columns, _INDEXES, functions=functions, queries=("candidates",), wait=0
-        ) as db:
+        with t3_runs.table_reader(columns, _INDEXES, functions=functions, queries=("candidates",), wait=0) as db:
             out.update(_agents(db))
             return dict(db.execute(_BY_ID, (json.dumps(ids),))) if ids else {}
     except HarnessError as exc:
         if exc.code != "t3_run_schema" or not ids:
             raise
     try:
-        with t3_runs.table_reader(
-            _COLUMNS, _INDEXES, functions=functions, queries=("candidates",), wait=0
-        ) as db:
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions, queries=("candidates",), wait=0) as db:
             out.update(_agents(db))
     except HarnessError:
         with t3_runs.table_reader(_TITLES, {}, functions=(), wait=0) as db:
@@ -199,9 +189,7 @@ def _who(state: Path, now: float, rules: leak.Ruleset | None) -> Row:
     return out
 
 
-def _runs(
-    config: HarnessPaths, now: float, rules: leak.Ruleset | None
-) -> list[Row] | None:
+def _runs(config: HarnessPaths, now: float, rules: leak.Ruleset | None) -> list[Row] | None:
     folder = config.state / "room" / "1"
     if config.platform != "linux" or not (folder / "runs").is_dir():
         return None
@@ -217,11 +205,7 @@ def _runs(
 
 def _room(models: Row, checked: float, now: float) -> Row:
     unknown = {"state": "unknown"}
-    if (
-        not models
-        or type(checked) not in (int, float)
-        or not 0 <= now - checked <= limits_read.OLD_S
-    ):
+    if not models or type(checked) not in (int, float) or not 0 <= now - checked <= limits_read.OLD_S:
         return unknown
     blocked: list[float] = []
     resets: list[float] = []
@@ -229,11 +213,7 @@ def _room(models: Row, checked: float, now: float) -> Row:
     room = missing = False
     for windows in models.values():
         amount = roster_advice.available(windows, checked, now, limits_read.OLD_S)
-        if any(
-            type(n) not in (int, float) or not math.isfinite(n)
-            for w in windows
-            for n in w
-        ):
+        if any(type(n) not in (int, float) or not math.isfinite(n) for w in windows for n in w):
             missing = True
             continue
         resets.extend(end for _, end in windows if now < end < neighbours_list.LATEST)
@@ -260,9 +240,7 @@ def providers(offer: Mapping[str, Any], now: float) -> Row:
     for provider, name in goes_on.NAMES.items():
         try:
             if provider in offer.get("providers", ()):
-                found[name] = _room(
-                    offer["capacity"][provider], offer["read"][provider], now
-                )
+                found[name] = _room(offer["capacity"][provider], offer["read"][provider], now)
         except _UNREADABLE:
             found[name] = {"state": "unknown"}
     return found
@@ -285,45 +263,26 @@ def render(activity: Mapping[str, Any]) -> str:
         return text or (empty if key in activity else "unknown")
 
     def items(key: str) -> str:
-        return ", ".join(
-            f"{row['name']} {row['seconds']:g}s"
-            if "seconds" in row
-            else f"{row['name']} (time unknown)"
-            for row in activity.get(key, ())
-        )
+        return ", ".join(f"{row['name']} {row['seconds']:g}s" if "seconds" in row else f"{row['name']} (time unknown)" for row in activity.get(key, ()))
 
     def agents(key: str) -> str:
         counts = activity.get(key, {})
         return section(
             key,
-            ", ".join(
-                f"{count} {name}"
-                if name != "unknown"
-                else f"{count} (provider unknown)"
-                for name, count in counts.items()
-            ),
+            ", ".join(f"{count} {name}" if name != "unknown" else f"{count} (provider unknown)" for name, count in counts.items()),
         )
 
     rooms: list[str] = []
     for name, row in activity.get("providers", {}).items():
         reset = day(row["reset"]) if row.get("reset") else "unknown"
-        what = (
-            "room after"
-            if row["state"] == "full" and row.get("reset")
-            else "next reset"
-        )
-        when = (
-            f" ({what} {reset})"
-            if row["state"] != "unknown" or row.get("reset")
-            else ""
-        )
+        what = "room after" if row["state"] == "full" and row.get("reset") else "next reset"
+        when = f" ({what} {reset})" if row["state"] != "unknown" or row.get("reset") else ""
         rooms.append(f"{name} {row['state']}{when}")
     return " · ".join(
         (
             "running agents " + agents("agents"),
             "requested " + agents("requested"),
-            "CPU last hour (completed Claude commands only) "
-            + section("top", items("top"), "none measured"),
+            "CPU last hour (completed Claude commands only) " + section("top", items("top"), "none measured"),
             "heavy runs since launch " + section("runs", items("runs")),
             "providers " + (", ".join(rooms) or "unknown"),
         )

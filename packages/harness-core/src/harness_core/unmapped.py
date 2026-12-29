@@ -58,9 +58,7 @@ def _cache_db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
 
 
 @contextmanager
-def _open_cache_db(
-    config: paths.HarnessPaths, workspace: Path, *, write: bool = False
-) -> Any:
+def _open_cache_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> Any:
     path = _cache_db_path(config, workspace)
     if not write and not path.is_file():
         yield None
@@ -104,9 +102,7 @@ def _files(repo: Path, suffixes: tuple[str, ...]) -> Iterator[Path]:
         raise error
 
     for folder, dirs, names in repo.walk(on_error=fail):
-        dirs[:] = [
-            d for d in dirs if d not in _SKIP and not (folder / d / ".git").exists()
-        ]
+        dirs[:] = [d for d in dirs if d not in _SKIP and not (folder / d / ".git").exists()]
         for name in names:
             if name.endswith(suffixes):
                 path = folder / name
@@ -119,12 +115,7 @@ def declared_tests(policy: verify_policy.VerifyPolicy) -> set[str]:
 
 
 def is_source(path: Path, declared: set[str]) -> bool:
-    return (
-        path.name.endswith(SOURCE_SUFFIXES)
-        and not verify.is_test_file(path)
-        and path.name != "conftest.py"
-        and path.as_posix() not in declared
-    )
+    return path.name.endswith(SOURCE_SUFFIXES) and not verify.is_test_file(path) and path.name != "conftest.py" and path.as_posix() not in declared
 
 
 @workspace_policy.only_shows()
@@ -133,11 +124,7 @@ def inventory(ws: Path) -> dict[str, Any]:
     declared = declared_tests(policy)
 
     def untested(repo: Path) -> list[str]:
-        sources = [
-            path.as_posix()
-            for path in _files(repo, SOURCE_SUFFIXES)
-            if is_source((repo / path).relative_to(ws), declared)
-        ]
+        sources = [path.as_posix() for path in _files(repo, SOURCE_SUFFIXES) if is_source((repo / path).relative_to(ws), declared)]
         return verify.select_tests(ws, repo, sources, policy).untested
 
     found, broken = parity.apart(radar.discover_repos(ws) or [ws], untested)
@@ -178,9 +165,7 @@ def parse_imports(path: str, text: str) -> list[dict[str, Any]]:
                     continue
                 base = ".".join([*parent, base]).rstrip(".")
             names.add(base)
-            names.update(
-                f"{base}.{item.name}" for item in node.names if item.name != "*"
-            )
+            names.update(f"{base}.{item.name}" for item in node.names if item.name != "*")
     return [{"modules": sorted(names)}]
 
 
@@ -196,10 +181,7 @@ def _cached_imports(
         digests[(repo_key, rel_path)] = (sha, text)
 
     results: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    lookup_keys = [
-        {"repo_key": rk, "rel_path": rp, "blob_sha": sha}
-        for (rk, rp), (sha, _) in digests.items()
-    ]
+    lookup_keys = [{"repo_key": rk, "rel_path": rp, "blob_sha": sha} for (rk, rp), (sha, _) in digests.items()]
 
     try:
         with _open_cache_db(config, workspace, write=False) as ro:
@@ -215,9 +197,7 @@ def _cached_imports(
                     (json.dumps(lookup_keys, separators=(",", ":")), _PARSER_VERSION),
                 ).fetchall()
                 for r in rows:
-                    results[(str(r["repo_key"]), str(r["rel_path"]))] = cast(
-                        list[dict[str, Any]], json.loads(str(r["symbols_json"]))
-                    )
+                    results[(str(r["repo_key"]), str(r["rel_path"]))] = cast(list[dict[str, Any]], json.loads(str(r["symbols_json"])))
     except sqlite3.Error:
         results.clear()
 
@@ -280,9 +260,7 @@ def _cached_names(rows: object) -> list[str] | None:
     if not isinstance(values, list):
         return None
     names = cast(list[object], values)
-    return (
-        cast(list[str], names) if all(isinstance(item, str) for item in names) else None
-    )
+    return cast(list[str], names) if all(isinstance(item, str) for item in names) else None
 
 
 def import_gaps(
@@ -335,18 +313,14 @@ def import_gaps(
         try:
             facts = _cached_imports(config, ws, entries)
         except HarnessError, OSError, ValueError, TypeError:
-            facts = {
-                (key, test): parse_imports(test, text) for key, test, text in entries
-            }
+            facts = {(key, test): parse_imports(test, text) for key, test, text in entries}
         for (key, test), rows in sorted(facts.items()):
             name = (Path(key) / test).as_posix()
             modules = _cached_names(rows)
             if modules is None:
                 incomplete.append(name)
                 continue
-            matched = {
-                src for module in modules for src in sources.get((key, module), ())
-            }
+            matched = {src for module in modules for src in sources.get((key, module), ())}
             if selected_imports is not None and name in selected_imports:
                 selected_imports[name] = matched
                 continue
@@ -361,18 +335,11 @@ def import_gaps(
     for source in sorted({src for names in sources.values() for src in names}):
         sample = samples[source]
         key = policy.prefix + source
-        targets = list(
-            dict.fromkeys(
-                policy.prefix + name
-                for name in (*policy.mappings.get(source, ()), *sample)
-            )
-        )
+        targets = list(dict.fromkeys(policy.prefix + name for name in (*policy.mappings.get(source, ()), *sample)))
         details[source] = {
             "count": counts[source],
             "tests": sample,
-            "mapping": f"{json.dumps(key, ensure_ascii=False)} = {json.dumps(targets, ensure_ascii=False)}"
-            if sample
-            else "",
+            "mapping": f"{json.dumps(key, ensure_ascii=False)} = {json.dumps(targets, ensure_ascii=False)}" if sample else "",
         }
     return {
         "count": len(distinct) if sources and not incomplete else None,

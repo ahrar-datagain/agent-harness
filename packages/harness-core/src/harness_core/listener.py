@@ -124,9 +124,7 @@ PORTS: Final = range(20_000, 32_000)
 
 _SOCKET: Final = "HARNESS_LISTENER_SOCKET"
 _SOURCE: Final = re.compile(rb'"source"\s*:\s*"(\w+)"')
-_WHO: Final = re.compile(
-    rb'"(session_id|agent_id|conversationId)"\s*:\s*"([A-Za-z0-9_-]{1,128})"'
-)
+_WHO: Final = re.compile(rb'"(session_id|agent_id|conversationId)"\s*:\s*"([A-Za-z0-9_-]{1,128})"')
 
 
 class Address(NamedTuple):
@@ -174,9 +172,7 @@ class Asked:
     answered: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     looked: asyncio.Event = field(default_factory=asyncio.Event)
-    checked: list[listener_checks.Work] = field(
-        default_factory=list[listener_checks.Work]
-    )
+    checked: list[listener_checks.Work] = field(default_factory=list[listener_checks.Work])
     thread: str = ""
     window: improve.Window | None = None
     gone: Callable[[], bool] = bool
@@ -189,9 +185,7 @@ class Worker(NamedTuple):
 
 
 class Front:
-    def __init__(
-        self, config: paths.HarnessPaths, nurse: socket.socket, inherited: set[int]
-    ) -> None:
+    def __init__(self, config: paths.HarnessPaths, nurse: socket.socket, inherited: set[int]) -> None:
         self.config, self.nurse = config, nurse
         self.idle = asyncio.LifoQueue[Worker]()
         self.waiting = self.there = self.busy = 0
@@ -270,19 +264,12 @@ class Front:
                         self.there -= 1
                         worker.writes.close()
                         return
-                    late = (
-                        "said" in row
-                        and asked.answered
-                        and asked.limit.says
-                        and asked.event not in _APART
-                    )
+                    late = "said" in row and asked.answered and asked.limit.says and asked.event not in _APART
                     came = row["part"]
                     self.costs.part(came, row["ms"], late)
                     told += row["ms"]
                     if "did" in row and asked.window:
-                        self.said.step(
-                            asked.window, row["did"], row["failed"], len(asked.body)
-                        )
+                        self.said.step(asked.window, row["did"], row["failed"], len(asked.body))
                     for request in row.get("checks", []):
                         try:
                             work = self.checks.offer(request, asked.who)
@@ -293,31 +280,20 @@ class Front:
                     if "checks" in row:
                         ends = asked.event in ("Stop", "StopFailure")
                         for work in self.checks.visited(asked.who, ends):
-                            if (
-                                asked.limit.says
-                                and not asked.answered
-                                and work not in asked.checked
-                            ):
+                            if asked.limit.says and not asked.answered and work not in asked.checked:
                                 asked.checked.append(work)
                         asked.looked.set()
                     if "said" not in row:
                         continue
                     if came == "rules" and asked.provider == "antigravity":
                         late = True
-                    if (
-                        late
-                        and asked.who[0]
-                        and row["said"]
-                        and row["part"] not in ("clock", "captains")
-                    ):
-                        self.late[asked.who].append(
-                            (time.time(), row["part"], row["said"])
-                        )
+                    if late and asked.who[0] and row["said"] and row["part"] not in ("clock", "captains"):
+                        self.late[asked.who].append((time.time(), row["part"], row["said"]))
                     elif not asked.answered:
-                        asked.texts += [(row["part"], row["said"])] if row["said"] else []  # fmt: skip
+                        asked.texts += [(row["part"], row["said"])] if row["said"] else []
                         asked.more |= row["more"]
         except TimeoutError, OSError, ValueError:
-            print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)  # fmt: skip
+            print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)
             took = 0.0 if over else max(0.0, used_ms(worker.pid) - before)
             self.costs.part(f"ended after {came}", max(0.0, took - told), False)
             self.costs.hour()["ms"] += took
@@ -343,9 +319,9 @@ class Front:
             identity = f"{provider}:{identity}"
         who = (identity, agent)
         since = began - self.last[who] if who in self.last else None
-        if event == "SessionStart" and (why := _SOURCE.search(body)) and why[1] != b"resume":  # fmt: skip
+        if event == "SessionStart" and (why := _SOURCE.search(body)) and why[1] != b"resume":
             self.told.begins(who)
-        known = LIMITS if provider == "claude" and event in LIMITS else ASKS.get(provider, {})  # fmt: skip
+        known = LIMITS if provider == "claude" and event in LIMITS else ASKS.get(provider, {})
         limit = known.get(event, Limit())
         head: Row = dict(
             event=event,
@@ -359,7 +335,9 @@ class Front:
         window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
         if window:
             head["looks"] = self.said.trial
-        asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body, gone=gone, thread=env.get("T3CODE_THREAD_ID") or identity, window=window)  # fmt: skip
+        asked = Asked(
+            event, provider, limit, who, json.dumps(head).encode() + b"\n", body, gone=gone, thread=env.get("T3CODE_THREAD_ID") or identity, window=window
+        )
         late = True
         checked = ""
         says_checks = limit.says and event not in _APART
@@ -370,7 +348,7 @@ class Front:
                     async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
                         late = False
-            if late and event in ("UserPromptSubmit", "PreInvocation") and "routed" not in asked.more and not asked.looked.is_set():  # fmt: skip
+            if late and event in ("UserPromptSubmit", "PreInvocation") and "routed" not in asked.more and not asked.looked.is_set():
                 with suppress(TimeoutError):
                     async with asyncio.timeout(began + _NAMED_S - time.monotonic()):
                         await asked.ready.wait()
@@ -380,9 +358,7 @@ class Front:
                         await asked.looked.wait()
         asked.answered = True
         if asked.checked:
-            checked = await self.checks.replies(
-                asked.checked, began + limit.soon, began + _GONE_S
-            )
+            checked = await self.checks.replies(asked.checked, began + limit.soon, began + _GONE_S)
         if says_checks and not checked and self.checks.holds(who):
             self.checks.count("passed_by")
         hour = self.costs.hour()
@@ -415,16 +391,11 @@ class Front:
             ):
                 late = [one for one in late if one[1] != "captains"]
             if asked.who in self.routed:
-                late = [
-                    one
-                    for one in late
-                    if one[1] not in said_once.HELPS
-                    and not (one[1] == "scale" and one[2].startswith(scale.PLAN))
-                ]
+                late = [one for one in late if one[1] not in said_once.HELPS and not (one[1] == "scale" and one[2].startswith(scale.PLAN))]
             texts = [(part, text) for _, part, text in late] + texts
-        texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]  # fmt: skip
+        texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
-            self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
+            self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]
             texts = []
         if checked:
             texts = [*texts, ("checks", checked)]
@@ -443,10 +414,10 @@ class Front:
             texts = self.said.lets(asked.who, asked.thread, told, now)
             self.told.left_out(asked.who, told, texts)
         if asked.provider == "antigravity":
-            apart = [[text for part, text in texts if (part == "checks") is own] for own in (False, True)]  # fmt: skip
-            out: Row = {one: rest[one] for one in ("decision", "overwrite") if one in rest}  # fmt: skip
+            apart = [[text for part, text in texts if (part == "checks") is own] for own in (False, True)]
+            out: Row = {one: rest[one] for one in ("decision", "overwrite") if one in rest}
             for said in filter(None, map("\n\n".join, apart)):
-                out.setdefault("injectSteps", []).extend(inbox.context(asked.event, True, said)["injectSteps"])  # fmt: skip
+                out.setdefault("injectSteps", []).extend(inbox.context(asked.event, True, said)["injectSteps"])
             return json.dumps(out).encode()
         said = "\n\n".join(text for _, text in texts)
         if asked.event == "PreCompact":
@@ -461,20 +432,15 @@ class Front:
             rest["hookSpecificOutput"] = {"hookEventName": asked.event, **inside}
         return json.dumps(rest).encode() if rest else b""
 
-    async def line(
-        self, reads: asyncio.StreamReader, writes: asyncio.StreamWriter
-    ) -> None:
-        with suppress(OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):  # fmt: skip
+    async def line(self, reads: asyncio.StreamReader, writes: asyncio.StreamWriter) -> None:
+        with suppress(OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             while True:
-                top, *rows = (await reads.readuntil(b"\r\n\r\n")).decode("latin-1").split("\r\n")  # fmt: skip
+                top, *rows = (await reads.readuntil(b"\r\n\r\n")).decode("latin-1").split("\r\n")
                 way, path, _ = top.split(" ", 2)
-                heads = {
-                    name.strip().lower(): value.strip()
-                    for name, _, value in (row.partition(":") for row in rows)
-                }
+                heads = {name.strip().lower(): value.strip() for name, _, value in (row.partition(":") for row in rows)}
                 size = int(heads.get("content-length") or 0)
                 _, mark, event, provider, *_ = f"{path}///".split("/")
-                known = secrets.compare_digest(heads.get(KEY.lower(), "").encode(), self.at.key.encode())  # fmt: skip
+                known = secrets.compare_digest(heads.get(KEY.lower(), "").encode(), self.at.key.encode())
                 if not known or mark != MARK or not 0 <= size <= BODY:
                     writes.write(_http(b"", "404 Not Found"))
                     break
@@ -482,10 +448,8 @@ class Front:
                 try:
                     body = await reads.readexactly(size)
                     if way == "POST" and event.isalpha():
-                        env = {
-                            one: heads.get(header(one).lower(), "") for one in PASSES
-                        }
-                        out = await self.answer(event, provider or "claude", env, body, reads.at_eof)  # fmt: skip
+                        env = {one: heads.get(header(one).lower(), "") for one in PASSES}
+                        out = await self.answer(event, provider or "claude", env, body, reads.at_eof)
                     elif way == "GET" and event == "findings":
                         rows = await self.checks.findings(provider)
                         out = json.dumps({"findings": rows}).encode()
@@ -499,7 +463,7 @@ class Front:
         writes.close()
 
     def stands(self) -> Row:
-        return {"pid": os.getpid(), "since": self.began, "release": self.runs, "idle": self.idle.qsize()}  # fmt: skip
+        return {"pid": os.getpid(), "since": self.began, "release": self.runs, "idle": self.idle.qsize()}
 
     async def look(self) -> None:
         from harness_core import limits_read
@@ -519,11 +483,9 @@ class Front:
             full = now - saved > SAVES_S
             if now >= next_limits and (limits is None or limits.done()):
                 next_limits = now + SAVES_S / 2
-                limits = asyncio.create_task(
-                    asyncio.to_thread(limits_read.tend, self.config)
-                )
+                limits = asyncio.create_task(asyncio.to_thread(limits_read.tend, self.config))
             with suppress(OSError, HarnessError):
-                self.rules = await asyncio.to_thread(rules_source.follow, self.config, self.rules, full)  # fmt: skip
+                self.rules = await asyncio.to_thread(rules_source.follow, self.config, self.rules, full)
             if full:
                 saved = now
                 self.tidy()
@@ -536,8 +498,8 @@ class Front:
                 with suppress(OSError, HarnessError):
                     await asyncio.to_thread(leftovers.look, self.config.state)
                 if self.waiting < CROWD and self.hour_is_over():
-                    head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()  # fmt: skip
-                    self.begin(Asked("Hour", "", Limit(), ("", ""), head + b"\n", b"{}", answered=True))  # fmt: skip
+                    head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()
+                    self.begin(Asked("Hour", "", Limit(), ("", ""), head + b"\n", b"{}", answered=True))
             new = release(self.config)
             if new and new != self.runs and now >= tried:
                 await asyncio.sleep(LOOKS_S / 2)
@@ -583,7 +545,7 @@ class Front:
             tries.kill()
             good = False
         if not good:
-            print("The new release can't listen, so this one stays.", file=sys.stderr, flush=True)  # fmt: skip
+            print("The new release can't listen, so this one stays.", file=sys.stderr, flush=True)
             return False
         if self.watcher is not None:
             await asyncio.to_thread(self.watcher.close)
@@ -605,14 +567,12 @@ class Front:
             self.told.save()
             self.said.save()
             texts = [[*who, *one] for who, rows in self.late.items() for one in rows]
-            files.atomic_write(folder(self.config.state) / "late.json", json.dumps(texts).encode())  # fmt: skip
+            files.atomic_write(folder(self.config.state) / "late.json", json.dumps(texts).encode())
 
     async def end_checks(self) -> None:
         self.checks.stop()
         if self.checks.active:
-            await asyncio.wait(
-                [w.running for w in self.checks.active if w.running], timeout=3
-            )
+            await asyncio.wait([w.running for w in self.checks.active if w.running], timeout=3)
 
     async def ends(self) -> None:
         if self.watcher is not None:
@@ -622,9 +582,7 @@ class Front:
         os._exit(0)
 
     async def stay(self) -> None:
-        asyncio.get_running_loop().add_signal_handler(
-            signal.SIGTERM, lambda: self.jobs.add(asyncio.create_task(self.ends()))
-        )
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: self.jobs.add(asyncio.create_task(self.ends())))
         self.port, self.at = _port(self.config)
         prepare_client(self.config, self.at)
         self.costs.load()
@@ -655,10 +613,7 @@ def _who(body: bytes) -> tuple[str, str]:
 
 def _http(body: bytes, status: str = "200 OK") -> bytes:
     kind = "Content-Type: application/json\r\n" if body else ""
-    return (
-        f"HTTP/1.1 {status}\r\n{kind}Content-Length: {len(body)}\r\n\r\n".encode()
-        + body
-    )
+    return f"HTTP/1.1 {status}\r\n{kind}Content-Length: {len(body)}\r\n\r\n".encode() + body
 
 
 def header(name: str) -> str:
@@ -683,7 +638,7 @@ def _installed(config: paths.HarnessPaths) -> tuple[str, str]:
 
 _LOADS: Final = "import sys; sys.path.append(sys.argv[1]); "
 STAYS: Final = f"{_LOADS}from harness_core.listener import stay; stay()"
-TRIES: Final = f"{_LOADS}import harness_core.listener; from harness_core.listener_work import load; load()"  # fmt: skip
+TRIES: Final = f"{_LOADS}import harness_core.listener; from harness_core.listener_work import load; load()"
 
 
 def _bound(port: int) -> socket.socket | None:
@@ -716,7 +671,7 @@ def _port(config: paths.HarnessPaths) -> tuple[socket.socket, Address]:
         if line := _bound(port):
             new = Address(port, at.key if at else secrets.token_hex(24))
             config.ensure_state_dir(folder(config.state))
-            files.atomic_write(folder(config.state) / "address.json", json.dumps(new._asdict()).encode())  # fmt: skip
+            files.atomic_write(folder(config.state) / "address.json", json.dumps(new._asdict()).encode())
             if at:
                 _settings_follow(config)
             return line, new

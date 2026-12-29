@@ -109,7 +109,7 @@ def stay(waits: float = 0) -> None:
 
 def _stays(config: paths.HarnessPaths) -> None:
     began, last = time.monotonic(), 0.0
-    if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):  # fmt: skip
+    if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):
         rests(ELSEWHERE_S)
         return
     feed, held = Feed(), list[Row]()
@@ -135,7 +135,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
     if not ticket_writer.writes(state, world):
         store = ticket_writer.store(state)
         if store.exists():
-            with contextlib.suppress(HarnessError, sqlite3.Error), files.exclusive_lock(store.with_suffix(".lock"), timeout_s=0):  # fmt: skip
+            with contextlib.suppress(HarnessError, sqlite3.Error), files.exclusive_lock(store.with_suffix(".lock"), timeout_s=0):
                 ticket_writer.turn(state, world, now)
         return
     with contextlib.suppress(HarnessError), _alone(paths.resolve(), 0):

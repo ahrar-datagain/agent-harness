@@ -52,7 +52,7 @@ def _begins(repo: Path, since: str) -> tuple[str, str]:
         return start, f"everything since `{start[:12]}`, committed or not."
     if not head:
         return "", "all of it, because nothing is committed here yet."
-    branch = _said(calm_git.look(repo, "symbolic-ref", "--quiet", "--short", "HEAD", missing=True))  # fmt: skip
+    branch = _said(calm_git.look(repo, "symbolic-ref", "--quiet", "--short", "HEAD", missing=True))
     if branch in LINES:
         return (
             head,
@@ -63,20 +63,24 @@ def _begins(repo: Path, since: str) -> tuple[str, str]:
     try:
         since_ = own_changes.since(repo, branch, head)
     except HarnessError as exc:
-        return head, f"{open_} Git can't say where the branch began ({exc.code}). {_FROM} says it."  # fmt: skip
+        return head, f"{open_} Git can't say where the branch began ({exc.code}). {_FROM} says it."
     if not since_:
-        return head, f"{open_} the log of {name} doesn't say where it began. {_FROM} says it."  # fmt: skip
+        return head, f"{open_} the log of {name} doesn't say where it began. {_FROM} says it."
     start = since_.commit
     if not start:
         return "", f"all of it, because {name} began with the very first commit."
     if since_.published:
-        said = f"{open_} all commits of {name} are published." if start == head else f"everything since `{start[:12]}`, the newest published commit in it, committed or not."  # fmt: skip
+        said = (
+            f"{open_} all commits of {name} are published."
+            if start == head
+            else f"everything since `{start[:12]}`, the newest published commit in it, committed or not."
+        )
         return start, said
-    lie = "lies 1 commit that is" if since_.below == 1 else f"lie {since_.below} commits that are"  # fmt: skip
-    more = f" Below that {lie} not published either: {_FROM} takes that in." if since_.below else ""  # fmt: skip
+    lie = "lies 1 commit that is" if since_.below == 1 else f"lie {since_.below} commits that are"
+    more = f" Below that {lie} not published either: {_FROM} takes that in." if since_.below else ""
     if start == head:
         return head, f"{open_} nothing was committed on {name} since it was made.{more}"
-    return start, f"everything since `{start[:12]}`, where {name} began, committed or not.{more}"  # fmt: skip
+    return start, f"everything since `{start[:12]}`, where {name} began, committed or not.{more}"
 
 
 def _whole(root: Path, path: str, what: str) -> tuple[str, str]:
@@ -128,7 +132,7 @@ def shown(
     few = names if len(names) <= own_changes.FEW else []
     try:
         start, begins = _begins(repo, since)
-        base = start or _said(calm_git.look(repo, "hash-object", "-t", "tree", "--stdin"))  # fmt: skip
+        base = start or _said(calm_git.look(repo, "hash-object", "-t", "tree", "--stdin"))
         raw = calm_git.look(repo, *_SETTINGS, "diff", *_PATCH, base, "--", *few)
         new, known = _listed(repo, few)
         what = "new file, not committed"
@@ -137,7 +141,7 @@ def shown(
             raise
         what, raw, base, known = "the whole file as it is now", b"", "", set[str]()
         new = [name for name in names if (repo / name).is_file()]
-        begins = f"the files as they are now. Git can't say what was changed in them ({exc.code})."  # fmt: skip
+        begins = f"the files as they are now. Git can't say what was changed in them ({exc.code})."
 
     wanted, root = {*names}, Path(os.path.realpath(repo))
     said, pieces, why = list[str](), list[tuple[str, str]](), dict[str, str]()
@@ -170,7 +174,7 @@ def shown(
         found = [hit.pattern_id for hit in leak.scan_text(rules, now, path=path).hits]
         found += names if os.path.lexists(repo / path) else []
         name = Scanner(rules).display(path)
-        held.extend({"path": name, "line": 0, "col": 0, "pattern": one} for one in found)  # fmt: skip
+        held.extend({"path": name, "line": 0, "col": 0, "pattern": one} for one in found)
         kept.append(path)
         return False
 
@@ -194,23 +198,23 @@ def shown(
             return screen.command("git -C {} diff {} -- {}", at, base, named)
         if at:
             return screen.command("git -C {} diff {}", at, base)
-        return screen.command("git diff {} -- {}", base, named) if named else screen.command("git diff {}", base)  # fmt: skip
+        return screen.command("git diff {} -- {}", base, named) if named else screen.command("git diff {}", base)
 
     if cut:
         shows = way([cut]) if cut not in fresh else ""
         rest_ = f"`{shows}` shows all of it" if shows else "Read all of it there"
-        said.append(f"- Of {_names([cut])} this is only the beginning, because the rest has no room. {rest_}.")  # fmt: skip
+        said.append(f"- Of {_names([cut])} this is only the beginning, because the rest has no room. {rest_}.")
     if old := [path for path, _ in long if path not in fresh and path != cut]:
         shows = way(old)
         ends = f" `{shows}` shows it." if shows else ""
-        said.append(f"- Not in here, because there is no room for it: {_names(old)}.{ends}")  # fmt: skip
+        said.append(f"- Not in here, because there is no room for it: {_names(old)}.{ends}")
     if new_ := [path for path, _ in long if path in fresh and path != cut]:
         said.append(f"- Too long for here, so read them there: {_names(new_)}.")
-    said += [f"- Not in here: {_names([path])}, {reason}." for path, reason in list(why.items())[:FEW]]  # fmt: skip
+    said += [f"- Not in here: {_names([path])}, {reason}." for path, reason in list(why.items())[:FEW]]
     if len(why) > FEW:
         said.append(f"- And {len(why) - FEW} more files that are not in here.")
     if kept:
-        said.append(f"- Left out, because something in a line that was removed may not leave this machine: {_names(kept)}.")  # fmt: skip
+        said.append(f"- Left out, because something in a line that was removed may not leave this machine: {_names(kept)}.")
 
     rest = [name for name in names if name not in changed]
     there = _around(known) if rest else set[str]()
@@ -218,7 +222,7 @@ def shown(
         ("No difference", [name for name in rest if name in there]),
         ("Not known to Git, or ignored by it", [name for name in rest if name not in there and os.path.lexists(repo / name)]),
         ("Not there", [name for name in rest if name not in there and not os.path.lexists(repo / name)]),
-    ):  # fmt: skip
+    ):
         if found:
             said.append(f"- {reason}: {_names(found)}.")
     text = "".join(out).encode(errors="surrogateescape").decode(errors="replace")

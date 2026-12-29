@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from urllib.parse import parse_qs
 
-from harness_core import (  # fmt: skip
+from harness_core import (
     fetched,
     files,
     machines,
@@ -45,7 +45,7 @@ VERSION: Final = "2.7.4"
 SUMS: Final = {
     ("Linux", "x86_64"): "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4",
     ("Linux", "aarch64"): "983ce6e4c9bc431d2f8767f72286bb4989859c3526ecc30c529d2c36a7c098b8",
-}  # fmt: skip
+}
 _FROM: Final = "https://github.com/openbao/openbao/releases/download/v{0}/openbao_{0}_linux_{1}.tar.gz"
 PORT: Final = 8200
 MOST: Final = 2_000
@@ -56,7 +56,7 @@ COPIES: Final = 14
 LATE_S: Final = 2 * 86_400
 SILENT_S: Final = 3600
 LOG_MOST: Final = 50 << 20
-TIMER: Final = user_timer.Timer("vault", "# Written by `harness vault up`. A change here is overwritten.")  # fmt: skip
+TIMER: Final = user_timer.Timer("vault", "# Written by `harness vault up`. A change here is overwritten.")
 _SIGN_IN: Final = ".config/agent-harness/keys/vault-server.json"
 _KEY: Final = ".config/agent-harness/keys/vault-key.json"
 _COPIED: Final = ".local/share/harness-vault-copies"
@@ -73,10 +73,9 @@ _RULES: Final = {
     "_tend": 'path "sys/storage/raft/snapshot" { capabilities = ["read"] }\n'
     'path "vault/data/log/uses" { capabilities = ["create", "read", "update"] }\n'
     'path "vault/data/log/copy" { capabilities = ["create", "read", "update"] }',
-    "_owner": 'path "vault/*" { capabilities = ["create", "read", "update", "patch", "delete", "list"] }\n'
-    'path "sys/internal/ui/*" { capabilities = ["read"] }',
+    "_owner": 'path "vault/*" { capabilities = ["create", "read", "update", "patch", "delete", "list"] }\npath "sys/internal/ui/*" { capabilities = ["read"] }',
 }
-_NEAR_ONLY: Final = {"secret_id_bound_cidrs": ["127.0.0.1/32"], "token_bound_cidrs": ["127.0.0.1/32"]}  # fmt: skip
+_NEAR_ONLY: Final = {"secret_id_bound_cidrs": ["127.0.0.1/32"], "token_bound_cidrs": ["127.0.0.1/32"]}
 
 _CONFIG: Final = """ui = true
 api_addr = "http://127.0.0.1:{port}"
@@ -207,7 +206,7 @@ class Kept(NamedTuple):
     def do(self, *call_: str) -> str:
         first = ["sudo", "-n"] if self.root else []
         try:
-            ran = subprocess.run([*first, *call_], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)  # fmt: skip
+            ran = subprocess.run([*first, *call_], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
         except subprocess.TimeoutExpired:
             raise no("server_set_up", step=call_[0]) from None
         if ran.returncode:
@@ -220,11 +219,11 @@ def _last(text: str) -> str:
 
 
 def _kept(conf: paths.HarnessPaths) -> Kept:
-    alone, mine = Path("/var/lib/harness-vault"), conf.home / ".local/share/harness-vault"  # fmt: skip
+    alone, mine = Path("/var/lib/harness-vault"), conf.home / ".local/share/harness-vault"
     if alone.exists() or mine.exists():
         return Kept(alone, True) if alone.exists() else Kept(mine, False)
     ask = ["sudo", "-n", "true"]
-    root = bool(shutil.which("sudo")) and not subprocess.run(ask, capture_output=True, timeout=20).returncode  # fmt: skip
+    root = bool(shutil.which("sudo")) and not subprocess.run(ask, capture_output=True, timeout=20).returncode
     return Kept(alone, True) if root else Kept(mine, False)
 
 
@@ -237,7 +236,7 @@ def _on(conf: paths.HarnessPaths, name: str, script: str) -> str:
         there = machines.reach(known[name])
         call = [*there.reach, there.shell or "sh -s"]
     try:
-        ran = subprocess.run(call, input=f"cd\n{script}\n", capture_output=True, text=True, timeout=60)  # fmt: skip
+        ran = subprocess.run(call, input=f"cd\n{script}\n", capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         raise no("server_machine_silent", machine=name) from None
     if ran.returncode:
@@ -245,7 +244,7 @@ def _on(conf: paths.HarnessPaths, name: str, script: str) -> str:
     return ran.stdout.replace("\r", "")
 
 
-def _put(conf: paths.HarnessPaths, name: str, at: str, data: bytes, more: str = "") -> None:  # fmt: skip
+def _put(conf: paths.HarnessPaths, name: str, at: str, data: bytes, more: str = "") -> None:
     said = f"""umask 077; mkdir -p "$(dirname '{at}')"; openssl base64 -d >'{at}.new' <<'END'
 {base64.encodebytes(data).decode()}END
 [ "$(openssl dgst -sha256 <'{at}.new' | sed 's/.* //')" = {hashlib.sha256(data).hexdigest()} ] && mv '{at}.new' '{at}' && echo arrived
@@ -260,16 +259,14 @@ class Way(NamedTuple):
     secret: str
 
 
-def call(address: str, method: str, path: str, data: object = None, token: str = "", seconds: float = 30) -> Any:  # fmt: skip
-    body = data if isinstance(data, bytes) else None if data is None else json.dumps(data).encode()  # fmt: skip
-    ask = urllib.request.Request(f"{address}/v1/{path}", body, {"X-Vault-Token": token}, method=method)  # fmt: skip
+def call(address: str, method: str, path: str, data: object = None, token: str = "", seconds: float = 30) -> Any:
+    body = data if isinstance(data, bytes) else None if data is None else json.dumps(data).encode()
+    ask = urllib.request.Request(f"{address}/v1/{path}", body, {"X-Vault-Token": token}, method=method)
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=seconds) as answer:  # fmt: skip
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=seconds) as answer:
             raw = answer.read()
     except urllib.error.HTTPError as exc:
-        raise no(
-            "server_refused", status=exc.code, asked=path.replace("/", ".")
-        ) from None
+        raise no("server_refused", status=exc.code, asked=path.replace("/", ".")) from None
     except OSError:
         raise no("server_silent") from None
     return json.loads(raw) if raw[:1] == b"{" else raw
@@ -295,7 +292,7 @@ def _rule(role: str) -> str:
 def _role(address: str, token: str, role: str) -> None:
     rules = _RULES.get(role, _MACHINE)
     call(address, "POST", f"sys/policies/acl/{_rule(role)}", {"policy": rules}, token)
-    more = {"token_policies": [_rule(role)], "token_ttl": "1h", "token_no_default_policy": True}  # fmt: skip
+    more = {"token_policies": [_rule(role)], "token_ttl": "1h", "token_no_default_policy": True}
     more |= _NEAR_ONLY if role in _RULES else {}
     call(address, "POST", f"auth/approle/role/{role}", more, token)
 
@@ -330,16 +327,16 @@ def _look(conf: paths.HarnessPaths, name: str) -> Lies | None:
         said = [line.partition(" ") for line in _on(conf, name, _LOOK).splitlines()]
     except HarnessError:
         return None
-    rows = {key: [rest for one, _, rest in said if one == key] for key in ("key", "way", "copy", "whose", "runs")}  # fmt: skip
+    rows = {key: [rest for one, _, rest in said if one == key] for key in ("key", "way", "copy", "whose", "runs")}
     since, _, on = "".join(rows["whose"]).partition(" ")
     whose = (int(since), on) if since.isdigit() else (0, "")
-    return Lies("".join(rows["key"]), _way("".join(rows["way"])), rows["copy"], whose, bool(rows["runs"]))  # fmt: skip
+    return Lies("".join(rows["key"]), _way("".join(rows["way"])), rows["copy"], whose, bool(rows["runs"]))
 
 
-def may_go_on(ours: str, back: bool, copies: str, key: str, lying: Mapping[str, Lies | None]) -> None:  # fmt: skip
+def may_go_on(ours: str, back: bool, copies: str, key: str, lying: Mapping[str, Lies | None]) -> None:
     there = {name: one for name, one in lying.items() if one}
     keys = {name: one.key for name, one in there.items() if one.key}
-    copied = {name: (one.whose, max(one.copies)) for name, one in there.items() if one.copies}  # fmt: skip
+    copied = {name: (one.whose, max(one.copies)) for name, one in there.items() if one.copies}
     newest = max(copied, key=lambda name: copied[name], default="nobody")
     if silent := [one for one in (copies, key) if one and lying[one] is None]:
         raise no("server_machine_silent", machine=silent[0])
@@ -351,20 +348,20 @@ def may_go_on(ours: str, back: bool, copies: str, key: str, lying: Mapping[str, 
         newer = newest if copied[newest][0] == last else "a-machine-that-is-silent"
         raise no("server_newer_copies", copies=copies, machine=newer, key=key)
     if not back and not ours and (keys or copied):
-        raise no("server_elsewhere", key=min(keys, default="nobody"), copies=newest)  # fmt: skip
+        raise no("server_elsewhere", key=min(keys, default="nobody"), copies=newest)
     if ours and keys.get(key, ours) != ours:
         raise no("server_other_key", machine=key)
     if key in copied or not back and keys.get(copies, ours) != ours:
         raise no("server_together", machine=key if key in copied else copies)
 
 
-def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, back: bool = False) -> Iterator[str]:  # fmt: skip
+def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, back: bool = False) -> Iterator[str]:
     kept, known = _kept(conf), machines.load(conf)
     me = neighbours.name_here(conf.state) or "here"
     mine = conf.keys_dir / "vault-tend.json"
     before = cast(Row, files.read_state(mine, default={}))
     copies, key = copies or before.get("copies", ""), key or before.get("key", "")
-    may = {one for one, row in known.items() if one != me and not row.get(machines.NO_VAULT)}  # fmt: skip
+    may = {one for one, row in known.items() if one != me and not row.get(machines.NO_VAULT)}
     if wrong := {copies, key} - {"", *may} or {copies} & {key} - {""}:
         raise no("server_which_machine", machine=min(wrong))
     if bool(copies) != bool(key) or back and not key:
@@ -376,7 +373,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
             raise no("server_not_empty")
     all_ = dict.fromkeys((me, *known))
     with ThreadPoolExecutor(len(all_)) as pool:
-        asked = {one: pool.submit(_look, conf, one if one in known else "") for one in all_}  # fmt: skip
+        asked = {one: pool.submit(_look, conf, one if one in known else "") for one in all_}
         lying = {one: said.result() for one, said in asked.items()}
     ours = _key(kept) if (kept.at / "ready").exists() else b""
     begun, on = max((one.whose for one in lying.values() if one), default=(0, ""))
@@ -386,7 +383,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         raise no("server_older", machine=on)
     ours = b"" if aside else ours
     may_go_on(_hash(ours), back, copies, key, lying)
-    if not ours and (runs := [x for x, one in lying.items() if x != me and one and one.runs]):  # fmt: skip
+    if not ours and (runs := [x for x, one in lying.items() if x != me and one and one.runs]):
         raise no("server_runs_there", machine=runs[0])
     was = before.get("copies", copies)
     if not ours or copies != was:
@@ -395,18 +392,18 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         try:
             tend(conf, before="" if (kept.at / f"bao-{VERSION}").exists() else VERSION)
         except HarnessError as exc:
-            if exc.code not in ("vault_server_silent", "vault_server_not_sure", "vault_server_machine_silent", "vault_server_refused"):  # fmt: skip
+            if exc.code not in ("vault_server_silent", "vault_server_not_sure", "vault_server_machine_silent", "vault_server_refused"):
                 raise
-            yield "It did not run." if exc.code == "vault_server_silent" else "No copy could be made before this."  # fmt: skip
+            yield "It did not run." if exc.code == "vault_server_silent" else "No copy could be made before this."
     private = _private() if known else ""
     if back:
         there = lying[copies]
-        token = yield from _brought(conf, kept, private, key, copies, there.copies if there else [], aside)  # fmt: skip
+        token = yield from _brought(conf, kept, private, key, copies, there.copies if there else [], aside)
     else:
         if said := _set_up(conf, kept, private, ""):
             yield said
         token = _opened(kept, here)
-    kept.do("sh", "-c", 'echo "$1" >"$0/ready.new"; mv "$0/ready.new" "$0/ready"', str(kept.at), str(since))  # fmt: skip
+    kept.do("sh", "-c", 'echo "$1" >"$0/ready.new"; mv "$0/ready.new" "$0/ready"', str(kept.at), str(since))
     _names(conf, (copies, key), since, vault_rules.here(conf))
     kept.do("rm", "-rf", *(f"{kept.at}/before{one}" for one in ("/key", "/admin", "")))
     ours = _key(kept)
@@ -416,10 +413,10 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     if bad := {copies, key} & {*out}:
         raise no("server_holder_out", machine=min(bad))
     allowed = {me, *may} - {*out}
-    if over := {one for one in _keys(here, token, "auth/approle/role") if one[0] != "_"} - allowed:  # fmt: skip
+    if over := {one for one in _keys(here, token, "auth/approle/role") if one[0] != "_"} - allowed:
         _over(here, token, over)
         token = _opened(kept, here)
-    yield from (f"{one} is no more in host.toml, so its sign-in is over." for one in sorted(over - {me, *known, *out}))  # fmt: skip
+    yield from (f"{one} is no more in host.toml, so its sign-in is over." for one in sorted(over - {me, *known, *out}))
     files.ensure_private_dir(mine.parent)
     with _alone(conf):
         before = {} if back else cast(Row, files.read_state(mine, default={}))
@@ -427,7 +424,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
             before |= _new_way(here, token, "_tend")._asdict()
         else:
             _role(here, token, "_tend")
-        files.atomic_write(mine, json.dumps({**before, "copies": copies, "key": key}).encode())  # fmt: skip
+        files.atomic_write(mine, json.dumps({**before, "copies": copies, "key": key}).encode())
     if key:
         if (there := lying[key]) and there.key != _hash(ours):
             _put(conf, key, _KEY, ours)
@@ -447,34 +444,26 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     )
     for name, there in lying.items():
         if name not in allowed:
-            yield f"{name} gets no sign-in: " + (
-                "somebody has shut it out."
-                if name in out
-                else f"`{machines.NO_VAULT}` in host.toml."
-            )
+            yield f"{name} gets no sign-in: " + ("somebody has shut it out." if name in out else f"`{machines.NO_VAULT}` in host.toml.")
             continue
         address = here if name == me else f"http://{private}:{PORT}"
         try:
             if there is None:
                 raise no("server_machine_silent", machine=name)
             old = there.way
-            if old and old.address == address and old.role == name and _good(old._replace(address=here)):  # fmt: skip
+            if old and old.address == address and old.role == name and _good(old._replace(address=here)):
                 _role(here, token, name)
                 yield f"{name} has its sign-in."
                 continue
             way = _new_way(here, token, name)._replace(address=address)
-            _put(conf, name if name in known else "", _SIGN_IN, json.dumps(way._asdict()).encode())  # fmt: skip
+            _put(conf, name if name in known else "", _SIGN_IN, json.dumps(way._asdict()).encode())
             yield f"{name} has a new sign-in."
         except HarnessError as exc:
             if exc.code != "vault_server_machine_silent":
                 raise
             yield f"{name} DID NOT ANSWER, and has no new sign-in. Do the same again once it is there."
     tend(conf, copy=True)
-    yield (
-        f"A copy lies on {copies}."
-        if copies
-        else "THERE IS NO COPY on another machine: --copies NAME --key NAME."
-    )
+    yield (f"A copy lies on {copies}." if copies else "THERE IS NO COPY on another machine: --copies NAME --key NAME.")
     if was != copies and lying.get(was):
         _on(conf, was, f"rm -f {_COPIED}/*.snap")
         yield f"{was} has its older copies no more."
@@ -483,11 +472,9 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         yield "What was given after that copy has to be given again. If another machine had the vault until now: next time first run `harness vault tend` there, so that the newest is in the copy."
 
 
-def _names(
-    conf: paths.HarnessPaths, where: Collection[str], since: int, on: str
-) -> None:
+def _names(conf: paths.HarnessPaths, where: Collection[str], since: int, on: str) -> None:
     for name in filter(None, where):
-        _on(conf, name, f"umask 077; mkdir -p \"$(dirname {_WHOSE})\"; echo '{since} {on}' >{_WHOSE}.new && mv {_WHOSE}.new {_WHOSE}")  # fmt: skip
+        _on(conf, name, f"umask 077; mkdir -p \"$(dirname {_WHOSE})\"; echo '{since} {on}' >{_WHOSE}.new && mv {_WHOSE}.new {_WHOSE}")
 
 
 def _opens(kept: Kept, here: str) -> bool:
@@ -498,7 +485,7 @@ def _opens(kept: Kept, here: str) -> bool:
 
 
 def _key(kept: Kept) -> bytes:
-    return json.dumps({one: kept.do("cat", str(kept.at / one)) for one in ("key", "admin")}).encode()  # fmt: skip
+    return json.dumps({one: kept.do("cat", str(kept.at / one)) for one in ("key", "admin")}).encode()
 
 
 def _hash(data: bytes) -> str:
@@ -511,7 +498,7 @@ _AS_IT_WAS: Final = """set -eu; cd "$0"; [ -d before ] || exit 0; rm -rf raft lo
 cp -al before/raft before/log before/key before/admin .; cp -al before/ready .; rm -rf before/key before/admin before"""
 
 
-def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copies: str, names: Collection[str], aside: bool) -> Generator[str, None, str]:  # fmt: skip
+def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copies: str, names: Collection[str], aside: bool) -> Generator[str, None, str]:
     timer = Kept(kept.at, False)
     here = f"http://127.0.0.1:{PORT}"
     try:
@@ -526,7 +513,7 @@ def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copie
         kept.do("sh", "-c", _ASIDE, str(kept.at))
     try:
         for name in sorted(names, reverse=True):
-            copy = base64.b64decode(_on(conf, copies, f"openssl base64 <{_COPIED}/{name}"))  # fmt: skip
+            copy = base64.b64decode(_on(conf, copies, f"openssl base64 <{_COPIED}/{name}"))
             _set_up(conf, kept, private, given)
             token = _opened(kept, here)
             try:
@@ -550,7 +537,7 @@ def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copie
 
 def _private() -> str:
     with suppress(OSError, IndexError, ValueError, subprocess.SubprocessError):
-        ran = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=20, check=True)  # fmt: skip
+        ran = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=20, check=True)
         if vault_ask.near(ip_address(ran.stdout.split()[0])):
             return ran.stdout.split()[0]
     raise no("server_no_private_network")
@@ -578,16 +565,18 @@ def _program(kept: Kept, folder: Path) -> Path:
 
 def _set_up(conf: paths.HarnessPaths, kept: Kept, private: str, given: str) -> str:
     at, root = str(kept.at), kept.root
-    ways = [_LISTENER.format(one, PORT, PORT + n, _STRINGS) for n, one in enumerate(("127.0.0.1", private), 1) if one]  # fmt: skip
+    ways = [_LISTENER.format(one, PORT, PORT + n, _STRINGS) for n, one in enumerate(("127.0.0.1", private), 1) if one]
     unit = Path("/etc/systemd/system") if root else user_timer.folder()
-    text = _UNIT.format(at=at, version=VERSION, user=_ALONE.format(at=at) if root else "")  # fmt: skip
-    config = _CONFIG.format(at=at, port=PORT, cluster=PORT + 1, listeners="\n".join(ways), admin=json.dumps(_RULES["_admin"]))  # fmt: skip
-    folder = conf.ensure_state_dir(conf.state / "vault" / f"set-up-{secrets.token_hex(4)}")  # fmt: skip
+    text = _UNIT.format(at=at, version=VERSION, user=_ALONE.format(at=at) if root else "")
+    config = _CONFIG.format(at=at, port=PORT, cluster=PORT + 1, listeners="\n".join(ways), admin=json.dumps(_RULES["_admin"]))
+    folder = conf.ensure_state_dir(conf.state / "vault" / f"set-up-{secrets.token_hex(4)}")
     try:
-        words = {"ROOT": str(int(root)), "AT": at, "UNIT": str(unit / "harness-vault-server.service"), "GROUP": str(os.getgid()), "WHO": getpass.getuser()}  # fmt: skip
-        words |= {"VERSION": VERSION, "PROGRAM": str(_program(kept, folder)), "CONFIG": config, "TEXT": text}  # fmt: skip
+        words = {"ROOT": str(int(root)), "AT": at, "UNIT": str(unit / "harness-vault-server.service"), "GROUP": str(os.getgid()), "WHO": getpass.getuser()}
+        words |= {"VERSION": VERSION, "PROGRAM": str(_program(kept, folder)), "CONFIG": config, "TEXT": text}
         env = [f"{name}={value}" for name, value in words.items()]
-        ran = subprocess.run([*(["sudo", "-n"] if root else []), "env", *env, "bash", "-c", _SET_UP], input=given or "\n", capture_output=True, text=True, timeout=600)  # fmt: skip
+        ran = subprocess.run(
+            [*(["sudo", "-n"] if root else []), "env", *env, "bash", "-c", _SET_UP], input=given or "\n", capture_output=True, text=True, timeout=600
+        )
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if ran.returncode:
@@ -634,7 +623,7 @@ def _inside(here: str, token: str) -> None:
         ask("POST", "sys/mounts/vault", {"type": "kv", "options": {"version": "2"}})
     if not waits.until(ready, 30):
         raise no("server_refused", status=400, asked="vault.config")
-    lists: Row = {"mark": {"key": secrets.token_hex(32)}, "uses": {"uses": [], "at": time.time()}, "copy": {"at": 0, "on": ""}, "out": {"names": []}}  # fmt: skip
+    lists: Row = {"mark": {"key": secrets.token_hex(32)}, "uses": {"uses": [], "at": time.time()}, "copy": {"at": 0, "on": ""}, "out": {"names": []}}
     lying = _keys(here, token, "vault/metadata/log")
     for name, row in lists.items():
         if name not in lying:
@@ -658,7 +647,7 @@ def _keys(here: str, token: str, path: str) -> list[str]:
 
 def _out(here: str, token: str, name: str = "", *, out: bool = True) -> list[str]:
     lying: Row = call(here, "GET", "vault/data/log/out", None, token)["data"]
-    names = sorted({*lying["data"]["names"]} - {name} | ({name} if out and name else set()))  # fmt: skip
+    names = sorted({*lying["data"]["names"]} - {name} | ({name} if out and name else set()))
     if names != lying["data"]["names"]:
         _write(here, token, "out", lying["metadata"]["version"], {"names": names})
     return names
@@ -670,7 +659,7 @@ def shut_out(conf: paths.HarnessPaths, name: str) -> None:
         raise no("server_holds", machine=name)
     here = f"http://127.0.0.1:{PORT}"
     token = _opened(_kept(conf), here)
-    if name[:1] == "_" or name not in {*machines.load(conf), *_keys(here, token, "auth/approle/role")}:  # fmt: skip
+    if name[:1] == "_" or name not in {*machines.load(conf), *_keys(here, token, "auth/approle/role")}:
         raise no("server_which_machine", machine=name)
     _out(here, token, name)
     _over(here, token, [name])
@@ -724,7 +713,7 @@ def _alone(conf: paths.HarnessPaths) -> AbstractContextManager[None]:
     return files.exclusive_lock(folder / "tend.lock", timeout_s=300)
 
 
-def _present(conf: paths.HarnessPaths, said: Row, kept: Kept, tries: int) -> tuple[str, bool]:  # fmt: skip
+def _present(conf: paths.HarnessPaths, said: Row, kept: Kept, tries: int) -> tuple[str, bool]:
     where = [one for one in (said["copies"], said["key"]) if one]
     for n in range(tries):
         time.sleep(5 * bool(n))
@@ -748,7 +737,7 @@ def _answers(address: str) -> None:
         time.sleep(0.5)
 
 
-def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: str) -> None:  # fmt: skip
+def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: str) -> None:
     said = cast(Row, files.read_state(mine, default={}))
     here, now, trouble = said["address"], time.time(), None
     token = sign_in(Way(here, said["role"], said["secret"]))
@@ -762,7 +751,7 @@ def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: s
         while len(json.dumps(uses)) > ENTRY_MOST:
             uses = uses[: len(uses) * 9 // 10]
         try:
-            _write(here, token, "uses", lying["metadata"]["version"], {"uses": uses, "at": until})  # fmt: skip
+            _write(here, token, "uses", lying["metadata"]["version"], {"uses": uses, "at": until})
         except HarnessError as exc:
             trouble = exc
     if not trouble:
@@ -775,14 +764,14 @@ def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: s
         raise trouble
 
 
-def _copy(conf: paths.HarnessPaths, mine: Path, said: Row, token: str, last: Row, before: str) -> None:  # fmt: skip
+def _copy(conf: paths.HarnessPaths, mine: Path, said: Row, token: str, last: Row, before: str) -> None:
     here, now = said["address"], time.time()
     data = call(here, "GET", "sys/storage/raft/snapshot", None, token, 300)
     gzip.decompress(data)
-    name = time.strftime("%Y%m%d", time.gmtime(now)) + f"-before-{before}" * bool(before)  # fmt: skip
-    rest = f"cd {_COPIED} && ls *.snap | sort -r | tail -n +{COPIES + 1} | while read -r one; do rm -- \"$one\"; done"  # fmt: skip
+    name = time.strftime("%Y%m%d", time.gmtime(now)) + f"-before-{before}" * bool(before)
+    rest = f'cd {_COPIED} && ls *.snap | sort -r | tail -n +{COPIES + 1} | while read -r one; do rm -- "$one"; done'
     _put(conf, said["copies"], f"{_COPIED}/{name}.snap", data, rest)
-    _write(here, token, "copy", last["metadata"]["version"], {"at": now, "on": said["copies"]})  # fmt: skip
+    _write(here, token, "copy", last["metadata"]["version"], {"at": now, "on": said["copies"]})
     files.atomic_write(mine, json.dumps({**said, "due": False, "copied": now}).encode())
 
 
@@ -798,7 +787,7 @@ def _heard(conf: paths.HarnessPaths, mine: Path, on: str) -> None:
             way = _way(vault_rules.sign_in_file(conf).read_text())
         if way and not way.address.startswith("http://127."):
             with suppress(HarnessError):
-                Kept(mine, False).do("systemctl", "--user", "disable", "--now", TIMER.timer)  # fmt: skip
+                Kept(mine, False).do("systemctl", "--user", "disable", "--now", TIMER.timer)
         else:
             why = f"The vault is on {on} now. The one on {at} is older and has stopped itself, so nobody on {at} gets a password. On {on}, `harness vault up` gives {at} its sign-in."
     elif now - mine.stat().st_mtime > SILENT_S:
@@ -821,7 +810,7 @@ def _read(log: Path, since: float) -> tuple[list[Row], bool, float]:
             continue
         with file.open(errors="replace") as lines:
             for line in lines:
-                with suppress(ValueError, KeyError, TypeError, AttributeError, IndexError):  # fmt: skip
+                with suppress(ValueError, KeyError, TypeError, AttributeError, IndexError):
                     row = json.loads(line)
                     if row["type"] != "response" or row.get("error"):
                         continue
@@ -829,7 +818,7 @@ def _read(log: Path, since: float) -> tuple[list[Row], bool, float]:
                         continue
                     path, does = row["request"]["path"], row["request"]["operation"]
                     if does in ("create", "update", "patch", "delete"):
-                        changed |= not path.startswith(("vault/data/log/", "auth/approle/login"))  # fmt: skip
+                        changed |= not path.startswith(("vault/data/log/", "auth/approle/login"))
                     elif does == "read" and path.startswith("vault/data/open/"):
                         name = path.removeprefix("vault/data/open/")[:200]
                         found += [_use(row, name, at)] * (name != vault_ask.OUT)
@@ -850,9 +839,9 @@ def time_at(whole: str) -> float:
 
 def _use(row: Row, name: str, at: float) -> Row:
     heads: Mapping[str, list[str]] = row["request"].get("headers") or {}
-    said = parse_qs(next((v[0] for k, v in heads.items() if k.lower() == "x-harness-who"), ""))  # fmt: skip
-    use = {key: said.get(key, [""])[0][:200] for key in ("agent", "thread", "project", "for")}  # fmt: skip
-    machine = row["auth"].get("metadata", {}).get("role_name") or row["auth"].get("display_name", "")  # fmt: skip
+    said = parse_qs(next((v[0] for k, v in heads.items() if k.lower() == "x-harness-who"), ""))
+    use = {key: said.get(key, [""])[0][:200] for key in ("agent", "thread", "project", "for")}
+    machine = row["auth"].get("metadata", {}).get("role_name") or row["auth"].get("display_name", "")
     return {"name": name, "machine": machine, **use, "at": at}
 
 
@@ -864,7 +853,7 @@ def health(conf: paths.HarnessPaths) -> tuple[bool, str] | None:
         with vault_ask.Server(conf, me) as v:
             last = v.log("copy")
     except HarnessError as exc:
-        why = {"vault_silent": "does not answer", "vault_machine_shut": "is not open for this machine"}  # fmt: skip
+        why = {"vault_silent": "does not answer", "vault_machine_shut": "is not open for this machine"}
         return (
             False,
             f"The vault {why.get(exc.code, 'can not be asked with the sign-in of this machine')}.",

@@ -67,9 +67,7 @@ class Links:
     retired: list[str] = field(default_factory=list[str])
     shut: bool = False
 
-    def rows(
-        self, *, repair: bool
-    ) -> Iterator[tuple[Path, str, skills.Row, authoring.Refusal | None]]:
+    def rows(self, *, repair: bool) -> Iterator[tuple[Path, str, skills.Row, authoring.Refusal | None]]:
         notes: dict[tuple[int, int], authoring.Refusal] = {}
         self.retired = []
         if self.found is not None and self.store is not None:
@@ -124,24 +122,14 @@ class Inspection:
         return 3 if any(c.state != "ok" and not c.note for c in self.checks) else 0
 
 
-def first_problem(
-    root: Path, problems: list[validation.Problem], scanner: Scanner
-) -> str:
-    problem = next(
-        (p for p in problems if p.code != "skill_manifest_mismatch"), problems[0]
-    )
+def first_problem(root: Path, problems: list[validation.Problem], scanner: Scanner) -> str:
+    problem = next((p for p in problems if p.code != "skill_manifest_mismatch"), problems[0])
     if problem.code == "skill_manifest_mismatch":
         try:
             old = manifest.decode(tree.read(root / "skills/manifest.json")).skills
-            current = manifest.decode(
-                skills.build_manifest(root, harness_version=version("harness-core"))
-            ).skills
+            current = manifest.decode(skills.build_manifest(root, harness_version=version("harness-core"))).skills
             changed = next(
-                (
-                    name
-                    for name in sorted(old.keys() | current.keys())
-                    if old.get(name) != current.get(name)
-                ),
+                (name for name in sorted(old.keys() | current.keys()) if old.get(name) != current.get(name)),
                 None,
             )
             if changed:
@@ -169,9 +157,7 @@ def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] 
             )
         )
     scanner = Scanner(rules)
-    review = validation.review(
-        root, harness_version=version("harness-core"), ruleset=rules
-    )
+    review = validation.review(root, harness_version=version("harness-core"), ruleset=rules)
     if review.problems:
         result.checks.append(
             Check(
@@ -197,9 +183,7 @@ def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] 
     return review.release, scanner
 
 
-def _matches_release_copy(
-    dest_path: Path, expected_entries: tuple[manifest.Entry, ...]
-) -> bool:
+def _matches_release_copy(dest_path: Path, expected_entries: tuple[manifest.Entry, ...]) -> bool:
     if not expected_entries:
         return False
     try:
@@ -255,19 +239,11 @@ def link_check(
             "ok",
             f"{label} matches checkout (synced copy).",
         )
-    if (
-        row.state
-        in ("missing", "stale_link", "broken_link", "layout_mismatch", "drifted")
-        or row.reason == "skill_pending"
-    ):
+    if row.state in ("missing", "stale_link", "broken_link", "layout_mismatch", "drifted") or row.reason == "skill_pending":
         reason = "missing" if row.state == "missing" else "in need of repair"
-        words = (
-            f"{label} is {reason}." if release else f"The link for {label} is {reason}."
-        )
+        words = f"{label} is {reason}." if release else f"The link for {label} is {reason}."
         return Check("skills", "skills.link", "fix", words, retry)
-    what, fix, code = authoring.link_refusal(
-        row.reason, row.receipt_key, release=release
-    )
+    what, fix, code = authoring.link_refusal(row.reason, row.receipt_key, release=release)
     needs_user = row.state == "foreign" or code in (
         "skill_darwin_copy_unsupported",
         "skill_identity_unsupported",
@@ -297,9 +273,7 @@ def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
     if found is None:
         return []
     state = "ok" if found.good else "you"
-    return [
-        Check("workspace", "workspace.notes", state, found.message, found.next, True)
-    ]
+    return [Check("workspace", "workspace.notes", state, found.message, found.next, True)]
 
 
 def history_checks() -> list[Check]:
@@ -313,9 +287,7 @@ def history_checks() -> list[Check]:
         "workspace.history",
         "unknown" if found.state == "unknown" else "fix" if found.bad else "ok",
         found.what or "The daily text of what was said is kept up.",
-        ""
-        if found.state in ("good", "running", "stopped", "new")
-        else "Run harness history status.",
+        "" if found.state in ("good", "running", "stopped", "new") else "Run harness history status.",
     )
     if sys.platform == "darwin":
         return [text]
@@ -346,10 +318,7 @@ def _copies_checks(config: paths.HarnessPaths) -> list[Check]:
     except HarnessError as exc:
         timer = exc.code
     if timer == "ok":
-        said = (
-            copies_night.last(config)
-            or "The first copy of the unfinished work here comes next night."
-        )
+        said = copies_night.last(config) or "The first copy of the unfinished work here comes next night."
         return [Check("workspace", "workspace.copies", "ok", said)]
     words = {
         "none": "The unfinished work here is copied by nobody: the nightly run is missing.",
@@ -376,17 +345,17 @@ def _late_checks(config: paths.HarnessPaths) -> list[Check]:
     from harness_core import late
 
     if found := late.found(config):
-        return [Check("regular", one.code, "you", one.message, one.step, not one.now) for one in found]  # fmt: skip
-    return [Check("regular", "late.none", "ok", "All that runs regularly has done its work.")]  # fmt: skip
+        return [Check("regular", one.code, "you", one.message, one.step, not one.now) for one in found]
+    return [Check("regular", "late.none", "ok", "All that runs regularly has done its work.")]
 
 
 def _everywhere_checks(config: paths.HarnessPaths) -> list[Check]:
     from harness_core import everywhere
 
     found, rest = everywhere.found(config)
-    checks = [Check("everywhere", one.code, "you", one.message, one.step, not one.now) for one in found]  # fmt: skip
-    checks += [Check("everywhere", f"everywhere.why.{id_}", "ok", why) for id_, why in everywhere.reasons(config).items()]  # fmt: skip
-    return [*checks, *([Check("everywhere", "everywhere.rest", "ok", rest)] if rest else [])]  # fmt: skip
+    checks = [Check("everywhere", one.code, "you", one.message, one.step, not one.now) for one in found]
+    checks += [Check("everywhere", f"everywhere.why.{id_}", "ok", why) for id_, why in everywhere.reasons(config).items()]
+    return [*checks, *([Check("everywhere", "everywhere.rest", "ok", rest)] if rest else [])]
 
 
 def _limits_checks() -> list[Check]:
@@ -405,16 +374,28 @@ def _index_checks() -> list[Check]:
     ours = Path(t3_runs.__file__).parent, Path(__file__).parent
     for file in (file for one in ours for file in one.rglob("*.py")):
         text = file.read_text()
-        tables = dict(re.findall(r'^ *(\w+)(?:: \w+)? = "(orchestration_\w+)"$', text, re.MULTILINE))  # fmt: skip
-        parts = re.findall(r"\{(\w+)\}(_\w+_idx)\b", text) + re.findall(r'(\w+) \+ "(_\w+_idx)"', text)  # fmt: skip
+        tables = dict(re.findall(r'^ *(\w+)(?:: \w+)? = "(orchestration_\w+)"$', text, re.MULTILINE))
+        parts = re.findall(r"\{(\w+)\}(_\w+_idx)\b", text) + re.findall(r'(\w+) \+ "(_\w+_idx)"', text)
         named |= {tables[one] + rest for one, rest in parts if one in tables}
         named |= {*re.findall(r"INDEXED BY (idx_orch_\w+)", text)}
     try:
         lost = sorted(named - t3_runs.indexes())
     except OSError, sqlite3.Error, HarnessError:
         return []
-    message = f"T3 has dropped what our code reads by, so all that needs it fails: {', '.join(lost)}." if lost else f"T3 has all {len(named)} indexes that our code names."  # fmt: skip
-    return [Check("t3", "t3.indexes", "you" if lost else "ok", message, "In our code each one stands behind `INDEXED BY`. Name another that this T3 has." if lost else "")]  # fmt: skip
+    message = (
+        f"T3 has dropped what our code reads by, so all that needs it fails: {', '.join(lost)}."
+        if lost
+        else f"T3 has all {len(named)} indexes that our code names."
+    )
+    return [
+        Check(
+            "t3",
+            "t3.indexes",
+            "you" if lost else "ok",
+            message,
+            "In our code each one stands behind `INDEXED BY`. Name another that this T3 has." if lost else "",
+        )
+    ]
 
 
 def _disk_checks() -> list[Check]:
@@ -438,9 +419,7 @@ def _disk_checks() -> list[Check]:
     return [Check("workspace", "workspace.disk_timer", "you", message, step)]
 
 
-def _worktree_check(
-    ws: Path, config: paths.HarnessPaths, project: dict[str, Any]
-) -> Check:
+def _worktree_check(ws: Path, config: paths.HarnessPaths, project: dict[str, Any]) -> Check:
     code = "workspace.worktree_support"
     scripts = project.get("scripts", [])
     if not isinstance(scripts, list):
@@ -452,9 +431,7 @@ def _worktree_check(
             "Check t3.json scripts.",
         )
     for script in cast(list[Any], scripts):
-        if not isinstance(script, dict) or not cast(dict[str, Any], script).get(
-            "runOnWorktreeCreate"
-        ):
+        if not isinstance(script, dict) or not cast(dict[str, Any], script).get("runOnWorktreeCreate"):
             continue
         command = cast(dict[str, Any], script).get("command")
         try:
@@ -480,12 +457,7 @@ def _worktree_check(
                     f"Worktree setup script {executable!r} missing or not executable.",
                     shlex.join(["ls", "-l", "--", executable]),
                 )
-        elif (
-            executable in ("bash", "sh", "python", "python3", "node")
-            and len(words) > 1
-            and not words[1].startswith("-")
-            and not (ws / words[1]).is_file()
-        ):
+        elif executable in ("bash", "sh", "python", "python3", "node") and len(words) > 1 and not words[1].startswith("-") and not (ws / words[1]).is_file():
             return Check(
                 "workspace",
                 code,
@@ -494,13 +466,7 @@ def _worktree_check(
                 shlex.join(["ls", "-l", "--", words[1]]),
             )
     with radar.open_db(config, ws) as conn:
-        row = (
-            conn.execute(
-                "SELECT value FROM meta WHERE key='linked_observation'"
-            ).fetchone()
-            if conn
-            else None
-        )
+        row = conn.execute("SELECT value FROM meta WHERE key='linked_observation'").fetchone() if conn else None
     if row:
         observed = json.loads(row["value"])
         when = datetime.fromtimestamp(observed["time"], UTC).date()
@@ -534,10 +500,7 @@ def run_names_check() -> Check:
             note=True,
         )
     if found["lines"]:
-        names = ", ".join(
-            f"{row['instance']}/{row['line']} ({row['runs']} runs asked for as {row['asked']})"
-            for row in found["lines"]
-        )
+        names = ", ".join(f"{row['instance']}/{row['line']} ({row['runs']} runs asked for as {row['asked']})" for row in found["lines"])
         return Check(
             "t3",
             code,
@@ -554,9 +517,7 @@ def run_names_check() -> Check:
             "Refresh the provider status in T3.",
             note=True,
         )
-    return Check(
-        "t3", code, "ok", "Recorded runs use the names that advice reads.", note=True
-    )
+    return Check("t3", code, "ok", "Recorded runs use the names that advice reads.", note=True)
 
 
 def run_sync_check() -> Check:
@@ -600,9 +561,7 @@ def run_sync_check() -> Check:
             f"T3 no longer shows {refused['count']} recorded runs as they were recorded: {named}.",
             "Run harness roster sync. If they remain, find out what changed them in T3.",
         )
-    return Check(
-        "t3", code, "ok", f"The last sync of model runs was {age} ago.", note=True
-    )
+    return Check("t3", code, "ok", f"The last sync of model runs was {age} ago.", note=True)
 
 
 @workspace_policy.only_shows()
@@ -619,11 +578,7 @@ def reviewer_check(workspace: Path) -> Check:
             str(exc),
             "Correct the review policy and run doctor again.",
         )
-    source = (
-        "default"
-        if policy.allowed_models is consult.DEFAULT_ALLOWED_MODELS
-        else policy.source
-    )
+    source = "default" if policy.allowed_models is consult.DEFAULT_ALLOWED_MODELS else policy.source
     labels: list[str] = []
     for model in policy.allowed_models:
         label = f"{model.providerInstanceId}/{model.line or model.model}"
@@ -668,8 +623,7 @@ def ui_policy_check(workspace: Path) -> Check:
         "workspace",
         "workspace.ui_policy",
         "ok",
-        f"UI source={Path(policy.source).name} "
-        f"visual={str(policy.require_visual_proof).lower()}{unread}",
+        f"UI source={Path(policy.source).name} visual={str(policy.require_visual_proof).lower()}{unread}",
     )
 
 
@@ -708,18 +662,11 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     policy_file = workspace_policy.location(ws).path
     if (
         policy_file
-        and (
-            child_repos
-            or (has_root_git and policy_file.parent != radar.canonical_workspace(ws))
-        )
+        and (child_repos or (has_root_git and policy_file.parent != radar.canonical_workspace(ws)))
         and workspace_policy.table_as_written(ws, "verify") is not None
     ):
         source = proof_plan.approved_settings(ws, [ws])[ws]
-        if (
-            source.owner == policy_file.parent
-            and not source.revision
-            and not source.issue
-        ):
+        if source.owner == policy_file.parent and not source.revision and not source.issue:
             checks.append(
                 Check(
                     "workspace",
@@ -737,10 +684,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             if gone := git_packs.lost(repo):
                 code = "workspace.lost_commits"
                 checks.append(Check("workspace", code, "you", str(gone), gone.way))
-    checks.extend(
-        Check("workspace", "workspace.clash_memory", "you", said, clash_left.PAGE)
-        for said in clash_left.memories(repos)
-    )
+    checks.extend(Check("workspace", "workspace.clash_memory", "you", said, clash_left.PAGE) for said in clash_left.memories(repos))
 
     unread = ""
     own = child_repos
@@ -755,8 +699,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 "workspace",
                 "workspace.nested_git",
                 "you",
-                f"Git could not say which repositories in {ws.name} are submodules of it"
-                f" ({unread}).",
+                f"Git could not say which repositories in {ws.name} are submodules of it ({unread}).",
                 "Look at it with checkout-audit.",
             )
         )
@@ -772,11 +715,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
         )
     else:
-        layout = (
-            f"{len(child_repos)} sibling repo(s) in plain container"
-            if child_repos
-            else ("single git repo" if has_root_git else "non-git folder")
-        )
+        layout = f"{len(child_repos)} sibling repo(s) in plain container" if child_repos else ("single git repo" if has_root_git else "non-git folder")
         if has_root_git and child_repos:
             layout = f"one git repo with {len(child_repos)} submodule(s)"
         checks.append(
@@ -851,9 +790,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             "workspace",
             "workspace.rules_bloat",
             "you" if bloated else "ok",
-            bloated[0]["message"]
-            if bloated
-            else "Instruction files are within their size limits.",
+            bloated[0]["message"] if bloated else "Instruction files are within their size limits.",
             bloated[0]["next"] if bloated else "",
             bool(bloated),
         )
@@ -892,10 +829,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         )
     stale_wt = parity.stale(inventory)
     if stale_wt:
-        sample = ", ".join(
-            f"{w['repo']}:{w['branch'] or Path(str(w['path'])).name} ({w['reason']})"
-            for w in stale_wt[:3]
-        )
+        sample = ", ".join(f"{w['repo']}:{w['branch'] or Path(str(w['path'])).name} ({w['reason']})" for w in stale_wt[:3])
         checks.append(
             Check(
                 "workspace",
@@ -930,9 +864,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             "workspace.check_setup",
             "you" if unknown else "ok",
             how,
-            "Write it into the project's AGENTS.md or CLAUDE.md, and every agent knows it."
-            if unknown
-            else "",
+            "Write it into the project's AGENTS.md or CLAUDE.md, and every agent knows it." if unknown else "",
             unknown,
         )
     )
@@ -985,11 +917,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
 
     br = ui_proof.probe_browser_runtime()
     if br["ready"]:
-        chrome_tag = (
-            Path(str(br["chrome_executable"])).name
-            if br["chrome_executable"]
-            else "playwright-chromium"
-        )
+        chrome_tag = Path(str(br["chrome_executable"])).name if br["chrome_executable"] else "playwright-chromium"
         checks.append(
             Check(
                 "workspace",
@@ -1026,9 +954,7 @@ def inspect(
     root = None
     try:
         root = result.root = authoring.checkout(checkout_path)
-        result.checks.append(
-            Check("checkout", "checkout.found", "ok", "Found the harness checkout.")
-        )
+        result.checks.append(Check("checkout", "checkout.found", "ok", "Found the harness checkout."))
         result.checks.extend(git_checks(root))
         verified = validate(result, root)
     except (OSError, HarnessError) as error:
@@ -1120,9 +1046,7 @@ def inspect(
     covered: set[Path | None] = set()
     if managed and found.manifest is None:
         refusal = authoring.release_blocked(found)
-        result.checks.append(
-            Check("skills", "skills.no_bundle", "you", refusal.what, refusal.fix)
-        )
+        result.checks.append(Check("skills", "skills.no_bundle", "you", refusal.what, refusal.fix))
     elif not managed and (verified is None or root is None):
         result.checks.append(
             Check(
@@ -1157,9 +1081,7 @@ def inspect(
             )
         else:
             assert verified is not None
-            result.links = Links(
-                root, verified[0], homes, config.skills_dir, verified[1]
-            )
+            result.links = Links(root, verified[0], homes, config.skills_dir, verified[1])
         links = result.links
         try:
             for path, label, row, note in links.rows(repair=False):
@@ -1167,25 +1089,16 @@ def inspect(
                     label,
                     row,
                     path=path,
-                    release_entries=None
-                    if managed
-                    else links.release.skills.get(path.name),
+                    release_entries=None if managed else links.release.skills.get(path.name),
                     note=note,
                     release=managed,
                 )
                 if failures and item.state == "fix":
                     item = failures.get(path, item)
-                if (
-                    not managed
-                    and root is not None
-                    and item.state == "ok"
-                    and path.is_symlink()
-                    and path.resolve().is_relative_to(root / "skills")
-                ):
+                if not managed and root is not None and item.state == "ok" and path.is_symlink() and path.resolve().is_relative_to(root / "skills"):
                     item = replace(
                         item,
-                        message=item.message
-                        + " This link points into the checkout. Saved edits are immediately live.",
+                        message=item.message + " This link points into the checkout. Saved edits are immediately live.",
                     )
                 if item.state != "ok":
                     covered.add(path.parent.resolve() / path.name)
@@ -1229,9 +1142,7 @@ def inspect(
     else:
         result.checks.extend(
             Check("skills", "skills.kept", "you", item.what, item.fix)
-            for item in authoring.kept_issues(
-                authoring.kept_now(everywhere), everywhere, display, covered
-            )
+            for item in authoring.kept_issues(authoring.kept_now(everywhere), everywhere, display, covered)
         )
     result.checks.append(t3_check())
     return result
@@ -1256,17 +1167,13 @@ def onboard(
                     label,
                     row,
                     path=path,
-                    release_entries=None
-                    if release
-                    else links.release.skills.get(path.name),
+                    release_entries=None if release else links.release.skills.get(path.name),
                     note=note,
                     release=release,
                 )
             elif row.action not in ("none", "kept") and row.state == "ok":
                 action = authoring.link_action(row.action)
-                changes.append(
-                    (f"{label}  {action}." if action else f"Linked {label}.") + kept
-                )
+                changes.append((f"{label}  {action}." if action else f"Linked {label}.") + kept)
                 kept = ""
             if kept:
                 changes.append(f"{label} {kept}")
@@ -1294,16 +1201,13 @@ def onboard(
 
 def line(item: Check) -> str:
     note = " (optional)" if item.note and item.state != "ok" else ""
-    if note and item.state == "you" and item.code.startswith("hooks.") and (item.code.endswith(".codex.runtime") or item.code.startswith("hooks.handed.")):  # fmt: skip
+    if note and item.state == "you" and item.code.startswith("hooks.") and (item.code.endswith(".codex.runtime") or item.code.startswith("hooks.handed.")):
         note = " (waits for a person)"
     return f"[{item.state}]{note} {item.message} {item.next}".rstrip()
 
 
 def run(command: str, argv: Sequence[str]) -> int:
-    usage = (
-        f"Usage: uv run harness {command} [--json] [--checkout PATH] [--workspace PATH] [--pin-checkout]"
-        + (" [--fix]" if command == "doctor" else "")
-    )
+    usage = f"Usage: uv run harness {command} [--json] [--checkout PATH] [--workspace PATH] [--pin-checkout]" + (" [--fix]" if command == "doctor" else "")
     args = list(argv)
     if args in (["--help"], ["-h"]):
         print(usage)
@@ -1358,9 +1262,7 @@ def run(command: str, argv: Sequence[str]) -> int:
                 unknown = warning.startswith("workspace_policy_unknown_table")
                 policy_check = Check(
                     "agents",
-                    "workspace.policy_unknown_table"
-                    if unknown
-                    else "workspace.deployment_warning",
+                    "workspace.policy_unknown_table" if unknown else "workspace.deployment_warning",
                     "you",
                     warning,
                     "Check the table name and installed harness version."
@@ -1384,9 +1286,7 @@ def run(command: str, argv: Sequence[str]) -> int:
     if (pin_checkout or fix_mode) and result.root is not None:
         if pin_checkout or not (paths.resolve().state / "checkout.json").is_file():
             authoring.remember_checkout(result.root)
-            changes.append(
-                "Pinned the harness checkout path for cross-folder doctor checks."
-            )
+            changes.append("Pinned the harness checkout path for cross-folder doctor checks.")
     cfg = paths.resolve()
     if command == "doctor":
         if policy_check:
@@ -1399,9 +1299,7 @@ def run(command: str, argv: Sequence[str]) -> int:
                 "t3.runs",
                 "ok" if source == "ok" else "unknown",
                 f"Local run projection is {source}.",
-                ""
-                if source == "ok"
-                else "Check the local T3 installation and run harness roster sync.",
+                "" if source == "ok" else "Check the local T3 installation and run harness roster sync.",
                 note=True,
             )
         )
@@ -1415,16 +1313,12 @@ def run(command: str, argv: Sequence[str]) -> int:
         result.checks.extend(rules_bring.checks(cfg))
         if wrong := host.trouble(cfg):
             result.checks.append(Check("t3", "machine.settings", "you", wrong))
-        runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
-            cfg, repair=fix_mode
-        )
+        runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(cfg, repair=fix_mode)
         result.checks.extend(runtime_checks)
         changes.extend(runtime_changes)
     if workspace_path is not None and (not policy_check or policy_check.note or doubt):
         if fix_mode:
-            gc_rep = gc.cleanup_worktrees_and_branches(
-                workspace_path, config=cfg, apply=True
-            )
+            gc_rep = gc.cleanup_worktrees_and_branches(workspace_path, config=cfg, apply=True)
             for refusal in gc_rep.get("issues", []):
                 result.checks.append(
                     Check(
@@ -1448,11 +1342,7 @@ def run(command: str, argv: Sequence[str]) -> int:
                         shlex.join(["ls", "-la", "--", folder]),
                     )
                 )
-        result.checks.extend(
-            item
-            for item in workspace_checks(workspace_path, cfg)
-            if not doubt or doubt.said.removesuffix(".") not in item.message
-        )
+        result.checks.extend(item for item in workspace_checks(workspace_path, cfg) if not doubt or doubt.said.removesuffix(".") not in item.message)
     status = result.status()
     if json_mode:
         print(

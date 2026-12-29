@@ -36,31 +36,18 @@ def _repos(project: Path) -> list[Path]:
 
 
 def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str], int]:
-    tracked = {
-        f"{repo}/{name}"
-        for repo in repos
-        for name in run_git(repo, "ls-files", "-z").split("\0")
-        if secret_files.by_path(name)
-    }
+    tracked = {f"{repo}/{name}" for repo in repos for name in run_git(repo, "ls-files", "-z").split("\0") if secret_files.by_path(name)}
     goes, stays, size = list[Path](), list[str](), 0
     for folder, below, names in project.walk():
         inside = folder.relative_to(project).parts
-        below[:] = sorted(
-            one
-            for one in below
-            if one not in move_code.CACHES
-            and not (inside[-1:] in ((".git",), (".claude",)) and one == "worktrees")
-        )
+        below[:] = sorted(one for one in below if one not in move_code.CACHES and not (inside[-1:] in ((".git",), (".claude",)) and one == "worktrees"))
         goes += [folder / one for one in below]
         for name in sorted(names):
             path = folder / name
             if ".git" in inside:
                 if name.endswith(".lock"):
                     continue
-            elif (
-                secret_files.by_path(its := str(path.relative_to(project)))
-                and str(path) not in tracked
-            ):
+            elif secret_files.by_path(its := str(path.relative_to(project))) and str(path) not in tracked:
                 stays.append(its)
                 continue
             goes.append(path)
@@ -87,9 +74,7 @@ def _packed(project: Path, goes: Iterable[Path]) -> Generator[bytes]:
         yield block
 
 
-def carry(
-    config: paths.HarnessPaths, project: Path, name: str, say: move.Say = print
-) -> dict[str, Any]:
+def carry(config: paths.HarnessPaths, project: Path, name: str, say: move.Say = print) -> dict[str, Any]:
     machine, _ = move.target(config, name)
     if not project.is_dir():
         raise No(f"There is no folder {project}.")
@@ -98,9 +83,7 @@ def carry(
     if not repos:
         raise No(f"There is no repository in {project}.")
     if odd := [one.name for one in repos if not (one / ".git").is_dir()]:
-        raise No(
-            f"{', '.join(odd)} is only a second folder of a repository that lies elsewhere. Name the project's own folder."
-        )
+        raise No(f"{', '.join(odd)} is only a second folder of a repository that lies elsewhere. Name the project's own folder.")
     there = move.there_as(config, project)
     known = move_there.look({}, cast(Any, None))
     job: dict[str, Any] = {
@@ -109,11 +92,7 @@ def carry(
         "from": known["host"],
         "origin": str(project),
         "title": next(
-            (
-                one["title"]
-                for one in known["projects"]
-                if Path(one["root"]).is_dir() and project.samefile(one["root"])
-            ),
+            (one["title"] for one in known["projects"] if Path(one["root"]).is_dir() and project.samefile(one["root"])),
             project.name,
         ),
         "size": 0,
@@ -127,14 +106,10 @@ def carry(
         goes, stays, size = _choose(project, repos)
         job |= {
             "size": size,
-            "repos": {
-                str(one.relative_to(project)): move_there.refs(one) for one in repos
-            },
+            "repos": {str(one.relative_to(project)): move_there.refs(one) for one in repos},
         }
         if found["free"] < size + move.SPARE:
-            raise No(
-                f"{name} has {found['free'] / 1e9:.1f} GB left, and this needs {size / 1e9:.1f} GB and one to spare."
-            )
+            raise No(f"{name} has {found['free'] / 1e9:.1f} GB left, and this needs {size / 1e9:.1f} GB and one to spare.")
         say(f"Copying {size / 1e6:.0f} MB to {name}.")
         blocks = _packed(project, goes)
         move.ask(name, machine, job, blocks, seconds=_CARRY_S)
@@ -164,11 +139,7 @@ def table(config: paths.HarnessPaths) -> dict[str, Any]:
         found = {machines.HERE: here.result()}
         found |= {name: view.result() for name, view in views.items()}
     names = sorted(
-        {
-            Path(row["root"]).name.removesuffix(MOVED)
-            for view in found.values()
-            for row in view.get("projects", [])
-        },
+        {Path(row["root"]).name.removesuffix(MOVED) for view in found.values() for row in view.get("projects", [])},
         key=str.lower,
     )
     return {"machines": found, "projects": names}

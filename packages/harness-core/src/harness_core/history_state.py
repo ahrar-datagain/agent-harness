@@ -71,9 +71,7 @@ def settings() -> Settings:
         if not re.fullmatch(r"\d\d:\d\d", hour):
             raise ValueError
         nightly = time.fromisoformat(hour)
-        if not isinstance(readers, list) or not READERS.issuperset(
-            cast(list[object], readers)
-        ):
+        if not isinstance(readers, list) or not READERS.issuperset(cast(list[object], readers)):
             raise ValueError
     except OSError, TypeError, ValueError, KeyError, RuntimeError:
         raise HarnessError("history_config_invalid", paths=[file]) from None
@@ -99,9 +97,7 @@ class State:
     helpers: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     forks: dict[str, str] = field(default_factory=dict[str, str])
     forgotten: dict[str, str] = field(default_factory=dict[str, str])
-    unread: dict[str, tuple[str, int]] = field(
-        default_factory=dict[str, tuple[str, int]]
-    )
+    unread: dict[str, tuple[str, int]] = field(default_factory=dict[str, tuple[str, int]])
     alone: list[str] = field(default_factory=list[str])
     damaged: list[str] = field(default_factory=list[str])
     run: dict[str, Any] = field(default_factory=dict[str, Any])
@@ -143,9 +139,7 @@ def look(config: Settings) -> State | None:
     raise HarnessError(code, paths=[path])
 
 
-def answer[T](
-    config: Settings, look_for: Callable[[State, Known], T]
-) -> tuple[T, bool] | None:
+def answer[T](config: Settings, look_for: Callable[[State, Known], T]) -> tuple[T, bool] | None:
     if not config.may_read():
         raise HarnessError("history_not_for_caller")
     writing, before = at_work(config), _standing(config)

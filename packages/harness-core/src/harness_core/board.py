@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS desk_shown(
 
 def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bool:
     with desk.writing(state, also=_DDL) as db:
-        ask = "SELECT 1 FROM desk_people p JOIN desk_handed h USING(thread, unit) WHERE thread = ? AND unit = ? AND text <> ?"  # fmt: skip
+        ask = "SELECT 1 FROM desk_people p JOIN desk_handed h USING(thread, unit) WHERE thread = ? AND unit = ? AND text <> ?"
         other = db.execute(ask, (mine[1], unit, text)).fetchone()
         row = mine[1], unit, text, now
         db.execute(
@@ -57,7 +57,7 @@ class Shown(NamedTuple):
     now: str = ""
 
 
-def _keep(db: sqlite3.Connection, mine: Address, unit: str, tip: str, its: Shown, now: float) -> None:  # fmt: skip
+def _keep(db: sqlite3.Connection, mine: Address, unit: str, tip: str, its: Shown, now: float) -> None:
     db.execute(
         """INSERT INTO desk_shown(thread, unit, tip, people, before, now, at) VALUES(?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(thread, unit, tip) DO UPDATE SET at = excluded.at,
@@ -70,14 +70,14 @@ def _keep(db: sqlite3.Connection, mine: Address, unit: str, tip: str, its: Shown
 
 def adds(state: Path, mine: Address, unit: str, its: Shown, now: float) -> bool:
     with desk.writing(state, also=_DDL) as db:
-        ask = "SELECT tip FROM desk_handed WHERE thread = ? AND unit = ? ORDER BY at DESC LIMIT 1"  # fmt: skip
+        ask = "SELECT tip FROM desk_handed WHERE thread = ? AND unit = ? ORDER BY at DESC LIMIT 1"
         last = db.execute(ask, (mine[1], unit)).fetchone()
         if last:
             _keep(db, mine, unit, last[0], its, now)
     return last is not None
 
 
-def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Shown = Shown(), *, repair_of: str = "") -> None:  # fmt: skip
+def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Shown = Shown(), *, repair_of: str = "") -> None:
     with desk.writing(state, also=_DDL) as db:
         row = mine[1], unit, tip[:SHORT], now
         if repair_of and unnoticed(its.people):
@@ -113,10 +113,10 @@ def _said(state: Path) -> Row:
         ask = "SELECT * FROM desk_people ORDER BY at DESC LIMIT ?"
         found["said"] = [dict(row) for row in db.execute(ask, (desk.MOST,))]
         ask = "SELECT * FROM desk_handed ORDER BY at DESC LIMIT ?"
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'desk_shown'").fetchone():  # fmt: skip
-            ask = "SELECT h.*, s.people, s.before, s.now FROM desk_handed h LEFT JOIN desk_shown s USING(thread, unit, tip) ORDER BY h.at DESC LIMIT ?"  # fmt: skip
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'desk_shown'").fetchone():
+            ask = "SELECT h.*, s.people, s.before, s.now FROM desk_handed h LEFT JOIN desk_shown s USING(thread, unit, tip) ORDER BY h.at DESC LIMIT ?"
         rows = db.execute(ask, (2 * desk.MOST,))
-        found["handed"] = [{key: row[key] for key in row.keys() if row[key]} for row in rows]  # fmt: skip
+        found["handed"] = [{key: row[key] for key in row.keys() if row[key]} for row in rows]
     return found
 
 
@@ -136,16 +136,14 @@ class Forms(NamedTuple):
 
 def _received(said: Any) -> str:
     rows = said.split("\n") if isinstance(said, str) else []
-    fits = len(rows) <= ROWS + 1 and all(len(one) <= WIDTH and one.isprintable() for one in rows)  # fmt: skip
+    fits = len(rows) <= ROWS + 1 and all(len(one) <= WIDTH and one.isprintable() for one in rows)
     return "\n".join(rows) if fits else ""
 
 
 def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Shown]:
     parts = {**world.boards, world.here: (0.0, _said(state))}
     return {
-        ((machine, row["thread"]), row["unit"], row["tip"]): Shown(
-            row.get("people", ""), row.get("before", ""), row.get("now", "")
-        )
+        ((machine, row["thread"]), row["unit"], row["tip"]): Shown(row.get("people", ""), row.get("before", ""), row.get("now", ""))
         for machine, (_, said) in parts.items()
         for row in said.get("handed", ())
     }
@@ -158,7 +156,7 @@ def beside(its: Shown | None) -> list[str]:
     if its.now and not its.before:
         return [*out, f"  Why it can't be shown: {its.now}"]
     for name, text in (("Before", its.before), ("Now", its.now)):
-        out += [f"  {name}:", *(f"    {one}" for one in text.split("\n"))] if text else []  # fmt: skip
+        out += [f"  {name}:", *(f"    {one}" for one in text.split("\n"))] if text else []
     return out
 
 
@@ -180,14 +178,14 @@ def plain(said: Any, form: Forms) -> Row:
         shows = {name: said for name, said in its.items() if said}
         return {**whose, "tip": row["tip"], "at": time_(row["at"]), **shows}
 
-    return {"said": form.those(said["said"], described_), "handed": form.those(said["handed"], handed_)}  # fmt: skip
+    return {"said": form.those(said["said"], described_), "handed": form.those(said["handed"], handed_)}
 
 
-OTHER: Final = "It takes the place of your last sentence, also for what you have handed in already. If it is about a new part, say both once more, this one with `--unit NAME`."  # fmt: skip
+OTHER: Final = "It takes the place of your last sentence, also for what you have handed in already. If it is about a new part, say both once more, this one with `--unit NAME`."
 
 
 def unnoticed(people: str) -> bool:
-    return not people or bool(desk.NOTHING.match(people) or re.match(r"nothing(?:\s*[.:,;—–-]| to see\b| for people\b)", people, re.I))  # fmt: skip
+    return not people or bool(desk.NOTHING.match(people) or re.match(r"nothing(?:\s*[.:,;—–-]| to see\b| for people\b)", people, re.I))
 
 
 def fits(text: str) -> str:
@@ -199,10 +197,10 @@ def fits(text: str) -> str:
 def _nothing_private(said: str, what: str) -> None:
     from harness_core import leak
 
-    scan: Callable[[str], Any] = partial(leak.scan_text, leak.Ruleset.local(leak.Denylist.load_optional(paths.resolve().leak_denylist)))  # fmt: skip
+    scan: Callable[[str], Any] = partial(leak.scan_text, leak.Ruleset.local(leak.Denylist.load_optional(paths.resolve().leak_denylist)))
     if hits := scan(said).hits:
         where = f" in row {hits[0].line}" if "\n" in said else ""
-        raise No("board_private", f"{what} a private name, somebody's home folder or a key in it{where}, and people see it on a page. Say it without that.")  # fmt: skip
+        raise No("board_private", f"{what} a private name, somebody's home folder or a key in it{where}, and people see it on a page. Say it without that.")
 
 
 def output(path: str, flag: str) -> tuple[str, str]:
@@ -212,14 +210,14 @@ def output(path: str, flag: str) -> tuple[str, str]:
         return NOTHING, ""
     at = Path(path).expanduser()
     if not at.is_file() or not os.access(at, os.R_OK):
-        raise No("board_no_output", f"{flag} is no file that can be read. It takes a file with what came out, or the word {NOTHING}.")  # fmt: skip
+        raise No("board_no_output", f"{flag} is no file that can be read. It takes a file with what came out, or the word {NOTHING}.")
     with at.open("rb") as file:
         raw = file.read(_BIG + 1)
     whole = screen.rows(raw.decode(errors="replace"))
     beyond, over = len(whole) - ROWS, "more than " if len(raw) > _BIG else ""
     kept = whole[:ROWS]
     if any(found.sure for found in credential_text.find("\n".join(kept))):
-        raise No("desk_secret", f"This looks like a password or a key, in what {flag} shows. It goes to other machines, so leave it out.")  # fmt: skip
+        raise No("desk_secret", f"This looks like a password or a key, in what {flag} shows. It goes to other machines, so leave it out.")
     _nothing_private("\n".join(kept), f"What {flag} shows has")
     wide = sum(len(one) > WIDTH for one in kept)
     left = f"{over}{beyond} more {'row' if beyond == 1 else 'rows'}"
@@ -227,4 +225,4 @@ def output(path: str, flag: str) -> tuple[str, str]:
     said += [f"{wide} cut after {WIDTH} letters"] if wide else []
     kept = [one if len(one) <= WIDTH else one[: WIDTH - 1] + "…" for one in kept]
     kept += [f"… {left}"] if beyond > 0 else []
-    return "\n".join(kept) or NOTHING, f"Of {flag}, {' and '.join(said)}. Hand in the rows that show the change." if said else ""  # fmt: skip
+    return "\n".join(kept) or NOTHING, f"Of {flag}, {' and '.join(said)}. Hand in the rows that show the change." if said else ""

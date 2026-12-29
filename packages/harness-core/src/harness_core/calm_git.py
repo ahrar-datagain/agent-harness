@@ -46,19 +46,12 @@ _STARTS: Final = ("--ext-diff", "--filters", "--output", "--submodule", "--textc
 _WHOLE: Final = frozenset(("--filter", "--text"))
 _MODIFIED: Final = re.compile(r"-[a-z]*m[a-z]*$")
 _VERBOSE: Final = re.compile(r"-[a-z]*v")
-_SHOWS_CHANGES: Final = frozenset(
-    ("diff", "diff-files", "diff-index", "diff-tree", "log", "show")
-)
+_SHOWS_CHANGES: Final = frozenset(("diff", "diff-files", "diff-index", "diff-tree", "log", "show"))
 _NO_PROGRAM: Final = ("--no-ext-diff", "--no-textconv")
 
 
 def _clean() -> dict[str, str]:
-    return {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("GIT_")
-        or (key.startswith(_STAYS) and key != "GIT_CONFIG_PARAMETERS")
-    }
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_") or (key.startswith(_STAYS) and key != "GIT_CONFIG_PARAMETERS")}
 
 
 def _with(env: Mapping[str, str], settings: Mapping[str, str]) -> dict[str, str]:
@@ -83,9 +76,7 @@ def _inside(repo: Path, env: dict[str, str], before: Sequence[str]) -> list[Path
     return [part for part in found if os.path.lexists(part / ".git")]
 
 
-def _set_up(
-    at: Path, env: dict[str, str], kinds: str, deep: bool, before: Sequence[str] = ()
-) -> dict[str, str]:
+def _set_up(at: Path, env: dict[str, str], kinds: str, deep: bool, before: Sequence[str] = ()) -> dict[str, str]:
     asked = ("config", "-z", "--name-only", "--get-regexp", rf"^({kinds})\.")
     off: dict[str, str] = {}
     raw = repository.git(at, *before, *asked, missing=True, env=env)
@@ -102,9 +93,7 @@ def _set_up(
     return off
 
 
-def environment(
-    repo: Path, more: Mapping[str, str] | None = None, *, files: bool = True
-) -> dict[str, str]:
+def environment(repo: Path, more: Mapping[str, str] | None = None, *, files: bool = True) -> dict[str, str]:
     return _environment(repo, more, files, files)
 
 

@@ -65,7 +65,7 @@ def travel(
                 break
         why = ended.outcome.reason
         one.ended = ended
-        queue.gone(name, Outcome("cancelled") if stop.is_set() else Outcome("lost", reason=why))  # fmt: skip
+        queue.gone(name, Outcome("cancelled") if stop.is_set() else Outcome("lost", reason=why))
 
     threads = dict[str, threading.Thread]()
     for name, one in trips.items():
@@ -83,13 +83,11 @@ def travel(
     return _together(trips, queue, stop, elapsed(start))
 
 
-def _together(
-    trips: Mapping[str, _Trip], queue: parts.Queue, stop: Stop, ran_s: float
-) -> Spread:
+def _together(trips: Mapping[str, _Trip], queue: parts.Queue, stop: Stop, ran_s: float) -> Spread:
     with queue.lock:
         shown, given = queue.shown, dict(queue.given)
-        ran = {name: sorted(n for n, to in given.items() if to == name) for name in trips}  # fmt: skip
-        broke = {name: sorted(n for n, at, _ in queue.broke if at == name) for name in trips}  # fmt: skip
+        ran = {name: sorted(n for n, to in given.items() if to == name) for name in trips}
+        broke = {name: sorted(n for n, at, _ in queue.broke if at == name) for name in trips}
         ends = {name: _end(name, one, queue, stop) for name, one in trips.items()}
         if shown.found is None:
             return Spread(_nobody(trips, ends), ends, ran, broke)
@@ -144,4 +142,4 @@ def _untried(ends: Mapping[str, Outcome], stop: Stop) -> Outcome:
     if stop.is_set():
         return nothing("cancelled", "before_the_command")
     full = [end for end in ends.values() if end.outcome == "no_room"]
-    return nothing("no_room", full[0].reason) if full else nothing("not_started", parts.NOT_TRIED)  # fmt: skip
+    return nothing("no_room", full[0].reason) if full else nothing("not_started", parts.NOT_TRIED)

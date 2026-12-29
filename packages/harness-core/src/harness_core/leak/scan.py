@@ -78,9 +78,7 @@ class Scanner:
         self._display: dict[str, str] = {}
         self._stats: dict[str, int] = {}
 
-    def _record(
-        self, sink: SinkLike, suffix: str, line: int, col: int, pid: str, value: str
-    ) -> None:
+    def _record(self, sink: SinkLike, suffix: str, line: int, col: int, pid: str, value: str) -> None:
         sink.add(suffix, line, col, pid)
         if self.evidence is not None and isinstance(sink, Sink):
             sink.values[(suffix, line, col, pid)] = self.evidence.token("match", value)
@@ -128,17 +126,13 @@ class Scanner:
             denylist=denylist,
         )
 
-    def path_name(
-        self, sink: SinkLike, suffix: str, name: str, *, substring: bool
-    ) -> None:
+    def path_name(self, sink: SinkLike, suffix: str, name: str, *, substring: bool) -> None:
         for cls in self.rs.path_hits(name):
             self._record(sink, suffix, 0, 0, cls, name)
         for start, stop, pid in self.rs.spans(name, substring=substring):
             self._record(sink, suffix, 0, start + 1, pid, name[start:stop])
 
-    def object_content(
-        self, sink: Sink, first: bytes, read: Reader, *, substring: bool
-    ) -> str:
+    def object_content(self, sink: Sink, first: bytes, read: Reader, *, substring: bool) -> str:
         if self.evidence is None:
             return self.content(sink, "", first, read, substring=substring, run=None)
         digest = hashlib.sha256(first)
@@ -154,9 +148,7 @@ class Scanner:
         sink.whole = self.evidence.token("binary", digest.hexdigest())
         if self.rs.classes == PRODUCT:
             sink.media = media.signature(first)
-            if kind == "text" and (
-                first.startswith((b"%PDF-", b"\x7fELF", b"PK\x03\x04"))
-            ):
+            if kind == "text" and (first.startswith((b"%PDF-", b"\x7fELF", b"PK\x03\x04"))):
                 kind = "binary"
         return kind
 
@@ -164,9 +156,7 @@ class Scanner:
         if "binary.not_allowed" not in self.rs.classes:
             return False
         if self.evidence is not None and self.rs.classes == PRODUCT:
-            return (
-                kind in ("binary", "archive") or media.binary_path(path)
-            ) and media.suffix(path) not in content.media.split()
+            return (kind in ("binary", "archive") or media.binary_path(path)) and media.suffix(path) not in content.media.split()
         return kind in ("binary", "archive") and not self.rs.binary_allowed(path)
 
     def content(
@@ -190,9 +180,7 @@ class Scanner:
         codec = bom_codec(first)
         if codec is not None:
             text = (first + read_all(read)).decode(codec, "replace")
-            self.segments(
-                sink, suffix, segments(*str_reader(text)), substring=substring
-            )
+            self.segments(sink, suffix, segments(*str_reader(text)), substring=substring)
             return "text"
         if is_binary(first):
             if first.startswith(SQLITE_MAGIC) and "binary.store" in self.rs.classes:
@@ -268,9 +256,7 @@ class Scanner:
             starts.append(pos)
             pos += len(run) + 1
         text = "\n".join(run.decode("ascii") for _, run in runs)
-        for start, stop, pid in self.rs.spans(
-            text, substring=substring, cut_start=cut_start, cut_end=cut_end
-        ):
+        for start, stop, pid in self.rs.spans(text, substring=substring, cut_start=cut_start, cut_end=cut_end):
             i = bisect.bisect_right(starts, start) - 1
             self._record(
                 sink,
@@ -286,21 +272,13 @@ class Scanner:
 
     def _note_archive(self, run: ArchiveRun) -> None:
         if run.cleanup_failures:
-            self._stats["archive_cleanup_failures"] = (
-                self._stats.get("archive_cleanup_failures", 0) + run.cleanup_failures
-            )
-        self._stats["archive_depth"] = max(
-            self._stats.get("archive_depth", 0), run.depth
-        )
+            self._stats["archive_cleanup_failures"] = self._stats.get("archive_cleanup_failures", 0) + run.cleanup_failures
+        self._stats["archive_depth"] = max(self._stats.get("archive_depth", 0), run.depth)
         self._stats["archive_depth_limit"] = self.limits.max_depth
-        self._stats["archive_expanded_bytes"] = max(
-            self._stats.get("archive_expanded_bytes", 0), run.expanded
-        )
+        self._stats["archive_expanded_bytes"] = max(self._stats.get("archive_expanded_bytes", 0), run.expanded)
         self._stats["archive_expanded_limit"] = self.limits.max_expanded_bytes
 
-    def archive_file(
-        self, sink: SinkLike, suffix: str, handle: BinaryIO, *, substring: bool
-    ) -> None:
+    def archive_file(self, sink: SinkLike, suffix: str, handle: BinaryIO, *, substring: bool) -> None:
         digest = hashlib.sha256()
         size = 0
         while chunk := handle.read(SEGMENT_BYTES):
@@ -346,12 +324,7 @@ class Scanner:
         binary: bool = False,
         commit: str = "",
     ) -> None:
-        covered = (
-            self.evidence is not None
-            and self.rs.classes == PRODUCT
-            and sink.whole
-            and ("", 0, 0, "binary.not_allowed") in sink.items
-        )
+        covered = self.evidence is not None and self.rs.classes == PRODUCT and sink.whole and ("", 0, 0, "binary.not_allowed") in sink.items
         for item in sink.items:
             suffix, line, col, pid = item
             if covered and pid.startswith("scan."):
@@ -361,31 +334,15 @@ class Scanner:
             hit = Hit(self.display(prefix + suffix), line, col, pid)
             self._hits.add(hit)
             if self.evidence is not None:
-                value = (
-                    sink.whole
-                    if binary or pid.startswith("binary.")
-                    else sink.values.get(item, "")
-                )
+                value = sink.whole if binary or pid.startswith("binary.") else sink.values.get(item, "")
                 path = prefix + suffix
-                if (
-                    source
-                    and prefix.startswith(("commit:", "tag:"))
-                    and prefix.endswith(":")
-                ):
-                    path = (
-                        "message"
-                        if suffix == "message" and prefix.startswith("commit:")
-                        else prefix.split(":")[0] + ":" + suffix
-                    )
+                if source and prefix.startswith(("commit:", "tag:")) and prefix.endswith(":"):
+                    path = "message" if suffix == "message" and prefix.startswith("commit:") else prefix.split(":")[0] + ":" + suffix
                 file, place = (self.evidence.token("path", p) for p in (prefix, path))
-                self.evidence.matches.append(
-                    Match(hit, source, file, place, value, commit)
-                )
+                self.evidence.matches.append(Match(hit, source, file, place, value, commit))
 
     def result(self) -> ScanResult:
-        hits = tuple(
-            sorted(self._hits, key=lambda h: (h.path, h.line, h.col, h.pattern_id))
-        )
+        hits = tuple(sorted(self._hits, key=lambda h: (h.path, h.line, h.col, h.pattern_id)))
         notes = self.rs.notes
         if failed := self._stats.get("archive_cleanup_failures"):
             notes = (*notes, f"archive_cleanup_failed count={failed}")
@@ -470,9 +427,7 @@ def _file(sc: Scanner, root: Path, rel: str, sink: Sink) -> None:
                 sc.archive_file(sink, "", handle, substring=True)
                 kind = "archive"
             else:
-                kind = sc.content(
-                    sink, "", first, handle.read, substring=True, run=None
-                )
+                kind = sc.content(sink, "", first, handle.read, substring=True, run=None)
     except OSError:
         sink.add("", 0, 0, "scan.unreadable")
         return
@@ -534,16 +489,12 @@ def scan_tree(
         sc.emit(
             rel,
             sink,
-            binary=bool(
-                sink.media or any(it[3].startswith("binary.") for it in sink.items)
-            ),
+            binary=bool(sink.media or any(it[3].startswith("binary.") for it in sink.items)),
         )
     return sc.result()
 
 
-def scan_archive(
-    rs: Ruleset, source: Path | bytes, *, path: str, limits: ArchiveLimits | None = None
-) -> ScanResult:
+def scan_archive(rs: Ruleset, source: Path | bytes, *, path: str, limits: ArchiveLimits | None = None) -> ScanResult:
     sc = Scanner(rs, limits)
     sink = Sink()
     if isinstance(source, bytes):
@@ -558,9 +509,7 @@ def scan_archive(
                     sc.archive_file(sink, "", handle, substring=True)
                     kind = "archive"
                 else:
-                    kind = sc.content(
-                        sink, "", first, handle.read, substring=True, run=None
-                    )
+                    kind = sc.content(sink, "", first, handle.read, substring=True, run=None)
         except OSError:
             raise LeakError("leak_input_unreadable", rule="G.2") from None
     if kind == "binary":

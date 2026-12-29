@@ -56,7 +56,7 @@ ANSWER_S: Final = 30
 ENDS_S: Final = 600
 STOPS_S: Final = 10
 
-SOON, WAITS, ALONE, SENT, OVER = "soon", "waits", "alone", "sent", "over"  # fmt: skip
+SOON, WAITS, ALONE, SENT, OVER = "soon", "waits", "alone", "sent", "over"
 NAMES: Final = {"claudeAgent": "Claude", "codex": "Codex", "antigravity": "Gemini"}
 GEMINI: Final = "antigravity"
 OPEN: Final = (SOON, WAITS, ALONE)
@@ -79,18 +79,14 @@ _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _SESSIONS: Final = "orchestration_v2_projection_provider_threads"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _THREADS: dict.fromkeys(
-        ("thread_id", "project_id", "title", "payload_json"), "TEXT"
-    ),
+    _THREADS: dict.fromkeys(("thread_id", "project_id", "title", "payload_json"), "TEXT"),
     _PROJECTS: dict.fromkeys(("project_id", "workspace_root"), "TEXT"),
     _RUNS: {
         **dict.fromkeys(("run_id", "thread_id", "status", "requested_at"), "TEXT"),
         **{"completed_at": "TEXT", "payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _ITEMS: {
-        **dict.fromkeys(
-            ("turn_item_id", "run_id", "thread_id", "type", "status"), "TEXT"
-        ),
+        **dict.fromkeys(("turn_item_id", "run_id", "thread_id", "type", "status"), "TEXT"),
         **{"payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _REQUESTS: dict.fromkeys(("thread_id", "status"), "TEXT"),
@@ -122,7 +118,7 @@ def _json(row: str, *names: str) -> str:
 _FILTERS: Final = ", ".join(f"'{code}'" for code in t3_runs.CONTENT_FILTER_CODES)
 _BY_T3: Final = "limit-resume:"
 _OURS: Final = "From the harness, not from your user. You stopped at "
-_DID: Final = ", ".join(f"'{one}'" for one in t3_runs.WORK if one not in ("assistant_message", "compaction"))  # fmt: skip
+_DID: Final = ", ".join(f"'{one}'" for one in t3_runs.WORK if one not in ("assistant_message", "compaction"))
 
 
 def did_work(run_id: str) -> str:
@@ -203,7 +199,7 @@ _ORDER: Final = f"""
        AND NOT EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal)
        AND (SELECT count(*) FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'user_message') < 2
 """
-_AS_IT_IS: Final = ", ".join((_json("t", "modelSelection"), "t.thread_id", _json("m", "text"), _json("r", "modelSelection")))  # fmt: skip
+_AS_IT_IS: Final = ", ".join((_json("t", "modelSelection"), "t.thread_id", _json("m", "text"), _json("r", "modelSelection")))
 _STILL: Final = f"""
     SELECT {_AS_IT_IS} FROM {_RUNS} r CROSS JOIN {_THREADS} t ON t.thread_id = r.thread_id
       CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
@@ -339,21 +335,21 @@ def reads(title: str) -> bool:
 
 SECTION: Final = "moves"
 _NAMED: Final = "its project has said that this thread never moves, because of what its history holds"
-_UNREAD_RULE: Final = "the settings of its project can't be read, and they can say that it never moves"  # fmt: skip
+_UNREAD_RULE: Final = "the settings of its project can't be read, and they can say that it never moves"
 
 
 def validate(raw: Mapping[str, Any]) -> tuple[str, ...]:
     ids: object = raw.get("stay", [])
     names = cast(list[object], ids) if isinstance(ids, list) else [None]
-    if raw.keys() - {"stay"} or not all(isinstance(x, str) and neighbours.ADDRESS.fullmatch(x) for x in names):  # fmt: skip
-        raise workspace_policy.invalid(".harness.toml", f"{SECTION}.stay", "expected_a_list_of_thread_ids")  # fmt: skip
+    if raw.keys() - {"stay"} or not all(isinstance(x, str) and neighbours.ADDRESS.fullmatch(x) for x in names):
+        raise workspace_policy.invalid(".harness.toml", f"{SECTION}.stay", "expected_a_list_of_thread_ids")
     return tuple(map(str, names))
 
 
 def never(thread: str, root: str) -> str:
     try:
         with workspace_policy.reader_scope():
-            said_ = validate(workspace_policy.load_section(Path(root), SECTION)) if root else ()  # fmt: skip
+            said_ = validate(workspace_policy.load_section(Path(root), SECTION)) if root else ()
     except OSError, ValueError, HarnessError:
         return _UNREAD_RULE
     return _NAMED if thread in said_ else ""
@@ -372,7 +368,7 @@ def _never(names: Collection[str]) -> dict[str, str]:
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         roots = dict(db.execute(_ROOTS, (json.dumps([*names]),)).fetchall())
     with workspace_policy.command_scope():
-        return {id_: why for id_, root in roots.items() if (why := never(id_, str(root or "")))}  # fmt: skip
+        return {id_: why for id_, root in roots.items() if (why := never(id_, str(root or "")))}
 
 
 def stays(title: str) -> str:
@@ -385,13 +381,13 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = db.execute(_STOPS, (json.dumps([*names]),)).fetchall()
     found: dict[str, Stop] = {}
-    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:  # fmt: skip
-        on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10  # fmt: skip
+    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:
+        on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10
         class_, again = json.loads(failure or "[null, null]")
         if status != "failed" and run not in ours or class_ != "usage_limit":
             continue
         now = _way(model, str(on))
-        by_hand = run not in ours and (held or (of == run and resumes == 0 and not rests))  # fmt: skip
+        by_hand = run not in ours and (held or (of == run and resumes == 0 and not rests))
         alone = next(
             (
                 why
@@ -437,11 +433,11 @@ def _way(said_: object, instance: str) -> Way:
     else:
         rows = cast(list[dict[str, Any]], options if isinstance(options, list) else [])
         pairs = [(str(one["id"]), one["value"]) for one in rows]
-    return Way(instance, str(model.get("model") or ""), tuple(f"{name}={value}" for name, value in pairs))  # fmt: skip
+    return Way(instance, str(model.get("model") or ""), tuple(f"{name}={value}" for name, value in pairs))
 
 
 def _effort(way: Way) -> str:
-    return next((x.partition("=")[2] for x in way.options if x.partition("=")[0] in EFFORTS), "")  # fmt: skip
+    return next((x.partition("=")[2] for x in way.options if x.partition("=")[0] in EFFORTS), "")
 
 
 _BUDGET: Final = 72_000
@@ -467,16 +463,12 @@ _DONE: Final = f"""
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_ordinal_idx
      WHERE i.thread_id = ? AND i.type = 'command_execution' ORDER BY i.ordinal DESC LIMIT {_COMMANDS}
 """
-_HASH: Final = re.compile(
-    r"(?:(?:mcp|thread):(?:[a-z-]+:)?)?(?:[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
-)
+_HASH: Final = re.compile(r"(?:(?:mcp|thread):(?:[a-z-]+:)?)?(?:[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
 _PLACE: Final = re.compile(r"[\w./-]+\.[A-Za-z]{1,5}:\d+(?:[-–:,]\d+)*")
 _BOLD: Final = re.compile(r"(\*+|_+)[A-Za-z]+(?:-[A-Za-z]+)*")
-_IS: Final = re.compile(
-    r"(?i)\b(?:pass\w+|pwd)\b(?:(?!\b(?:is|was|are)\b)[^\"'`“”‘’*_:=\n]){1,60} ?\b(?:is|was|are) \Z"
-)
+_IS: Final = re.compile(r"(?i)\b(?:pass\w+|pwd)\b(?:(?!\b(?:is|was|are)\b)[^\"'`“”‘’*_:=\n]){1,60} ?\b(?:is|was|are) \Z")
 _GOES: Final = re.compile(r" (?!and\b)[a-z]")
 
 
@@ -500,7 +492,7 @@ def handed_on(*all_: Iterable[tuple[str, Part]]) -> list[Part]:
     for id_, one in chain(*all_):
         if left <= _HEAD:
             break
-        size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD  # fmt: skip
+        size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD
         if id_ not in got and size <= left:
             got[id_], left = one, left - size
     return [*got.values()]
@@ -514,7 +506,7 @@ def _machine(value: str) -> bool:
         machines: object = host.settings(paths.resolve()).get("machines", {})
     except HarnessError:
         machines = {}
-    names = [platform.node(), *(cast(dict[str, object], machines) if isinstance(machines, dict) else ())]  # fmt: skip
+    names = [platform.node(), *(cast(dict[str, object], machines) if isinstance(machines, dict) else ())]
     return any(f"-{name}".endswith(f"-{value}") for name in names)
 
 
@@ -530,19 +522,11 @@ def _says(text: str, one: credential_text.Found, before: str) -> bool:
 
 def secret(text: str) -> str:
     for one in credential_text.find(text):
-        value, before = text[one.start : one.end].strip("\"'` "), text[max(0, one.start - 80) : one.start]  # fmt: skip
+        value, before = text[one.start : one.end].strip("\"'` "), text[max(0, one.start - 80) : one.start]
         if (
             one.sure
-            and not (
-                one.kind.startswith("possible")
-                and (
-                    _HASH.fullmatch(value) or _PLACE.fullmatch(value) or _machine(value)
-                )
-            )
-            and not (
-                one.kind.startswith(_GUESSED)
-                and _HERE.search(before + text[one.start : one.end + 80])
-            )  # fmt: skip
+            and not (one.kind.startswith("possible") and (_HASH.fullmatch(value) or _PLACE.fullmatch(value) or _machine(value)))
+            and not (one.kind.startswith(_GUESSED) and _HERE.search(before + text[one.start : one.end + 80]))
             and not _says(text, one, before)
         ):
             return one.kind
@@ -561,8 +545,8 @@ def conversation(thread: str) -> tuple[bool, str]:
         short = len(said) < FEW and sum(map(len, said)) < LETTERS
         ends = (*(talk("DESC", one) for one in sides), talk("", sides[0]))
         firm = [one for each in ends for one in islice(each, 1)]
-        done = ((id_, Part("command_execution", f"{a or ''}\n{b or ''}", at)) for id_, a, b, at in db.execute(_DONE, (thread,)))  # fmt: skip
-        return short, _found(handed_on(firm, islice(done, 1), talk("DESC", *_TALKS), done))  # fmt: skip
+        done = ((id_, Part("command_execution", f"{a or ''}\n{b or ''}", at)) for id_, a, b, at in db.execute(_DONE, (thread,)))
+        return short, _found(handed_on(firm, islice(done, 1), talk("DESC", *_TALKS), done))
 
 
 def waits_with(thread: str) -> str:
@@ -575,7 +559,7 @@ def _found(parts: Iterable[Part]) -> str:
     for one in parts:
         if kind := secret(one.text):
             at, where = _seconds(one.at), _WHERE.get(one.kind, "in an error of")
-            when = time.strftime("%d %b %H:%M %Z", time.localtime(at)) if at else "an unknown time"  # fmt: skip
+            when = time.strftime("%d %b %H:%M %Z", time.localtime(at)) if at else "an unknown time"
             return f"{kind}, {where} {when}"
     return ""
 
@@ -596,7 +580,7 @@ class Room:
         from harness_core import roster_advice
 
         since = self.empty.get(way.instance, 0.0)
-        return way.instance in self.catalog.ready() and roster_advice.has_room(self.catalog, way.instance, way.model, ROOM, since)  # fmt: skip
+        return way.instance in self.catalog.ready() and roster_advice.has_room(self.catalog, way.instance, way.model, ROOM, since)
 
     def others(self, stop: Stop) -> list[Way]:
         return self.beside(stop.now.instance, stop.effort)
@@ -611,7 +595,7 @@ class Room:
                 continue
             said = self.catalog.resolve(instance, line, effort or None)
             if said.get("code") == "effort_unsupported":
-                said = self.catalog.resolve(instance, line, nearest(effort, said["efforts"]))  # fmt: skip
+                said = self.catalog.resolve(instance, line, nearest(effort, said["efforts"]))
             if said["ok"]:
                 its = said["target"]
                 options = tuple(f"{k}={v}" for k, v in its.get("options", {}).items())
@@ -642,19 +626,19 @@ def step(
         return Step(ALONE)
     moved = stop.now.instance != stop.by
     ways = [*([stop.now] if moved else []), *others(stop)]
-    own = next((way for way in ways if way.instance == stop.by), None) if moved else stop.now  # fmt: skip
+    own = next((way for way in ways if way.instance == stop.by), None) if moved else stop.now
     if stop.stays == _NAMED and not (own and has(own)):
         return Step(WAITS, 0, _as_said(stop, _NAMED))
     if now < stop.first + WAIT_S:
         return Step(SOON, stop.first + LATE_S)
     if stop.resets and -T3_S < stop.resets - now < NEAR_S:
         return Step(SOON, stop.resets + T3_S + EACH_S)
-    waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.first > SOON_S else stop.resets + T3_S + EACH_S)  # fmt: skip
+    waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.first > SOON_S else stop.resets + T3_S + EACH_S)
     if sum(at > max(stop.well, stop.worded) for _, at in before) >= TIMES:
-        return waits._replace(until=0, why=_as_said(stop, "it has stopped again after each of three starts, so you decide how it goes on"))  # fmt: skip
-    lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}  # fmt: skip
-    free = [way for way in ways if way.instance not in {stop.by, *lately, *stop.filtered} and has(way)]  # fmt: skip
-    back = Step(SENT, stop.first + LATE_S, way=own) if own and own.instance not in lately and has(own) else None  # fmt: skip
+        return waits._replace(until=0, why=_as_said(stop, "it has stopped again after each of three starts, so you decide how it goes on"))
+    lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}
+    free = [way for way in ways if way.instance not in {stop.by, *lately, *stop.filtered} and has(way)]
+    back = Step(SENT, stop.first + LATE_S, way=own) if own and own.instance not in lately and has(own) else None
     if back and not moved:
         return back
     what = _elsewhere(stop, now, free, lately, waits, looks)
@@ -683,7 +667,13 @@ def _elsewhere(
 
     wanted = [way for way in free if way.instance == stop.word and not never_]
     if stop.word and not wanted and not never_:
-        cannot = "whose filter has stopped it before" if stop.word in stop.filtered else "with which it has stopped again" if stop.word in lately else "which has no room now"  # fmt: skip
+        cannot = (
+            "whose filter has stopped it before"
+            if stop.word in stop.filtered
+            else "with which it has stopped again"
+            if stop.word in lately
+            else "which has no room now"
+        )
     elif wanted and stop.word == GEMINI and not looks(stop)[0]:
         wanted, cannot = [], "for which its conversation is too long"
         free = [way for way in free if way.instance != GEMINI]
@@ -693,17 +683,15 @@ def _elsewhere(
         free.sort(key=lambda way: way.instance != stop.word)
     if stop.stays:
         return stays(stop.stays)
-    kept = [
-        way for way in free if way.instance in stop.kept and way.instance != stop.word
-    ]
+    kept = [way for way in free if way.instance in stop.kept and way.instance != stop.word]
     free = [way for way in free if way not in kept]
     if free and stop.busy:
         if 0 < stop.resets - now <= SOON_S:
-            return stays("something of it still runs in the background, which another provider would end")  # fmt: skip
+            return stays("something of it still runs in the background, which another provider would end")
         if _finishes(stop, now):
             return Step(SOON, stop.first + LATE_S)
     if not free and not kept:
-        out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.by)  # fmt: skip
+        out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.by)
         its = f" (the filter of {out} has stopped it before)" if out else ""
         return stays(f"no other provider has room that may take it{its}")
     short, holds = looks(stop)
@@ -711,7 +699,7 @@ def _elsewhere(
         return stays(_HOLDS.format(holds))
     if way := next((way for way in free if short or way.instance != GEMINI), None):
         return Step(SENT, stop.first + LATE_S, way=way)
-    if may := [NAMES.get(way.instance, way.instance) for way in kept if short or way.instance != GEMINI]:  # fmt: skip
+    if may := [NAMES.get(way.instance, way.instance) for way in kept if short or way.instance != GEMINI]:
         return stays(KEPT.format(" and ".join(may)))
     return stays("only Gemini has room, and its conversation is too long for that")
 
@@ -729,16 +717,13 @@ def _rows(state: Path) -> list[sqlite3.Row]:
         return db.execute("SELECT * FROM desk_limits").fetchall()
 
 
-def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[Stop, Step]], now: float) -> bool:  # fmt: skip
+def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[Stop, Step]], now: float) -> bool:
 
     new = [
         (stop, step_, why)
         for stop, step_ in found
         for old, why in [(kept.get(stop.run), step_.why)]
-        if old is None
-        or old["how"] != SENT
-        and (old["how"], old["until"], old["why"], old["stopped"])
-        != (step_.how, step_.until, why, stop.first)  # fmt: skip
+        if old is None or old["how"] != SENT and (old["how"], old["until"], old["why"], old["stopped"]) != (step_.how, step_.until, why, stop.first)
     ]
     if new:
         with desk.writing(state, also=_DDL) as db:
@@ -757,15 +742,15 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
                         why,
                     )
                     for s, x, why in new
-                ],  # fmt: skip
+                ],
             )
-            db.execute("DELETE FROM desk_limits WHERE stopped < ?1 AND at < ?1 AND how IN ('sent', 'over')", (now - KEPT_S,))  # fmt: skip
+            db.execute("DELETE FROM desk_limits WHERE stopped < ?1 AND at < ?1 AND how IN ('sent', 'over')", (now - KEPT_S,))
     return bool(new)
 
 
 def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
     with desk.writing(state, also=_DDL) as db:
-        begun = db.execute("SELECT count(*) FROM desk_limits WHERE at > ? AND at <= ?", (now - MINUTE_S, now)).fetchone()[0]  # fmt: skip
+        begun = db.execute("SELECT count(*) FROM desk_limits WHERE at > ? AND at <= ?", (now - MINUTE_S, now)).fetchone()[0]
         if begun >= MOST:
             return False
         took = db.execute(
@@ -776,10 +761,8 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
 
 
 SAID: Final = "its lead has said "
-KEPT: Final = "only {} would have room, and this machine keeps that account for readers, so nobody else goes there by itself"  # fmt: skip
-_WAS_KEPT: Final = re.compile(
-    re.escape(KEPT).replace(r"\{\}", "([A-Z][a-z]+)(?: and .+)?")
-)
+KEPT: Final = "only {} would have room, and this machine keeps that account for readers, so nobody else goes there by itself"
+_WAS_KEPT: Final = re.compile(re.escape(KEPT).replace(r"\{\}", "([A-Z][a-z]+)(?: and .+)?"))
 
 
 def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
@@ -787,7 +770,7 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
     with_ = "It has room again, so you go on with it."
     if way.instance != stop.by:
         its = NAMES.get(way.instance, way.instance)
-        with_ = f"Until then you worked with {whose}, and from now on you work with {its} ({way.model}), whatever your title says."  # fmt: skip
+        with_ = f"Until then you worked with {whose}, and from now on you work with {its} ({way.model}), whatever your title says."
     said_ = "Go on exactly where you stopped."
     if stop.came:
         one = "One message has" if stop.came == 1 else f"{stop.came} messages have"
@@ -803,7 +786,7 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
     )
     if waited:
         behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word == way.instance else ''}"
-    return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} {said_} {behind}"  # fmt: skip
+    return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} {said_} {behind}"
 
 
 def _starts(
@@ -819,12 +802,12 @@ def _starts(
     if not _claims(state, stop, way, now):
         return False
     last = stops([stop.thread], ours).get(stop.thread)
-    if last is None or (last.run, last.alone, last.now, last.begins) != (stop.run, "", stop.now, 0):  # fmt: skip
+    if last is None or (last.run, last.alone, last.now, last.begins) != (stop.run, "", stop.now, 0):
         _undone(state, stop, 0.0)
         return False
     try:
         ended = way != stop.now and _changes(state, stop, way)
-        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.run != stop.run or after.begins):  # fmt: skip
+        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.run != stop.run or after.begins):
             _undone(state, stop, 0.0)
             return False
         if way.instance != stop.by:
@@ -834,16 +817,12 @@ def _starts(
         if way != stop.now or way.instance != stop.by:
             since = datetime.fromtimestamp(time.time() - BEGINS_S, UTC).isoformat()
             try:
-                with t3_runs.table_reader(
-                    _COLUMNS, _INDEXES, functions=_FUNCTIONS
-                ) as db:
-                    if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():  # fmt: skip
+                with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+                    if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():
                         raise _Later
             except (OSError, sqlite3.Error, HarnessError) as exc:
-                raise _Later(
-                    f"the last check could not read T3 ({type(exc).__name__})"
-                ) from exc
-        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
+                raise _Later(f"the last check could not read T3 ({type(exc).__name__})") from exc
+        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)
     except _Later as later:
         _undone(state, stop, 0.0, str(later))
         return False
@@ -869,7 +848,7 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
 
     def change() -> None:
         _holds_none(state, stop, way)
-        move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)  # fmt: skip
+        move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)
 
     try:
         change()
@@ -892,7 +871,7 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
         time.sleep(1)
 
 
-def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float) -> None:  # fmt: skip
+def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float) -> None:
     with desk.writing(state, also=_DDL) as db:
         db.execute(f"UPDATE desk_limits SET {what} = ? WHERE run = ?", (at, stop.run))
 
@@ -900,17 +879,17 @@ def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float)
 def _along(state: Path) -> set[str]:
     from harness_core import move_t3
 
-    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER) or row["how"] == SOON and row["goes"]}  # fmt: skip
+    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER) or row["how"] == SOON and row["goes"]}
     if not left:
         return set()
 
     def lie() -> dict[str, tuple[str, ...]]:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-            rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()  # fmt: skip
+            rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()
         return {run: tuple(its) for run, *its in rows}
 
     found = lie()
-    waits = [move_t3.Queued(thread, run, text, json.loads(model)) for run, (model, thread, text, _) in found.items() if text and not secret(text)]  # fmt: skip
+    waits = [move_t3.Queued(thread, run, text, json.loads(model)) for run, (model, thread, text, _) in found.items() if text and not secret(text)]
 
     def same(one: move_t3.Queued) -> bool:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
@@ -927,11 +906,11 @@ def _along(state: Path) -> set[str]:
 def _lets_go(state: Path, but: Collection[str]) -> None:
     from harness_core import move_t3
 
-    pressed = {row["run"]: row for row in _rows(state) if row["pressed"] and row["thread"] not in but}  # fmt: skip
+    pressed = {row["run"]: row for row in _rows(state) if row["pressed"] and row["thread"] not in but}
     if not pressed:
         return
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]  # fmt: skip
+        rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]
     done: list[tuple[str]] = []
     for run, held in rows:
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
@@ -945,15 +924,15 @@ def _lets_go(state: Path, but: Collection[str]) -> None:
 
 def _undone(state: Path, stop: Stop, at: float, why: str = "") -> None:
     with desk.writing(state, also=_DDL) as db:
-        db.execute("UPDATE desk_limits SET how = 'soon', at = ?1, goes = CASE WHEN ?1 > 0 THEN goes ELSE '' END, why = ?2 WHERE run = ?3", (at, why, stop.run))  # fmt: skip
+        db.execute("UPDATE desk_limits SET how = 'soon', at = ?1, goes = CASE WHEN ?1 > 0 THEN goes ELSE '' END, why = ?2 WHERE run = ?3", (at, why, stop.run))
 
 
-def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str]) -> bool:  # fmt: skip
-    gone = {row["run"]: row for row in kept if row["how"] in OPEN and row["run"] not in stand}  # fmt: skip
+def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str]) -> bool:
+    gone = {row["run"]: row for row in kept if row["how"] in OPEN and row["run"] not in stand}
     if not gone:
         return False
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        after = {run: json.loads(said or "[null, null]") for run, said in db.execute(_AFTER, (json.dumps([*gone]),))}  # fmt: skip
+        after = {run: json.loads(said or "[null, null]") for run, said in db.execute(_AFTER, (json.dumps([*gone]),))}
     rows: list[tuple[str, str, float, str]] = []
     for run, row in gone.items():
         message, began = after.get(run, (None, None))
@@ -965,17 +944,17 @@ def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str])
         else:
             rows.append((OVER, "", 0.0, run))
     with desk.writing(state, also=_DDL) as db:
-        db.executemany("UPDATE desk_limits SET how = ?, goes = ?, at = ? WHERE run = ? AND how <> 'sent'", rows)  # fmt: skip
+        db.executemany("UPDATE desk_limits SET how = ?, goes = ?, at = ? WHERE run = ? AND how <> 'sent'", rows)
     return True
 
 
 def look(state: Path, world: World, now: float) -> float:
-    names = {ask.sender[1] for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}  # fmt: skip
+    names = {ask.sender[1] for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}
     kept = _rows(state)
     names |= {row["thread"] for row in kept if row["how"] in OPEN}
     ours = {row["run"] for row in kept if row["pressed"] > now - SAID_S}
     began = time.monotonic()
-    found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED} if names else {}  # fmt: skip
+    found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED} if names else {}
     news = _settles(state, kept, {stop.run for stop in found.values()})
     left = _along(state)
     if ours:
@@ -985,12 +964,16 @@ def look(state: Path, world: World, now: float) -> float:
     of = {row["run"]: row for row in kept}
     readers = _readers(state, world, now) if found else set[str]()
     named = _never(found) if found else {}
-    words_ = {ask.sender[1]: desk.word(world, ask, found[ask.sender[1]].stood) for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here and ask.sender[1] in found}  # fmt: skip
+    words_ = {
+        ask.sender[1]: desk.word(world, ask, found[ask.sender[1]].stood)
+        for ask in world.asks
+        if ask.kind == desk.LIMIT and ask.sender[0] == world.here and ask.sender[1] in found
+    }
     leading = {world.now(lead) for lead in world.led.values()}
     only_readers = reserved_for_readers() if found else ()
 
     def turn(stop: Stop) -> tuple[int, float]:
-        first = 0 if (world.here, stop.thread) in leading else 1 if "release" in stop.title.lower() else 2  # fmt: skip
+        first = 0 if (world.here, stop.thread) in leading else 1 if "release" in stop.title.lower() else 2
         return first, stop.first
 
     has: Room | None = None
@@ -1008,9 +991,9 @@ def look(state: Path, world: World, now: float) -> float:
         old = of.get(stop.run)
         busy = bool(old and old["busy"] and stop.behind)
         word, worded = words_.get(stop.thread, ("", 0.0))
-        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=word, worded=worded, kept=() if reads(stop.title) else only_readers)  # fmt: skip
-        before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
-        what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))  # fmt: skip
+        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=word, worded=worded, kept=() if reads(stop.title) else only_readers)
+        before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]
+        what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))
         if what.way and old and (kept_ := _WAS_KEPT.search(old["why"])):
             what = what._replace(why=kept_[0])
         todo.append((stop, what))
@@ -1028,13 +1011,13 @@ def look(state: Path, world: World, now: float) -> float:
         due += [now + EACH_S] if left or ours else []
         return min(due) if due else 0.0
     due += [stop.first + WAIT_S for stop, _ in todo if stop.first + WAIT_S > now]
-    due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []  # fmt: skip
+    due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []
     return min((*due, now + EACH_S))
 
 
 @cache
 def _rule() -> str:
-    return hashlib.sha256(Path(__file__).read_bytes() + credential_text.VERSION.encode()).hexdigest()[:12]  # fmt: skip
+    return hashlib.sha256(Path(__file__).read_bytes() + credential_text.VERSION.encode()).hexdigest()[:12]
 
 
 def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]:
@@ -1049,7 +1032,7 @@ def _searches(state: Path, stop: Stop) -> tuple[bool, str]:
     rule = _rule()
     is_short, holds = conversation(stop.thread)
     with desk.writing(state, also=_DDL) as db:
-        db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))  # fmt: skip
+        db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))
     return is_short, holds or waits_with(stop.thread)
 
 
@@ -1057,13 +1040,13 @@ def _readers(state: Path, world: World, now: float) -> set[str]:
     from harness_core import readings
 
     its = readings.known(state, world, now)
-    return {id_ for machine, id_ in (world.now(one.reader) for one in its.readings) if machine == world.here}  # fmt: skip
+    return {id_ for machine, id_ in (world.now(one.reader) for one in its.readings) if machine == world.here}
 
 
 def closes(state: Path, world: World, now: float) -> None:
     from harness_core import move_t3, readings
 
-    orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}  # fmt: skip
+    orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}
     if not orders:
         return
     for stop in stops(orders).values():
@@ -1089,9 +1072,7 @@ class Said(NamedTuple):
 
 def said(state: Path) -> dict[str, Said]:
     return {
-        row["run"]: Said(
-            row["until"], why, row["how"] != ALONE, why if why.startswith(SAID) else ""
-        )
+        row["run"]: Said(row["until"], why, row["how"] != ALONE, why if why.startswith(SAID) else "")
         for row in _rows(state)
         if row["how"] != OVER
         for why in [row["why"].partition("\t")[0]]
@@ -1100,22 +1081,19 @@ def said(state: Path) -> dict[str, Said]:
 
 def all_the_same(text: str, *ids: str) -> str:
     kept = _WAS_KEPT.search(text)
-    return f" If it is to go there all the same: `harness desk let-go-on {' '.join(ids)} --with {kept[1].lower()}`." if kept else ""  # fmt: skip
+    return f" If it is to go there all the same: `harness desk let-go-on {' '.join(ids)} --with {kept[1].lower()}`." if kept else ""
 
 
 def older(*threads: Address) -> str:
-    which = " and ".join(f'threadId="{id_}", environmentId="{machine}"' for machine, id_ in threads)  # fmt: skip
+    which = " and ".join(f'threadId="{id_}", environmentId="{machine}"' for machine, id_ in threads)
     whose = "its machine has" if len(threads) == 1 else "their machine has"
-    return f"{whose} an older harness, so do it yourself with `t3_thread_configure` (another provider) and then `t3_thread_send`, for {which}"  # fmt: skip
+    return f"{whose} an older harness, so do it yourself with `t3_thread_configure` (another provider) and then `t3_thread_send`, for {which}"
 
 
 def gone_on(state: Path, now: float) -> list[tuple[str, float, str, float]]:
-    rows = [row for row in _rows(state) if row["how"] == SENT and row["at"] > now - SAID_S]  # fmt: skip
+    rows = [row for row in _rows(state) if row["how"] == SENT and row["at"] > now - SAID_S]
     last = {row["thread"]: row for row in sorted(rows, key=lambda row: row["at"])}
-    return [
-        (id_, row["stopped"], NAMES.get(row["goes"], str(row["goes"])), row["at"])
-        for id_, row in last.items()
-    ]
+    return [(id_, row["stopped"], NAMES.get(row["goes"], str(row["goes"])), row["at"]) for id_, row in last.items()]
 
 
 def resumes() -> bool | None:
@@ -1125,4 +1103,4 @@ def resumes() -> bool | None:
     return None
 
 
-ODD: Final = (OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, HarnessError)  # fmt: skip
+ODD: Final = (OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, HarnessError)

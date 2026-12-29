@@ -43,9 +43,7 @@ _CONVERSATIONS: Final = {
     },
 }
 
-UNSENDABLE_ON_CREATE: Final = frozenset(
-    {"components", "fix_versions", "affects_versions", "due", "estimate", "remaining"}
-)
+UNSENDABLE_ON_CREATE: Final = frozenset({"components", "fix_versions", "affects_versions", "due", "estimate", "remaining"})
 _ALWAYS_PRESENT: Final = frozenset({"summary", "type", "status", "reporter"})
 REASON_MAX_CHARS: Final = 500
 _REASON_SCAN_CHARS: Final = 4000
@@ -82,9 +80,7 @@ def _bounded(cleaned: str) -> str:
     return cleaned
 
 
-def ticket_reason(
-    text: str, ruleset: leak.Ruleset | None = None, *, hide: Sequence[str] = ()
-) -> str:
+def ticket_reason(text: str, ruleset: leak.Ruleset | None = None, *, hide: Sequence[str] = ()) -> str:
     return _bounded(_screened(text, ruleset, hide))
 
 
@@ -107,9 +103,7 @@ def _screened(text: str, ruleset: leak.Ruleset | None, hide: Sequence[str]) -> s
     return WITHHELD if hits else cleaned
 
 
-def workspace_reason(
-    exc: TicketCallError, workspace: Path, config: paths.HarnessPaths | None = None
-) -> str:
+def workspace_reason(exc: TicketCallError, workspace: Path, config: paths.HarnessPaths | None = None) -> str:
     if not exc.uncut:
         return ""
     try:
@@ -183,10 +177,7 @@ class CreateFields:
             parent=str(raw.get("parent") or ""),
             assignee=str(raw.get("assignee") or ""),
             labels=[str(label) for label in cast(Sequence[Any], labels)],
-            fields=[
-                (str(key), str(value))
-                for key, value in cast(Mapping[Any, Any], fields).items()
-            ],
+            fields=[(str(key), str(value)) for key, value in cast(Mapping[Any, Any], fields).items()],
         )
 
 
@@ -207,31 +198,16 @@ def create_fields(
         raise HarnessError("work_priority_invalid", detail={"limit": MAX_NAME_CHARS})
     parent_key = parent.strip().upper()
     if parent_key and not ISSUE_KEY_RE.fullmatch(parent_key):
-        raise HarnessError(
-            "work_parent_invalid", detail={"reason": "expected_issue_key"}
-        )
+        raise HarnessError("work_parent_invalid", detail={"reason": "expected_issue_key"})
     person = assignee.strip()
-    if person and (
-        len(person) > MAX_ASSIGNEE_CHARS
-        or not _printable(person)
-        or any(ch.isspace() for ch in person)
-    ):
-        raise HarnessError(
-            "work_assignee_invalid", detail={"limit": MAX_ASSIGNEE_CHARS}
-        )
-    clean_labels = tuple(
-        dict.fromkeys(label.strip() for label in labels if label.strip())
-    )
+    if person and (len(person) > MAX_ASSIGNEE_CHARS or not _printable(person) or any(ch.isspace() for ch in person)):
+        raise HarnessError("work_assignee_invalid", detail={"limit": MAX_ASSIGNEE_CHARS})
+    clean_labels = tuple(dict.fromkeys(label.strip() for label in labels if label.strip()))
     if len(clean_labels) > MAX_LABELS:
-        raise HarnessError(
-            "work_labels_invalid", detail={"reason": "too_many", "limit": MAX_LABELS}
-        )
+        raise HarnessError("work_labels_invalid", detail={"reason": "too_many", "limit": MAX_LABELS})
     if any("," in label for label in clean_labels):
         raise HarnessError("work_labels_invalid", detail={"reason": "comma_in_label"})
-    if any(
-        not _LABEL_RE.fullmatch(label) or not _printable(label)
-        for label in clean_labels
-    ):
+    if any(not _LABEL_RE.fullmatch(label) or not _printable(label) for label in clean_labels):
         raise HarnessError("work_labels_invalid", detail={"reason": "bad_label"})
     if len(fields) > MAX_CREATE_FIELDS:
         raise HarnessError(
@@ -243,13 +219,9 @@ def create_fields(
         if not FIELD_ID_RE.fullmatch(name):
             raise HarnessError("work_field_invalid", detail={"reason": "bad_id"})
         if name in seen:
-            raise HarnessError(
-                "work_field_invalid", detail={"reason": "duplicate", "field": name}
-            )
+            raise HarnessError("work_field_invalid", detail={"reason": "duplicate", "field": name})
         if not value or "\x00" in value:
-            raise HarnessError(
-                "work_field_invalid", detail={"reason": "empty_value", "field": name}
-            )
+            raise HarnessError("work_field_invalid", detail={"reason": "empty_value", "field": name})
         if len(value.encode("utf-8")) > MAX_FIELD_VALUE_BYTES:
             raise HarnessError(
                 "work_field_invalid",
@@ -260,9 +232,7 @@ def create_fields(
                 },
             )
         seen[name] = value
-    return CreateFields(
-        kind, prio, parent_key, person, clean_labels, tuple(sorted(seen.items()))
-    )
+    return CreateFields(kind, prio, parent_key, person, clean_labels, tuple(sorted(seen.items())))
 
 
 def _fold(name: str) -> str:
@@ -303,17 +273,13 @@ class ProjectRequirements:
     def field(self, name: str) -> FieldRule | None:
         return next((f for f in self.fields if f.id == name), None)
 
-    def missing(
-        self, create: CreateFields, *, has_description: bool
-    ) -> list[str] | None:
+    def missing(self, create: CreateFields, *, has_description: bool) -> list[str] | None:
         kind = self.type_named(create.issue_type)
         if kind is None:
             return None
         given = {name for name, _ in create.fields}
         folded = {_fold(name) for name in given}
-        required = dict.fromkeys(
-            [*kind.required, *(f.id for f in self.fields if kind.id in f.required_for)]
-        )
+        required = dict.fromkeys([*kind.required, *(f.id for f in self.fields if kind.id in f.required_for)])
         lacking: list[str] = []
         for name in required:
             if name in _ALWAYS_PRESENT:
@@ -332,9 +298,7 @@ class ProjectRequirements:
                 absent = True
             else:
                 rule = self.field(name)
-                absent = name not in given and (
-                    rule is None or _fold(rule.name) not in folded
-                )
+                absent = name not in given and (rule is None or _fold(rule.name) not in folded)
             if absent:
                 lacking.append(name)
         return lacking
@@ -362,11 +326,7 @@ def parse_project_requirements(raw: Any) -> ProjectRequirements:
                 name=_text(item.get("name")) or _text(item.get("id")),
                 level=level if isinstance(level, int) else 0,
                 subtask=item.get("subtask") is True,
-                required=tuple(
-                    name
-                    for name in cast(list[Any], item.get("required") or [])
-                    if isinstance(name, str)
-                ),
+                required=tuple(name for name in cast(list[Any], item.get("required") or []) if isinstance(name, str)),
             )
         )
     fields: list[FieldRule] = []
@@ -377,20 +337,14 @@ def parse_project_requirements(raw: Any) -> ProjectRequirements:
         if not _text(item.get("id")):
             continue
         options = tuple(
-            _text(cast(Mapping[str, Any], option).get("id"))
-            for option in cast(list[Any], item.get("options") or [])
-            if isinstance(option, Mapping)
+            _text(cast(Mapping[str, Any], option).get("id")) for option in cast(list[Any], item.get("options") or []) if isinstance(option, Mapping)
         )
         fields.append(
             FieldRule(
                 id=_text(item.get("id")),
                 name=_text(item.get("name")) or _text(item.get("id")),
                 options=tuple(option for option in options if option),
-                required_for=frozenset(
-                    name
-                    for name in cast(list[Any], item.get("required_for") or [])
-                    if isinstance(name, str)
-                ),
+                required_for=frozenset(name for name in cast(list[Any], item.get("required_for") or []) if isinstance(name, str)),
             )
         )
     if not types:
@@ -427,9 +381,7 @@ class ColophonStatus:
 
 
 def _scope(exe: str, workspace: object, person: object) -> str:
-    if not (
-        isinstance(workspace, str) and workspace and isinstance(person, str) and person
-    ):
+    if not (isinstance(workspace, str) and workspace and isinstance(person, str) and person):
         return ""
     try:
         path = Path(exe).resolve(strict=True)
@@ -443,14 +395,9 @@ def _scope(exe: str, workspace: object, person: object) -> str:
 
 
 _CODE: Final = Path(__file__)
-PROGRAM_NOT_NAMED: Final = (
-    "this is not the installed release: it runs the ticket program only when "
-    "HARNESS_COLOPHON_BIN names it"
-)
+PROGRAM_NOT_NAMED: Final = "this is not the installed release: it runs the ticket program only when HARNESS_COLOPHON_BIN names it"
 NAME_THE_PROGRAM: Final = (
-    "HARNESS_COLOPHON_BIN=\"$(sh -c 'command -v colophon || "
-    '{ echo "colophon is not on the path" >&2; false; }\')" '
-    "&& export HARNESS_COLOPHON_BIN"
+    'HARNESS_COLOPHON_BIN="$(sh -c \'command -v colophon || { echo "colophon is not on the path" >&2; false; }\')" && export HARNESS_COLOPHON_BIN'
 )
 
 
@@ -472,18 +419,14 @@ def _installed_at(home: str, data_home: str, code: str) -> bool:
 
 def _is_installed_release() -> bool:
     try:
-        return _installed_at(
-            os.environ.get("HOME", ""), os.environ.get("XDG_DATA_HOME", ""), str(_CODE)
-        )
+        return _installed_at(os.environ.get("HOME", ""), os.environ.get("XDG_DATA_HOME", ""), str(_CODE))
     except _NotKept:
         return False
 
 
 def _no_program() -> tuple[str, dict[str, str]]:
     if _is_installed_release():
-        return "colophon CLI not found on PATH or in ~/.local/bin", {
-            "reason": "not_on_path"
-        }
+        return "colophon CLI not found on PATH or in ~/.local/bin", {"reason": "not_on_path"}
     return PROGRAM_NOT_NAMED, {
         "reason": "program_not_named",
         "name_it_with": "HARNESS_COLOPHON_BIN",
@@ -595,11 +538,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
     ws = cast(dict[str, Any], typed.get("workspace") or {})
     person = cast(dict[str, Any], typed.get("person") or {})
     raw_scopes: Any = typed.get("scopes") or []
-    scopes = (
-        tuple(str(s) for s in cast(list[Any], raw_scopes) if isinstance(s, str))
-        if isinstance(raw_scopes, list)
-        else ()
-    )
+    scopes = tuple(str(s) for s in cast(list[Any], raw_scopes) if isinstance(s, str)) if isinstance(raw_scopes, list) else ()
     tickets_ok = "tickets" in scopes or isinstance(typed.get("tickets"), dict)
     return ColophonStatus(
         available=True,
@@ -615,9 +554,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
     )
 
 
-def list_projects(
-    *, binary: str | None = None, timeout: int = 10
-) -> list[dict[str, str]]:
+def list_projects(*, binary: str | None = None, timeout: int = 10) -> list[dict[str, str]]:
     proc = _run_colophon(["project", "list"], binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_project_list_failed", proc)
@@ -674,9 +611,7 @@ def read_workspace_config(workspace: Path) -> dict[str, Any]:
                     workspace_policy.section_key(workspace, "work", key),
                     "unknown_key",
                 )
-            if not isinstance(value, str) or not PROJECT_KEY_RE.fullmatch(
-                value.strip().upper()
-            ):
+            if not isinstance(value, str) or not PROJECT_KEY_RE.fullmatch(value.strip().upper()):
                 raise workspace_policy.invalid(
                     path.name,
                     workspace_policy.section_key(workspace, "work", key),
@@ -698,7 +633,7 @@ def project_named(names: Sequence[str], projects: Sequence[Mapping[str, str]]) -
         for project in projects:
             key, called = (str(project.get(x, "")).strip() for x in ("key", "name"))
             own = said(called)
-            if key and (key.lower() in there or (own and ({*own} <= there or "".join(own) in there))):  # fmt: skip
+            if key and (key.lower() in there or (own and ({*own} <= there or "".join(own) in there))):
                 found.add(key.upper())
     return found.pop() if len(found) == 1 else ""
 
@@ -766,7 +701,7 @@ def list_issues(
     timeout: int = 15,
 ) -> list[dict[str, Any]]:
     asked = tql.strip() or f"project = {project_key}"
-    args = ["issue", "list", asked, "--limit", str(max(1, min(200, limit))), "--json"]  # fmt: skip
+    args = ["issue", "list", asked, "--limit", str(max(1, min(200, limit))), "--json"]
     proc = _run_colophon(args, binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_issue_list_failed", proc)
@@ -775,19 +710,11 @@ def list_issues(
     except ValueError:
         return []
     if isinstance(raw, list):
-        return [
-            cast(dict[str, Any], item)
-            for item in cast(list[Any], raw)
-            if isinstance(item, dict)
-        ]
+        return [cast(dict[str, Any], item) for item in cast(list[Any], raw) if isinstance(item, dict)]
     if isinstance(raw, dict):
         items = cast(dict[str, Any], raw).get("issues", [])
         if isinstance(items, list):
-            return [
-                cast(dict[str, Any], item)
-                for item in cast(list[Any], items)
-                if isinstance(item, dict)
-            ]
+            return [cast(dict[str, Any], item) for item in cast(list[Any], items) if isinstance(item, dict)]
     return []
 
 
@@ -827,10 +754,7 @@ def takes_conversation(ref: Mapping[str, Any]) -> bool:
     return (
         members is not None
         and set(ref) == {"kind", *members}
-        and all(
-            isinstance(ref[name], str) and rule.fullmatch(ref[name])
-            for name, rule in members.items()
-        )
+        and all(isinstance(ref[name], str) and rule.fullmatch(ref[name]) for name, rule in members.items())
     )
 
 
@@ -862,12 +786,8 @@ def publish_folder(
     return _run_colophon(args, timeout=timeout, env=env, stopping=stopping)
 
 
-def storage(
-    args: Sequence[str], workspace: str, *, stopping: Stopping, timeout: int = 300
-) -> subprocess.CompletedProcess[str]:
-    env = {
-        name: value for name, value in os.environ.items() if name != "COLOPHON_TOKEN"
-    }
+def storage(args: Sequence[str], workspace: str, *, stopping: Stopping, timeout: int = 300) -> subprocess.CompletedProcess[str]:
+    env = {name: value for name, value in os.environ.items() if name != "COLOPHON_TOKEN"}
     return _run_colophon(
         ["storage", *args, "--workspace-id", workspace, "--json"],
         timeout=timeout,

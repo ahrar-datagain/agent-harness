@@ -53,9 +53,7 @@ START_S: Final = 20.0
 STOP_S: Final = 10
 _UNIT: Final = re.compile(r"harness-run-([0-9a-f]{8})-([0-9a-f]{16})\.service")
 _CGROUPS: Final = "/sys/fs/cgroup"
-_SLICE: Final = (
-    f"/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice"
-)
+_SLICE: Final = f"/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice"
 _RECORD: Final = (
     "outcome",
     "exit_code",
@@ -179,7 +177,7 @@ def exactly(value: Any, like: Any) -> bool:
         return False
     if isinstance(like, dict):
         form = cast(dict[str, object], like)
-        return value.keys() == form.keys() and all(exactly(value[k], form[k]) for k in form)  # fmt: skip
+        return value.keys() == form.keys() and all(exactly(value[k], form[k]) for k in form)
     if isinstance(like, list):
         items = cast(list[object], like)
         items = items * len(value) if len(items) == 1 else items
@@ -205,7 +203,7 @@ class Outcome:
         if self.outcome not in ENDINGS or not -64 <= (self.exit_code or 0) <= 255:
             raise ValueError
         code, looked = ENDINGS[self.outcome]
-        if code not in (None, self.exit_code is not None) or looked not in (None, self.looked):  # fmt: skip
+        if code not in (None, self.exit_code is not None) or looked not in (None, self.looked):
             raise ValueError
 
     @property
@@ -229,9 +227,7 @@ class Outcome:
 
 
 USAGE: Final = ("cpu_us", "peak_bytes")
-OUTCOME: Final = Outcome("lost").to_dict() | {
-    key: (0, None) for key in ("exit_code", *USAGE)
-}
+OUTCOME: Final = Outcome("lost").to_dict() | {key: (0, None) for key in ("exit_code", *USAGE)}
 
 
 def nothing(ending: Ending, reason: str = "", waited: float = 0.0) -> Outcome:
@@ -296,8 +292,7 @@ class UserServices:
         self.env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "LC_ALL": "C.UTF-8",
-            "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR")
-            or f"/run/user/{os.getuid()}",
+            "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
         }
 
     def _call(self, *argv: str, gone: bool = False) -> str:
@@ -313,13 +308,9 @@ class UserServices:
                 check=False,
             )
         except FileNotFoundError:
-            raise HarnessError(
-                "room_no_manager", detail={"reason": "systemd_missing"}
-            ) from None
+            raise HarnessError("room_no_manager", detail={"reason": "systemd_missing"}) from None
         except subprocess.TimeoutExpired:
-            raise HarnessError(
-                "room_no_manager", detail={"reason": "no_answer_in_time"}
-            ) from None
+            raise HarnessError("room_no_manager", detail={"reason": "no_answer_in_time"}) from None
         if done.returncode and not gone:
             raise HarnessError("room_no_manager", detail={"reason": "not_reachable"})
         return done.stdout
@@ -342,9 +333,7 @@ class UserServices:
                 continue
             inside = somebody(unit)
             if inside is None:
-                raise HarnessError(
-                    "room_no_manager", detail={"reason": "groups_not_readable"}
-                )
+                raise HarnessError("room_no_manager", detail={"reason": "groups_not_readable"})
             if not inside:
                 continue
             label, age = "", None
@@ -352,9 +341,7 @@ class UserServices:
                 with (folder / unit).open("rb") as stream:
                     made = os.fstat(stream.fileno()).st_mtime
                     age = now - made if 0 < made <= now else None
-                    line = next(
-                        row for row in stream if row.startswith(b"Description=")
-                    )
+                    line = next(row for row in stream if row.startswith(b"Description="))
                 note = json.loads(line.removeprefix(b"Description="))
                 if note["v"] == 1:
                     label = note["label"] or note["for"]
@@ -372,10 +359,7 @@ class UserServices:
             *(f"--property={name}" for name in _PROPERTIES),
         )
         now = time.monotonic()
-        blocks = (
-            dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
-            for block in out.split("\n\n")
-        )
+        blocks = (dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in out.split("\n\n"))
         rows = {name: dict[str, str]() for name in names}
         rows |= {block["Id"]: block for block in blocks if block}
         return [run for unit, row in rows.items() if (run := _run(unit, row, now))]
@@ -432,9 +416,7 @@ class UserServices:
                 start_new_session=True,
             )
         except FileNotFoundError:
-            raise HarnessError(
-                "room_no_manager", detail={"reason": "systemd_missing"}
-            ) from None
+            raise HarnessError("room_no_manager", detail={"reason": "systemd_missing"}) from None
 
     def stop(self, unit: str) -> None:
         self._call("stop", unit, gone=True)
@@ -585,11 +567,7 @@ def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
     until = time.monotonic() + ask.work.longest + 2 * SILENCE_S + 5 * STOP_S
     started = Started(unit, name, info, fd, process, life, "", until)
     try:
-        started.refused = (
-            _listed(services, started, stop)
-            or _send(pipe, body, stop)
-            or ("" if stop.before(lambda: os.write(pipe, b"\n")) else "cancelled")
-        )
+        started.refused = _listed(services, started, stop) or _send(pipe, body, stop) or ("" if stop.before(lambda: os.write(pipe, b"\n")) else "cancelled")
     except OSError as error:
         started.refused = type(error).__name__
     except BaseException:
@@ -634,9 +612,7 @@ def _send(pipe: int, body: bytes, stop: Stop) -> str:
     return ""
 
 
-def follow(
-    services: Services, runs: Path, run: Started, stop: Stop, *, waited: float = 0.0
-) -> Outcome:
+def follow(services: Services, runs: Path, run: Started, stop: Stop, *, waited: float = 0.0) -> Outcome:
     trouble, mine, ended, removed = "", None, False, False
     try:
         _wait(run, stop)
@@ -657,9 +633,7 @@ def follow(
         with suppress(ImportError):
             from harness_core.machine_history import record_run
 
-            record_run(
-                runs.parent, time.time(), said.cpu_us, said.ran_s, said.peak_bytes
-            )
+            record_run(runs.parent, time.time(), said.cpu_us, said.ran_s, said.peak_bytes)
     return replace(said, waited_s=waited, run=run.name, ended=ended, removed=removed)
 
 
@@ -701,13 +675,7 @@ def find(services: Services, unit: str) -> Run | None:
 
 
 def sweep(services: Services, folder: Path, runs: Sequence[Run]) -> None:
-    services.forget(
-        [
-            run.unit
-            for run in runs
-            if run.state == "failed" and not run.alive and unheld(folder / run.name)
-        ]
-    )
+    services.forget([run.unit for run in runs if run.state == "failed" and not run.alive and unheld(folder / run.name)])
     with fs.SafeDir.open(folder, root=folder) as area:
         clear(area, _NAME, {run.name for run in runs if run.alive})
 
@@ -761,9 +729,7 @@ def _outcome(
 def _record(fd: int) -> dict[str, Any] | None:
     try:
         with open(
-            os.open(
-                "result.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd
-            ),
+            os.open("result.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd),
             encoding="utf-8",
         ) as stream:
             row = json.load(stream)

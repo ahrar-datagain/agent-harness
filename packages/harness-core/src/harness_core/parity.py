@@ -24,13 +24,9 @@ from harness_core.skills import tree
 
 type Row = dict[str, Any]
 type TopicComparison = Literal["not_requested", "requested"]
-PROTECTED_BRANCHES = frozenset(
-    {"main", "master", "qa", "shared-line", "develop", "production", "prod"}
-)
+PROTECTED_BRANCHES = frozenset({"main", "master", "qa", "shared-line", "develop", "production", "prod"})
 REMOTE = "refs/remotes/"
-FALLBACK_LINES = tuple(
-    REMOTE + name for name in ("origin/qa", "origin/main", "origin/master")
-)
+FALLBACK_LINES = tuple(REMOTE + name for name in ("origin/qa", "origin/main", "origin/master"))
 SERVERS_OWN = REMOTE + "origin/HEAD"
 DEFAULT_REGENERABLE_DIRS = (
     ".venv",
@@ -56,14 +52,7 @@ def validate_parity(section: Mapping[str, Any]) -> Row:
     if "line" in section:
         refs["parity.line"] = section["line"]
     for key, v in refs.items():
-        if (
-            not isinstance(v, str)
-            or not v
-            or v.strip() != v
-            or "/" not in v.removeprefix(REMOTE)
-            or v.startswith("refs/")
-            and not v.startswith(REMOTE)
-        ):
+        if not isinstance(v, str) or not v or v.strip() != v or "/" not in v.removeprefix(REMOTE) or v.startswith("refs/") and not v.startswith(REMOTE):
             bad(key)
     limit = section.get("display_limit", DEFAULT_DISPLAY_LIMIT)
     if type(limit) is not int or limit <= 0:
@@ -116,9 +105,7 @@ class UnsafeCheckout(HarnessError):
         }
 
 
-def checked_path(
-    path: Path, *, allow_missing: bool = False, below: Path | None = None
-) -> Path:
+def checked_path(path: Path, *, allow_missing: bool = False, below: Path | None = None) -> Path:
     written, start = str(path if path.is_absolute() else path.absolute()), "/"
     if below is not None and written.startswith(f"{below}/"):
         start = str(below)
@@ -147,15 +134,9 @@ def _pointer(path: Path, *, prefix: str = "", allow_missing: bool = False) -> Pa
         value = os.fsdecode(tree.read(path)).removesuffix("\n")
     except (OSError, HarnessError) as exc:
         raise UnsafeCheckout(path) from exc
-    if (
-        not value.startswith(prefix)
-        or not value.removeprefix(prefix)
-        or any(c in value for c in "\0\n\r")
-    ):
+    if not value.startswith(prefix) or not value.removeprefix(prefix) or any(c in value for c in "\0\n\r"):
         raise UnsafeCheckout(path)
-    return checked_path(
-        path.parent / value.removeprefix(prefix), allow_missing=allow_missing
-    )
+    return checked_path(path.parent / value.removeprefix(prefix), allow_missing=allow_missing)
 
 
 def registration(checkout: Path) -> str:
@@ -232,11 +213,7 @@ def worktree_registrations(repo: Path) -> dict[Path, Path]:
     for slot in checked_path(common / "worktrees").iterdir():
         checked_path(slot)
         dot = _pointer(slot / "gitdir", allow_missing=True)
-        if (
-            dot.name != ".git"
-            or dot.parent in slots
-            or _pointer(slot / "commondir") != common
-        ):
+        if dot.name != ".git" or dot.parent in slots or _pointer(slot / "commondir") != common:
             raise UnsafeCheckout(slot)
         slots[dot.parent] = slot
     return slots
@@ -296,9 +273,7 @@ def checked_checkout(path: Path, *, main: Path | None = None) -> Path:
         ):
             checked_path(dot / part, allow_missing=True)
         if os.path.lexists(dot / "commondir"):
-            raise UnsafeCheckout(
-                dot / "commondir", "registration redirects the main Git store"
-            )
+            raise UnsafeCheckout(dot / "commondir", "registration redirects the main Git store")
         slots = dot / "worktrees"
         if slots.is_dir():
             for slot in slots.iterdir():
@@ -331,9 +306,7 @@ def checked_workspace(workspace: Path) -> Path:
 type Broken = HarnessError | OSError | ValueError
 
 
-def apart[T](
-    repos: Iterable[Path], ask: Callable[[Path], T]
-) -> tuple[dict[Path, T], dict[Path, Broken]]:
+def apart[T](repos: Iterable[Path], ask: Callable[[Path], T]) -> tuple[dict[Path, T], dict[Path, Broken]]:
     found: dict[Path, T] = {}
     broken: dict[Path, Broken] = {}
     for repo in repos:
@@ -361,10 +334,7 @@ def usable(workspace: Path) -> tuple[Path, dict[Path, Broken]]:
 
 def said_of(repo: Path, exc: Broken) -> str:
     if isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout":
-        return (
-            "Git did not answer in time. The machine can be busy, or another Git command"
-            " at work there. Then ask again"
-        )
+        return "Git did not answer in time. The machine can be busy, or another Git command at work there. Then ask again"
     dot = repo / ".git"
     to = radar.git_folder(repo) if dot.is_file() else dot
     if to is None:
@@ -393,10 +363,7 @@ def unreadable(repo: Path) -> str:
     look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
     damaged = f"an object is missing or cannot be opened. `{look}` names it."
     if old := git_version.too_old():
-        return (
-            f"Git cannot answer from the history here. {old} If that is not the reason,"
-            f" {damaged}"
-        )
+        return f"Git cannot answer from the history here. {old} If that is not the reason, {damaged}"
     return f"Git cannot read a part of the history here: {damaged}"
 
 
@@ -404,9 +371,7 @@ def history_cut(repo: Path) -> bool:
     return (store(repo) / "shallow").is_file()
 
 
-def submodules(
-    repo: Path, folders: Collection[str], commit: str = ""
-) -> dict[str, str]:
+def submodules(repo: Path, folders: Collection[str], commit: str = "") -> dict[str, str]:
     if not folders:
         return {}
     how = ["ls-tree", "--full-tree", commit] if commit else ["ls-files", "-s"]
@@ -423,9 +388,7 @@ def submodules(
     return named
 
 
-def members(
-    workspace: Path, *, exclude: Callable[[Path], bool] | None = None
-) -> list[Path]:
+def members(workspace: Path, *, exclude: Callable[[Path], bool] | None = None) -> list[Path]:
     ws = workspace.resolve()
     if exclude and exclude(ws):
         return []
@@ -483,15 +446,11 @@ def read(
     )
 
 
-def overlooked(
-    repo: Path, above: Mapping[str, Sequence[str]], without: Collection[str]
-) -> set[str]:
+def overlooked(repo: Path, above: Mapping[str, Sequence[str]], without: Collection[str]) -> set[str]:
     return repository.overlooked(partial(read, repo), above, without)
 
 
-def history(
-    repo: Path, tips: Collection[str], without: Collection[str] = ()
-) -> tuple[dict[str, list[str]], dict[str, int]]:
+def history(repo: Path, tips: Collection[str], without: Collection[str] = ()) -> tuple[dict[str, list[str]], dict[str, int]]:
     asked = lines([*tips, *("^" + one for one in without)])
     how = ("rev-list", "--topo-order", "--parents", "--timestamp", "--stdin")
     said = read(repo, *how, data=asked).decode("ascii")
@@ -502,9 +461,7 @@ def history(
     return above, {commit: int(at) for at, commit, *_ in rows if commit in above}
 
 
-def outside(
-    repo: Path, tips: Collection[str], without: Collection[str]
-) -> dict[str, list[str]]:
+def outside(repo: Path, tips: Collection[str], without: Collection[str]) -> dict[str, list[str]]:
     return history(repo, tips, without)[0]
 
 
@@ -542,16 +499,10 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
     for block in blocks:
         if not block:
             continue
-        fields = {
-            os.fsdecode(k): os.fsdecode(v)
-            for entry in block.split(b"\0")
-            for k, _, v in [entry.partition(b" ")]
-        }
+        fields = {os.fsdecode(k): os.fsdecode(v) for entry in block.split(b"\0") for k, _, v in [entry.partition(b" ")]}
         if "worktree" not in fields:
             raise HarnessError("parity_scan_failed")
-        if not fields.keys() & {"branch", "detached", "bare"} and (
-            branch := stands_on(Path(fields["worktree"]))
-        ):
+        if not fields.keys() & {"branch", "detached", "bare"} and (branch := stands_on(Path(fields["worktree"]))):
             fields["branch"] = branch
         result.append(fields)
     if not result or checked_path(Path(result[0]["worktree"])) != repo:
@@ -598,10 +549,7 @@ def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
             try:
                 diff.stdout.close()
                 ids, _ = digest.communicate(timeout=max(0, deadline - time.monotonic()))
-                if (
-                    diff.wait(timeout=max(0, deadline - time.monotonic()))
-                    or digest.returncode
-                ):
+                if diff.wait(timeout=max(0, deadline - time.monotonic())) or digest.returncode:
                     raise HarnessError("parity_patch_failed")
                 return ids
             finally:
@@ -647,12 +595,7 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
             ids[commit] = patch
     accepted = boundary.copy()
     for c, parents in reversed(graph.items()):
-        if (
-            c in ids
-            and forks.get(c) in bits
-            and parents[0] in accepted
-            and available[ids[c]] & bits[forks[c]]
-        ):
+        if c in ids and forks.get(c) in bits and parents[0] in accepted and available[ids[c]] & bits[forks[c]]:
             accepted.add(c)
     return (accepted - boundary) & tips
 
@@ -736,9 +679,7 @@ def _damaged(
     from harness_core import damaged_names
 
     found = damaged_names.ways(repo, warned, refs, decides=decides, remarks=remarks)
-    return {
-        r: way for r, way in found.items() if not re.fullmatch(REMOTE + ".+/HEAD", r)
-    }
+    return {r: way for r, way in found.items() if not re.fullmatch(REMOTE + ".+/HEAD", r)}
 
 
 def line_override(settings: Row, repo_name: str) -> str:
@@ -801,9 +742,7 @@ def deletion_base(ws: Path, repo: Path) -> tuple[str | None, str]:
     return (candidates[0] if len(candidates) == 1 else None), ""
 
 
-def dirty_entries(
-    repo: Path, *, ignored: bool = False, directories: bool = False
-) -> list[tuple[str, str]]:
+def dirty_entries(repo: Path, *, ignored: bool = False, directories: bool = False) -> list[tuple[str, str]]:
     flags = ["--ignored=matching"] if ignored else []
     raw = read(
         repo,
@@ -885,14 +824,10 @@ def own_damage(snapshot: Row) -> list[str]:
 
 def about_here(snapshot: Row, issue: Row) -> bool:
     folder = issue.get("checkout")
-    return folder is None or folder in {
-        own_checkout(snapshot, repo) for repo in snapshot["repos"]
-    }
+    return folder is None or folder in {own_checkout(snapshot, repo) for repo in snapshot["repos"]}
 
 
-def _in_the_way(
-    repo: Path, line: str | None, broken: Mapping[str, Way]
-) -> list[tuple[str, str, list[str], str, str]]:
+def _in_the_way(repo: Path, line: str | None, broken: Mapping[str, Way]) -> list[tuple[str, str, list[str], str, str]]:
     from harness_core.damaged_names import REST, shown
 
     look = shlex.join(["git", "-C", str(repo), "refs", "verify"])
@@ -923,19 +858,11 @@ def _without_line(
     if not override:
         remotes = read(repo, "remote").splitlines()
         result["line_source"] = "line_unpublished" if remotes else "no_remote"
-        result["local_branches_absent_remote"] = sum(
-            1 for k in refs if k.startswith("refs/heads/")
-        )
+        result["local_branches_absent_remote"] = sum(1 for k in refs if k.startswith("refs/heads/"))
         if remotes and not head.strip("0"):
             issue("head_unknown", cmd + "status --short --untracked-files=all")
         elif remotes:
-            remote = (
-                "origin"
-                if b"origin" in remotes
-                else os.fsdecode(remotes[0])
-                if len(remotes) == 1
-                else ""
-            )
+            remote = "origin" if b"origin" in remotes else os.fsdecode(remotes[0]) if len(remotes) == 1 else ""
             if not remote or not branch:
                 issue(
                     "line_missing",
@@ -943,9 +870,7 @@ def _without_line(
                     message="Select a remote and root branch.",
                 )
             else:
-                result["push_command"] = shlex.join(
-                    ["git", "-C", str(repo), "push", remote, "HEAD:" + branch]
-                )
+                result["push_command"] = shlex.join(["git", "-C", str(repo), "push", remote, "HEAD:" + branch])
                 result["ahead"] = int(read(repo, "rev-list", "--count", head, "--"))
                 result["behind"] = 0
                 issue(
@@ -1025,18 +950,14 @@ def _scan(
         root = trees[0]
         branch = root.get("branch", "")
         head = root.get("HEAD", "")
-        result.update(
-            branch=branch.removeprefix("refs/heads/") or None, head_oid=head or None
-        )
+        result.update(branch=branch.removeprefix("refs/heads/") or None, head_oid=head or None)
         override = line_override(settings, folder)
         line, source = resolve_line(refs, upstreams, branch, override, broken)
         if override and line not in (*refs, *broken):
             issue(
                 "config_invalid",
                 "harness doctor --workspace " + shlex.quote(str(ws)),
-                message="parity.repos." + folder
-                if folder in settings["repos"]
-                else "parity.line",
+                message="parity.repos." + folder if folder in settings["repos"] else "parity.line",
             )
         for told in _in_the_way(repo, line, broken):
             issue(*told[:3], message=told[3])
@@ -1051,9 +972,7 @@ def _scan(
             _without_line(repo, result, issue, refs, line, source, branch, override)
         else:
             remote, _, target = line.removeprefix(REMOTE).partition("/")
-            result["push_command"] = shlex.join(
-                ["git", "-C", str(repo), "push", remote, "HEAD:refs/heads/" + target]
-            )
+            result["push_command"] = shlex.join(["git", "-C", str(repo), "push", remote, "HEAD:refs/heads/" + target])
             if not head.strip("0"):
                 issue("head_unknown", status)
             else:
@@ -1073,30 +992,17 @@ def _scan(
                         count=behind,
                         message="cached " + line,
                     )
-            absent = sorted(
-                k[11:]
-                for k in refs
-                if k.startswith("refs/heads/")
-                and REMOTE + remote + "/" + k[11:] not in refs
-            )
-            result.update(
-                local_branches_absent_remote=len(absent), absent_branch_names=absent
-            )
+            absent = sorted(k[11:] for k in refs if k.startswith("refs/heads/") and REMOTE + remote + "/" + k[11:] not in refs)
+            result.update(local_branches_absent_remote=len(absent), absent_branch_names=absent)
         if not advisory and history_cut(repo):
             issue(
                 "scan_failed",
                 cmd + "fetch --unshallow",
                 message="the history here is cut (a shallow clone)",
             )
-        stashes = (
-            len(read(repo, "reflog", "show", "--format=%H", "refs/stash").splitlines())
-            if "refs/stash" in refs
-            else 0
-        )
+        stashes = len(read(repo, "reflog", "show", "--format=%H", "refs/stash").splitlines()) if "refs/stash" in refs else 0
         if not stashes and "refs/stash" in refs:
-            issue(
-                "scan_failed", cmd + "stash list", message="stash history unavailable"
-            )
+            issue("scan_failed", cmd + "stash list", message="stash history unavailable")
         else:
             result["stash_count"] = stashes
         if stashes:
@@ -1135,18 +1041,13 @@ def _scan(
                     if isinstance(exc, UnsafeCheckout):
                         raise
                     unknown = topics
-                    cause = (
-                        exc.code
-                        if isinstance(exc, HarnessError)
-                        else type(exc).__name__
-                    )
+                    cause = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
                     issue(
                         "patch_unavailable",
                         topic_retry(ws),
                         sorted(unknown),
                         message=(
-                            f"{cause}. Patch comparison needs historical blobs locally. "
-                            "If this clone omits them, use a complete checkout before retrying"
+                            f"{cause}. Patch comparison needs historical blobs locally. If this clone omits them, use a complete checkout before retrying"
                         ),
                     )
 
@@ -1178,11 +1079,7 @@ def _scan(
         own = next((t for t in trees if Path(t["worktree"]) == here), None)
         here_behind = None
         if own and base and own.get("HEAD", "").strip("0"):
-            here_behind = (
-                result["behind"]
-                if own is root
-                else len(outside(repo, [base], [own["HEAD"]]))
-            )
+            here_behind = result["behind"] if own is root else len(outside(repo, [base], [own["HEAD"]]))
         result["here"] = own and {
             "branch": own.get("branch", "").removeprefix("refs/heads/") or None,
             "behind": here_behind,
@@ -1242,21 +1139,12 @@ def _scan(
                 if unknown_age:
                     oldest += " (partial)"
                 previous = next(
-                    (
-                        d["last_owner"]
-                        for d in result["dirty"]
-                        if d["checkout"] == str(path)
-                        and not d["owners"]
-                        and d["last_owner"]
-                    ),
+                    (d["last_owner"] for d in result["dirty"] if d["checkout"] == str(path) and not d["owners"] and d["last_owner"]),
                     "unknown",
                 )
                 issue(
                     "unowned_dirty",
-                    shlex.join(
-                        ["git", "-C", str(path)]
-                        + ["status", "--short", "--untracked-files=all"]
-                    ),
+                    shlex.join(["git", "-C", str(path)] + ["status", "--short", "--untracked-files=all"]),
                     unowned,
                     message=f"Oldest mtime age {oldest}, last claim {previous}. Review with checkout-audit.",
                     checkout=path,
@@ -1278,8 +1166,7 @@ def _scan(
                 "reason": mk,
                 "protected": b in protected,
                 "owners": holders,
-                "leftover": not holders
-                or mk in ("merged", "advisory_patch_equivalent"),
+                "leftover": not holders or mk in ("merged", "advisory_patch_equivalent"),
                 "clean": not entries and not missing,
                 "locked": "locked" in t,
                 "safe_to_remove": bool(
@@ -1315,23 +1202,15 @@ def _scan(
                     "merge_kind": mk,
                     "protected": b in protected,
                     "owners": holders,
-                    "leftover": b not in protected
-                    and (not holders or mk in ("merged", "advisory_patch_equivalent")),
-                    "safe_to_remove": b not in protected
-                    and not holders
-                    and not linked
-                    and mk == "merged",
+                    "leftover": b not in protected and (not holders or mk in ("merged", "advisory_patch_equivalent")),
+                    "safe_to_remove": b not in protected and not holders and not linked and mk == "merged",
                 }
             )
         for group, key in (("worktrees", "path"), ("branches", "branch")):
-            leftovers = [
-                x[key] for x in result[group] if x["leftover"] and not x["owners"]
-            ]
+            leftovers = [x[key] for x in result[group] if x["leftover"] and not x["owners"]]
             if leftovers:
                 issue(
-                    group[:-1] + "_leftover"
-                    if group == "worktrees"
-                    else "branch_leftover",
+                    group[:-1] + "_leftover" if group == "worktrees" else "branch_leftover",
                     cmd + ("worktree list" if group == "worktrees" else "branch -vv"),
                     leftovers,
                     message="Review with checkout-audit.",
@@ -1401,9 +1280,7 @@ def leftovers_snapshot(
         names = {r.name for r in radar.discover_repos(source.parent if source else ws)}
         for key in settings["repos"]:
             if key not in names:
-                raise HarnessError(
-                    "parity_config_invalid", detail={"key": "parity.repos." + key}
-                )
+                raise HarnessError("parity_config_invalid", detail={"key": "parity.repos." + key})
     except HarnessError as exc:
         issues.append(
             {
@@ -1411,12 +1288,8 @@ def leftovers_snapshot(
                 "repo": ws.name,
                 "count": 1,
                 "paths": [],
-                "message": exc.said.removesuffix(".")
-                if isinstance(exc, workspace_policy.InDoubt)
-                else str(exc),
-                "next_command": shlex.join(
-                    ["harness", "doctor", "--workspace", str(ws)]
-                ),
+                "message": exc.said.removesuffix(".") if isinstance(exc, workspace_policy.InDoubt) else str(exc),
+                "next_command": shlex.join(["harness", "doctor", "--workspace", str(ws)]),
             }
         )
         settings = validate_parity({})
@@ -1428,9 +1301,7 @@ def leftovers_snapshot(
 
     def scan(repo: Path) -> Row:
         here = asked / repo.relative_to(ws)
-        return _scan(
-            repo, here, ws, settings, records, cutoff, ts, advisory, comparison
-        )
+        return _scan(repo, here, ws, settings, records, cutoff, ts, advisory, comparison)
 
     if len(repos) > 1:
         with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
@@ -1494,7 +1365,7 @@ _COUNTED = {
     "unowned_dirty": ("changed file nobody has claimed", "changed files nobody has claimed"),
     "worktree_leftover": ("worktree left over", "worktrees left over"),
     "branch_leftover": ("branch left over", "branches left over"),
-}  # fmt: skip
+}
 
 
 def short(issue: Row) -> str:
@@ -1514,9 +1385,7 @@ def describe(issue: Row, *, full: bool = False, include_repo: bool = True) -> st
             issue["code"],
             str(issue["count"]),
             ", ".join(repr(p) for p in sample),
-            f"({len(paths_list) - len(sample)} more)"
-            if len(paths_list) > len(sample)
-            else "",
+            f"({len(paths_list) - len(sample)} more)" if len(paths_list) > len(sample) else "",
             issue["message"],
         )
         if x
@@ -1524,31 +1393,18 @@ def describe(issue: Row, *, full: bool = False, include_repo: bool = True) -> st
 
 
 def stale(snapshot: Row) -> list[Row]:
-    return [
-        wt
-        for r in snapshot["repos"]
-        for wt in r["worktrees"]
-        if wt["leftover"]
-        and not wt["owners"]
-        and (wt["clean"] or wt["merge_kind"] == "prunable")
-    ]
+    return [wt for r in snapshot["repos"] for wt in r["worktrees"] if wt["leftover"] and not wt["owners"] and (wt["clean"] or wt["merge_kind"] == "prunable")]
 
 
 def task_folder(folder: Path, config: paths.HarnessPaths) -> Path | None:
     parent = paths.t3_home(home=config.home) / "worktrees"
-    if (
-        folder.name.startswith("t3-")
-        and folder.parent.parent == parent
-        and folder.resolve() == folder
-    ):
+    if folder.name.startswith("t3-") and folder.parent.parent == parent and folder.resolve() == folder:
         return parent
     return None
 
 
 def checkout_idle(root: Path) -> bool:
-    gitdir = Path(
-        os.fsdecode(read(root, "rev-parse", "--absolute-git-dir").removesuffix(b"\n"))
-    )
+    gitdir = Path(os.fsdecode(read(root, "rev-parse", "--absolute-git-dir").removesuffix(b"\n")))
     if any(
         (gitdir / n).exists()
         for n in (
@@ -1563,10 +1419,7 @@ def checkout_idle(root: Path) -> bool:
         )
     ):
         return False
-    return not any(
-        x[:1].islower() or x[:1] == b"S"
-        for x in read(root, "ls-files", "-v", "-z").split(b"\0")
-    )
+    return not any(x[:1].islower() or x[:1] == b"S" for x in read(root, "ls-files", "-v", "-z").split(b"\0"))
 
 
 def display_snapshot(snapshot: Row) -> Row:
@@ -1595,9 +1448,7 @@ def display_snapshot(snapshot: Row) -> Row:
     }
 
 
-def cleanup_contents(
-    root: Path, regenerable_dirs: Sequence[str]
-) -> tuple[list[str], list[str]]:
+def cleanup_contents(root: Path, regenerable_dirs: Sequence[str]) -> tuple[list[str], list[str]]:
     generated: set[str] = set()
     protected: list[str] = []
     allowed = set(regenerable_dirs)

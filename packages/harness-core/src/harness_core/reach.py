@@ -49,17 +49,13 @@ _CALL: Final = re.compile(
     r"|(?<![\w$])([A-Za-z_$][\w$]{3,63}+)(?:<[^<>()\n]{1,80}>)?\("
 )
 _PYTHON: Final = re.compile(r"\s*(?:async +def|def|class) +(\w+)")
-_BLOCK: Final = re.compile(
-    r"(?:if|elif|else|try|except|finally|with|for|while|match|async)\b"
-)
+_BLOCK: Final = re.compile(r"(?:if|elif|else|try|except|finally|with|for|while|match|async)\b")
 _VALUE: Final = re.compile(r"([A-Za-z_]\w*) *(?::[^=]+)?=(?!=)")
 _SCRIPT: Final = re.compile(
     r"(?:export +)?(?:default +)?(?:declare +)?(?:abstract +)?(?:async +)?"
     r"(?:function\*?|class|interface|type|enum|const|let|var|namespace) +([A-Za-z_$][\w$]*)"
 )
-_ROUTE: Final = re.compile(
-    r"([A-Za-z_$][\w$]*\.(?:get|post|put|patch|delete|use|all)\(\s*[\"'`][^\"'`\s]*)"
-)
+_ROUTE: Final = re.compile(r"([A-Za-z_$][\w$]*\.(?:get|post|put|patch|delete|use|all)\(\s*[\"'`][^\"'`\s]*)")
 
 _PLAIN_PYTHON: Final = re.compile(
     r"""\#[^\n]*+
@@ -169,7 +165,7 @@ def bare(path: str, text: str) -> str:
         if found.lastgroup:
             before = found[found.lastgroup]
             return before + blank(said[len(before) :])
-        asks = _ASKS_SCRIPT if said[0] == "`" else _ASKS_PYTHON if text[found.start() - 1 : found.start()] in ("f", "F") else None  # fmt: skip
+        asks = _ASKS_SCRIPT if said[0] == "`" else _ASKS_PYTHON if text[found.start() - 1 : found.start()] in ("f", "F") else None
         if not asks:
             return blank(said)
         at, kept = 0, ""
@@ -283,12 +279,10 @@ def read(path: str, text: str) -> File:
     return File(lines, places)
 
 
-_BRINGS_PYTHON: Final = re.compile(
-    r"^[ \t]*(?:from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]{0,20000}+\)|[^\n]*)|import[ \t]+([^\n]+))", re.M
-)  # fmt: skip
+_BRINGS_PYTHON: Final = re.compile(r"^[ \t]*(?:from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]{0,20000}+\)|[^\n]*)|import[ \t]+([^\n]+))", re.M)
 _BRINGS_SCRIPT: Final = re.compile(
     r"^(?:import|export)\b([^;\"'`()]{0,20000}+)[\"']([^\"'\n]{1,300})[\"']|\b(?:import|require)\(\s*[\"'`]([^\"'`\n]{1,300})[\"'`]", re.M
-)  # fmt: skip
+)
 
 
 def module(path: str) -> str:
@@ -306,9 +300,9 @@ def brings(path: str, text: str) -> frozenset[tuple[str, str]]:
             names = re.findall(r"\w+", re.sub(r"#[^\n]*", "", some))
             found.update((name, of) for name in names)
             found.update((one, "") for one in re.findall(r"\w+", f"{at} {whole}"))
-            found.update((b, a) for a, b in re.findall(r"(\w+)\s+as\s+(\w+)", f"{some} {whole}"))  # fmt: skip
+            found.update((b, a) for a, b in re.findall(r"(\w+)\s+as\s+(\w+)", f"{some} {whole}"))
             found.add((of, ""))
-        return frozenset(found - {("as", ""), ("", "")} - {("as", of) for _, of in found})  # fmt: skip
+        return frozenset(found - {("as", ""), ("", "")} - {("as", of) for _, of in found})
     for some, at, other in _BRINGS_SCRIPT.findall(text):
         at = (at or other).rstrip("/")
         if at.startswith("."):
@@ -341,9 +335,7 @@ def texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, s
         at = head + size + 2
 
 
-def programs(
-    repo: Path, tip: str, counts: Callable[[str], bool] = is_code
-) -> list[tuple[str, str]]:
+def programs(repo: Path, tip: str, counts: Callable[[str], bool] = is_code) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", tip).split(b"\0"):
         said, _, name = row.partition(b"\t")
@@ -363,9 +355,7 @@ class _Change(NamedTuple):
     hunks: list[tuple[Lines, Lines]]
 
 
-def _changes(
-    repo: Path, base: str, tip: str, counts: Callable[[str], bool]
-) -> list[_Change]:
+def _changes(repo: Path, base: str, tip: str, counts: Callable[[str], bool]) -> list[_Change]:
     plain = ("-r", "-z", "--raw", "--no-abbrev", "-p", "-U0", "-M", "--no-color")
     only = [f":(icase)*.{ending}" for ending in _CODE]
     raw = calm_git.look(repo, "diff-tree", *plain, base, tip, "--", *only)
@@ -379,12 +369,9 @@ def _changes(
         name = was = next(said)
         if kind[0] in "RC":
             name = next(said)
-        old, new = (
-            blob if m.startswith("100") else ""
-            for m, blob in ((old_mode, old), (mode, new))
-        )
+        old, new = (blob if m.startswith("100") else "" for m, blob in ((old_mode, old), (mode, new)))
         moved_in = was != name and not counts(os.fsdecode(was))
-        one = os.fsdecode(name), os.fsdecode(was), "" if moved_in else old, new, moved_in  # fmt: skip
+        one = os.fsdecode(name), os.fsdecode(was), "" if moved_in else old, new, moved_in
         files += [one] * (1 + (kind[0] == "T"))
     found: dict[str, _Change] = {}
     parts = re.split(rb"^diff --git .*$", patch, flags=re.M)[1:]
@@ -419,9 +406,7 @@ def _meet(some: Iterable[Lines], others: Iterable[Lines]) -> bool:
     return any(a <= d and c <= b for a, b in some for c, d in others)
 
 
-def changed(
-    repo: Path, base: str, tip: str, counts: Callable[[str], bool] = is_code
-) -> Changed:
+def changed(repo: Path, base: str, tip: str, counts: Callable[[str], bool] = is_code) -> Changed:
     changes = _changes(repo, base, tip, counts)
     sides = [
         dict(texts(repo, [one for one in some if one[1]]))
@@ -438,23 +423,11 @@ def changed(
         lines = [after for _, after in one.hunks if after[1] >= after[0]]
         gone = [was for was, after in one.hunks if after[1] < after[0]]
         had = {place.name for place, at in old.places if _meet(gone, at)}
-        found.places.update(
-            {
-                (one.path, place.name): place
-                for place, at in new.places
-                if place.name in had or _meet(lines, at)
-            }
-        )
+        found.places.update({(one.path, place.name): place for place, at in new.places if place.name in had or _meet(lines, at)})
         fresh = "\n".join(line for a, b in lines for line in new.lines[a - 1 : b])
-        was = "\n".join(
-            line for (a, b), _ in one.hunks for line in old.lines[a - 1 : b]
-        )
-        found.calls.update(
-            word for some in _CALL.findall(fresh) for word in some if word
-        )
-        found.names.update(
-            word.removeprefix(_TOLD) for word in _NAME.findall(f"{fresh}\n{was}")
-        )
+        was = "\n".join(line for (a, b), _ in one.hunks for line in old.lines[a - 1 : b])
+        found.calls.update(word for some in _CALL.findall(fresh) for word in some if word)
+        found.names.update(word.removeprefix(_TOLD) for word in _NAME.findall(f"{fresh}\n{was}"))
     return found
 
 
@@ -463,9 +436,7 @@ class _Names:
         self.places = places
         self.count = Counter(name for one in places.values() for name in one.names)
         self.most = min(max(len(places) // 10, 8), len(places) - 1)
-        self.weight = {
-            name: math.log(len(places) / count) for name, count in self.count.items()
-        }
+        self.weight = {name: math.log(len(places) / count) for name, count in self.count.items()}
         self.at = defaultdict[str, list[Key]](list)
         for key, one in places.items():
             for name in one.names:
@@ -484,26 +455,18 @@ class _Names:
         return found
 
 
-def _ordered(
-    names: _Names, changed: Sequence[Place], lines: Iterable[str]
-) -> tuple[list[Key], dict[Key, Place]]:
+def _ordered(names: _Names, changed: Sequence[Place], lines: Iterable[str]) -> tuple[list[Key], dict[Key, Place]]:
     own = {(one.path, one.name) for one in changed}
     files = {one.path for one in changed}
     signs: dict[str, dict[Key, float]] = {
-        "rare": names.shared(
-            names.rare({n for one in changed for n in one.names}, _RARE)
-        ),
+        "rare": names.shared(names.rare({n for one in changed for n in one.names}, _RARE)),
         "lines": names.shared(names.rare(lines, _USUAL)),
-        "calls": names.shared(
-            names.rare({one.name.rpartition(".")[2] for one in changed}, _CALLED)
-        ),
+        "calls": names.shared(names.rare({one.name.rpartition(".")[2] for one in changed}, _CALLED)),
     }
     relative, like = defaultdict[Key, float](float), dict[Key, tuple[float, Place]]()
     for one in changed:
         near = {
-            key: much / math.sqrt(len(names.places[key].names) + 30)
-            for key, much in names.shared(names.rare(one.names, _USUAL), 2).items()
-            if key not in own
+            key: much / math.sqrt(len(names.places[key].names) + 30) for key, much in names.shared(names.rare(one.names, _USUAL), 2).items() if key not in own
         }
         closest = sorted(near, key=lambda key: (-near[key], key))[:_RELATIVES]
         for n, key in enumerate(closest):
@@ -539,9 +502,7 @@ def _brought(names: _Names, work: Changed) -> list[tuple[str, int]]:
     return sorted(several, key=lambda row: (-row[1], names.count[row[0]], row[0]))
 
 
-def compare(
-    places: Mapping[Key, Place], work: Changed
-) -> tuple[list[tuple[str, int]], list[Found]]:
+def compare(places: Mapping[Key, Place], work: Changed) -> tuple[list[tuple[str, int]], list[Found]]:
     names = _Names(places)
     new = _brought(names, work)
     order, like = _ordered(names, list(work.places.values()), work.names)
@@ -551,9 +512,7 @@ def compare(
     def found(key: Key) -> Found:
         one, relative = places[key], like.get(key)
         both = one.names & relative.names & shown if relative else frozenset[str]()
-        shares = sorted(
-            names.rare(both, _USUAL), key=lambda name: (names.count[name], name)
-        )
+        shares = sorted(names.rare(both, _USUAL), key=lambda name: (names.count[name], name))
         return Found(
             *(one.path, one.name, one.line),
             *((relative.name, relative.path) if relative else ("", "")),
@@ -591,10 +550,6 @@ def look(repo: Path, base: str, tip: str) -> Reach:
     if not work.places:
         return Reach(base, tip, count, [], 0, 0, [], [])
     files = programs(repo, tip)
-    places = {
-        (path, one.name): one
-        for path, text in texts(repo, files)
-        for one, _ in read(path, text).places
-    }
+    places = {(path, one.name): one for path, text in texts(repo, files) for one, _ in read(path, text).places}
     own = list(work.places.values())
     return Reach(base, tip, count, own, len(places), len(files), *compare(places, work))

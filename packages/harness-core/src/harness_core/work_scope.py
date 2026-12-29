@@ -30,10 +30,7 @@ def decode(raw: str) -> Scope:
                 or not all(isinstance(value, str) for value in source.values())
                 or not Path(source["checkout"]).is_absolute()
                 or ".." in Path(source["checkout"]).parts
-                or (
-                    source["commit"]
-                    and not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", source["commit"])
-                )
+                or (source["commit"] and not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", source["commit"]))
             ):
                 raise HarnessError("parity_scope_unknown")
     return cast(Scope, data)

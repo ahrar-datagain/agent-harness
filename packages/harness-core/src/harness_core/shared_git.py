@@ -98,9 +98,7 @@ def _only(
         git(area, "init", "-q", *made, str(served), env=env)
         (served / "objects/info").mkdir(exist_ok=True)
         (served / "objects/info/alternates").write_text(f"{objects}\n")
-        names = "".join(
-            f"{oid} refs/heads/{n:07}\n" for n, oid in enumerate(sorted({*commits}))
-        )
+        names = "".join(f"{oid} refs/heads/{n:07}\n" for n, oid in enumerate(sorted({*commits})))
         (served / "packed-refs").write_text(names)
         yield served
     finally:

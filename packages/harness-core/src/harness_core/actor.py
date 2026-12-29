@@ -64,24 +64,18 @@ class Actor:
     thread_id: str
     provider: str
     steerable: bool
-    observed: frozenset[str] | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
+    observed: frozenset[str] | None = field(default=None, kw_only=True, repr=False, compare=False)
 
 
 def native_markers(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
     source = os.environ if env is None else env
-    return tuple(
-        (key, value) for key in _NATIVE if (value := source.get(key, "").strip())
-    )
+    return tuple((key, value) for key in _NATIVE if (value := source.get(key, "").strip()))
 
 
 def is_native_child(*, conversation: object = None, root: object = None) -> bool:
     conversation = conversation or os.getenv("ANTIGRAVITY_CONVERSATION_ID")
     root = root or os.getenv("ANTIGRAVITY_ROOT_CONVERSATION_ID")
-    return any(os.getenv(key) for key in _CHILD) or bool(
-        conversation and root and conversation != root
-    )
+    return any(os.getenv(key) for key in _CHILD) or bool(conversation and root and conversation != root)
 
 
 def direct_pairings(actor: Actor) -> dict[str, str]:
@@ -104,9 +98,7 @@ def direct_pairings(actor: Actor) -> dict[str, str]:
     }
 
 
-def current_actor(
-    env: Mapping[str, str] | None = None, *, session_id: object = None
-) -> Actor:
+def current_actor(env: Mapping[str, str] | None = None, *, session_id: object = None) -> Actor:
     source = os.environ if env is None else env
     host = source.get("T3CODE_THREAD_ID", "").strip()
     markers = native_markers(source)
@@ -115,12 +107,7 @@ def current_actor(
     if not observed:
         return Actor(f"shell:{os.getpid()}", "shell", False, observed=frozenset())
     native = next(
-        (
-            (provider, value)
-            for provider in ("antigravity", "codex", "claude")
-            for key, value in markers
-            if _NATIVE[key] == provider
-        ),
+        ((provider, value) for provider in ("antigravity", "codex", "claude") for key, value in markers if _NATIVE[key] == provider),
         None,
     )
     provider, preferred = native or ("t3" if host else "agent", payload)

@@ -189,9 +189,7 @@ class Machine:
     observer: str = field(default="", compare=False)
 
     def start(self) -> str:
-        return "exec " + shlex.join(
-            [self.python, "-I", "-S", "-c", _START, self.folder]
-        )
+        return "exec " + shlex.join([self.python, "-I", "-S", "-c", _START, self.folder])
 
     def argv(self) -> list[str]:
         return [*self.reach, self.shell or self.start()]
@@ -354,9 +352,7 @@ def _released(here: Path, files: Mapping[str, bytes]) -> bool:
 
 
 @contextmanager
-def _connected(
-    machine: Machine, stop: Stop, prints: int, *, observing: bool = False
-) -> Generator[Line]:
+def _connected(machine: Machine, stop: Stop, prints: int, *, observing: bool = False) -> Generator[Line]:
     code = machine.bundle or _code()
     process = subprocess.Popen(
         machine.argv(),
@@ -423,9 +419,7 @@ def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> Non
                     break
                 if now - heard > 2 * BEAT_S:
                     raise Gone("silent")
-                ready = select.select(
-                    [server.fileno(), line.source], [], [], min(1.0, until - now)
-                )[0]
+                ready = select.select([server.fileno(), line.source], [], [], min(1.0, until - now))[0]
                 if line.source in ready:
                     line.pulse(until)
                     heard = time.monotonic()
@@ -442,9 +436,7 @@ def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> Non
                         sink = os.dup(line.sink)
                     try:
                         line.close()
-                        socket.send_fds(
-                            caller, [b"i"], [line.source, sink, read.fileno()]
-                        )
+                        socket.send_fds(caller, [b"i"], [line.source, sink, read.fileno()])
                         line.handed = True
                         return
                     finally:
@@ -517,12 +509,7 @@ def _forward(output: socket.socket, stop: Stop) -> Generator[None]:
 @contextmanager
 def _private(machine: Machine, stop: Stop, check: bool) -> Generator[Line]:
     streams = None
-    if (
-        check
-        and machine.bundle
-        and machine.reach != ("sh", "-c")
-        and sys.platform == "linux"
-    ):
+    if check and machine.bundle and machine.reach != ("sh", "-c") and sys.platform == "linux":
         with suppress(OSError):
             streams = _claim(machine)
     if streams:
@@ -632,9 +619,7 @@ def _supply(line: Line, repo: Path, source: Callable[[], str], stop: Stop) -> in
     if there["has"]:
         return 0
     if not there["known"]:
-        print(
-            "harness run: no base in the store. Sending the whole tree", file=sys.stderr
-        )
+        print("harness run: no base in the store. Sending the whole tree", file=sys.stderr)
     tree = source()
     sent = 0
     for bases in (there["known"], ()):
@@ -654,9 +639,7 @@ def _supply(line: Line, repo: Path, source: Callable[[], str], stop: Stop) -> in
             raise Gone("not_understood")
         if not answer:
             return sent
-    raise HarnessError(
-        "workplace_not_brought", detail={"reason": answer.decode(errors="replace")}
-    )
+    raise HarnessError("workplace_not_brought", detail={"reason": answer.decode(errors="replace")})
 
 
 def travel(
@@ -756,16 +739,10 @@ def travel(
                     if not kept and reuse:
                         project, commit = reuse
                         try:
-                            sent_bytes = workplace.bring(
-                                repo, commit, line, project, stop
-                            )
+                            sent_bytes = workplace.bring(repo, commit, line, project, stop)
                         except (Gone, HarnessError, OSError) as error:
                             if not stop.is_set():
-                                why = (
-                                    error.code
-                                    if isinstance(error, HarnessError)
-                                    else type(error).__name__
-                                )
+                                why = error.code if isinstance(error, HarnessError) else type(error).__name__
                                 print(
                                     f"harness run: store unavailable ({why})",
                                     file=sys.stderr,
@@ -804,9 +781,7 @@ def travel(
                 whole = [*had] == [*needs] and begun == asked
                 if not known or not (whole or outcome.exit_code is None):
                     raise ValueError
-                if not all(tools.fits(*one) for one in had.items()) or (
-                    begun and not sent
-                ):
+                if not all(tools.fits(*one) for one in had.items()) or (begun and not sent):
                     raise ValueError
                 if not results.ready(ready, outcome):
                     raise ValueError
@@ -817,12 +792,7 @@ def travel(
                 final = line.receive(_REPLY_S)[0]
                 removed = final == b"d"
                 cleaning = final == b"y" and bool(reuse and prepare)
-            if (
-                back
-                and not answer["back"]
-                and not outcome.never_began
-                and outcome.outcome not in ("lost", "cancelled")
-            ):
+            if back and not answer["back"] and not outcome.never_began and outcome.outcome not in ("lost", "cancelled"):
                 files.unpack()
     except Gone as gone:
         so_far = shown.judge() if shown.rows else None
@@ -861,9 +831,7 @@ def travel(
     return arrival(worth(outcome, changed, seen), changed, seen)
 
 
-def worth(
-    outcome: Outcome, changed: Iterable[tuple[str, str]], seen: Mapping[str, Any]
-) -> Outcome:
+def worth(outcome: Outcome, changed: Iterable[tuple[str, str]], seen: Mapping[str, Any]) -> Outcome:
     if outcome.outcome != "finished":
         return outcome
     wrong = ""
@@ -1030,9 +998,7 @@ def serve(folder: str, hold: int) -> int:
                 try:
                     _later(own, hold, cleanup.marker)
                 except OSError as error:
-                    print(
-                        f"harness run: waiting for cleanup ({error})", file=sys.stderr
-                    )
+                    print(f"harness run: waiting for cleanup ({error})", file=sys.stderr)
                 else:
                     handed = True
                     line.send(b"y")
@@ -1049,9 +1015,7 @@ def serve(folder: str, hold: int) -> int:
     return 0
 
 
-def _answer(
-    line: Line, own: Path, kept: threading.Event, cleanup: Cleanup
-) -> dict[str, Any]:
+def _answer(line: Line, own: Path, kept: threading.Event, cleanup: Cleanup) -> dict[str, Any]:
     kind, data = line.receive()
     if kind == b"i":
         line.send(b"i")
@@ -1078,9 +1042,7 @@ def _answer(
                     machine_sample.tend(config)
                     measured = machine_sample.cached(config)
             try:
-                view = Room(config).view(
-                    hint=True, sample=measured if due else None, folder=own
-                )
+                view = Room(config).view(hint=True, sample=measured if due else None, folder=own)
             except HarnessError as error:
                 view = {"obstacle": error.code}
                 measured.pop("fits", None)
@@ -1096,9 +1058,7 @@ def _answer(
     if job.get("look"):
         kept.set()
         try:
-            tools.first(
-                [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
-            )
+            tools.first([tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin")
             view = look_here(
                 paths.resolve(),
                 Size(*job["look"]),
@@ -1156,7 +1116,7 @@ def _answer(
                         stop.set()
         except Gone:
             pass
-        except (OSError, ValueError, TypeError, LookupError, InvalidStateError) as error:  # fmt: skip
+        except (OSError, ValueError, TypeError, LookupError, InvalidStateError) as error:
             trouble.append(type(error).__name__)
         finally:
             stop.set()
@@ -1172,7 +1132,7 @@ def _answer(
         done = never_made(error)
         if isinstance(error, HarnessError) and (said := tools.why(error)):
             print(said, file=sys.stderr, flush=True)
-    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": [], "back": "", "place": None}  # fmt: skip
+    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": [], "back": "", "place": None}
     if job["back"] and not done.never_began and not stop.is_set():
         more["back"] = _send_back(line, own / "out")
     try:
@@ -1262,9 +1222,7 @@ def _run(
         )
     room = Room(paths.resolve(), needs=job["can"])
     cleanup.defer = bool(job["reuse"] and job["prepare"])
-    (own / "job").write_text(
-        json.dumps({**kept, "uv": str(uv), "room": str(room.folder)})
-    )
+    (own / "job").write_text(json.dumps({**kept, "uv": str(uv), "room": str(room.folder)}))
     observed = {
         "HARNESS_RESULTS": str(own / "results"),
         "PYTEST_ADDOPTS": "-p harness_results",
@@ -1275,9 +1233,7 @@ def _run(
         call = [sys.executable, "-I", "-S", "-c", _STEP, str(own), name, str(into)]
         return Step(name, call, own, env, counts)
 
-    def place(
-        work: Work, label: str, begun: Callable[[], None], stop: Stop = stop
-    ) -> Outcome:
+    def place(work: Work, label: str, begun: Callable[[], None], stop: Stop = stop) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
             gate = Room(paths.resolve(), needs=job["can"]) if job["count"] else room
@@ -1297,11 +1253,7 @@ def _run(
         return done
 
     def ask() -> None:
-        active.enter_context(
-            workplace.downloads(
-                workplace.ROOT.expanduser(), own.parent / "packages", uv
-            )
-        )
+        active.enter_context(workplace.downloads(workplace.ROOT.expanduser(), own.parent / "packages", uv))
         line.send(b"s", b"content")
         if job["reuse"]:
             project, commit = job["reuse"]
@@ -1391,9 +1343,7 @@ def _clear(area: fs.SafeDir, room: Path) -> None:
                 with suppress(FileNotFoundError):
                     keep.add(link.readlink().name)
                 with suppress(FileNotFoundError):
-                    keep.add(
-                        (room / f"cleaning-{run.name}-{run.size.disk}").readlink().name
-                    )
+                    keep.add((room / f"cleaning-{run.name}-{run.size.disk}").readlink().name)
     except (HarnessError, OSError) as error:
         print(f"harness run: cannot confirm live folders ({error})", file=sys.stderr)
         return
@@ -1427,10 +1377,8 @@ def step(folder: str, name: str, into: str) -> int:
         files = content.listing(source, job["tree"])
         if job.get("reuse"):
             ms = round((time.monotonic() - since) * 1000)
-            (own / "place").write_text(
-                json.dumps({"warm": False, "files_ms": ms, "packages_ms": 0})
-            )
-        rows = {name.hex(): [mode.decode(), id.decode()] for name, (mode, id) in files.items()}  # fmt: skip
+            (own / "place").write_text(json.dumps({"warm": False, "files_ms": ms, "packages_ms": 0}))
+        rows = {name.hex(): [mode.decode(), id.decode()] for name, (mode, id) in files.items()}
         want.write_text(json.dumps(rows))
         return 0
     if name == "workplace":
@@ -1448,7 +1396,7 @@ def step(folder: str, name: str, into: str) -> int:
             time.sleep(0.05)
         return int(not json.loads(Path(into).read_text()))
     rows = json.loads(want.read_text())
-    files = {bytes.fromhex(name): (mode.encode(), id.encode()) for name, (mode, id) in rows.items()}  # fmt: skip
+    files = {bytes.fromhex(name): (mode.encode(), id.encode()) for name, (mode, id) in rows.items()}
     changed = content.differences(source, files)
     Path(into, name).write_text(json.dumps(changed))
     wrong = any(side != "only in the folder" for side, _ in changed)
@@ -1461,9 +1409,7 @@ def _checked(own: Path, done: Outcome) -> Outcome:
     try:
         result = Outcome.read(json.loads((own / "checked").read_text()))
     except OSError, ValueError:
-        return replace(
-            done, outcome="lost", reason="workplace_result_missing", exit_code=None
-        )
+        return replace(done, outcome="lost", reason="workplace_result_missing", exit_code=None)
     return replace(
         result,
         run=done.run,
@@ -1486,9 +1432,7 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
             _wait_for_content(own, Path(job["room"]))
         except TimeoutError:
             return record(Outcome("not_started", reason="content_timed_out"))
-        with workplace.take(
-            project, commit, job["packages"] or "check", root=Path(job["root"])
-        ) as p:
+        with workplace.take(project, commit, job["packages"] or "check", root=Path(job["root"])) as p:
             if p.tree != job["tree"]:
                 raise HarnessError("workplace_wrong_tree")
             changed = content.differences(p.path, p.files)
@@ -1554,11 +1498,7 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
                 return record(Outcome("timed_out", ran_s=ran, cpu_us=cpu))
             if not settled:
                 p.spoiled("children_remain")
-                return record(
-                    Outcome(
-                        "incomplete", reason="children_remain", ran_s=ran, cpu_us=cpu
-                    )
-                )
+                return record(Outcome("incomplete", reason="children_remain", ran_s=ran, cpu_us=cpu))
             if code < 0:
                 p.spoiled("signal")
             done = Outcome("finished", code, ran_s=ran, cpu_us=cpu)

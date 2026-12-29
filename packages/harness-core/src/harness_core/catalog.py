@@ -23,9 +23,7 @@ _MAX_TOKEN = 64
 _MAX_NAMESPACES = 1
 _VERSION = re.compile(r"([kv]?)([0-9]+(?:\.[0-9]+)*)")
 _SNAPSHOT = re.compile(r"-([0-9]{8}|(?:[0-9]{4}-)?[0-9]{2}-[0-9]{2})$")
-EFFORT_IDS: Final = frozenset(
-    {"effort", "reasoningEffort", "thought_level", "reasoning_effort"}
-)
+EFFORT_IDS: Final = frozenset({"effort", "reasoningEffort", "thought_level", "reasoning_effort"})
 _TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _REFRESH = "In T3, open Settings → Providers and select Refresh provider status."
 _CHOOSE = "Choose a listed selector or check the provider in T3 if none are available."
@@ -40,17 +38,11 @@ def clock() -> datetime:
 def _identifier(value: str) -> bool:
     if len(value) > _MAX_IDENTIFIER or value.count("/") > _MAX_NAMESPACES:
         return False
-    return all(
-        len(part) <= _MAX_TOKEN and _TOKEN.fullmatch(part) for part in value.split("/")
-    )
+    return all(len(part) <= _MAX_TOKEN and _TOKEN.fullmatch(part) for part in value.split("/"))
 
 
 def valid_selector(instance: str, line: str, effort: str | None = None) -> bool:
-    return (
-        bool(_INSTANCE.fullmatch(instance))
-        and _identifier(line)
-        and (effort is None or bool(_TOKEN.fullmatch(effort)))
-    )
+    return bool(_INSTANCE.fullmatch(instance)) and _identifier(line) and (effort is None or bool(_TOKEN.fullmatch(effort)))
 
 
 def _object(value: JSON) -> dict[str, JSON]:
@@ -95,9 +87,7 @@ def _snapshot(leaf: str) -> tuple[str, str]:
     digits = suffix[1].replace("-", "")
     if len(digits) == 4:
         parts = base.split("-")
-        if _VERSION.fullmatch(parts[-1]) or not any(
-            _VERSION.fullmatch(p) for p in parts
-        ):
+        if _VERSION.fullmatch(parts[-1]) or not any(_VERSION.fullmatch(p) for p in parts):
             return leaf, ""
     try:
         date.fromisoformat(digits if len(digits) == 8 else "2000" + digits)
@@ -154,16 +144,11 @@ def _as_asked(name: str, asked: str) -> str:
     return asked if tier in _TIERS and base == asked.lower() else name
 
 
-def credited(
-    asked: str, last: str | None, answered: Sequence[str] | None = None
-) -> tuple[str | None, str | None]:
+def credited(asked: str, last: str | None, answered: Sequence[str] | None = None) -> tuple[str | None, str | None]:
     if last is None:
         return None, None
     last = _as_asked(last, asked)
-    wanted, *models = (
-        _line(name)[:2]
-        for name in (asked, last, *(_as_asked(n, asked) for n in answered or ()))
-    )
+    wanted, *models = (_line(name)[:2] for name in (asked, last, *(_as_asked(n, asked) for n in answered or ())))
     line = models[0][0]
     if models[0] == wanted:
         certain = True
@@ -222,9 +207,7 @@ def _model(value: JSON) -> _Model:
         if option is not None or descriptor.get("type") != "select":
             raise ValueError
         option = key
-        efforts = tuple(
-            _token(_object(c).get("id")) for c in _array(descriptor.get("options"))
-        )
+        efforts = tuple(_token(_object(c).get("id")) for c in _array(descriptor.get("options")))
         if not efforts or len(set(efforts)) != len(efforts):
             raise ValueError
     return _Model(
@@ -249,11 +232,7 @@ def _usage(value: JSON, now: datetime) -> Report | None:
     for item in _array(usage.get("windows")):
         row = _object(item)
         percent = row.get("usedPercent")
-        if (
-            isinstance(percent, bool)
-            or not isinstance(percent, (int, float))
-            or not 0 <= percent <= 100
-        ):
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
             raise ValueError
         window: Report = {"usedPercent": percent}
         kind = row.get("kind")
@@ -270,9 +249,7 @@ def _usage(value: JSON, now: datetime) -> Report | None:
         for scope in ("modelIds", "providerIds"):
             if row.get(scope) is not None:
                 identifiers = _array(row[scope])
-                if not all(
-                    isinstance(item, str) and _identifier(item) for item in identifiers
-                ):
+                if not all(isinstance(item, str) and _identifier(item) for item in identifiers):
                     raise ValueError
                 window[scope] = identifiers
         windows.append(window)
@@ -283,10 +260,8 @@ def _usage(value: JSON, now: datetime) -> Report | None:
         "checked_at": checked.isoformat(),
         "age_seconds": int((now - checked).total_seconds()),
         "windows": windows,
-        "needs_access": usage.get("needsUsageAccess") is not None
-        and _flag(usage, "needsUsageAccess"),
-        "zero_spend_cap": usage.get("zeroSpendCap") is not None
-        and _flag(usage, "zeroSpendCap"),
+        "needs_access": usage.get("needsUsageAccess") is not None and _flag(usage, "needsUsageAccess"),
+        "zero_spend_cap": usage.get("zeroSpendCap") is not None and _flag(usage, "zeroSpendCap"),
         "unavailable": unavailable is True or isinstance(unavailable, dict),
     }
 
@@ -305,9 +280,7 @@ def _apply_effort(model: _Model, requested: str) -> str | None:
     return _level(model.efforts, requested)
 
 
-def _level(
-    offered: Collection[str], requested: str, higher: bool = False
-) -> str | None:
+def _level(offered: Collection[str], requested: str, higher: bool = False) -> str | None:
     tier = requested.lower()
     if tier not in _TIERS:
         return requested if requested in offered else None
@@ -324,9 +297,7 @@ def _level(
     return shared[highest] if _TIERS.index(tier) > _TIERS.index(highest) else None
 
 
-def reader_options(
-    options: Report, level: str | None, key: str, tiers: Collection[str], same: bool
-) -> Report | None:
+def reader_options(options: Report, level: str | None, key: str, tiers: Collection[str], same: bool) -> Report | None:
     requested = level or options.get(key)
     if not requested:
         return options
@@ -346,9 +317,7 @@ def nearest(effort: str, offered: Collection[str]) -> str:
 
 
 def _newest(models: list[_Model]) -> tuple[list[_Model], str]:
-    if len(models) > 1 and (
-        all(m.version for m in models) or not any(m.version for m in models)
-    ):
+    if len(models) > 1 and (all(m.version for m in models) or not any(m.version for m in models)):
         best = max(m.version for m in models)
         peers = [m for m in models if m.version == best]
         rolling = [m for m in peers if not m.stamp]
@@ -385,9 +354,7 @@ class _Provider:
     usage: Report | None = None
     lines: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
     aliases: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
-    version_aliases: dict[str, list[_Model]] = field(
-        default_factory=dict[str, list[_Model]]
-    )
+    version_aliases: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
     defaults: list[_Model] = field(default_factory=list[_Model])
     by_slug: dict[str, _Model] = field(default_factory=dict[str, _Model])
     signed_in: bool = False
@@ -426,10 +393,7 @@ class _Provider:
                     self.selectors,
                 )
         elif elapsed > DEFAULT_MAX_AGE_HOURS * 3600:
-            self.warnings.append(
-                f"{self.instance} catalog is stale ({self.age // 3600}h "
-                f"{self.age // 60 % 60}m old). {_REFRESH}"
-            )
+            self.warnings.append(f"{self.instance} catalog is stale ({self.age // 3600}h {self.age // 60 % 60}m old). {_REFRESH}")
         try:
             self.usage = _usage(obj.get("usageLimits"), now)
         except ValueError, OverflowError:
@@ -440,9 +404,7 @@ class _Provider:
             "providerInstanceId": self.instance,
             "age_seconds": self.age,
             "checked_at": self.checked_at,
-            "max_age_hours": self.limit
-            if self.limit is not None
-            else DEFAULT_MAX_AGE_HOURS,
+            "max_age_hours": self.limit if self.limit is not None else DEFAULT_MAX_AGE_HOURS,
             "age_enforced": self.limit is not None,
         }
 
@@ -493,16 +455,8 @@ class _Provider:
 
     @cached_property
     def selectors(self) -> tuple[str, ...]:
-        names = {
-            m.line for m in self.by_slug.values() if not m.legacy or self.state(m.line)
-        }
-        return tuple(
-            sorted(
-                name
-                for name in names | {"default"}
-                if len(self._pick(name).models) == 1
-            )
-        )
+        names = {m.line for m in self.by_slug.values() if not m.legacy or self.state(m.line)}
+        return tuple(sorted(name for name in names | {"default"} if len(self._pick(name).models) == 1))
 
     def choose(self, line: str, effort: str | None) -> Report:
         if self.problem:
@@ -511,18 +465,10 @@ class _Provider:
         version_aliases = self.version_aliases.get(line, [])
         if exact and (exact.version or exact.stamp or version_aliases):
             pick = self._pick(exact.line)
-            current = (
-                pick.models[0].slug
-                if len(pick.models) == 1 and pick.models[0].line == exact.line
-                else None
-            )
+            current = pick.models[0].slug if len(pick.models) == 1 and pick.models[0].line == exact.line else None
             kind = "a legacy version" if exact.legacy else "a version"
             hint = f"{line} is {kind} of {exact.line}. "
-            hint += (
-                f"Use {self.instance}/{exact.line} for the current model {current}."
-                if current
-                else "This line has no unique current model. " + _CHOOSE
-            )
+            hint += f"Use {self.instance}/{exact.line} for the current model {current}." if current else "This line has no unique current model. " + _CHOOSE
             return _error("version_id_not_line", hint) | {
                 "model_line": exact.line,
                 "legacy": exact.legacy,
@@ -542,9 +488,7 @@ class _Provider:
                 return _error("default_missing", _CHOOSE)
             return _error("line_legacy" if group else "line_not_found", _CHOOSE)
         if len(matches) > 1:
-            return _error("line_ambiguous", _CHOOSE) | {
-                "conflicting_models": sorted(m.slug for m in matches)
-            }
+            return _error("line_ambiguous", _CHOOSE) | {"conflicting_models": sorted(m.slug for m in matches)}
         model = matches[0]
         target: Report = {"providerInstanceId": self.instance, "model": model.slug}
         warnings: list[str] = []
@@ -559,9 +503,7 @@ class _Provider:
             details["version"] = {
                 "in_use": model.key,
                 "why": method,
-                "pinned": bool(
-                    method == "chosen" and state.choice and state.choice.word == "pin"
-                ),
+                "pinned": bool(method == "chosen" and state.choice and state.choice.word == "pin"),
             }
         if effort is not None:
             applied = _apply_effort(model, effort)
@@ -572,9 +514,7 @@ class _Provider:
                 )
             target["options"] = {model.option: applied}
             if applied.lower() != effort.lower():
-                warnings.append(
-                    f"Requested effort {effort} lowered to {applied}, the highest offered."
-                )
+                warnings.append(f"Requested effort {effort} lowered to {applied}, the highest offered.")
         return details | {
             "ok": True,
             "target": target,
@@ -588,37 +528,21 @@ class _Provider:
         if not self.problem:
             for line, members in sorted(self.lines.items()):
                 if all(m.legacy for m in members) and not self.state(line):
-                    rows.append(
-                        {"line": line, "status": "retired", "ok": True, "target": None}
-                    )
-                elif line == "default" and not any(
-                    m.default and not m.legacy for m in members
-                ):
-                    rows.append(
-                        {"line": line, "status": "reserved", "ok": True, "target": None}
-                    )
+                    rows.append({"line": line, "status": "retired", "ok": True, "target": None})
+                elif line == "default" and not any(m.default and not m.legacy for m in members):
+                    rows.append({"line": line, "status": "reserved", "ok": True, "target": None})
                 else:
                     rows.append({"line": line, **self.choose(line, None)})
         usage = self.usage
         if usage and "windows" in usage:
-            usage = usage | {
-                "windows": [
-                    {
-                        k: v
-                        for k, v in window.items()
-                        if k in {"kind", "id", "usedPercent", "resetsAt"}
-                    }
-                    for window in usage["windows"]
-                ]
-            }
+            usage = usage | {"windows": [{k: v for k, v in window.items() if k in {"kind", "id", "usedPercent", "resetsAt"}} for window in usage["windows"]]}
         return (
             self.metadata()
             | {
                 "lines": rows,
                 "usage": usage,
                 "warnings": self.warnings,
-                "ok": all(row["ok"] for row in rows)
-                and not (self.usage and "code" in self.usage),
+                "ok": all(row["ok"] for row in rows) and not (self.usage and "code" in self.usage),
             }
             | (self.problem or {})
         )
@@ -666,11 +590,7 @@ def _provider(
             provider.problem = _error("catalog_mismatch", _REFRESH)
         elif not _flag(data, "enabled") or data.get("status") == "disabled":
             provider.problem = _error("provider_disabled", _SETTINGS)
-        elif (
-            not _flag(data, "installed")
-            or data.get("status") not in ("ready", "warning")
-            or data.get("availability", "available") != "available"
-        ):
+        elif not _flag(data, "installed") or data.get("status") not in ("ready", "warning") or data.get("availability", "available") != "available":
             provider.problem = _error("provider_unavailable", _REFRESH)
         else:
             auth = _object(data.get("auth") or {})
@@ -738,9 +658,7 @@ class Catalog:
                     if instance in self.instances:
                         problem = _error("provider_disabled", _SETTINGS)
                     else:
-                        problem = _error(
-                            "provider_unknown", _SETTINGS, self.enabled_instances
-                        )
+                        problem = _error("provider_unknown", _SETTINGS, self.enabled_instances)
                 provider = _Provider(
                     instance,
                     self.limit,
@@ -789,11 +707,7 @@ class Catalog:
         return found
 
     def ready(self) -> list[str]:
-        return [
-            instance
-            for instance in self.enabled_instances
-            if not (provider := self._get(instance)).problem and provider.signed_in
-        ]
+        return [instance for instance in self.enabled_instances if not (provider := self._get(instance)).problem and provider.signed_in]
 
     def listed(self, instance: str, line: str) -> Listed | None:
         provider = self._get(instance)
@@ -821,11 +735,7 @@ class Catalog:
     def effort_adders(self) -> dict[str, list[str]]:
         known = {**self.instances, "antigravity": "antigravity"}
         adders = sorted(k for k, driver in known.items() if driver == "antigravity")
-        return {
-            key: [name for name in listed if name.rpartition("-")[2] in _TIERS]
-            for key in adders
-            if (listed := self._get(key).by_slug)
-        }
+        return {key: [name for name in listed if name.rpartition("-")[2] in _TIERS] for key in adders if (listed := self._get(key).by_slug)}
 
     def usage_limits(self, instance: str) -> Report | None:
         return self._get(instance).usage
@@ -837,9 +747,7 @@ class Catalog:
         effort: str | None = None,
     ) -> Report:
         if not valid_selector(instance, line, effort):
-            return _error(
-                "selector_invalid", "Use INSTANCE/LINE and an optional effort tier."
-            )
+            return _error("selector_invalid", "Use INSTANCE/LINE and an optional effort tier.")
         provider = self._get(instance)
         result = provider.choose(line.lower(), effort)
         if not result["ok"] and not provider.problem:
@@ -850,18 +758,14 @@ class Catalog:
             | {
                 "line": line,
                 "requested_effort": effort,
-                "warnings": provider.warnings
-                + ([] if provider.problem else self.record.notes())
-                + result.get("warnings", []),
+                "warnings": provider.warnings + ([] if provider.problem else self.record.notes()) + result.get("warnings", []),
             }
         )
 
     def roster(self) -> Report:
         providers = [self._get(key).inventory() for key in self.enabled_instances]
         if not providers:
-            return {"providers": providers} | (
-                self.problem or _error("no_enabled_providers", _SETTINGS)
-            )
+            return {"providers": providers} | (self.problem or _error("no_enabled_providers", _SETTINGS))
         notes = self.record.notes()
         return {
             "ok": all(provider["ok"] for provider in providers),

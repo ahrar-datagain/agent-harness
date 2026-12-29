@@ -115,16 +115,11 @@ def inside(
                     stack += [(e.path, e.stat(follow_symlinks=False)) for e in entries]
             else:
                 if info.st_ino in counting:
-                    return _Inside(
-                        size - info.st_blocks * 512, last, "mounted twice", (), _NOTHING
-                    )
+                    return _Inside(size - info.st_blocks * 512, last, "mounted twice", (), _NOTHING)
                 counting.add(info.st_ino)
                 fd = os.open(
                     at,
-                    os.O_RDONLY
-                    | os.O_DIRECTORY
-                    | os.O_NOFOLLOW
-                    | getattr(os, "O_NOATIME", 0),
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_NOATIME", 0),
                 )
                 try:
                     if not os.path.samestat(info, os.fstat(fd)):
@@ -214,10 +209,7 @@ def in_use(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Us
 def _named(temp: str, proc: Path) -> tuple[set[str], set[str], set[str]]:
     names, sessions, spaces, numbers = set[str](), set[str](), set[str](), set[str]()
     listed = re.compile(rf"(?<=\s){re.escape(temp)}/.*$", re.MULTILINE)
-    said = [
-        re.compile(rf"{re.escape(temp)}/[^\0{ends}]*")
-        for ends in ("\n", r"\s'\"`:;,=()\[\]{}<>&|")
-    ]
+    said = [re.compile(rf"{re.escape(temp)}/[^\0{ends}]*") for ends in ("\n", r"\s'\"`:;,=()\[\]{}<>&|")]
     from_disk = _source(temp, proc)
     for one in proc.glob("[0-9]*"):
         status = program = ""
@@ -263,11 +255,7 @@ def _text(file: Path) -> str:
 
 
 def _source(temp: str, proc: Path) -> tuple[str, str, str]:
-    rows = [
-        row
-        for row in disk_look.mounts(proc / "self")
-        if f"{temp}/".startswith(row[2].rstrip("/") + "/")
-    ]
+    rows = [row for row in disk_look.mounts(proc / "self") if f"{temp}/".startswith(row[2].rstrip("/") + "/")]
     if not rows:
         raise HarnessError("disk_clean_unknown_use")
     disk_, source, at = max(rows, key=lambda row: len(row[2]))
@@ -311,7 +299,7 @@ def _docker(*args: str) -> str:
         )
     except subprocess.TimeoutExpired:
         raise HarnessError("disk_docker_silent") from None
-    if ran.returncode and ("permission denied" in ran.stderr.casefold() or "could not be found in this WSL" in ran.stdout + ran.stderr):  # fmt: skip
+    if ran.returncode and ("permission denied" in ran.stderr.casefold() or "could not be found in this WSL" in ran.stdout + ran.stderr):
         raise FileNotFoundError
     if ran.returncode:
         raise _Failed
@@ -516,9 +504,7 @@ def clean(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> D
     return Done(gone, left, refused)
 
 
-def hourly(
-    config: paths.HarnessPaths, wanted: bool, now: Callable[[], float] = time.time
-) -> None:
+def hourly(config: paths.HarnessPaths, wanted: bool, now: Callable[[], float] = time.time) -> None:
     done = clean(config, now) if wanted else None
     with suppress(OSError, HarnessError):
         if done:

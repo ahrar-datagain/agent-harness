@@ -18,9 +18,7 @@ from harness_core.installation import runs_from_installed
 UNIT: Final = "harness-listener.service"
 LABEL: Final = "agent-harness.listener"
 READY_S: Final = 15
-_MARK: Final = (
-    "# Written by the harness for its listener. A change here is overwritten."
-)
+_MARK: Final = "# Written by the harness for its listener. A change here is overwritten."
 
 
 def _program() -> str:
@@ -64,7 +62,7 @@ def _file() -> Path:
 
 def _launchctl(*argv: str) -> bool:
     try:
-        done = subprocess.run(["launchctl", *argv], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)  # fmt: skip
+        done = subprocess.run(["launchctl", *argv], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
     except OSError, subprocess.SubprocessError:
         raise HarnessError("no_scheduler") from None
     return done.returncode == 0
@@ -89,12 +87,8 @@ def apply() -> None:
     file = _file()
     wanted = _agent() if sys.platform == "darwin" else unit().encode()
     there = file.read_bytes() if file.is_file() else b""
-    same = there == wanted or sys.platform != "darwin" and user_timer.lasting({"": there.decode()}) == user_timer.lasting({"": wanted.decode()})  # fmt: skip
-    if (
-        same
-        and (at := listener.address(paths.resolve().state))
-        and listener.answers(at)
-    ):
+    same = there == wanted or sys.platform != "darwin" and user_timer.lasting({"": there.decode()}) == user_timer.lasting({"": wanted.decode()})
+    if same and (at := listener.address(paths.resolve().state)) and listener.answers(at):
         pass
     elif sys.platform == "darwin":
         if not os.path.samefile(paths.resolve().home, pwd.getpwuid(os.getuid()).pw_dir):
@@ -114,9 +108,7 @@ def apply() -> None:
         if not same:
             atomic_write(file, wanted, mode=0o644)
         user_timer.systemctl("daemon-reload")
-        its = user_timer.systemctl(
-            "show", UNIT, "-p", "FragmentPath", "--value"
-        ).strip()
+        its = user_timer.systemctl("show", UNIT, "-p", "FragmentPath", "--value").strip()
         if not its or not os.path.samefile(its, file):
             raise HarnessError("no_scheduler")
         user_timer.systemctl("enable", UNIT)

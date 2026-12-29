@@ -37,9 +37,7 @@ type Match = Literal[
     "absent",
     "unreadable",
 ]
-type Record = Literal[
-    "none", "current", "equal_unproven", "identity_changed", "pending", "invalid"
-]
+type Record = Literal["none", "current", "equal_unproven", "identity_changed", "pending", "invalid"]
 type HomeState = Literal["ok", "absent", "unreadable"]
 type Writer = Literal["repair", "checkout", "person", "nobody"]
 type Identity = tuple[int, int]
@@ -68,11 +66,7 @@ class Placement:
     def writer(self) -> Writer:
         if self.release_record == "invalid":
             return "nobody"
-        if (
-            self.kind == "missing"
-            or self.release_record in EQUAL
-            or self.release_record == "pending"
-        ):
+        if self.kind == "missing" or self.release_record in EQUAL or self.release_record == "pending":
             return "repair"
         if self.record == "invalid":
             return "nobody"
@@ -97,9 +91,7 @@ def _ident(info: os.stat_result) -> Identity:
     return info.st_dev, info.st_ino
 
 
-def standing(
-    held: Receipt | None, reason: str | None, obj: ownership.Identity | None
-) -> Record:
+def standing(held: Receipt | None, reason: str | None, obj: ownership.Identity | None) -> Record:
     if held is None:
         return "invalid" if reason else "none"
     if held.pending is not None:
@@ -122,23 +114,12 @@ def _without(text: str, count: int) -> str:
 
 def _own_form(text: str, name: str) -> bool:
     names = _names(text)
-    return (
-        len(names) >= 2
-        and names[-1] == name
-        and names[-2] == "skills"
-        and ".." not in names[names.index("skills") :]
-    )
+    return len(names) >= 2 and names[-1] == name and names[-2] == "skills" and ".." not in names[names.index("skills") :]
 
 
 def _recorded(known: Sequence[Receipt], text: str) -> bool:
     return any(
-        held.identity.target == text
-        or (
-            held.pending is not None
-            and held.pending.old is not None
-            and held.pending.old.target == text
-        )
-        for held in known
+        held.identity.target == text or (held.pending is not None and held.pending.old is not None and held.pending.old.target == text) for held in known
     )
 
 
@@ -249,18 +230,12 @@ class _Survey:
         self.visits = {False: Visit(), True: Visit(checkout=True)}
         self.compared: dict[tuple[int, int, str, bool], Verdict] = {}
         self.bundles: dict[str, Manifest | str] = {}
-        self.kept: OrderedDict[
-            tuple[str, Path], tuple[int, ExitStack, Identity | None]
-        ] = OrderedDict()
+        self.kept: OrderedDict[tuple[str, Path], tuple[int, ExitStack, Identity | None]] = OrderedDict()
         self.refused: dict[tuple[str, Path], Verdict] = {}
         self.found: dict[tuple[Path | None, str], Identity | None] = {}
         self.proposed: dict[tuple[Path | None, str], Path | None] = {}
         self.releases: Identity | None | Literal[False] = False
-        if (
-            reference.manifest is not None
-            and reference.release_id is not None
-            and reference.root == store.root(reference.release_id)
-        ):
+        if reference.manifest is not None and reference.release_id is not None and reference.root == store.root(reference.release_id):
             self.bundles[reference.release_id] = reference.manifest
 
     def close(self) -> None:
@@ -270,12 +245,7 @@ class _Survey:
 
     def bundle_of(self, path: Path, name: str) -> str | None:
         version = path.parent.parent
-        if (
-            path.name == name
-            and path.parent.name == "skills"
-            and version.parent == self.store.releases
-            and DIGEST.fullmatch(version.name)
-        ):
+        if path.name == name and path.parent.name == "skills" and version.parent == self.store.releases and DIGEST.fullmatch(version.name):
             return version.name
         return None
 
@@ -319,9 +289,7 @@ class _Survey:
         key = (None if root.startswith("/") else folder, root)
         if key not in self.proposed:
             try:
-                self.proposed[key] = Path(
-                    os.path.realpath(os.path.join(folder, root), strict=True)
-                )
+                self.proposed[key] = Path(os.path.realpath(os.path.join(folder, root), strict=True))
             except OSError:
                 self.proposed[key] = None
         return self.proposed[key]
@@ -340,9 +308,7 @@ class _Survey:
         except OSError:
             return None
 
-    def by_text(
-        self, written: Path, name: str, text: str, known: Sequence[Receipt]
-    ) -> tuple[Kind, str | None]:
+    def by_text(self, written: Path, name: str, text: str, known: Sequence[Receipt]) -> tuple[Kind, str | None]:
         named = self.names(written)
         release_id = self.bundle_of(named, name)
         if release_id is not None:
@@ -374,9 +340,7 @@ class _Survey:
             root: Path | None = None
             if len(names) >= 3 and DIGEST.fullmatch(names[-3]):
                 store = self.store_at()
-                if store is not None and store == self.finds(
-                    fd, folder, _without(text, 3)
-                ):
+                if store is not None and store == self.finds(fd, folder, _without(text, 3)):
                     root = self.store.root(names[-3])
             if root is None and _recorded(known, text):
                 root = self.proposes(folder, piece)
@@ -412,9 +376,7 @@ class _Survey:
             return "other_link", "skill_target_form", None
         return "other_link", None, None
 
-    def keeps(
-        self, kind: Literal["tree", "home"], at: Path, root_seen: Identity | None
-    ) -> int:
+    def keeps(self, kind: Literal["tree", "home"], at: Path, root_seen: Identity | None) -> int:
         key = kind, at
         changed: Verdict = ("not_compared", "skill_tree_changed")
         if key in self.kept:
@@ -448,9 +410,7 @@ class _Survey:
         self.kept[key] = fd, closing, passed
         return fd
 
-    def proves(
-        self, proposal: Proposal, seen: Identity, name: str, checkout: bool
-    ) -> Verdict:
+    def proves(self, proposal: Proposal, seen: Identity, name: str, checkout: bool) -> Verdict:
         kind, at, root_seen, leaf = proposal
         try:
             parent = self.keeps(kind, at, root_seen)
@@ -470,9 +430,7 @@ class _Survey:
         key = (*_ident(os.fstat(at)), name, checkout)
         if key in self.compared:
             return self.compared[key]
-        issue = self.visits[checkout].compare(
-            place, spec.release_id, spec.skills[name], bounded=True, at=at
-        )
+        issue = self.visits[checkout].compare(place, spec.release_id, spec.skills[name], bounded=True, at=at)
         verdict: Verdict
         if issue is None:
             verdict = "match", None
@@ -485,9 +443,7 @@ class _Survey:
         self.compared[key] = verdict
         return verdict
 
-    def place(
-        self, index: int, folder: Path, name: str, present: bool, fd: int
-    ) -> Placement:
+    def place(self, index: int, folder: Path, name: str, present: bool, fd: int) -> Placement:
         path = folder / name
         unreadable = False
         try:
@@ -528,11 +484,7 @@ class _Survey:
                 elif not stat.S_ISDIR(found.st_mode):
                     verdict = "not_compared", "skill_tree_type"
         elif obj.mode == "copy":
-            kind = (
-                "copy"
-                if any(held.identity.mode == "copy" for held in known)
-                else "directory"
-            )
+            kind = "copy" if any(held.identity.mode == "copy" for held in known) else "directory"
             seen = obj.dev, obj.ino
             proposal = ("home", folder, None, name)
         else:
@@ -611,11 +563,7 @@ def inventory(
                 continue
             with ExitStack() as opened:
                 names = set(shipped)
-                names.update(
-                    name
-                    for name in recorded
-                    if releases.knows(ownership.key(folder / name))
-                )
+                names.update(name for name in recorded if releases.knows(ownership.key(folder / name)))
                 try:
                     seen = _ident(os.stat(home.skills_dir))
                 except FileNotFoundError:

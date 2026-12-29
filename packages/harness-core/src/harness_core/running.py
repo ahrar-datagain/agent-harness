@@ -38,11 +38,11 @@ def of(state: Path, repo: Path, version: older_git.Version | None = None) -> Run
     if not live.plan(repo).seen:
         return runs
     all_ = live.runs(paths.resolve(state_dir=str(state)), repo)
-    there = sorted((one for one in all_ if one.state == live.LIVE and one.seen_at), key=lambda one: one.seen_at)  # fmt: skip
-    versions = ((there[0].old, 0.0), *((one.new, one.seen_at) for one in there)) if there else ()  # fmt: skip
+    there = sorted((one for one in all_ if one.state == live.LIVE and one.seen_at), key=lambda one: one.seen_at)
+    versions = ((there[0].old, 0.0), *((one.new, one.seen_at) for one in there)) if there else ()
     last = there[-1].seen_at if there else 0
     at = max((max(one.seen_at, one.ended) for one in all_ if one.seen_at), default=0.0)
-    return runs._replace(sees=True, at=at, versions=versions, back=tuple(one.new for one in all_ if one.state == live.BACK and one.seen_at > last))  # fmt: skip
+    return runs._replace(sees=True, at=at, versions=versions, back=tuple(one.new for one in all_ if one.state == live.BACK and one.seen_at > last))
 
 
 class All:
@@ -67,11 +67,11 @@ def looked(runs: Runs, line: str = "") -> float:
 
 @lru_cache(maxsize=256)
 def _committed(repo: Path, version: str) -> float:
-    said = parity.read(repo, "log", "-1", "--no-show-signature", "--format=%ct", version, "--", missing=True) if version else b""  # fmt: skip
+    said = parity.read(repo, "log", "-1", "--no-show-signature", "--format=%ct", version, "--", missing=True) if version else b""
     return float(said or 0)
 
 
-def asked(runs: Runs, commit: str, before: tuple[float, str], known: Row) -> tuple[tuple[float, str] | None, Row]:  # fmt: skip
+def asked(runs: Runs, commit: str, before: tuple[float, str], known: Row) -> tuple[tuple[float, str] | None, Row]:
     if known and (known["said"] or not before[0]) and _holds(runs, commit, known):
         return known["said"] and (*known["said"],), known | {"version": runs.tip}
     said = since(runs, commit, before)
@@ -94,19 +94,19 @@ def _holds(runs: Runs, commit: str, known: Row) -> bool:
         return False
     if known["said"]:
         return came[0].isdisjoint(_back(runs.repo, runs.tip)[1])
-    return came[1].isdisjoint(known["files"]) and not any(one.startswith(commit) for one in came[0])  # fmt: skip
+    return came[1].isdisjoint(known["files"]) and not any(one.startswith(commit) for one in came[0])
 
 
 @lru_cache(maxsize=64)
-def _between(repo: Path, old: str, new: str) -> tuple[frozenset[str], frozenset[str]] | None:  # fmt: skip
+def _between(repo: Path, old: str, new: str) -> tuple[frozenset[str], frozenset[str]] | None:
     with suppress(HarnessError):
         if not parity.outside(repo, [old], [new]):
-            names = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", old, new)  # fmt: skip
-            return frozenset(parity.outside(repo, [new], [old])), frozenset(map(os.fsdecode, names.split(b"\0")))  # fmt: skip
+            names = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", old, new)
+            return frozenset(parity.outside(repo, [new], [old])), frozenset(map(os.fsdecode, names.split(b"\0")))
     return None
 
 
-def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tuple[float, str] | None:  # fmt: skip
+def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tuple[float, str] | None:
     if not runs.tip:
         return None
     versions = runs.versions or ((runs.tip, 0.0),)
@@ -121,7 +121,7 @@ def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tup
         if first:
             return versions[first][1], versions[first][0]
         if first == 0:
-            here = (when, was) if was else _since(runs.repo, runs.ref, versions[0][0], commit)  # fmt: skip
+            here = (when, was) if was else _since(runs.repo, runs.ref, versions[0][0], commit)
             return when or here[0], here[1]
     if when and any(_here(runs.repo, one, runs.line) for one in its):
         return 0.0, ""
@@ -143,8 +143,8 @@ def took_out(runs: Runs, path: str) -> bool:
 
 @lru_cache(maxsize=64)
 def _files(repo: Path, by: frozenset[str]) -> frozenset[str]:
-    names = parity.read(repo, "log", "--no-walk", "--stdin", "-m", "--first-parent", "--no-renames", "--name-only", "-z", "--format=", data=lines(sorted(by)))  # fmt: skip
-    return frozenset(name.strip() for name in names.decode(errors="surrogateescape").split("\0"))  # fmt: skip
+    names = parity.read(repo, "log", "--no-walk", "--stdin", "-m", "--first-parent", "--no-renames", "--name-only", "-z", "--format=", data=lines(sorted(by)))
+    return frozenset(name.strip() for name in names.decode(errors="surrogateescape").split("\0"))
 
 
 @lru_cache(maxsize=256)
@@ -155,18 +155,18 @@ def _back(repo: Path, version: str) -> tuple[frozenset[str], frozenset[str]]:
 
 
 @lru_cache(maxsize=1024)
-def _gone(repo: Path, commit: str, version: str, back: frozenset[str], by: frozenset[str]) -> bool:  # fmt: skip
+def _gone(repo: Path, commit: str, version: str, back: frozenset[str], by: frozenset[str]) -> bool:
     [full] = who_has.commits_of(repo, [commit])
     if older_git.alike(repo, commit, back):
         return older_git.publication(repo, version, {commit}).get(commit, "") in back
-    if not full or _in(repo, full, version) or older_git.carried(repo, version, {full}):  # fmt: skip
+    if not full or _in(repo, full, version) or older_git.carried(repo, version, {full}):
         return False
     base = parity.read(repo, "merge-base", version, full, missing=True).decode().strip()
     return bool(base) and older_git.undone(repo, base, full, by)
 
 
 @lru_cache(maxsize=1024)
-def _first(repo: Path, versions: Sequence[tuple[str, float]], commit: str) -> int | None:  # fmt: skip
+def _first(repo: Path, versions: Sequence[tuple[str, float]], commit: str) -> int | None:
     [full] = who_has.commits_of(repo, [commit])
     if not full or not _in(repo, full, versions[-1][0]):
         return None
@@ -182,19 +182,17 @@ def _here(repo: Path, commit: str, line: str) -> bool:
 @lru_cache(maxsize=1024)
 def _since(repo: Path, ref: str, version: str, commit: str) -> tuple[float, str]:
     [full] = who_has.commits_of(repo, [commit])
-    log = parity.read(repo, "log", "-g", "-n", "60", "--date=unix", "--format=%H%x00%gd", ref, "--")  # fmt: skip
+    log = parity.read(repo, "log", "-g", "-n", "60", "--date=unix", "--format=%H%x00%gd", ref, "--")
     rows = [line.split("\0") for line in log.decode().splitlines() if "\0" in line]
     there = [(oid, float(when.rpartition("@{")[2].rstrip("}"))) for oid, when in rows]
     first = bisect_left(there, True, key=lambda one: not _in(repo, full, one[0]))
-    return (
-        (there[first - 1][1], there[first - 1][0]) if first else (time.time(), version)
-    )
+    return (there[first - 1][1], there[first - 1][0]) if first else (time.time(), version)
 
 
 @lru_cache(maxsize=1024)
 def _changes(repo: Path, tip: str, line: str) -> tuple[str, tuple[bytes, ...]]:
     base = parity.read(repo, "merge-base", line, tip, missing=True).decode().strip()
-    names = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", base, tip) if base else b""  # fmt: skip
+    names = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", base, tip) if base else b""
     return base, tuple(name for name in names.split(b"\0") if name)
 
 
@@ -204,9 +202,9 @@ def _in(repo: Path, tip: str, line: str) -> bool:
     base, names = _changes(repo, tip, line)
     if not base or len(names) > _MANY:
         return False
-    there = parity.read(repo, "cat-file", "--batch", data=b"".join(line.encode() + b":" + name + b"\n" for name in names if b"\n" not in name))  # fmt: skip
+    there = parity.read(repo, "cat-file", "--batch", data=b"".join(line.encode() + b":" + name + b"\n" for name in names if b"\n" not in name))
     now = {one.strip() for one in there.splitlines()}
-    diff = parity.read(repo, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color", base, tip)  # fmt: skip
-    added = [one[1:].strip() for one in diff.splitlines() if one[:1] == b"+" and one[:4] != b"+++ "]  # fmt: skip
+    diff = parity.read(repo, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color", base, tip)
+    added = [one[1:].strip() for one in diff.splitlines() if one[:1] == b"+" and one[:4] != b"+++ "]
     added = [one for one in added if len(one) > _SHORT]
-    return len(added) >= _ENOUGH and sum(one in now for one in added) >= _MOST * len(added)  # fmt: skip
+    return len(added) >= _ENOUGH and sum(one in now for one in added) >= _MOST * len(added)

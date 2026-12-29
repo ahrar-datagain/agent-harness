@@ -54,9 +54,7 @@ _WHY_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     }
 }
 _WHY_INDEXES: Final = {_ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}
-_FUNCTIONS: Final = (
-    *("coalesce", "json_array", "json_extract", "json_group_array", "json_valid"),
-)
+_FUNCTIONS: Final = (*("coalesce", "json_array", "json_extract", "json_group_array", "json_valid"),)
 
 
 def _json(row: str, *names: str) -> str:
@@ -112,11 +110,7 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
 def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row]:
     found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
-    failed = {
-        one.id: one
-        for one in found
-        if one.state == "failed" and one.last > now - desk.KEPT_S
-    }
+    failed = {one.id: one for one in found if one.state == "failed" and one.last > now - desk.KEPT_S}
     went = goes_on.gone_on(state, now)
     if not failed and not went:
         return []
@@ -125,23 +119,16 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
     rows: list[Row] = []
     for one, stood, whom, since in went:
         if one in names and one not in failed:
-            about = {"id": desk.key(one, f"went\n{since}")[:6], "thread": one, "unit": desk.unit_of(names[one])}  # fmt: skip
-            rows.append(about | {"kind": desk.WENT, "text": whom, "at": since, "resets": stood, "to": _giver(world, one)})  # fmt: skip
+            about = {"id": desk.key(one, f"went\n{since}")[:6], "thread": one, "unit": desk.unit_of(names[one])}
+            rows.append(about | {"kind": desk.WENT, "text": whom, "at": since, "resets": stood, "to": _giver(world, one)})
     open_ = {
-        name: one
-        for name, one in failed.items()
-        if not one.finished
-        or who_hears.of(world, (here, name), waited=now - one.last).whom
-        != (here, one.parent)
+        name: one for name, one in failed.items() if not one.finished or who_hears.of(world, (here, name), waited=now - one.last).whom != (here, one.parent)
     }
     if not open_:
         return rows
     told = goes_on.said(state)
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        ended = [
-            (thread, json.loads(row), by)
-            for thread, row, by in db.execute(_LAST, (json.dumps([*open_]),))
-        ]
+        ended = [(thread, json.loads(row), by) for thread, row, by in db.execute(_LAST, (json.dumps([*open_]),))]
     why: dict[str, str | None] = {}
     worked: set[str] = set()
     with (
@@ -180,7 +167,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
             if at := typed.get(thread):
-                more["text"] += f". Its user has written to it at {desk.clock(at)}, and nobody has read that yet"  # fmt: skip
+                more["text"] += f". Its user has written to it at {desk.clock(at)}, and nobody has read that yet"
             more["word"] = its.goes
             news += f"\nsaid {its.answers}" if its.answers else ""
         rows.append(
@@ -195,7 +182,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
 
 
 def _giver(world: World, thread: str) -> str:
-    its = [(when, sender) for (to, sender), when in world.heard.items() if to == thread != sender[1]]  # fmt: skip
+    its = [(when, sender) for (to, sender), when in world.heard.items() if to == thread != sender[1]]
     return "\t".join(max(its)[1]) if its else ""
 
 
@@ -221,8 +208,8 @@ def tell_owner(state: str, text: str, *ids: str) -> None:
     if not why:
         who_hears.claimed(Path(state), OWNER, "owner", ids, now)
         with desk.writing(Path(state)) as db:
-            db.execute("DELETE FROM desk_told WHERE thread = ? AND what = 'ring' AND at < ?", (OWNER, began))  # fmt: skip
-    _blind(Path(state), "phone", f"The owner's phone has not shown it yet ({why}). It is tried again every 10 minutes." if why else "", now)  # fmt: skip
+            db.execute("DELETE FROM desk_told WHERE thread = ? AND what = 'ring' AND at < ?", (OWNER, began))
+    _blind(Path(state), "phone", f"The owner's phone has not shown it yet ({why}). It is tried again every 10 minutes." if why else "", now)
 
 
 OWNER: Final = ""
@@ -237,11 +224,7 @@ def _due(ask: Ask) -> float:
 def _unheard(world: World) -> list[tuple[Ask, Hears]]:
     found: list[tuple[Ask, Hears]] = []
     for ask in sorted(world.asks, key=lambda ask: ask.when):
-        if (
-            ask.kind != desk.WENT
-            and world.open(ask)
-            and world.at - ask.when < who_hears.OLD_S
-        ):
+        if ask.kind != desk.WENT and world.open(ask) and world.at - ask.when < who_hears.OLD_S:
             hears = world.hears(ask)
             if not hears.whom or not world.read(ask, hears.whom):
                 found.append((ask, hears))
@@ -250,15 +233,10 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
 
 def _ready(state: Path, world: World) -> list[tuple[desk.Line, Address]]:
     found: list[tuple[desk.Line, Address]] = []
-    ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.said < who_hears.OLD_S]  # fmt: skip
+    ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.said < who_hears.OLD_S]
     for line in landing.later(state, world, ready):
         hears = world.hears(line)
-        if (
-            hears.how == who_hears.WAKE
-            and hears.whom
-            and _acts_for(world, line.sender, hears)
-            and not world.read(line, hears.whom)
-        ):
+        if hears.how == who_hears.WAKE and hears.whom and _acts_for(world, line.sender, hears) and not world.read(line, hears.whom):
             found.append((line, hears.whom))
     return found
 
@@ -281,10 +259,8 @@ def tells(state: Path, now: float) -> None:
     try:
         world = desk.world(state, here)
         goes = _goes_on(state, world, now)
-        due = any(_acts(world, *one) and _due(one[0]) <= world.at for one in _unheard(world))  # fmt: skip
-        due = due or any(
-            now - line.when >= desk.GRACE_S for line, _ in _ready(state, world)
-        )
+        due = any(_acts(world, *one) and _due(one[0]) <= world.at for one in _unheard(world))
+        due = due or any(now - line.when >= desk.GRACE_S for line, _ in _ready(state, world))
         if not due or who_hears.fresh(world):
             cannot = _tells(state, world, now)
         else:
@@ -293,9 +269,7 @@ def tells(state: Path, now: float) -> None:
             promised = words.wake(state, world, now)
         except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
             promised = now + EACH_S
-            cannot = (
-                cannot or f"Promised times could not be checked ({type(exc).__name__})."
-            )
+            cannot = cannot or f"Promised times could not be checked ({type(exc).__name__})."
         _blind(state, "look", cannot, now)
         at = _next(state, desk.world(state, here), now)
         at = min(filter(None, (at, goes, promised)), default=0)
@@ -307,7 +281,7 @@ def tells(state: Path, now: float) -> None:
             alarm(state).unlink(missing_ok=True)
     except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
         with suppress(OSError, sqlite3.Error, HarnessError):
-            _blind(state, "look", f"Nobody can be woken from here right now ({type(exc).__name__}).", now)  # fmt: skip
+            _blind(state, "look", f"Nobody can be woken from here right now ({type(exc).__name__}).", now)
         with suppress(OSError, HarnessError):
             wakes_at(state, now + EACH_S)
 
@@ -316,7 +290,7 @@ def _goes_on(state: Path, world: World, now: float) -> float:
     try:
         at, cannot = goes_on.look(state, world, now), ""
     except goes_on.ODD as exc:
-        at, cannot = now + EACH_S, f"Threads whose account is empty can't go on by themselves here right now ({type(exc).__name__})."  # fmt: skip
+        at, cannot = now + EACH_S, f"Threads whose account is empty can't go on by themselves here right now ({type(exc).__name__})."
     _blind(state, "limits", cannot, now)
     with suppress(*goes_on.ODD):
         goes_on.closes(state, world, now)
@@ -334,18 +308,18 @@ def _blind(state: Path, slot: str, cannot: str, now: float) -> None:
     last = {what for who, what in _told(state) if not who and what.startswith(begin)}
     if last != (new := {f"{begin}{cannot}"} if cannot else set[str]()):
         with desk.writing(state) as db:
-            db.executemany("DELETE FROM desk_told WHERE thread = '' AND what = ?", [(x,) for x in last])  # fmt: skip
-            db.executemany("INSERT OR REPLACE INTO desk_told(thread, what, at) VALUES('', ?, ?)", [(x, now) for x in new])  # fmt: skip
+            db.executemany("DELETE FROM desk_told WHERE thread = '' AND what = ?", [(x,) for x in last])
+            db.executemany("INSERT OR REPLACE INTO desk_told(thread, what, at) VALUES('', ?, ?)", [(x, now) for x in new])
 
 
-def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: float) -> dict[str, float]:  # fmt: skip
+def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: float) -> dict[str, float]:
     since = {who: at for (who, what), at in _told(state).items() if what == "deaf"}
     gone, new = since.keys() - {*names}, {*tried} - since.keys()
     if gone or new:
         with desk.writing(state) as db:
-            db.executemany("DELETE FROM desk_told WHERE what = 'deaf' AND thread = ?", [(who,) for who in gone])  # fmt: skip
-            db.executemany("INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'deaf', ?)", [(who, now) for who in new])  # fmt: skip
-    return dict.fromkeys(new, now) | {who: at for who, at in since.items() if who in names}  # fmt: skip
+            db.executemany("DELETE FROM desk_told WHERE what = 'deaf' AND thread = ?", [(who,) for who in gone])
+            db.executemany("INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'deaf', ?)", [(who, now) for who in new])
+    return dict.fromkeys(new, now) | {who: at for who, at in since.items() if who in names}
 
 
 def _wakes(unheard: Collection[tuple[Ask, Hears]]) -> dict[Address, list[Ask]]:
@@ -364,15 +338,9 @@ def _tells(state: Path, world: World, now: float) -> str:
     for lead, asks in _wakes(unheard).items():
         if its := desk.gathered(asks, world.at, _due):
             of[lead] = its
-    ready = [
-        (line, to)
-        for line, to in _ready(state, world)
-        if now - line.when >= desk.GRACE_S
-    ]
+    ready = [(line, to) for line, to in _ready(state, world) if now - line.when >= desk.GRACE_S]
     was = {line.key: line for line in world.latest()}
-    notes = readings.on_desk(
-        state, world, [was[line.key] for line, _ in ready], now, waking=True
-    )
+    notes = readings.on_desk(state, world, [was[line.key] for line, _ in ready], now, waking=True)
     handins: dict[Address, list[desk.Line]] = defaultdict(list)
     for line, to in ready:
         if not line.tip or line.key in notes:
@@ -390,14 +358,10 @@ def _tells(state: Path, world: World, now: float) -> str:
         left = [ask for ask in asks if ask.id not in named]
         lines = desk.together(world, left, now)
         shown = [*dict.fromkeys(lines.values())][: desk.SHOWN]
-        lines |= {ask.id: desk.named(ask, now) for ask in left if lines[ask.id] not in shown}  # fmt: skip
+        lines |= {ask.id: desk.named(ask, now) for ask in left if lines[ask.id] not in shown}
         new = [line for line in units if line.short not in named]
         for index, line in enumerate(new):
-            text = (
-                desk.brief(was[line.key], now, notes.get(line.key, ""))
-                if index < desk.SHOWN
-                else f"{line.unit} ready. See `harness desk`."
-            )
+            text = desk.brief(was[line.key], now, notes.get(line.key, "")) if index < desk.SHOWN else f"{line.unit} ready. See `harness desk`."
             lines[f"ready:{line.short}"] = f"{text} (harness desk, {line.short})"
         if who_hears.wake(state, world, lead, lines, now):
             reached.add(lead)
@@ -405,30 +369,22 @@ def _tells(state: Path, world: World, now: float) -> str:
             units = [line for line in units if line.short in named]
             asks = [ask for ask in asks if ask.id in named]
         desk.seen(state, lead, units, asks, now)
-    rest = [
-        (ask, hears)
-        for ask, hears in due
-        if hears.whom not in reached
-        and ask.id not in known
-        and ask.kind in who_hears.RINGS
-    ]
-    tried |= {hears.whom for _, hears in rest if hears.whom and hears.how == who_hears.UNKNOWN}  # fmt: skip
+    rest = [(ask, hears) for ask, hears in due if hears.whom not in reached and ask.id not in known and ask.kind in who_hears.RINGS]
+    tried |= {hears.whom for _, hears in rest if hears.whom and hears.how == who_hears.UNKNOWN}
     names = {hears.whom for _, hears in rest if hears.whom}
-    deaf = _deaf(state, {who[1] for who in names}, {who[1] for who in names & tried}, now)  # fmt: skip
+    deaf = _deaf(state, {who[1] for who in names}, {who[1] for who in names & tried}, now)
     rings = [
         (ask, hears)
         for ask, hears in rest
         for waited in [now - deaf.get(hears.whom[1], now) if hears.whom else None]
-        if who_hears.rings(
-            world, hears, ask.kind, ask.sender, world.at - ask.when, waited
-        )  # fmt: skip
+        if who_hears.rings(world, hears, ask.kind, ask.sender, world.at - ask.when, waited)
     ]
     return _owner(state, world, rings, now)
 
 
-def _owner(state: Path, world: World, rings: Collection[tuple[Ask, Hears]], now: float) -> str:  # fmt: skip
+def _owner(state: Path, world: World, rings: Collection[tuple[Ask, Hears]], now: float) -> str:
     told = _told(state)
-    new = {ask.id: (ask, hears) for ask, hears in rings if (OWNER, f"owner:{ask.id}") not in told}  # fmt: skip
+    new = {ask.id: (ask, hears) for ask, hears in rings if (OWNER, f"owner:{ask.id}") not in told}
     if not new:
         if (OWNER, "ring") in told:
             desk.tell(state, OWNER, [], now, over="ring")
@@ -438,7 +394,7 @@ def _owner(state: Path, world: World, rings: Collection[tuple[Ask, Hears]], now:
         return "The owner can't be told from here: account-helper is missing."
     if (since := told.get((OWNER, "ring"))) is None:
         with desk.writing(state) as db:
-            db.execute("INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'ring', ?)", (OWNER, now))  # fmt: skip
+            db.execute("INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'ring', ?)", (OWNER, now))
         return ""
     if now - since < _together(now):
         return ""
@@ -463,20 +419,13 @@ def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
     mine = [ask for ask, hears in rings if hears.how == who_hears.OWNER]
     stops = {world.now(ask.sender) for ask in mine if ask.kind == desk.STOPPED}
     deaf = {hears.whom for _, hears in rings if hears.whom}
-    waits = len(
-        {
-            world.now(ask.sender)
-            for ask in world.asks
-            if world.open(ask) and world.hears(ask).whom in stops
-        }
-        - stops
-    )
-    said = many(len(stops), "A thread has stopped with an error", "threads have stopped with an error")  # fmt: skip
+    waits = len({world.now(ask.sender) for ask in world.asks if world.open(ask) and world.hears(ask).whom in stops} - stops)
+    said = many(len(stops), "A thread has stopped with an error", "threads have stopped with an error")
     if said and waits:
-        said[0] += f", and {waits} more wait{'s' if waits == 1 else ''} for {'it' if len(stops) == 1 else 'them'}"  # fmt: skip
+        said[0] += f", and {waits} more wait{'s' if waits == 1 else ''} for {'it' if len(stops) == 1 else 'them'}"
     asked = len(mine) - sum(ask.kind == desk.STOPPED for ask in mine)
-    said += many(asked, "A thread has a question that only you can answer", "threads have questions that only you can answer")  # fmt: skip
-    said += many(len(deaf), "A lead that others wait for can't be reached", "leads that others wait for can't be reached")  # fmt: skip
+    said += many(asked, "A thread has a question that only you can answer", "threads have questions that only you can answer")
+    said += many(len(deaf), "A lead that others wait for can't be reached", "leads that others wait for can't be reached")
     return ". ".join([*said, "Open T3 to see which."])
 
 
@@ -508,11 +457,7 @@ def _asked_for(state: Path, now: float) -> list[float]:
 def _next(state: Path, world: World, now: float) -> float:
     at, told = _asked_for(state, now), _told(state)
     here = [how for who, how in world.states.items() if who[0] == world.here]
-    if (
-        world.machines.get(world.here)
-        or world.here in world.unseen
-        or any(how in desk.WORKS or how == "queued" for how in here)
-    ):
+    if world.machines.get(world.here) or world.here in world.unseen or any(how in desk.WORKS or how == "queued" for how in here):
         at.append(now + EACH_S)
 
     def until(when: float) -> float:
@@ -524,7 +469,7 @@ def _next(state: Path, world: World, now: float) -> float:
             at.append(gathers)
     for ask, hears in unheard:
         if hears.whom and hears.how == who_hears.LATER:
-            at.append(until(max(ask.when, world.last.get(hears.whom, 0)) + who_hears.HOUR_S))  # fmt: skip
+            at.append(until(max(ask.when, world.last.get(hears.whom, 0)) + who_hears.HOUR_S))
         elif hears.how == who_hears.WAKE and _acts(world, ask, hears):
             at.append(until(_due(ask)))
         elif ask.kind not in who_hears.RINGS or (OWNER, f"owner:{ask.id}") in told:

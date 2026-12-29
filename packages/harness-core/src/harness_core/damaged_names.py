@@ -15,12 +15,8 @@ _MANY: Final = "*"
 _NOBODY_KNOWS: Final = "?"
 
 _KINDS: Final = ("error: ", "warning: ", "fatal: ")
-_LEFT_OUT: Final = re.compile(
-    r"warning: ignoring (broken ref|ref with broken name) (.+)", re.DOTALL
-)
-_NAMED: Final = re.compile(
-    r"(?:error|warning): ((?:refs|worktrees)/[^:]+): \w+: .*", re.DOTALL
-)
+_LEFT_OUT: Final = re.compile(r"warning: ignoring (broken ref|ref with broken name) (.+)", re.DOTALL)
+_NAMED: Final = re.compile(r"(?:error|warning): ((?:refs|worktrees)/[^:]+): \w+: .*", re.DOTALL)
 # Git can read such a name all the same (INFO). An alias has no commit itself: https://git-scm.com/docs/git-fsck
 _ADVICE: Final = re.compile(
     r"(?:error|warning): (?:HEAD|(?:refs|worktrees)/[^:]+):"
@@ -29,9 +25,7 @@ _ADVICE: Final = re.compile(
 )
 _QUOTED: Final = re.compile(r"'(.+)'", re.DOTALL)
 _ASKED: Final = ("refs/heads/", REMOTE, "refs/stash")
-_ODD: Final = re.compile(
-    r"[\x00-\x20~^:?*\[\\\x7f]|\.\.|@\{|//|(?:^|/)\.|\.lock(?:/|$)|[/.]$"
-)
+_ODD: Final = re.compile(r"[\x00-\x20~^:?*\[\\\x7f]|\.\.|@\{|//|(?:^|/)\.|\.lock(?:/|$)|[/.]$")
 _OID: Final = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -110,9 +104,7 @@ def ways(
         else:
             rest = True
     if decides:
-        said = {
-            line: _means(repo, line, asked, listed, found) for line in _verified(repo)
-        }
+        said = {line: _means(repo, line, asked, listed, found) for line in _verified(repo)}
         if told := {line: ref for line, ref in said.items() if ref}:
             again = _verified(repo)
             told = {k: ref for k, ref in told.items() if k in again or again == [""]}
@@ -127,13 +119,9 @@ def ways(
             else:
                 found[ref] = _way_back(repo, ref, listed)
         tables = parity.store(repo) / "reftable/tables.list"
-        rest |= tables.parent.is_dir() and not (
-            tables.is_file() and tables.stat().st_size
-        )
+        rest |= tables.parent.is_dir() and not (tables.is_file() and tables.stat().st_size)
     if rest:
-        said = (
-            "Git cannot read every branch here, and nobody knows which ones are missing"
-        )
+        said = "Git cannot read every branch here, and nobody knows which ones are missing"
         found[REST] = Way(f"{said}: `{_look(repo)}` can say more")
     if unknown and remarks is not None:
         always = _always(repo)
@@ -237,10 +225,7 @@ def _tip(repo: Path, ref: str) -> str:
 def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
     name, look = shown(ref), _look(repo)
     if not name:
-        return Way(
-            "Git cannot read a name that is not shown here, as it can hold a secret or signs that nobody sees:"
-            f" `{look}` says which"
-        )
+        return Way(f"Git cannot read a name that is not shown here, as it can hold a secret or signs that nobody sees: `{look}` says which")
     head = ref.startswith("refs/heads/")
     what = f"Git cannot read {'the branch ' if head else ''}{name}"
     store, git = parity.store(repo), ["git", "-C", str(repo)]
@@ -285,10 +270,8 @@ def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
         if below.strip("0"):
             said += f". Without {file} it goes back to {below[:12]}, which can be an older commit"
         fsck = shlex.join([*git, "fsck"])
-        return Way(f"{said}. Before you move that file away, look with `{fsck}` for commits that no branch has any more")  # fmt: skip
-    healthy = shlex.join(
-        [*git, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]
-    )
+        return Way(f"{said}. Before you move that file away, look with `{fsck}` for commits that no branch has any more")
+    healthy = shlex.join([*git, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])
     undo = shlex.join(["mv", str(kept), str(file)])
     return Way(
         what,
@@ -312,7 +295,7 @@ def _on_nothing(repo: Path, ref: str, what: str) -> Way:
     if last := parity.stood(repo, ref):
         return Way(what, shlex.join([*git, "update-ref", ref, last, below]))
     if remote := _remote(repo, ref):
-        asks = [*git, "ls-remote", remote, "refs/heads/" + ref.removeprefix(f"{REMOTE}{remote}/")]  # fmt: skip
-        return Way(f"{what}, and Git's log does not say where it stood: `{shlex.join(asks)}` says where the server has it")  # fmt: skip
+        asks = [*git, "ls-remote", remote, "refs/heads/" + ref.removeprefix(f"{REMOTE}{remote}/")]
+        return Way(f"{what}, and Git's log does not say where it stood: `{shlex.join(asks)}` says where the server has it")
     fsck = shlex.join([*git, "fsck"])
-    return Way(f"{what}, and Git's log does not say where it stood: look with `{fsck}` for commits that no branch has any more")  # fmt: skip
+    return Way(f"{what}, and Git's log does not say where it stood: look with `{fsck}` for commits that no branch has any more")

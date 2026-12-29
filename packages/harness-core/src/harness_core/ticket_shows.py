@@ -45,11 +45,11 @@ _INNER: Final = re.compile(
 )
 _ASIDE: Final = re.compile(r"\s*\([^()]*\)")
 _ENDS: Final = re.compile(r"(?<=[.!?;])\s+(?=[A-Z0-9\"'“‘])|\s+·\s+")
-_LINK_LAST: Final = re.compile(r"[\s:,]*(?:\b(?:at|see|here|under)\b)?[\s:]*https?://\S+[\s.,;)]*$", re.I)  # fmt: skip
+_LINK_LAST: Final = re.compile(r"[\s:,]*(?:\b(?:at|see|here|under)\b)?[\s:]*https?://\S+[\s.,;)]*$", re.I)
 _YOU: Final = re.compile(r"\b(?:you|your|yours|you're)\b", re.I)
 
 
-def plain(text: str, hide: Collection[str] = (), of: Collection[str] = (), most: int = _WORDS) -> str:  # fmt: skip
+def plain(text: str, hide: Collection[str] = (), of: Collection[str] = (), most: int = _WORDS) -> str:
     return _plain(text, frozenset(hide), frozenset(of), most)
 
 
@@ -60,7 +60,7 @@ def _plain(text: str, hide: frozenset[str], of: frozenset[str], most: int) -> st
     kept: list[str] = []
     for one in _ENDS.split(text):
         one = _begins(_LINK_LAST.sub("", one.strip()), of)
-        if len(one) < 3 or not re.search(r"[A-Za-z]{2}", one) or _inner(one, hide) or _YOU.search(one):  # fmt: skip
+        if len(one) < 3 or not re.search(r"[A-Za-z]{2}", one) or _inner(one, hide) or _YOU.search(one):
             continue
         if sum(map(len, kept)) + len(kept) + len(one) > most:
             if not kept:
@@ -71,14 +71,14 @@ def _plain(text: str, hide: frozenset[str], of: frozenset[str], most: int) -> st
 
 
 def _inner(text: str, hide: Collection[str]) -> bool:
-    return bool(_INNER.search(text)) or any(name in text and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in hide if name)  # fmt: skip
+    return bool(_INNER.search(text)) or any(name in text and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in hide if name)
 
 
 def _begins(text: str, of: Collection[str]) -> str:
     names = "|".join(sorted(map(re.escape, filter(None, of)), key=len, reverse=True))
     if not names:
         return text
-    return re.sub(rf"^(?:(?:{names})\b[\s·,()]*)+(?:is |are )?(?:ready|finished|done)?\s*[:.,·-]\s*", "", text)  # fmt: skip
+    return re.sub(rf"^(?:(?:{names})\b[\s·,()]*)+(?:is |are )?(?:ready|finished|done)?\s*[:.,·-]\s*", "", text)
 
 
 def clock(at: float) -> str:
@@ -143,7 +143,7 @@ class Want(NamedTuple):
 
     @property
     def soon(self) -> str:
-        blocks: list[object] = [self.fields["blockers"], self.worker, sorted(one.key for one in self.points if one.key[0] == "f")]  # fmt: skip
+        blocks: list[object] = [self.fields["blockers"], self.worker, sorted(one.key for one in self.points if one.key[0] == "f")]
         if self.stage in (WANTED, MARKED):
             blocks.append(self.fields["update"])
         if self.declarations:
@@ -152,7 +152,7 @@ class Want(NamedTuple):
 
     @property
     def all_(self) -> str:
-        return neighbours_list.digest([self.stage, self.fields, [[*one] for one in self.points], self.worker, [[*one] for one in self.pages]])  # fmt: skip
+        return neighbours_list.digest([self.stage, self.fields, [[*one] for one in self.points], self.worker, [[*one] for one in self.pages]])
 
 
 def stage(facts: Facts, now: float) -> tuple[str, float]:
@@ -162,7 +162,7 @@ def stage(facts: Facts, now: float) -> tuple[str, float]:
         return LIVE, facts.live
     if handed:
         if reading:
-            return {readings.GO: GOOD, readings.FIX: BACK}.get(reading.state, READ), reading.when  # fmt: skip
+            return {readings.GO: GOOD, readings.FIX: BACK}.get(reading.state, READ), reading.when
         return WAITS, handed.when
     if last := stands(facts, now):
         return STANDS, last.at
@@ -190,7 +190,7 @@ class _Still(NamedTuple):
 def _pause(facts: Facts) -> str:
     if not facts.pause:
         return ""
-    return f"The agents of this project have been paused since {clock(facts.pause.when)}, and this work with them.{_wrote(facts.pause.text)}"  # fmt: skip
+    return f"The agents of this project have been paused since {clock(facts.pause.when)}, and this work with them.{_wrote(facts.pause.text)}"
 
 
 def _wrote(text: str) -> str:
@@ -200,44 +200,53 @@ def _wrote(text: str) -> str:
 def stands(facts: Facts, now: float) -> _Still | None:
     why: list[_Still] = []
     for one in facts.who:
-        stop = next((ask for ask in facts.asks if ask.sender == one.address and ask.kind in desk.OUTSIDE), None)  # fmt: skip
+        stop = next((ask for ask in facts.asks if ask.sender == one.address and ask.kind in desk.OUTSIDE), None)
         stop = stop if stop and stop.at > one.stopped else None
         last, when, name = one.last, clock(one.last), one.name or "its agent"
         who = one.name or "Its agent"
         if one.state == threads.WAITS:
-            why.append(_Still(last, last, f"{who} has a question in its conversation, and waits for the answer."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} has a question in its conversation, and waits for the answer."))
         elif stop and stop.kind == desk.LIMIT:
-            goes = " It goes on by itself as soon as there is room again." if stop.meanwhile == desk.ITSELF else ""  # fmt: skip
-            why.append(_Still(stop.at, stop.at, f"The account of {name} has no room left since {clock(stop.at)}.{goes}"))  # fmt: skip
+            goes = " It goes on by itself as soon as there is room again." if stop.meanwhile == desk.ITSELF else ""
+            why.append(_Still(stop.at, stop.at, f"The account of {name} has no room left since {clock(stop.at)}.{goes}"))
         elif one.state in desk.WORKS or one.state == "queued":
             return None
         elif one.until > now:
-            why.append(_Still(last, one.until, f"{who} was put to rest until {clock(one.until)}.", "Rests until"))  # fmt: skip
+            why.append(_Still(last, one.until, f"{who} was put to rest until {clock(one.until)}.", "Rests until"))
         elif facts.pause and one.along:
             why.append(_Still(last, facts.pause.when, _pause(facts), "Paused since"))
         elif one.stopped:
             reason = plain(one.why, facts.hide, (facts.key, one.name))
-            why.append(_Still(one.stopped, one.stopped, f"{one.by} stopped {name} on {clock(one.stopped)}.{_wrote(reason)}", "Stopped since"))  # fmt: skip
+            why.append(_Still(one.stopped, one.stopped, f"{one.by} stopped {name} on {clock(one.stopped)}.{_wrote(reason)}", "Stopped since"))
         elif facts.lead:
             why.append(_Still(last, last, "", "Rests since"))
         elif one.state == ELSEWHERE:
-            why.append(_Still(last, last, f"{who} went on to other work on {when}, and nobody has said that this is finished."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} went on to other work on {when}, and nobody has said that this is finished."))
         elif not one.state:
-            why.append(_Still(last, last, f"The conversation of {name} was closed on {when}, and nobody has said that the work is finished."))  # fmt: skip
+            why.append(_Still(last, last, f"The conversation of {name} was closed on {when}, and nobody has said that the work is finished."))
         elif one.state == "failed" or stop and stop.kind == desk.STOPPED:
-            why.append(_Still(last, last, f"{who} stopped with an error on {when}, and has not gone on."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} stopped with an error on {when}, and has not gone on."))
         elif one.state in threads.BY_HAND:
-            why.append(_Still(last, last, f"Somebody stopped {name} on {when}.", "Stopped since"))  # fmt: skip
+            why.append(_Still(last, last, f"Somebody stopped {name} on {when}.", "Stopped since"))
         elif last < one.until:
-            why.append(_Still(one.until, one.until, f"{who} rested until {clock(one.until)}, and has not gone on since."))  # fmt: skip
+            why.append(_Still(one.until, one.until, f"{who} rested until {clock(one.until)}, and has not gone on since."))
         elif now - last < QUIET_S:
             return None
         else:
-            why.append(_Still(last, last, f"{who} ended on {when} without saying whether it is finished."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} ended on {when} without saying whether it is finished."))
     return max(why, key=lambda one: one.at, default=None)
 
 
-_PROVIDERS: Final = (("claude", "Claude"), ("opus", "Claude"), ("gemini", "Gemini"), ("neon", "Gemini"), ("gpt", "Codex"), ("codex", "Codex"), ("astra", "Codex"), ("sol", "Codex"))  # fmt: skip
+_PROVIDERS: Final = (
+    ("claude", "Claude"),
+    ("opus", "Claude"),
+    ("gemini", "Gemini"),
+    ("neon", "Gemini"),
+    ("gpt", "Codex"),
+    ("codex", "Codex"),
+    ("astra", "Codex"),
+    ("sol", "Codex"),
+)
 
 
 def provider(model: str) -> str:
@@ -257,7 +266,7 @@ def shows(facts: Facts, now: float) -> Want:
     many = f" Steps done: {done} of {len(facts.steps)}." if facts.steps else ""
     reading = _last(facts)
     by = f" by {name}" if reading and (name := provider(reading.model)) else ""
-    points_ = f"{len(reading.found)} point{'s' * (len(reading.found) != 1)}" if reading else ""  # fmt: skip
+    points_ = f"{len(reading.found)} point{'s' * (len(reading.found) != 1)}" if reading else ""
     first = {
         WORK: f"In work since {clock(at)}.{many}",
         STANDS: f"{still.head} {clock(still.since)}.{many}" if still else "",
@@ -266,20 +275,24 @@ def shows(facts: Facts, now: float) -> Want:
         BACK: f"Read{by} on {clock(at)}: {points_} to repair before it can go out.",
         GOOD: f"Read{by} on {clock(at)} and found good. It is not live yet.",
         LIVE: f"Live since {clock(at)}{f', as version {facts.version}' * bool(facts.version)}.",
-    }[how]  # fmt: skip
+    }[how]
     handed = facts.handed
     if handed and (how == LIVE or not said_ or said_.when < handed.when):
         first = f"{first} {words_(handed.text)}".strip()
     elif said_ and (text := words_(said_.text)):
         first += f"\n{_name(facts, said_.sender)} said on {clock(said_.when)}: {text}"
-    came = [
-        f"{label}: {text}"
-        for label, text in (
-            ("How it was tried", words_(handed.seen)),
-            ("Different from what was asked", words_(handed.different)),
-        )
-        if text
-    ] if handed else []  # fmt: skip
+    came = (
+        [
+            f"{label}: {text}"
+            for label, text in (
+                ("How it was tried", words_(handed.seen)),
+                ("Different from what was asked", words_(handed.different)),
+            )
+            if text
+        ]
+        if handed
+        else []
+    )
     if handed:
         came += [f"Built by {_called(one)}.{_where(one)}" for one in facts.who]
     open_ = [text for text, ticked in facts.steps if not ticked]
@@ -288,7 +301,7 @@ def shows(facts: Facts, now: float) -> Want:
         came.append(f"Never ticked: {' '.join(readable)}")
     goes = how in (WORK, STANDS, BACK)
     in_ = [f"Step in hand: {readable[0]}"] if goes and readable else []
-    in_ += [f"{_called(one)} works on it since {clock(one.since)}.{_where(one)}" for one in facts.who] if how == WORK or how == BACK and not still else []  # fmt: skip
+    in_ += [f"{_called(one)} works on it since {clock(one.since)}.{_where(one)}" for one in facts.who] if how == WORK or how == BACK and not still else []
     held = holds(facts)
     if how not in (WORK, LIVE) and facts.lead:
         held.insert(0, f"Its lead said on {clock(facts.lead.when)}: {facts.lead.text}")
@@ -304,11 +317,11 @@ def shows(facts: Facts, now: float) -> Want:
         BACK: "Its agent repairs the points in the list, and the same reader looks at them again.",
         GOOD: "It goes out with the next version.",
         LIVE: "",
-    }[how]  # fmt: skip
-    if handed and (text := words_(handed.unchecked)) and text.lower() not in ("nothing.", "none.", "no."):  # fmt: skip
+    }[how]
+    if handed and (text := words_(handed.unchecked)) and text.lower() not in ("nothing.", "none.", "no."):
         next_ = f"{next_}\nNot done: {text}".strip()
     if how == LIVE and facts.left:
-        next_ = f"{next_}\nIt can be closed once this is shown: {'; '.join(facts.left)}.".strip()  # fmt: skip
+        next_ = f"{next_}\nIt can be closed once this is shown: {'; '.join(facts.left)}.".strip()
     fields = {
         "update": first,
         "completed": "\n".join(came),
@@ -331,7 +344,7 @@ def shows(facts: Facts, now: float) -> Want:
 
 
 def _name(facts: Facts, sender: Address) -> str:
-    return next((one.name for one in facts.who if one.address == sender and one.name), "Its agent")  # fmt: skip
+    return next((one.name for one in facts.who if one.address == sender and one.name), "Its agent")
 
 
 def _called(one: Who) -> str:
@@ -353,14 +366,14 @@ def holds(facts: Facts) -> list[str]:
     for ask in facts.asks:
         if ask.kind not in desk.KINDS:
             continue
-        text = plain(ask.text, facts.hide, {facts.key, ask.unit, *(one.name for one in facts.who)})  # fmt: skip
-        head = {desk.WORD: "It needs a decision", desk.STUCK: "It is stuck", desk.DONT: "Its agent advises against going on"}[ask.kind]  # fmt: skip
+        text = plain(ask.text, facts.hide, {facts.key, ask.unit, *(one.name for one in facts.who)})
+        head = {desk.WORD: "It needs a decision", desk.STUCK: "It is stuck", desk.DONT: "Its agent advises against going on"}[ask.kind]
         more = plain(ask.meanwhile, facts.hide)
-        found.append(f"{head} since {clock(ask.when)}{f': {text}' if text else '. The reason is in its conversation.'}{f' Meanwhile: {more}' * bool(more)}")  # fmt: skip
+        found.append(f"{head} since {clock(ask.when)}{f': {text}' if text else '. The reason is in its conversation.'}{f' Meanwhile: {more}' * bool(more)}")
     return found
 
 
-_FOUND: Final = re.compile(r"^(?P<weight>[A-Z]+)\s+(?P<where>\S+)\s*(?:·\s*)?(?P<what>.*)$")  # fmt: skip
+_FOUND: Final = re.compile(r"^(?P<weight>[A-Z]+)\s+(?P<where>\S+)\s*(?:·\s*)?(?P<what>.*)$")
 
 
 def _points(facts: Facts) -> list[Point]:
@@ -371,7 +384,7 @@ def _points(facts: Facts) -> list[Point]:
             found.append(Point(f"step:{text}", title.removesuffix("."), done))
     read = [one for one in facts.read if one.state in (readings.FIX, readings.GO)]
     for number, one in enumerate(read):
-        found += [_found(one, text, number < len(read) - 1) for text in one.found if one.state == readings.FIX]  # fmt: skip
+        found += [_found(one, text, number < len(read) - 1) for text in one.found if one.state == readings.FIX]
     return found
 
 
@@ -390,11 +403,9 @@ def _found(of: readings.Reading, text: str, done: bool) -> Point:
 
 
 def wanted(at: float, answer: str, known: bool) -> Want:
-    first = f"Wanted now since {clock(at)}." + (" Whoever leads the project has it on their desk." if known else "")  # fmt: skip
+    first = f"Wanted now since {clock(at)}." + (" Whoever leads the project has it on their desk." if known else "")
     if answer:
-        first += (
-            f"\nThe lead said: {plain(answer) or 'the answer stands on their desk.'}"
-        )
+        first += f"\nThe lead said: {plain(answer) or 'the answer stands on their desk.'}"
     fields = {**dict.fromkeys(FIELDS, ""), "update": first}
     return Want(WANTED, at, fields, [], None, "")
 
@@ -426,4 +437,4 @@ def together(ours: str, theirs: str) -> str:
 
 
 def row(one: Point) -> Row:
-    return {"title": one.title, "state": "done" if one.done else "open", "note": one.note or None}  # fmt: skip
+    return {"title": one.title, "state": "done" if one.done else "open", "note": one.note or None}

@@ -98,10 +98,7 @@ def _wrong(name: str, row: Mapping[str, Any], now: float) -> str:
     if row["refused"] and now - row["refused_since"] >= patience:
         return f"{name} has refused to work since {_day(row['refused_since'])}: {row['refused']}"
     if row["idle_since"] and now - row["idle_since"] >= patience:
-        return (
-            f"{name} has left what its rules would let go since {_day(row['idle_since'])}, "
-            f"about {disk.gb(row['could'])} GB"
-        )
+        return f"{name} has left what its rules would let go since {_day(row['idle_since'])}, about {disk.gb(row['could'])} GB"
     return ""
 
 

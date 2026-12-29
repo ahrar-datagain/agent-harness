@@ -43,19 +43,27 @@ def is_python(path: str) -> bool:
 
 _HOLDS: Final = frozenset((2, 3, 5, 10, 11, 23))
 _DOES: Final = _HOLDS | {6, 9, 12}
-_KINDS: Final = {"py": "python", "pyi": "python", "ts": "typescript", "mts": "typescript", "cts": "typescript", "tsx": "typescriptreact", "jsx": "javascriptreact"}  # fmt: skip
+_KINDS: Final = {
+    "py": "python",
+    "pyi": "python",
+    "ts": "typescript",
+    "mts": "typescript",
+    "cts": "typescript",
+    "tsx": "typescriptreact",
+    "jsx": "javascriptreact",
+}
 
 
-def _symbols(path: str, rows: Iterable[Mapping[str, Any]], holder: str = "") -> list[Symbol]:  # fmt: skip
+def _symbols(path: str, rows: Iterable[Mapping[str, Any]], holder: str = "") -> list[Symbol]:
     found: list[Symbol] = []
     for row in rows:
         if re.fullmatch(r"[\w$]+", row["name"]):
             begins, whole = row["selectionRange"]["start"], row["range"]
             spot = Spot(path, begins["line"] + 1, begins["character"], row["name"])
             lines = whole["start"]["line"] + 1, whole["end"]["line"] + 1
-            found.append(Symbol(holder + row["name"], lines, spot, row["kind"] not in _DOES))  # fmt: skip
+            found.append(Symbol(holder + row["name"], lines, spot, row["kind"] not in _DOES))
             if row["kind"] in _HOLDS:
-                found += _symbols(path, row.get("children") or (), f"{holder}{row['name']}.")  # fmt: skip
+                found += _symbols(path, row.get("children") or (), f"{holder}{row['name']}.")
     return found
 
 
@@ -63,9 +71,9 @@ class Server:
     def __init__(self, name: str, command: Sequence[str], root: Path) -> None:
         self.name, self.root, self.last = name, root, 0
         self.opened: set[str] = set()
-        env = {key: value for key, value in os.environ.items() if key not in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH")}  # fmt: skip
+        env = {key: value for key, value in os.environ.items() if key not in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH")}
         try:
-            self.process = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)  # fmt: skip
+            self.process = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
         except OSError:
             raise self._silent() from None
         self.out = queue.SimpleQueue[bytes | None]()
@@ -75,8 +83,11 @@ class Server:
 
     def __enter__(self) -> Self:
         here = self.root.as_uri()
-        can = {"workspace": {"configuration": True, "workspaceFolders": True}, "textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}, "diagnostic": {}}}  # fmt: skip
-        begins = {"processId": os.getpid(), "rootUri": here, "workspaceFolders": [{"uri": here, "name": "repository"}], "capabilities": can}  # fmt: skip
+        can = {
+            "workspace": {"configuration": True, "workspaceFolders": True},
+            "textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}, "diagnostic": {}},
+        }
+        begins = {"processId": os.getpid(), "rootUri": here, "workspaceFolders": [{"uri": here, "name": "repository"}], "capabilities": can}
         try:
             self.writer.start()
             self.clock.start()
@@ -151,18 +162,21 @@ class Server:
             self.opened.add(path)
             kind = _KINDS.get(path.lower().rpartition(".")[2], "javascript")
             item = {"uri": uri, "languageId": kind, "version": 1, "text": text}
-            self._send({"method": "textDocument/didOpen", "params": {"textDocument": item}})  # fmt: skip
+            self._send({"method": "textDocument/didOpen", "params": {"textDocument": item}})
         return {"uri": uri}
 
     def outline(self, under: str, texts: Mapping[str, str]) -> dict[str, list[Symbol]]:
-        asked = [("textDocument/documentSymbol", {"textDocument": self._open(f"{under}/{path}", text)}) for path, text in texts.items()]  # fmt: skip
-        return {path: _symbols(path, rows or ()) for path, rows in zip(texts, self.ask(asked), strict=True)}  # fmt: skip
+        asked = [("textDocument/documentSymbol", {"textDocument": self._open(f"{under}/{path}", text)}) for path, text in texts.items()]
+        return {path: _symbols(path, rows or ()) for path, rows in zip(texts, self.ask(asked), strict=True)}
 
-    def _at(self, what: str, spots: Sequence[Spot], texts: Mapping[str, str], **more: Any) -> list[list[Where]]:  # fmt: skip
-        asked = [(f"textDocument/{what}", {"textDocument": self._open(one.path, texts[one.path]), "position": {"line": one.line - 1, "character": one.at}, **more}) for one in spots]  # fmt: skip
+    def _at(self, what: str, spots: Sequence[Spot], texts: Mapping[str, str], **more: Any) -> list[list[Where]]:
+        asked = [
+            (f"textDocument/{what}", {"textDocument": self._open(one.path, texts[one.path]), "position": {"line": one.line - 1, "character": one.at}, **more})
+            for one in spots
+        ]
         found: list[list[Where]] = []
         for row in self.ask(asked):
-            rows = cast(list[Any], row if isinstance(row, list) else [row] if row else [])  # fmt: skip
+            rows = cast(list[Any], row if isinstance(row, list) else [row] if row else [])
             places = map(self._place, cast(list[dict[str, Any]], rows))
             found.append([one for one in places if one[0]])
         return found
@@ -172,23 +186,21 @@ class Server:
         path = Path(unquote(urlsplit(uri).path))
         start = (said.get("range") or said["targetSelectionRange"])["start"]
         inside = path.is_relative_to(self.root)
-        return path.relative_to(self.root).as_posix() if inside else "", start["line"] + 1  # fmt: skip
+        return path.relative_to(self.root).as_posix() if inside else "", start["line"] + 1
 
-    def users(self, spots: Sequence[Spot], texts: Mapping[str, str]) -> list[list[Where]]:  # fmt: skip
-        asked = re.compile(
-            rf"(?<![\w$])(?:{'|'.join(map(re.escape, sorted({one.name for one in spots})))})(?![\w$])"
-        )
+    def users(self, spots: Sequence[Spot], texts: Mapping[str, str]) -> list[list[Where]]:
+        asked = re.compile(rf"(?<![\w$])(?:{'|'.join(map(re.escape, sorted({one.name for one in spots})))})(?![\w$])")
         for path, text in texts.items() if spots else ():
             if asked.search(text):
                 self._open(path, text)
-        return self._at("references", spots, texts, context={"includeDeclaration": True})  # fmt: skip
+        return self._at("references", spots, texts, context={"includeDeclaration": True})
 
-    def meaning(self, spots: Sequence[Spot], texts: Mapping[str, str]) -> list[list[Where]]:  # fmt: skip
+    def meaning(self, spots: Sequence[Spot], texts: Mapping[str, str]) -> list[list[Where]]:
         return self._at("definition", spots, texts)
 
 
 def _roots(paths: Iterable[str]) -> list[str]:
-    packages = {path.removesuffix("/__init__.py") for path in paths if path.endswith("/__init__.py")}  # fmt: skip
+    packages = {path.removesuffix("/__init__.py") for path in paths if path.endswith("/__init__.py")}
     found = {one.rpartition("/")[0] or "." for one in packages}
     return [".", *sorted(found - packages - {"."})]
 
@@ -201,9 +213,7 @@ def _packages(texts: Mapping[str, str]) -> dict[str, str]:
                 name = json.loads(text)["name"]
             except ValueError, KeyError, TypeError:
                 continue
-            if isinstance(name, str) and re.fullmatch(
-                r"(?:@[\w-][\w.-]*/)?[\w-][\w.-]*", name
-            ):
+            if isinstance(name, str) and re.fullmatch(r"(?:@[\w-][\w.-]*/)?[\w-][\w.-]*", name):
                 found[name] = path.rpartition("/")[0]
     return found
 

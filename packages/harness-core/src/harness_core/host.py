@@ -42,32 +42,22 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
     if found.keys() - set(PARTS):
         raise _invalid("unknown_part", known=".".join(PARTS))
     listener: object = found.get("listener", {})
-    if (
-        not isinstance(listener, dict)
-        or type(cast(dict[str, object], listener).get("light", False)) is not bool
-    ):
+    if not isinstance(listener, dict) or type(cast(dict[str, object], listener).get("light", False)) is not bool:
         raise _invalid("listener_light_must_be_boolean")
     moves: object = found.get("moves", {})
-    if not isinstance(moves, dict) or set(cast(dict[str, object], moves)) - {ONLY_READERS_TO}:  # fmt: skip
+    if not isinstance(moves, dict) or set(cast(dict[str, object], moves)) - {ONLY_READERS_TO}:
         raise _invalid("moves_knows_only", known=ONLY_READERS_TO)
     to: object = cast(dict[str, object], moves).get(ONLY_READERS_TO, [])
-    if not isinstance(to, list) or any(x not in PROVIDERS for x in cast(list[object], to)):  # fmt: skip
-        raise _invalid("only_readers_to_needs_a_list_of_providers", known=".".join(PROVIDERS))  # fmt: skip
+    if not isinstance(to, list) or any(x not in PROVIDERS for x in cast(list[object], to)):
+        raise _invalid("only_readers_to_needs_a_list_of_providers", known=".".join(PROVIDERS))
     commands: object = cast(dict[str, object], listener).get("run", {})
     if not isinstance(commands, dict) or any(
-        not root.startswith(("/", "~/"))
-        or not isinstance(text, str)
-        or not text.strip()
-        or "\n" in text
-        or "\r" in text
+        not root.startswith(("/", "~/")) or not isinstance(text, str) or not text.strip() or "\n" in text or "\r" in text
         for root, text in cast(dict[str, object], commands).items()
     ):
         raise _invalid("listener_run_needs_project_paths_and_one_line_commands")
     checks: object = cast(dict[str, object], listener).get("checks", {})
-    if not isinstance(checks, dict) or any(
-        not root.startswith(("/", "~/")) or not _check(entry)
-        for root, entry in cast(dict[str, object], checks).items()
-    ):
+    if not isinstance(checks, dict) or any(not root.startswith(("/", "~/")) or not _check(entry) for root, entry in cast(dict[str, object], checks).items()):
         raise _invalid("listener_checks_need_project_paths_and_a_command_or_tools")
     return found
 
@@ -90,11 +80,7 @@ def machine_volume(tables: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]
 
 
 def backing_volume(path: object) -> Path:
-    if (
-        not isinstance(path, str)
-        or not path.isprintable()
-        or not Path(path).is_absolute()
-    ):
+    if not isinstance(path, str) or not path.isprintable() or not Path(path).is_absolute():
         raise _invalid("invalid_machine_table_backing_volume")
     return Path(path)
 
@@ -157,17 +143,10 @@ def _check(entry: object) -> bool:
             or not isinstance(value, list)
             or not value
             and key != "threads"
-            or any(
-                not isinstance(x, str) or not x.strip() or not x.isprintable()
-                for x in cast(list[object], value)
-            )
+            or any(not isinstance(x, str) or not x.strip() or not x.isprintable() for x in cast(list[object], value))
         ):
             return False
-    if any(
-        not row[name][0].startswith(("/", "~/"))
-        for name in ("command", "quick", "line")
-        if name in row
-    ):
+    if any(not row[name][0].startswith(("/", "~/")) for name in ("command", "quick", "line") if name in row):
         return False
     whole = row.keys() & {"command", "tools", "line"}
     if len(whole) > 1 or not whole and "quick" not in row:

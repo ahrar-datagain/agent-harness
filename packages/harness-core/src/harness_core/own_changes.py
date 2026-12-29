@@ -119,12 +119,7 @@ def _hunks(text: str) -> Places:
                 lines[path].append(f"{start}:{start + max(1, int(hunk[2] or 1)) - 1}")
             mark = at.setdefault(place, hashlib.blake2b(digest_size=6))
     return {
-        path: {
-            name: one.hexdigest()
-            + ("," + ",".join(lines[path]) if not name and lines[path] else "")
-            for name, one in at.items()
-            if name or len(at) == 1
-        }
+        path: {name: one.hexdigest() + ("," + ",".join(lines[path]) if not name and lines[path] else "") for name, one in at.items() if name or len(at) == 1}
         or {"": ""}
         for path, at in found.items()
     }
@@ -133,9 +128,7 @@ def _hunks(text: str) -> Places:
 def ranges(places: Mapping[str, Any]) -> list[tuple[int, int]]:
     if "" not in places:
         return []
-    return [
-        (int(a), int(b)) for a, b in re.findall(r",(\d+):(\d+)", str(places[""][1]))
-    ]
+    return [(int(a), int(b)) for a, b in re.findall(r",(\d+):(\d+)", str(places[""][1]))]
 
 
 def attributes(folder: Path) -> str:
@@ -179,11 +172,7 @@ def _open(
     last, said = known.pop(checkout, ([], {}))
     said = said if last == about and None not in about else {}
     signs = {path: (kind, sign(checkout / path, now)) for path, kind in rows.items()}
-    at = {
-        path: said[path][1]
-        for path, one in signs.items()
-        if path in said and said[path][0] == one
-    }
+    at = {path: said[path][1] for path, one in signs.items() if path in said and said[path][0] == one}
     if lacks := [path for path in rows if path not in at]:
         diff = "-c", languages, "diff", "HEAD", *_PATCH, "--"
         named = lacks if len(lacks) <= FEW else []
@@ -197,9 +186,7 @@ def _open(
 _BEFORE: Final = {"1": 8, "u": 10, "?": 1}
 
 
-def loose(
-    checkout: Path, languages: str, store: Path, known: Diffs
-) -> dict[str, tuple[float, dict[str, str]]]:
+def loose(checkout: Path, languages: str, store: Path, known: Diffs) -> dict[str, tuple[float, dict[str, str]]]:
     from harness_core import parity
 
     raw = ask(
@@ -237,12 +224,7 @@ def loose(
 
 
 def dated(when: float, places: Mapping[str, str], before: Mapping[str, Any]) -> Dated:
-    return {
-        name: [min(when, last[0]), mark]
-        if (last := before.get(name)) and last[1] == mark
-        else [when, mark]
-        for name, mark in places.items()
-    }
+    return {name: [min(when, last[0]), mark] if (last := before.get(name)) and last[1] == mark else [when, mark] for name, mark in places.items()}
 
 
 def _changed(path: Path) -> float:
@@ -346,9 +328,7 @@ class Mine(NamedTuple):
     since: float
 
 
-def _holders(
-    found: Mapping[str, Commit], checkouts: Sequence[Checkout]
-) -> dict[str, int]:
+def _holders(found: Mapping[str, Commit], checkouts: Sequence[Checkout]) -> dict[str, int]:
     has: dict[str, int] = defaultdict(int)
     for bit, checkout in enumerate(checkouts):
         if checkout.head in found:
@@ -373,9 +353,7 @@ def own(
         for oid, when in log.made.items():
             commit = found.get(oid) or old.get(oid)
             if commit and len(commit.parents) < 2 and commit.key not in published:
-                first[commit.key] = min(
-                    first.get(commit.key, (when, where)), (when, where)
-                )
+                first[commit.key] = min(first.get(commit.key, (when, where)), (when, where))
     has = _holders(found, checkouts)
     result: list[dict[str, Mine]] = [{} for _ in checkouts]
     for oid, commit in found.items():
@@ -420,9 +398,7 @@ def here(repo: Path, tips: Collection[str]) -> list[str]:
     return [row.split()[0] for row in raw.splitlines() if row.endswith(" commit")]
 
 
-def checkouts(
-    folder: Path, *, exclude: Callable[[Path], bool] | None = None
-) -> list[tuple[Path, Path]]:
+def checkouts(folder: Path, *, exclude: Callable[[Path], bool] | None = None) -> list[tuple[Path, Path]]:
     from harness_core import parity, radar
 
     if not (radar.is_there(folder) and folder.is_dir()):
@@ -439,9 +415,7 @@ def linked(folder: Path) -> list[str]:
         return []
     with os.scandir(folder) as inside:
         links = [one.path for one in inside if one.is_symlink()]
-    return sorted(
-        {os.path.realpath(at) for at in links if os.path.lexists(f"{at}/.git")}
-    )
+    return sorted({os.path.realpath(at) for at in links if os.path.lexists(f"{at}/.git")})
 
 
 def around(folder: Path) -> list[tuple[Path, Path]]:
@@ -456,22 +430,20 @@ def lines_of(repo: Path) -> list[str]:
 
         its = migration_map.settings_of(repo)
         names |= {its[key] for key in ("live", "qa") if its[key]}
-    return [f"refs/remotes/{name}" for name in sorted(names)] + _servers_own(repo, names)  # fmt: skip
+    return [f"refs/remotes/{name}" for name in sorted(names)] + _servers_own(repo, names)
 
 
 def _servers_own(repo: Path, names: Iterable[str]) -> list[str]:
     from harness_core import parity
 
     known = [f"{parity.REMOTE}{name}" for name in names]
-    raw = ask(repo, "for-each-ref", "--format=%(refname) %(symref)", parity.SERVERS_OWN, *known)  # fmt: skip
+    raw = ask(repo, "for-each-ref", "--format=%(refname) %(symref)", parity.SERVERS_OWN, *known)
     rows = dict(row.split(" ", 1) for row in raw.splitlines())
     own = rows.pop(parity.SERVERS_OWN, "")
     return [own] if own and not rows else []
 
 
-def published(
-    repo: Path, wanted: Sequence[str], told: Collection[str]
-) -> tuple[list[str], list[str]]:
+def published(repo: Path, wanted: Sequence[str], told: Collection[str]) -> tuple[list[str], list[str]]:
     from harness_core import damaged_names, parity
 
     warned: list[str] = []
@@ -492,11 +464,7 @@ def published(
     )
     served = any(name.startswith("refs/remotes/") for name in refs)
     lines_ = re.compile(r"refs/(remotes/[^/]+|heads)/(main|master)")
-    left = [
-        ref
-        for ref in damaged_names.ways(repo, warned, refs, decides=not served)
-        if ref in wanted or ref == damaged_names.REST or lines_.fullmatch(ref)
-    ]
+    left = [ref for ref in damaged_names.ways(repo, warned, refs, decides=not served) if ref in wanted or ref == damaged_names.REST or lines_.fullmatch(ref)]
     if last := {ref: parity.stood(repo, ref) if ref else "" for ref in left}:
         there = here(repo, {*last.values()} - {""})
         refs |= {ref: oid for ref, oid in last.items() if oid in there}
@@ -523,9 +491,7 @@ def _under(graph: Mapping[str, Commit], tip: str, seen: set[str]) -> set[str]:
     return seen
 
 
-def put_on(
-    moves: Sequence[tuple[str, str, int, str]], graph: Mapping[str, Commit]
-) -> str | None:
+def put_on(moves: Sequence[tuple[str, str, int, str]], graph: Mapping[str, Commit]) -> str | None:
     found: str | None = None
     had, last = set[str](), "0"
     for before, after, _, why in moves:
@@ -587,26 +553,26 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
         return "", set(), 0
     logs = [read_log(parity.ref_moves(repo, "HEAD"))]
     if branch:
-        logs.append(read_log(parity.ref_moves(repo, f"refs/heads/{branch}")))  # fmt: skip
+        logs.append(read_log(parity.ref_moves(repo, f"refs/heads/{branch}")))
     made = {oid for log in logs for oid in log.made}
     gone = left(repo, made - open_.keys())
-    keys = {(open_.get(oid) or gone[oid]).key for oid in made if oid in open_ or oid in gone}  # fmt: skip
+    keys = {(open_.get(oid) or gone[oid]).key for oid in made if oid in open_ or oid in gone}
     base, at = "", tip
     while commit := open_.get(at):
         parent = commit.parents[0] if commit.parents else ""
         if len(commit.parents) < 2 and commit.key in keys:
             base = parent
         at = parent
-    published_parents = {parent for one in open_.values() for parent in one.parents if parent not in open_}  # fmt: skip
+    published_parents = {parent for one in open_.values() for parent in one.parents if parent not in open_}
     if base not in open_ or len(published_parents) > 1:
-        raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
+        raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""
         base = raw.split()[0] if raw.split() else ""
     alone = f"refs/remotes/origin/{branch}" not in lines_of(repo)
-    first = [when for log in logs for oid, when in log.made.items() if (one := open_.get(oid) or gone.get(oid)) and one.key == open_[tip].key]  # fmt: skip
+    first = [when for log in logs for oid, when in log.made.items() if (one := open_.get(oid) or gone.get(oid)) and one.key == open_[tip].key]
     return base, {*open_}, min(first, default=0) if alone else 0
 
 
-def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -> dict[str, list[str] | None]:  # fmt: skip
+def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -> dict[str, list[str] | None]:
     if not read:
         return {}
     there = {*here(repo, {oid for one in read for oid in one})}

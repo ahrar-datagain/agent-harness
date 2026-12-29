@@ -4,15 +4,13 @@ from typing import Final, NamedTuple
 
 UNIT: Final = 60
 _ID: Final = r"[0-9a-f]{40}(?:\.\.[0-9a-f]{40})?"
-_WORD: Final = re.compile(
-    rf"(?:and )?(?P<unit>\S.*?) READY (?P<word>yes|no) +(?P<ids>{_ID}(?:(?:,? and |[ ,;]+){_ID})*)(?=[ ,;.]|$)[ ,;.]*"
-)
+_WORD: Final = re.compile(rf"(?:and )?(?P<unit>\S.*?) READY (?P<word>yes|no) +(?P<ids>{_ID}(?:(?:,? and |[ ,;]+){_ID})*)(?=[ ,;.]|$)[ ,;.]*")
 _SHORT: Final = r"\b(?=[a-f]*\d)[0-9a-f]{7,40}\b(?:\.\.[0-9a-f]{7,40}\b)?"
 _LIKE: Final = re.compile(
     r"(?P<unit>.{0,80}?)\bREADY\b(?: FOR [A-Z ]+)?\W{0,4}(?:yes|no)\b(?!\s*[|/]\s*(?:yes|no)\b).*\b[0-9a-f]{7,}\b",
     re.I,
 )
-_LOOSE: Final = re.compile(r"\bREADY\b\W{0,4}(yes|no)\b(?!\W*(?:or\b|[|/])\W*(?:yes|no)\b)", re.I)  # fmt: skip
+_LOOSE: Final = re.compile(r"\bREADY\b\W{0,4}(yes|no)\b(?!\W*(?:or\b|[|/])\W*(?:yes|no)\b)", re.I)
 _TALK: Final = re.compile(
     r"\b(?:(?:NOT|NEVER|[Nn]o|[Nn]ot|[Nn]or|[Nn]ever|[Nn]obody|[Ii]f|[Oo]nce|[Ww]hen|[Uu]ntil|[Uu]nless|[Oo]r|[Ee]ither|[Pp]lease"
     r"|[Ss]ays?|[Ss]aid|[Ww]ould|[Ww]ill|[Ww]rite|[Aa]nswer|[Rr]eply|[Ee]xample|[Ii]s|[Ii]t)\b)|n't\b|[<>]"
@@ -37,19 +35,12 @@ def said(text: str, own: bool = True) -> list[Said]:
 
 
 def odd(text: str) -> list[int]:
-    return [
-        n
-        for n, row, shown in _rows(text)
-        if not shown
-        and (like := _LIKE.match(_plain(row)))
-        and not _TALK.search(like["unit"])
-        and not _words(row)
-    ]
+    return [n for n, row, shown in _rows(text) if not shown and (like := _LIKE.match(_plain(row))) and not _TALK.search(like["unit"]) and not _words(row)]
 
 
 def numbers(unit: str) -> set[str]:
     day = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
-    unit = re.sub(rf"(?<!\d)\d\d?/\d\d?(?:/\d{{2,4}})?(?!\d)|\b\d\d?:\d\d\b|\b\d\d? {day}\b|\b{day} \d\d?\b", " ", unit)  # fmt: skip
+    unit = re.sub(rf"(?<!\d)\d\d?/\d\d?(?:/\d{{2,4}})?(?!\d)|\b\d\d?:\d\d\b|\b\d\d? {day}\b|\b{day} \d\d?\b", " ", unit)
     return set(re.findall(r"(?<!\w)\d{2,5}(?=[A-Za-z]?\b)", unit.replace("_", " ")))
 
 
@@ -73,7 +64,7 @@ def _words(row: str) -> list[tuple[str, bool, tuple[str, ...]]]:
         one = _WORD.match(row, at)
         if one is None or not _names(one["unit"]):
             return []
-        out.append((one["unit"], one["word"] == "yes", tuple(dict.fromkeys(re.findall(_ID, one["ids"])))))  # fmt: skip
+        out.append((one["unit"], one["word"] == "yes", tuple(dict.fromkeys(re.findall(_ID, one["ids"])))))
         at = one.end()
     return out
 
@@ -83,7 +74,7 @@ def _noes(row: str) -> list[tuple[str, bool, tuple[str, ...]]]:
     before, shown = [first, *said[1::2]], set[str]()
     out: list[tuple[str, bool, tuple[str, ...]]] = []
     for unit, word, rest in zip(before, said[::2], said[1::2], strict=False):
-        ids = re.findall(_SHORT, re.sub(r"\([^)]*\)", "", rest)) or re.findall(_SHORT, rest)  # fmt: skip
+        ids = re.findall(_SHORT, re.sub(r"\([^)]*\)", "", rest)) or re.findall(_SHORT, rest)
         if word.lower() == "yes":
             shown.update(ids)
         elif ids:
@@ -93,4 +84,4 @@ def _noes(row: str) -> list[tuple[str, bool, tuple[str, ...]]]:
 
 
 def _names(unit: str) -> bool:
-    return len(unit) <= UNIT and not re.search(r"[.:;?!|](?:\s|$)", unit) and not re.search(f"{_TALK.pattern}|{_ID}", unit)  # fmt: skip
+    return len(unit) <= UNIT and not re.search(r"[.:;?!|](?:\s|$)", unit) and not re.search(f"{_TALK.pattern}|{_ID}", unit)

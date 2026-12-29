@@ -56,9 +56,7 @@ def keeper(known: Mapping[str, Mapping[str, Any]]) -> str:
     return next((name for name, row in known.items() if row.get(COMMITS)), "")
 
 
-def load(
-    config: paths.HarnessPaths, table: str = "machines"
-) -> dict[str, Mapping[str, Any]]:
+def load(config: paths.HarnessPaths, table: str = "machines") -> dict[str, Mapping[str, Any]]:
     return _rows_for(host.settings(config), table)
 
 
@@ -77,18 +75,8 @@ def _rows_for(settings: Mapping[str, Any], table: str) -> dict[str, Mapping[str,
         more = {*_ONLY_OURS, NOT_HERE} if table == "machines" else set[str]()
         may = {ANY, SHELL, *more}
         wrong = values.keys() - may ^ {*_TEXTS, "checkouts"}
-        wrong |= {
-            one
-            for one in (ANY, *_ONLY_OURS)
-            if type(values.get(one, False)) is not bool
-        }
-        wrong |= {
-            key
-            for key in (*_TEXTS, *(values.keys() & {SHELL}))
-            if type(values.get(key)) is not str
-            or not values[key]
-            or not values[key].isprintable()
-        }
+        wrong |= {one for one in (ANY, *_ONLY_OURS) if type(values.get(one, False)) is not bool}
+        wrong |= {key for key in (*_TEXTS, *(values.keys() & {SHELL})) if type(values.get(key)) is not str or not values[key] or not values[key].isprintable()}
         wrong |= {
             key
             for key, folders in (
@@ -96,17 +84,10 @@ def _rows_for(settings: Mapping[str, Any], table: str) -> dict[str, Mapping[str,
                 (NOT_HERE, values.get(NOT_HERE, [])),
             )
             if not isinstance(folders, list)
-            or not all(
-                type(item) is str
-                and item.startswith(("/", "~/"))
-                and item.isprintable()
-                for item in cast(list[object], folders)
-            )
+            or not all(type(item) is str and item.startswith(("/", "~/")) and item.isprintable() for item in cast(list[object], folders))
         }
         if wrong:
-            raise HarnessError(
-                "machine_settings_invalid", detail={"machine": name, "key": min(wrong)}
-            )
+            raise HarnessError("machine_settings_invalid", detail={"machine": name, "key": min(wrong)})
     for key in (NUMBERS, COMMITS):
         if sum(row.get(key, False) for row in machines.values()) > 1:
             raise HarnessError("machine_settings_invalid", detail={"key": key})
@@ -156,7 +137,7 @@ def _tables(
 ) -> tuple[dict[str, Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
     known, rows = _rows_for(settings, "machines"), _rows_for(settings, "helpers")
     if twice := {*rows} & {*known}:
-        raise HarnessError("machine_settings_invalid", detail={"machine": min(twice), "key": "name"})  # fmt: skip
+        raise HarnessError("machine_settings_invalid", detail={"machine": min(twice), "key": "name"})
     return known, rows
 
 
@@ -171,9 +152,7 @@ def may_have(config: paths.HarnessPaths, name: str, repo: Path) -> bool:
 
 
 def permits(shut: tuple[Path, ...], store: Path | None) -> bool:
-    return not shut or (
-        store is not None and not any(store.is_relative_to(folder) for folder in shut)
-    )
+    return not shut or (store is not None and not any(store.is_relative_to(folder) for folder in shut))
 
 
 def exclusions(config: paths.HarnessPaths, row: Mapping[str, Any]) -> tuple[Path, ...]:
@@ -214,9 +193,9 @@ def kept(machine: Machine, most: float = 25) -> Machine:
         return machine
     place /= "harness-ssh"
     name = hashlib.sha256("\0".join(machine.reach).encode()).hexdigest()[:16]
-    over = tuple(f"-oControlPath={place / name}" if one == _ALONE else one for one in machine.reach)  # fmt: skip
+    over = tuple(f"-oControlPath={place / name}" if one == _ALONE else one for one in machine.reach)
     at = over.index("--")
-    quiet: Mapping[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}  # fmt: skip
+    quiet: Mapping[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
         place.mkdir(mode=0o700, exist_ok=True)
         with (place / f"{name}.lock").open("w") as lock:
@@ -225,10 +204,10 @@ def kept(machine: Machine, most: float = 25) -> Machine:
                     return machine
                 time.sleep(0.05)
             left = max(0.1, until - time.monotonic())
-            if subprocess.call([*over[:at], "-Ocheck", *over[at:]], timeout=min(5, left), **quiet):  # fmt: skip
+            if subprocess.call([*over[:at], "-Ocheck", *over[at:]], timeout=min(5, left), **quiet):
                 start = ("-oControlMaster=yes", "-oControlPersist=120", "-fN")
                 left = max(0.1, until - time.monotonic())
-                if subprocess.call([*over[:at], *start, *over[at:]], timeout=min(20, left), **quiet):  # fmt: skip
+                if subprocess.call([*over[:at], *start, *over[at:]], timeout=min(20, left), **quiet):
                     return machine
     except OSError, subprocess.TimeoutExpired:
         return machine
@@ -257,9 +236,7 @@ def observers(config: paths.HarnessPaths) -> list[Machine]:
     ]
 
 
-def for_checkout(
-    config: paths.HarnessPaths, name: str, repo: Path, *, unasked: bool = False
-) -> Machine:
+def for_checkout(config: paths.HarnessPaths, name: str, repo: Path, *, unasked: bool = False) -> Machine:
     known, extra = _destinations(config)
     if name == HERE:
         return _here(config)
@@ -295,7 +272,5 @@ def ends(config: paths.HarnessPaths) -> dict[str, int]:
     with telemetry.open_db(config) as conn:
         if conn is None:
             return {}
-        rows = conn.execute(
-            "SELECT rule, COUNT(*) FROM events WHERE kind = 'trip' GROUP BY rule ORDER BY 2 DESC, 1"
-        ).fetchall()
+        rows = conn.execute("SELECT rule, COUNT(*) FROM events WHERE kind = 'trip' GROUP BY rule ORDER BY 2 DESC, 1").fetchall()
     return {row[0]: row[1] for row in rows}

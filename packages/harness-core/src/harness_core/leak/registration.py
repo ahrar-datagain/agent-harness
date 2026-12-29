@@ -70,11 +70,7 @@ def clients() -> list[tuple[Path, bool]]:
         except OSError:
             continue
         identity = info.st_dev, info.st_ino
-        if (
-            identity in seen
-            or not stat.S_ISREG(info.st_mode)
-            or not os.access(path, os.X_OK)
-        ):
+        if identity in seen or not stat.S_ISREG(info.st_mode) or not os.access(path, os.X_OK):
             continue
         seen.add(identity)
         result.append((path, probe(path)))
@@ -83,9 +79,7 @@ def clients() -> list[tuple[Path, bool]]:
 
 def command(event: str) -> str:
     if event == "commit-msg":
-        fallback = (
-            "echo 'Warning: harness unavailable. Commit not checked.' >&2; exit 0"
-        )
+        fallback = "echo 'Warning: harness unavailable. Commit not checked.' >&2; exit 0"
     else:
         fallback = f"""echo 'Push not checked. Restore agent-harness if missing. In its current folder run' >&2
 echo 'uv sync --frozen --reinstall-package harness-cli && export PATH="$PWD/.venv/bin:$PATH"' >&2
@@ -101,10 +95,7 @@ case $? in 42) exit 0;; 3|130) exit 1;; esac
 
 
 def config() -> bytes:
-    return "".join(
-        f'[hook "harness-{e}"]\n\tevent = {e}\n\tcommand = {json.dumps(command(e))}\n'
-        for e in EVENTS
-    ).encode()
+    return "".join(f'[hook "harness-{e}"]\n\tevent = {e}\n\tcommand = {json.dumps(command(e))}\n' for e in EVENTS).encode()
 
 
 def program() -> Path:
@@ -199,11 +190,7 @@ def load(repo: Repository) -> State | None:
         mode = folder.lstat()
     except FileNotFoundError:
         return None
-    if (
-        not stat.S_ISDIR(mode.st_mode)
-        or mode.st_uid != os.geteuid()
-        or mode.st_mode & 0o077
-    ):
+    if not stat.S_ISDIR(mode.st_mode) or mode.st_uid != os.geteuid() or mode.st_mode & 0o077:
         raise LeakError("leak_state_invalid", rule="G.2")
     try:
         doc = files.read_state(folder / "state.json", default=False)
@@ -225,9 +212,7 @@ def save(repo: Repository, state: State) -> None:
 
 
 def included(repo: Repository) -> bool:
-    return INCLUDE.encode() in repo.run(
-        "config", "--local", "-z", "--get-all", "include.path", missing=True
-    ).split(b"\0")
+    return INCLUDE.encode() in repo.run("config", "--local", "-z", "--get-all", "include.path", missing=True).split(b"\0")
 
 
 def active(repo: Repository) -> bool:
@@ -245,20 +230,10 @@ def active(repo: Repository) -> bool:
         return False
     for event in EVENTS:
         name = "harness-" + event
-        if (
-            repo.run("hook", "list", "-z", event, missing=True)
-            .split(b"\0")
-            .count(name.encode())
-            != 1
-        ):
+        if repo.run("hook", "list", "-z", event, missing=True).split(b"\0").count(name.encode()) != 1:
             return False
         for key, value in (("command", command(event)), ("event", event)):
-            if (
-                repo.run(
-                    "config", "-z", "--get-all", f"hook.{name}.{key}", missing=True
-                )
-                != value.encode() + b"\0"
-            ):
+            if repo.run("config", "-z", "--get-all", f"hook.{name}.{key}", missing=True) != value.encode() + b"\0":
                 return False
     return True
 
@@ -268,9 +243,7 @@ def register(repo: Repository, state: State) -> None:
     attached = included(repo)
     if not attached:
         for event in EVENTS:
-            if repo.run(
-                "config", "--get-regexp", rf"^hook\.harness-{event}\.", missing=True
-            ):
+            if repo.run("config", "--get-regexp", rf"^hook\.harness-{event}\.", missing=True):
                 raise LeakError("leak_hook_conflict", rule="G.2")
     save(repo, state)
     files.atomic_write(folder / "run", launcher(), mode=0o700)
@@ -285,6 +258,4 @@ def register(repo: Repository, state: State) -> None:
 
 def remove(repo: Repository) -> None:
     if included(repo):
-        repo.run(
-            "config", "--local", "--fixed-value", "--unset-all", "include.path", INCLUDE
-        )
+        repo.run("config", "--local", "--fixed-value", "--unset-all", "include.path", INCLUDE)

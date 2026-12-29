@@ -29,14 +29,10 @@ TOOLS = (
 EDITS = frozenset(("Edit", "MultiEdit", "Write", "NotebookEdit"))
 TAIL = 256 * 1024
 LOCK_S = 0.5
-SESSION = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
+SESSION = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SUMMARY = re.compile(r"^\[[^\]\n]+ ([0-9a-f]{7,40})\]", re.M)
-LOGGED = re.compile(
-    r"([0-9a-f]{40,64}) HEAD@\{(\d+)\} commit(?: \((?:amend|initial|merge)\))?: (.*)"
-)
+LOGGED = re.compile(r"([0-9a-f]{40,64}) HEAD@\{(\d+)\} commit(?: \((?:amend|initial|merge)\))?: (.*)")
 LATE_S = 5
 SHOWS = frozenset(("--dry-run", "-h", "--help", "--short", "--long", "--porcelain"))
 KEEP = (
@@ -96,11 +92,7 @@ def commit(command: object, response: object) -> str | None:
             return None
         direct += 1
     calls = [argv for _, argv in shell.calls(command, Path("/"))]
-    if (
-        len(calls) != direct
-        or not all(calls)
-        or [a[0] for a in calls] != ["add"] * (direct - 1) + ["commit"]
-    ):
+    if len(calls) != direct or not all(calls) or [a[0] for a in calls] != ["add"] * (direct - 1) + ["commit"]:
         return None
     if SHOWS & set(calls[-1][1:]):
         return None
@@ -110,9 +102,7 @@ def commit(command: object, response: object) -> str | None:
 
 def _begins(argv: list[str]) -> str | None:
     for n, word in enumerate(argv):
-        if not (
-            said := re.fullmatch(r"(?s)-[A-Za-z]*?m(.*)|--message(?:=(.*))?", word)
-        ):
+        if not (said := re.fullmatch(r"(?s)-[A-Za-z]*?m(.*)|--message(?:=(.*))?", word)):
             continue
         text = said[1] or said[2] or (argv[n + 1] if n + 1 < len(argv) else "$")
         return None if "$" in text else text.strip().partition("\n")[0].strip()
@@ -138,11 +128,7 @@ def logged(data: dict[str, Any], now: float) -> str | None:
 
     written = command[command.index("commit") :].replace("\\", "")
     try:
-        made = [
-            (path, argv)
-            for path, argv in shell.calls(command, Path(folder))
-            if argv[0] == "commit" and not SHOWS & set(argv)
-        ]
+        made = [(path, argv) for path, argv in shell.calls(command, Path(folder)) if argv[0] == "commit" and not SHOWS & set(argv)]
         if not made:
             return None
         there, own = (Path(os.path.normpath(one)) for one in (made[-1][0], folder))
@@ -153,7 +139,7 @@ def logged(data: dict[str, Any], now: float) -> str | None:
                 continue
             try:
                 with repository.within(1):
-                    log = calm_git.look(place, "reflog", "show", "-n20", "--date=unix", "--format=%H %gd %gs", "HEAD")  # fmt: skip
+                    log = calm_git.look(place, "reflog", "show", "-n20", "--date=unix", "--format=%H %gd %gs", "HEAD")
             except HarnessError:
                 continue
             for line in log.decode(errors="replace").splitlines():
@@ -188,12 +174,7 @@ def _todos(value: object) -> dict[str, str] | None:
     for item in cast(list[object], value):
         row = _dict(item)
         name, status = row.get("content"), row.get("status")
-        if (
-            not isinstance(name, str)
-            or not name.strip()
-            or name in result
-            or status not in ("pending", "in_progress", "completed")
-        ):
+        if not isinstance(name, str) or not name.strip() or name in result or status not in ("pending", "in_progress", "completed"):
             return None
         result[name] = status
     return result
@@ -203,11 +184,7 @@ def task_result(tool: object, response: object) -> tuple[bool, dict[str, int] | 
     out = _dict(response)
     if tool == "TaskUpdate":
         change = _dict(out.get("statusChange"))
-        moved = (
-            out.get("success") is True
-            and change.get("to") == "completed"
-            and change.get("from") in ("pending", "in_progress")
-        )
+        moved = out.get("success") is True and change.get("to") == "completed" and change.get("from") in ("pending", "in_progress")
         return moved, None
     if tool != "TodoWrite" or out.get("success", True) is not True:
         return False, None
@@ -215,10 +192,7 @@ def task_result(tool: object, response: object) -> tuple[bool, dict[str, int] | 
     if after is None:
         return False, None
     before = _todos(out.get("oldTodos")) or {}
-    moved = any(
-        status == "completed" and before.get(name) in ("pending", "in_progress")
-        for name, status in after.items()
-    )
+    moved = any(status == "completed" and before.get(name) in ("pending", "in_progress") for name, status in after.items())
     counts = {"done": 0, "active": 0, "open": 0}
     labels = {"completed": "done", "in_progress": "active", "pending": "open"}
     for status in after.values():
@@ -232,11 +206,7 @@ def transcript(data: dict[str, Any], roots: list[Path]) -> int | None:
         data.get("agent_id"),
         data.get("transcript_path"),
     )
-    if (
-        not isinstance(sid, str)
-        or not SESSION.fullmatch(sid)
-        or not isinstance(path, str)
-    ):
+    if not isinstance(sid, str) or not SESSION.fullmatch(sid) or not isinstance(path, str):
         return None
     real = Path(os.path.realpath(path))
     if real.name != sid + ".jsonl" or not any(real.parent.parent == r for r in roots):
@@ -274,11 +244,7 @@ def usage(lines: list[bytes]) -> tuple[int | None, float | None]:
         if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
             return _count(_dict(row.get("compactMetadata")).get("postTokens")), when
         message = _dict(row.get("message"))
-        if (
-            row.get("type") != "assistant"
-            or row.get("isApiErrorMessage")
-            or message.get("model") == "<synthetic>"
-        ):
+        if row.get("type") != "assistant" or row.get("isApiErrorMessage") or message.get("model") == "<synthetic>":
             continue
         used = _dict(message.get("usage"))
         steps = used.get("iterations")
@@ -326,9 +292,7 @@ def slots(data: dict[str, Any], state: Path) -> tuple[Path, Path] | None:
     identity = ("main",) if agent is None else ("agent", agent)
     thread = os.environ.get("T3CODE_THREAD_ID")
     owner = ("thread", thread) if thread else ("session", sid)
-    return key(state, "checkpoint", *owner, *identity), key(
-        state, "advice", sid, *identity
-    )
+    return key(state, "checkpoint", *owner, *identity), key(state, "advice", sid, *identity)
 
 
 def describe(point: dict[str, Any]) -> str:
@@ -336,9 +300,7 @@ def describe(point: dict[str, Any]) -> str:
     kind, at = point.get("kind"), point.get("at")
     if kind in DONE and isinstance(at, int | float):
         stamp = datetime.fromtimestamp(at, UTC).strftime("%H:%M UTC")
-        bits.append(
-            f"last logical point: {'task done' if kind == 'task' else 'commit'} at {stamp}"
-        )
+        bits.append(f"last logical point: {'task done' if kind == 'task' else 'commit'} at {stamp}")
     sha = point.get("commit")
     if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{7,12}", sha):
         bits.append(f"last commit {sha}")
@@ -366,7 +328,7 @@ def _identity(state: Path, here: str, thread: str) -> str:
             lead = world.now(lead)
             called = threads.one_line(world.titles.get(lead, ("", 0))[0])
             leader = f"thread {lead[1]}, environment {lead[0]}"
-            leader = f'"{called}" ({leader})' if called else f"{leader} (its name isn't known here)"  # fmt: skip
+            leader = f'"{called}" ({leader})' if called else f"{leader} (its name isn't known here)"
     return f'You are "{title or "unknown"}" in T3.\nThread {thread}, environment {here or "unknown"}.\nLead: {leader}.'
 
 
@@ -384,11 +346,7 @@ def _committed(repo: Path, since: int) -> list[str]:
         f"--since=@{since}",
         "HEAD",
     )
-    made = [
-        row[1]
-        for line in os.fsdecode(log).split("\n")
-        if (row := LOGGED.fullmatch(line)) and int(row[2]) >= since
-    ]
+    made = [row[1] for line in os.fsdecode(log).split("\n") if (row := LOGGED.fullmatch(line)) and int(row[2]) >= since]
     changed = seams._files(repo, made)  # pyright: ignore[reportPrivateUsage]
     return list(dict.fromkeys(path for names in changed.values() for path in names))
 
@@ -420,21 +378,13 @@ def _paths(thread: str, full: bool) -> list[str]:
             opened[repo] = dict.fromkeys(name for name, _ in rows)
         for repo, names in past.items():
             current = opened.get(repo, {})
-            committed[repo] = dict.fromkeys(
-                name for name in names if name not in current
-            )
+            committed[repo] = dict.fromkeys(name for name in names if name not in current)
         if not repos:
             notes += ["No Git checkout found in the thread's worktree."] * full
         elif not failed and not any(opened.values()):
             notes.append("No uncommitted files in your worktree.")
-        notes.extend(
-            f"Missing here: your open files in {str(repo)!r}. `git status` has them."
-            for repo in failed
-        )
-        notes.extend(
-            f"Missing here: your commits in {str(repo)!r}. `git log` has them."
-            for repo in missing
-        )
+        notes.extend(f"Missing here: your open files in {str(repo)!r}. `git status` has them." for repo in failed)
+        notes.extend(f"Missing here: your commits in {str(repo)!r}. `git log` has them." for repo in missing)
 
     @cache
     def checkout(folder: Path) -> Path | None:
@@ -455,9 +405,7 @@ def _paths(thread: str, full: bool) -> list[str]:
     except neighbours.broken():
         notes += ["T3 edit records unavailable. Other files are unknown."] * full
     if full and not own and not recorded:
-        notes.append(
-            "No recorded edits to show. T3 may have deleted older edit records. Shell writes in shared checkouts are unknown."
-        )
+        notes.append("No recorded edits to show. T3 may have deleted older edit records. Shell writes in shared checkouts are unknown.")
     return _show(opened, committed, recorded, full) + notes
 
 
@@ -489,9 +437,7 @@ def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> li
             for path in names:
                 sign = mark or "?"
                 if dirty is not None:
-                    changed = path in dirty or any(
-                        f"{p}/" in dirty for p in Path(path).parents
-                    )
+                    changed = path in dirty or any(f"{p}/" in dirty for p in Path(path).parents)
                     sign = "*" if changed else " "
                 line = f"  {sign} {path!r}"
                 if not full and (left <= 0 or len(heading) + len(line) + 2 > room):
@@ -527,7 +473,7 @@ def own_work(state: Path, *, full: bool = False, agent: object = None) -> str:
 
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     if agent or actor.is_native_child():
-        return "Native helper. The parent thread's edits cannot be attributed to you." if full else ""  # fmt: skip
+        return "Native helper. The parent thread's edits cannot be attributed to you." if full else ""
     if full and not thread and (session := os.environ.get("CODEX_THREAD_ID")):
         try:
             thread = t3_runs.thread_of("codex", session)
@@ -656,9 +602,7 @@ def _advise(
             f"Context is {size} and you just {DONE[kind]}. If more of your assignment remains, consider ending with a "
             "short hand-off report (done, remaining, files, failing checks) for whoever continues the work."
         )
-        return {
-            "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
-        }
+        return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     text = (
         f"Context is {size} and you just {DONE[kind]}. If authorized work remains, this is a good point to compact: "
         "state the remaining items and verification status in your next message. If the work is complete, give your "
@@ -687,9 +631,9 @@ def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] |
     for call in calls:
         asked = _dict(call.get("tool_input"))
         if call.get("tool_name") == "Bash" and "commit" in str(asked.get("command")):
-            made = commit(asked.get("command"), call.get("tool_response")) or logged(call, now)  # fmt: skip
+            made = commit(asked.get("command"), call.get("tool_response")) or logged(call, now)
             sha, kind, data = (made, "commit", call) if made else (sha, kind, data)
-        elif call.get("tool_name") == "TaskUpdate" and asked.get("status") == "completed":  # fmt: skip
+        elif call.get("tool_name") == "TaskUpdate" and asked.get("status") == "completed":
             good = not str(call.get("tool_response")).startswith("<tool_use_error>")
             kind, data = (kind or "task", data or call) if good else (kind, data)
     if not kind or (state / "disabled").exists() or not (slot := slots(data, state)):
@@ -702,30 +646,28 @@ def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] |
     point = {**before, "kind": kind, "at": now, **({"commit": sha} if sha else {})}
     _update(checkpoint, lambda _: point)
     conf = _dict(files.read_state(state / "config.json", default={}))
-    soft, step = (_count(conf.get(k)) or v for k, v in (("soft", SOFT), ("step", STRIDE)))  # fmt: skip
+    soft, step = (_count(conf.get(k)) or v for k, v in (("soft", SOFT), ("step", STRIDE)))
     home = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
-    return _advise(
-        "PostToolBatch", data, state, advice, kind, soft, step, roots_from(f"{home}/projects")
-    )  # fmt: skip
+    return _advise("PostToolBatch", data, state, advice, kind, soft, step, roots_from(f"{home}/projects"))
 
 
 def _opens(command: object) -> bool:
-    if not isinstance(command, str) or not all(word in command for word in ("colophon", "issue", "create")):  # fmt: skip
+    if not isinstance(command, str) or not all(word in command for word in ("colophon", "issue", "create")):
         return False
     try:
-        calls = [shell._unwrap(args, None)[0] for args, _ in shell._scan(command)[0]]  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+        calls = [shell._unwrap(args, None)[0] for args, _ in shell._scan(command)[0]]  # pyright: ignore[reportPrivateUsage]
     except shell.Unreadable, ValueError, IndexError, RecursionError:
         return False
-    its = [argv[1:] for argv in calls if argv and os.path.basename(argv[0]) == "colophon"]  # fmt: skip
+    its = [argv[1:] for argv in calls if argv and os.path.basename(argv[0]) == "colophon"]
     for words in its:
         while words and words[0].startswith("--"):
             del words[: 1 if "=" in words[0] or words[0] == "--json" else 2]
-    return bool(its) and all(words[:2] == ["issue", "create"] and "--help" not in words for words in its)  # fmt: skip
+    return bool(its) and all(words[:2] == ["issue", "create"] and "--help" not in words for words in its)
 
 
 def opened(data: dict[str, Any], now: float) -> str:
     answer, spent = data.get("tool_response"), _count(data.get("duration_ms"))
-    if data.get("tool_name") == "Bash" and _opens(_dict(data.get("tool_input")).get("command")):  # fmt: skip
+    if data.get("tool_name") == "Bash" and _opens(_dict(data.get("tool_input")).get("command")):
         answer = _dict(answer).get("stdout")
     elif not str(data.get("tool_name")).endswith("__create_issues"):
         return ""
@@ -736,11 +678,11 @@ def opened(data: dict[str, Any], now: float) -> str:
     if not keys or spent is None:
         return ""
     try:
-        rows = colophon_tickets.call(["issue", "list", f"key in ({', '.join(keys)})", "--limit", "50", "--json"], timeout=3)  # fmt: skip
-        new = [row["key"] for row in rows if (_time(row["created_at"]) or 0) >= now - spent / 1000 - LATE_S]  # fmt: skip
+        rows = colophon_tickets.call(["issue", "list", f"key in ({', '.join(keys)})", "--limit", "50", "--json"], timeout=3)
+        new = [row["key"] for row in rows if (_time(row["created_at"]) or 0) >= now - spent / 1000 - LATE_S]
     except HarnessError, LookupError, TypeError, ValueError:
         return ""
-    said = f"Open now: {', '.join(new)}. If it belongs to a ticket that is there already: `harness work add --from {' '.join(new)}` shows which, makes it a line there and closes it."  # fmt: skip
+    said = f"Open now: {', '.join(new)}. If it belongs to a ticket that is there already: `harness work add --from {' '.join(new)}` shows which, makes it a line there and closes it."
     return said if new else ""
 
 
@@ -777,9 +719,7 @@ def hook() -> None:
         new = opened(_dict(data), datetime.now(UTC).timestamp())
         others = neighbours.at_event(_dict(data), Path(sys.argv[3]).parent)
         if said := "\n\n".join(filter(None, (new, others))):
-            known = _dict(_dict(reply).get("hookSpecificOutput")).get(
-                "additionalContext"
-            )
+            known = _dict(_dict(reply).get("hookSpecificOutput")).get("additionalContext")
             text = "\n\n".join(filter(None, (known, said_once.plain(said))))
             reply = {**_dict(reply), **inbox.context(event, False, text)}
     if reply:

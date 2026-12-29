@@ -35,10 +35,7 @@ def _pytest_declared(repo: Path) -> bool:
         return True
     for name in ("setup.cfg", "tox.ini"):
         config = repo / name
-        if config.is_file() and any(
-            line.strip() in ("[tool:pytest]", "[pytest]")
-            for line in config.read_text().splitlines()
-        ):
+        if config.is_file() and any(line.strip() in ("[tool:pytest]", "[pytest]") for line in config.read_text().splitlines()):
             return True
     project = repo / "pyproject.toml"
     if not project.is_file():
@@ -61,19 +58,14 @@ def _declared(owner: str, step: str, policy: VerifyPolicy) -> tuple[str, ...] | 
 
 
 def portable_runner(owner: str, step: str, policy: VerifyPolicy) -> str:
-    return _runner_key(
-        step, _declared(owner, step, policy), getattr(policy, "isolate_tests", False)
-    )
+    return _runner_key(step, _declared(owner, step, policy), getattr(policy, "isolate_tests", False))
 
 
 def default_runner(step: str, key: str) -> bool:
     if key == _runner_key(step, None, False):
         return True
     if step == PYTEST:
-        return any(
-            key == _runner_key(step, (f"{env}/bin/python", "-m", "pytest"), False)
-            for env in _PYTHON_ENVS
-        )
+        return any(key == _runner_key(step, (f"{env}/bin/python", "-m", "pytest"), False) for env in _PYTHON_ENVS)
     return step == NODE and key == _runner_key(step, ("node", "--test"), False)
 
 
@@ -118,9 +110,7 @@ class Plan:
     tests: list[str]
     runner_hash: str
     idle: float
-    inputs: verify_inputs.Snapshot = field(
-        default=verify_inputs.Snapshot("", "unknown"), compare=False
-    )
+    inputs: verify_inputs.Snapshot = field(default=verify_inputs.Snapshot("", "unknown"), compare=False)
     declaration: str = ""
 
     @property
@@ -135,12 +125,9 @@ class Plan:
                 "unverified",
                 0,
                 [],
-                needs.tests_of(self.repo, self.tests)
-                or f"no test command known for {self.label}",
+                needs.tests_of(self.repo, self.tests) or f"no test command known for {self.label}",
             ).with_execution(self.tests)
-        run = (
-            mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node
-        )
+        run = mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node
         return run(self.repo, self.label, self.command, self.tests, self.idle)
 
 
@@ -155,9 +142,7 @@ def loader_names(python: list[str], node: list[str]) -> set[str]:
     return loaders
 
 
-def snapshot(
-    repo: Path, targets: list[str], python: list[str], node: list[str]
-) -> verify_inputs.Snapshot:
+def snapshot(repo: Path, targets: list[str], python: list[str], node: list[str]) -> verify_inputs.Snapshot:
     return verify_inputs.capture(repo, targets, loader_names(python, node))
 
 
@@ -189,9 +174,7 @@ def resolve(
         )
         if cmd and os.access(cmd[0], os.X_OK) and Path(cmd[0]).is_file():
             info = os.stat(cmd[0])
-            digest.update(
-                str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode()
-            )
+            digest.update(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode())
             if step == NODE:
                 digest.update(mapped_runner.NODE_REPORTER.read_bytes())
             configs = _PY_MANIFESTS if step == PYTEST else ("package.json",)
@@ -205,9 +188,7 @@ def resolve(
         else:
             signature = ""
     except (OSError, ValueError, TypeError, AttributeError) as exc:
-        raise HarnessError(
-            "verify_plan_invalid", detail={"reason": type(exc).__name__}
-        ) from None
+        raise HarnessError("verify_plan_invalid", detail={"reason": type(exc).__name__}) from None
     return Plan(
         step,
         repo,

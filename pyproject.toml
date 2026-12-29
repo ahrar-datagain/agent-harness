@@ -29,6 +29,19 @@ harness-core = { workspace = true }
 [tool.ruff]
 target-version = "py315"
 src = ["packages/*/src"]
+line-length = 160
+force-exclude = true
+
+[tool.ruff.per-file-target-version]
+"packages/harness-core/src/harness_core/version_there.py" = "py312"
+
+[tool.ruff.format]
+exclude = [
+    "packages/harness-cli/src/harness_cli/loss_rollback.py",
+    "packages/harness-core/src/harness_core/{copies_allowed,credential_text,secret_files}.py",
+    "packages/harness-core/src/harness_core/history.py",
+    "packages/harness-core/src/harness_core/history_{claude,codex,days,known,rules,sessions,t3,text}.py",
+]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP"]

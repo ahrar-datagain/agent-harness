@@ -10,9 +10,7 @@ class Unreadable(ValueError):
     pass
 
 
-_ESCAPE = re.compile(
-    r"x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}"
-)
+_ESCAPE = re.compile(r"x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}")
 _CHARS = {
     "a": "\a",
     "b": "\b",
@@ -42,9 +40,7 @@ def _ansi_escape(text: str, pos: int) -> tuple[str, int]:
     return chr(value), match.end()
 
 
-_OUTPUT = re.compile(
-    r"""(?:[12]?>&[12]|(?:[12]|&)?>>?[ \t]*(?:/dev/null|'/dev/null'|"/dev/null"))(?=$|[ \t\n;|&>])"""
-)
+_OUTPUT = re.compile(r"""(?:[12]?>&[12]|(?:[12]|&)?>>?[ \t]*(?:/dev/null|'/dev/null'|"/dev/null"))(?=$|[ \t\n;|&>])""")
 
 
 def _scan(
@@ -75,20 +71,11 @@ def _scan(
     while pos < len(text):
         c = text[pos]
         pos += 1
-        if (
-            literal
-            and not quote
-            and (not started or (c in ">&" and not word.isdigit()))
-            and (output := _OUTPUT.match(text, pos - 1))
-        ):
+        if literal and not quote and (not started or (c in ">&" and not word.isdigit())) and (output := _OUTPUT.match(text, pos - 1)):
             finish()
             pos = output.end()
             continue
-        if literal and (
-            (not quote and (c in "*?[{}<>()\r" or c == "~" and not started))
-            or (quote != "'" and c in "$`")
-            or c == "\0"
-        ):
+        if literal and ((not quote and (c in "*?[{}<>()\r" or c == "~" and not started)) or (quote != "'" and c in "$`") or c == "\0"):
             raise Unreadable
         if quote == "$'":
             if c == "'":
@@ -197,9 +184,7 @@ def directory(base: Path | None, name: str) -> Path | None:
     return base / name if base is not None else None
 
 
-def _git(
-    args: list[str], cwd: Path | None, *, locate: bool = True
-) -> tuple[Path | None, list[str]]:
+def _git(args: list[str], cwd: Path | None, *, locate: bool = True) -> tuple[Path | None, list[str]]:
     i = 0
     while i < len(args) and args[i].startswith("-"):
         arg = args[i]
@@ -253,9 +238,7 @@ _ADVISORY_WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 }
 
 
-def _unwrap(
-    args: list[str], cwd: Path | None, *, locate: bool = True
-) -> tuple[list[str], Path | None]:
+def _unwrap(args: list[str], cwd: Path | None, *, locate: bool = True) -> tuple[list[str], Path | None]:
     i = 0
     while i < len(args):
         arg = args[i]
@@ -379,11 +362,7 @@ def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
         if args:
             name = os.path.basename(args[0])
             if name == "cd" and op not in ("|", "&"):
-                cwd = (
-                    directory(cwd, args[-1])
-                    if len(args) > 1 and args[-1] != "-"
-                    else None
-                )
+                cwd = directory(cwd, args[-1]) if len(args) > 1 and args[-1] != "-" else None
             elif name.lower() == "git":
                 path, argv = _git(args[1:], effective)
                 if path is not None and argv:
@@ -435,9 +414,7 @@ def _inert(args: list[str]) -> bool:
     return False
 
 
-def first_git(
-    text: str, folder: Path
-) -> tuple[Path, list[str], bool, list[tuple[Path, str]]]:
+def first_git(text: str, folder: Path) -> tuple[Path, list[str], bool, list[tuple[Path, str]]]:
     pos = 0
     here = folder.resolve(strict=True)
     if not here.is_dir():
@@ -459,13 +436,7 @@ def first_git(
         if args[0] == "cd":
             if args[1:2] == ["--"]:
                 args.pop(1)
-            if (
-                len(args) != 2
-                or not args[1]
-                or args[1].startswith("-")
-                or op != "&&"
-                or os.environ.get("CDPATH")
-            ):
+            if len(args) != 2 or not args[1] or args[1].startswith("-") or op != "&&" or os.environ.get("CDPATH"):
                 raise Unreadable
             requested = here / args[1]
             here = requested.resolve(strict=True)
@@ -488,12 +459,7 @@ def first_git(
                     args = args[3:]
                 else:
                     args = args[2:] if args[1:2] == ["--"] else args[1:]
-            elif (
-                args[0] == "timeout"
-                and len(args) > 2
-                and re.fullmatch(r"[0-9]+[smh]?", args[1])
-                and shutil.which("timeout")
-            ):
+            elif args[0] == "timeout" and len(args) > 2 and re.fullmatch(r"[0-9]+[smh]?", args[1]) and shutil.which("timeout"):
                 external = True
                 args = args[2:]
             else:
@@ -503,11 +469,7 @@ def first_git(
         if args[0] in ("sh", "bash", "/bin/sh", "/bin/bash") and args[1:2] == ["-c"]:
             start, argv, literal, rest = first_git(args[2], here)
             return start, argv, literal, rest + remaining
-        if args[0] != "git" and not (
-            os.path.isabs(args[0])
-            and (program := shutil.which("git"))
-            and os.path.samefile(args[0], program)
-        ):
+        if args[0] != "git" and not (os.path.isabs(args[0]) and (program := shutil.which("git")) and os.path.samefile(args[0], program)):
             raise Unreadable
         literal = False
         args = args[1:]

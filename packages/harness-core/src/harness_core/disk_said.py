@@ -14,9 +14,7 @@ __all__ = ["HOURLY", "alarm", "heard", "looked", "told"]
 
 _ERRORS: Final = (OSError, HarnessError, ValueError, KeyError, TypeError)
 TOLD_S: Final = disk.DAY
-HOURLY: Final = Timer(
-    "disk", "# Written by `harness disk hourly`. A change here is overwritten."
-)
+HOURLY: Final = Timer("disk", "# Written by `harness disk hourly`. A change here is overwritten.")
 
 
 def looked(said: Mapping[str, Any], now: float) -> float:
@@ -46,9 +44,7 @@ def _told_file(config: paths.HarnessPaths) -> Path:
     return disk.folder(config) / "told.json"
 
 
-def _known(
-    config: paths.HarnessPaths, now: float, full: Mapping[str, str]
-) -> Mapping[str, float]:
+def _known(config: paths.HarnessPaths, now: float, full: Mapping[str, str]) -> Mapping[str, float]:
     file = _told_file(config)
     with suppress(*_ERRORS):
         said = dict[str, float](cast(Any, files.read_state(file)))
@@ -70,9 +66,7 @@ def heard(config: paths.HarnessPaths, text: str, now: float | None = None) -> No
         files.atomic_write(file, json.dumps(said).encode(), durable=False)
 
 
-def told(
-    config: paths.HarnessPaths, now: float | None = None, *, keep: bool = True
-) -> str:
+def told(config: paths.HarnessPaths, now: float | None = None, *, keep: bool = True) -> str:
     now = time.time() if now is None else now
     wrong: list[str] = []
 
@@ -98,7 +92,4 @@ def _late(said: Mapping[str, Any], now: float) -> str:
     since = looked(said, now)
     if now - since <= disk.LATE_S or not HOURLY.present():
         return ""
-    return (
-        f"The look every night has not come since {datetime.fromtimestamp(since):%-d %b}. "
-        "`harness disk hourly` says how its timer stands."
-    )
+    return f"The look every night has not come since {datetime.fromtimestamp(since):%-d %b}. `harness disk hourly` says how its timer stands."

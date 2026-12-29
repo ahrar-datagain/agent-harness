@@ -86,21 +86,15 @@ type Owner = Path | tuple[Path, ...]
 class _Invocation:
     locations: dict[Path, Location] = field(default_factory=dict[Path, Location])
     present: dict[Path, bool] = field(default_factory=dict[Path, bool])
-    documents: dict[Path, dict[str, Any]] = field(
-        default_factory=dict[Path, dict[str, Any]]
-    )
+    documents: dict[Path, dict[str, Any]] = field(default_factory=dict[Path, dict[str, Any]])
     warnings: set[str] = field(default_factory=set[str])
     report_warnings: bool = True
     shows: bool = False
     validating: set[Owner] = field(default_factory=set[Owner])
-    checked: dict[Owner, str | HarnessError] = field(
-        default_factory=dict[Owner, str | HarnessError]
-    )
+    checked: dict[Owner, str | HarnessError] = field(default_factory=dict[Owner, str | HarnessError])
 
 
-_invocation: ContextVar[_Invocation | None] = ContextVar(
-    "workspace_policy", default=None
-)
+_invocation: ContextVar[_Invocation | None] = ContextVar("workspace_policy", default=None)
 
 
 @contextmanager
@@ -149,9 +143,7 @@ def _present(candidate: Path) -> bool:
     except FileNotFoundError:
         present = False
     except OSError:
-        raise HarnessError(
-            "workspace_policy_unreadable", detail={"file": candidate.name}
-        ) from None
+        raise HarnessError("workspace_policy_unreadable", detail={"file": candidate.name}) from None
     else:
         present = True
     if scope is not None:
@@ -247,9 +239,7 @@ def _outermost(folder: Path) -> bool:
     return folder in (Path.home(), Path("/tmp")) or folder.parent == folder
 
 
-def _rules_doubt(
-    start: Path, owners: tuple[Path, ...], asked: list[Path]
-) -> Path | None:
+def _rules_doubt(start: Path, owners: tuple[Path, ...], asked: list[Path]) -> Path | None:
 
     def has_file(folder: Path) -> bool:
         return any(_is_there(folder, name) for name in (_FILENAME, *_LEGACY.values()))
@@ -289,19 +279,10 @@ def _roots(
         asked.append(folder)
         canonical = radar.canonical_workspace(folder)
         if canonical != folder:
-            if any(
-                radar.canonical_workspace(child).parent != canonical
-                for child in radar.discover_repos(folder)
-            ):
-                raise HarnessError(
-                    "workspace_policy_ambiguous", detail={"file": _FILENAME}
-                )
+            if any(radar.canonical_workspace(child).parent != canonical for child in radar.discover_repos(folder)):
+                raise HarnessError("workspace_policy_ambiguous", detail={"file": _FILENAME})
             return (canonical,), tuple(dict.fromkeys((folder, start))), asked
-        if (
-            folder != start
-            and _present(folder / _FILENAME)
-            and ((folder / "t3.json").is_file() or radar.discover_repos(folder))
-        ):
+        if folder != start and _present(folder / _FILENAME) and ((folder / "t3.json").is_file() or radar.discover_repos(folder)):
             return (folder,), (start,), asked
     return (start,), (), asked
 
@@ -351,11 +332,7 @@ def shadowed_members(workspace: Path, members: list[Path]) -> tuple[Path, ...]:
     loc = location(workspace)
     if not loc.path or loc.path.parent != workspace:
         return loc.shadowed
-    return loc.shadowed + tuple(
-        member / _FILENAME
-        for member in members
-        if _shadowed(loc.path, member / _FILENAME)
-    )
+    return loc.shadowed + tuple(member / _FILENAME for member in members if _shadowed(loc.path, member / _FILENAME))
 
 
 def _located(workspace: Path) -> Location:
@@ -411,9 +388,7 @@ def discover_policy(workspace: Path) -> Path | None:
 
 def _refused(path: Path, reason: str = "") -> HarnessError:
     more = {"reason": reason} if reason else {}
-    return HarnessError(
-        "workspace_policy_unreadable", detail={"file": path.name, **more}
-    )
+    return HarnessError("workspace_policy_unreadable", detail={"file": path.name, **more})
 
 
 @contextmanager
@@ -452,13 +427,9 @@ def _read(path: Path) -> dict[str, Any]:
         return scope.documents[path]
     try:
         with _opened(path) as stream:
-            data: object = (
-                json.load(stream) if path.suffix == ".json" else tomllib.load(stream)
-            )
+            data: object = json.load(stream) if path.suffix == ".json" else tomllib.load(stream)
     except (json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise HarnessError(
-            "workspace_policy_parse", detail={"file": path.name, "line": exc.lineno}
-        ) from None
+        raise HarnessError("workspace_policy_parse", detail={"file": path.name, "line": exc.lineno}) from None
     except UnicodeDecodeError as exc:
         raise HarnessError(
             "workspace_policy_parse",
@@ -512,19 +483,14 @@ def validate(workspace: Path) -> str:
 
 
 def _validate_document(workspace: Path, loc: Location) -> str:
-    if loc.path is None and not any(
-        _present(root / file) for root in loc.roots for file in _LEGACY.values()
-    ):
+    if loc.path is None and not any(_present(root / file) for root in loc.roots for file in _LEGACY.values()):
         return ""
     doc = _read(loc.path) if loc.path else {}
     unknown: list[str] = []
     for name, section in doc.items():
         known = name in TABLES or name in _UNREAD
         if not isinstance(section, dict) and (
-            known
-            or not isinstance(section, list)
-            or not section
-            or not all(isinstance(item, dict) for item in cast(list[object], section))
+            known or not isinstance(section, list) or not section or not all(isinstance(item, dict) for item in cast(list[object], section))
         ):
             raise invalid(_FILENAME, name, "expected_table")
         if not known:
@@ -581,15 +547,8 @@ def _validate_document(workspace: Path, loc: Location) -> str:
 
 
 def unread(workspace: Path) -> list[str]:
-    found = (
-        (table, option, table_as_written(workspace, table))
-        for table, option in _UNREAD.items()
-    )
-    return [
-        f"{table}.{option}".rstrip(".")
-        for table, option, there in found
-        if there is not None and (not option or option in there)
-    ]
+    found = ((table, option, table_as_written(workspace, table)) for table, option in _UNREAD.items())
+    return [f"{table}.{option}".rstrip(".") for table, option, there in found if there is not None and (not option or option in there)]
 
 
 def section_key(workspace: Path, table: str, option: str) -> str:
@@ -615,9 +574,7 @@ def table_as_written(workspace: Path, name: str) -> dict[str, Any] | None:
     return cast(dict[str, Any], table) if isinstance(table, dict) else None
 
 
-def section_with_source(
-    workspace: Path, name: str
-) -> tuple[dict[str, Any], Path | None]:
+def section_with_source(workspace: Path, name: str) -> tuple[dict[str, Any], Path | None]:
     if _invocation.get() is None:
         with command_scope(report_warnings=False):
             return section_with_source(workspace, name)
@@ -697,10 +654,7 @@ def allow_private_names(workspace: Path) -> bool:
     if folder := doubt(workspace):
         scope = _invocation.get()
         if scope and not scope.validating:
-            _warn(
-                f"private names are checked as with block: {InDoubt(folder).name} "
-                f"leaves it in doubt which {_FILENAME} holds here"
-            )
+            _warn(f"private names are checked as with block: {InDoubt(folder).name} leaves it in doubt which {_FILENAME} holds here")
         return False
     return mode == "allow"
 

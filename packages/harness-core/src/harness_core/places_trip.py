@@ -82,9 +82,7 @@ def go(
 ) -> Row:
     end = time.monotonic() + limit
     goods = [*parcel.files, *parcel.own]
-    manifest = [
-        [one.name, one.mark, n >= len(parcel.files)] for n, one in enumerate(goods)
-    ]
+    manifest = [[one.name, one.mark, n >= len(parcel.files)] for n, one in enumerate(goods)]
     said: Row = {"v": VERSION, **asked, "files": manifest, "folders": parcel.folders}
     if parcel.skipped is not None:
         said.update(
@@ -121,12 +119,8 @@ def go(
                     raise No("it asked for an unknown branch")
                 tip = git(stores[id_], "show-ref", "--verify", "--hash", "--", ref)
                 if tip.decode().strip() != asked["start"][id_]:
-                    raise Different(
-                        f"the helper would start from a different commit in {stores[id_].name}"
-                    )
-            raw = _packed(
-                [goods[int(n)] for n in answer["wants"]], parcel.skipped is not None
-            )
+                    raise Different(f"the helper would start from a different commit in {stores[id_].name}")
+            raw = _packed([goods[int(n)] for n in answer["wants"]], parcel.skipped is not None)
             bring = partial(_bring, config, name, way, asked, stores, end)
             for came in [some.submit(bring, str(id_)) for id_ in answer["lacks"]]:
                 came.result()
@@ -242,15 +236,9 @@ def serve(argv: Sequence[str]) -> int:
     return 0
 
 
-def repositories(
-    config: paths.HarnessPaths, folder: Path, stores: dict[str, Path] | None = None
-) -> dict[str, Path]:
+def repositories(config: paths.HarnessPaths, folder: Path, stores: dict[str, Path] | None = None) -> dict[str, Path]:
     with neighbours.opened(config.state) as db:
-        known: dict[str, str] = (
-            migration_view.kept(db, "offer").get("offer", {}).get("ids", {})
-            if db
-            else {}
-        )
+        known: dict[str, str] = migration_view.kept(db, "offer").get("offer", {}).get("ids", {}) if db else {}
     found: dict[str, Path] = {}
     for repo, store in own_changes.around(folder):
         with suppress(HarnessError, OSError):
@@ -266,17 +254,13 @@ def resolve_ref(repo: Path, ref: str) -> str:
     return git(repo, *args, f"{ref}^{{commit}}", missing=True).decode().strip()
 
 
-def for_helper(
-    folder: Path, repos: Mapping[str, Path], checkout: Path, branch: str
-) -> Row:
+def for_helper(folder: Path, repos: Mapping[str, Path], checkout: Path, branch: str) -> Row:
     layout, start = dict[str, str](), dict[str, str]()
     root = folder.resolve()
     for id_, repo in repos.items():
         relative = repo.relative_to(root)
         at = checkout / relative
-        if not (at / ".git").exists() or not parity.store(at).samefile(
-            parity.store(repo)
-        ):
+        if not (at / ".git").exists() or not parity.store(at).samefile(parity.store(repo)):
             raise Stays("the parent has a different selection of repositories")
         head = resolve_ref(at, "HEAD")
         if relative.parts:
@@ -325,9 +309,7 @@ def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> st
         return resolve_ref(repo, "HEAD")
     remote = primary
     if not branch or sibling:
-        branch = (
-            branch or own_changes.ask(repo, "symbolic-ref", "--short", "HEAD").strip()
-        )
+        branch = branch or own_changes.ask(repo, "symbolic-ref", "--short", "HEAD").strip()
         ref = f"refs/heads/{branch}"
         refs = own_changes.ask(
             repo,
@@ -343,26 +325,16 @@ def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> st
     if remote not in remotes:
         return _sibling(repo, branch)
     ref = f"refs/heads/{branch}"
-    if (
-        caller
-        and own_changes.ask(repo, "remote", "get-url", remote).removesuffix("\n")
-        in caller
-    ):
+    if caller and own_changes.ask(repo, "remote", "get-url", remote).removesuffix("\n") in caller:
         return ref
     tip = own_changes.ask(repo, "ls-remote", "--refs", "--", remote, ref)
     return next(
-        (
-            oid
-            for oid, name in (line.split("\t") for line in tip.splitlines())
-            if name == ref
-        ),
+        (oid for oid, name in (line.split("\t") for line in tip.splitlines()) if name == ref),
         "",
     )
 
 
-def _check(
-    config: paths.HarnessPaths, asked: Row, repos: Mapping[str, Path]
-) -> dict[str, str]:
+def _check(config: paths.HarnessPaths, asked: Row, repos: Mapping[str, Path]) -> dict[str, str]:
     ssh = ""
     if caller := asked.get("caller"):
         with neighbours.opened(config.state) as db:
@@ -383,15 +355,11 @@ def _check(
         elif not tip:
             raise No("the default branch is missing")
         elif tip != asked["start"][id_]:
-            raise Different(
-                f"the helper would start from a different commit in {repo.name}"
-            )
+            raise Different(f"the helper would start from a different commit in {repo.name}")
     return verify
 
 
-def _asked(
-    config: paths.HarnessPaths, asked: Row
-) -> tuple[dict[str, Path], dict[str, str], str]:
+def _asked(config: paths.HarnessPaths, asked: Row) -> tuple[dict[str, Path], dict[str, str], str]:
     if asked.get("v") not in (VERSION, HELPER, ROOT):
         raise No("its harness has another version")
     folder = dict(threads.for_work()[0]).get(str(asked["project"]))
@@ -400,21 +368,14 @@ def _asked(
     repos = repositories(config, Path(folder))
     start = {str(id_): str(oid) for id_, oid in cast(Row, asked["start"]).items()}
     name = str(asked["key"])
-    if any(not OID.fullmatch(oid) for oid in start.values()) or not _KEY.fullmatch(
-        name
-    ):
+    if any(not OID.fullmatch(oid) for oid in start.values()) or not _KEY.fullmatch(name):
         raise No("it names no commit")
     if start.keys() - repos.keys():
         raise No("a repository of the project is not there")
     if not places_files.rules(config).take:
         raise No("it takes no agents of others")
     if asked["v"] == ROOT:
-        if (
-            start
-            or asked["branch"]
-            or not asked["repos"]
-            or set(asked["repos"]) - repos.keys()
-        ):
+        if start or asked["branch"] or not asked["repos"] or set(asked["repos"]) - repos.keys():
             raise No("the main folder has a different set of repositories")
     elif asked["v"] == HELPER:
         root = Path(folder).resolve()
@@ -445,17 +406,14 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             time.time(),
             reservation=key,
             expected=asked["destination"],
-            helper=asked.get("v") == HELPER
-            or (asked.get("v") == ROOT and asked.get("helper") is True),
+            helper=asked.get("v") == HELPER or (asked.get("v") == ROOT and asked.get("helper") is True),
             allow_busy=asked.get("allow_busy") is True,
             allow_full=asked.get("allow_full") is True,
         )
     except Busy:
         raise
     except (Stays, *neighbours.broken()) as exc:
-        raise No(
-            str(exc) if isinstance(exc, Stays) else "could not reserve processor room"
-        ) from None
+        raise No(str(exc) if isinstance(exc, Stays) else "could not reserve processor room") from None
     try:
         return _take(config, asked)
     except BaseException:
@@ -507,14 +465,8 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
         except (No, OSError) as exc:
             if skipped is None:
                 raise
-            skipped[path] = (
-                "different contents there"
-                if isinstance(exc, No)
-                else "cannot read there"
-            )
-    lacks = [
-        id_ for id_, oid in start.items() if not own_changes.here(repos[id_], [oid])
-    ]
+            skipped[path] = "different contents there" if isinstance(exc, No) else "cannot read there"
+    lacks = [id_ for id_, oid in start.items() if not own_changes.here(repos[id_], [oid])]
     shared.say(
         1,
         {
@@ -546,19 +498,12 @@ LIMIT_S: Final = 60.0
 
 
 def _has(repo: Path, branch: str) -> bool:
-    said = own_changes.ask(
-        repo, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"
-    )
-    return any(
-        one == branch or one.startswith(f"{branch}/") or branch.startswith(f"{one}/")
-        for one in said.splitlines()
-    )
+    said = own_changes.ask(repo, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/")
+    return any(one == branch or one.startswith(f"{branch}/") or branch.startswith(f"{one}/") for one in said.splitlines())
 
 
 def _begin(repo: Path, name: str, oid: str) -> None:
-    said = own_changes.ask(
-        repo, "for-each-ref", "--format=%(refname) %(objectname)", START
-    )
+    said = own_changes.ask(repo, "for-each-ref", "--format=%(refname) %(objectname)", START)
     old = [
         f"delete {ref} {was}"
         for ref, was in (row.split() for row in said.splitlines())
@@ -605,9 +550,7 @@ def _wants(way: Path, sign: str, own: bool, came: Row) -> bool:
     return True
 
 
-def _unpack(
-    size: object, ways: Mapping[int, tuple[str, Path]], came: Row, skipped: Skipped
-) -> None:
+def _unpack(size: object, ways: Mapping[int, tuple[str, Path]], came: Row, skipped: Skipped) -> None:
     if type(size) is not int or not 0 <= size <= 2 * LARGEST:
         raise No("the files are too large")
     raw = bytearray()
@@ -624,9 +567,7 @@ def _unpack(
             try:
                 way.parent.mkdir(0o700, parents=True, exist_ok=True)
                 mode = 0o700 if one.mode & 0o100 else 0o600
-                if not files.atomic_write(
-                    way, data, mode=mode, replace=skipped is None
-                ):
+                if not files.atomic_write(way, data, mode=mode, replace=skipped is None):
                     assert skipped is not None
                     skipped[path] = "a file appeared there"
                     continue

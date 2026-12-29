@@ -55,9 +55,7 @@ _OWN: Final = (
     "-c",
     "user.email=harness-move@localhost",
 )
-CACHES: Final = frozenset(
-    "node_modules .venv venv .next __pycache__ .ruff_cache .mypy_cache .pytest_cache .turbo".split()
-)
+CACHES: Final = frozenset("node_modules .venv venv .next __pycache__ .ruff_cache .mypy_cache .pytest_cache .turbo".split())
 NO_FOLDER: Final = (
     "This thread works in the project's own folder and not in one of its own. Its agent has to call "
     "`t3_worktree_handoff` first: that gives the thread a folder and keeps its history. Then ask again. "
@@ -70,14 +68,10 @@ _MADE_ON: Final = re.compile(r"(?:WIP on|On) (.+?): ")
 _REFLOG: Final = 500
 
 type Source = tuple[hidden_files.IndexStamp, Path]
-_CHANGED: Final = (
-    "The thread's checkout or its registration changed. Check the folder and try again."
-)
+_CHANGED: Final = "The thread's checkout or its registration changed. Check the folder and try again."
 
 
-def registration(
-    folder: Path, stamp: hidden_files.IndexStamp, *, head: bool = False
-) -> str:
+def registration(folder: Path, stamp: hidden_files.IndexStamp, *, head: bool = False) -> str:
     stable = stamp._replace(
         directory=stamp.directory[-2:],
         identity=stamp.identity if head else stamp.identity[:-1],
@@ -94,9 +88,7 @@ def pin(record: dict[str, Any], folder: Path, before: hidden_files.IndexStamp) -
     slot = before.folder
     name = sha256(os.fsencode(slot.name)).hexdigest()
     record["source_slot"] = [name, before.identity[-2][-1]]
-    record["source_store"] = _store_proof(
-        record, folder, before.root, slot.parents[2], before.identity[-4]
-    )
+    record["source_store"] = _store_proof(record, folder, before.root, slot.parents[2], before.identity[-4])
 
 
 def _store_proof(
@@ -130,9 +122,7 @@ def entry(folder: Path, record: Mapping[str, Any]) -> Source | None:
     return _source(folder) if os.path.lexists(folder / ".git") else None
 
 
-def check(
-    record: Mapping[str, Any], *, folder: Path | None = None
-) -> hidden_files.IndexStamp | None:
+def check(record: Mapping[str, Any], *, folder: Path | None = None) -> hidden_files.IndexStamp | None:
     if record.get("kind") == "many" and "checkout" not in record:
         return None
     try:
@@ -188,34 +178,21 @@ def find(folder: Path, *, source: Source | None = None) -> tuple[str, list[Path]
         unchanged(folder, source[0])
         folder = source[0].root
     if came := unfinished(folder):
-        raise No(
-            f"This thread came from {came['from']}, and its folder here is not complete yet. "
-            f"First: `harness move finish {came['move']}`"
-        )
-    below = sorted(
-        one
-        for one in folder.iterdir()
-        if one.is_dir(follow_symlinks=False) and is_repo(one)
-    )
+        raise No(f"This thread came from {came['from']}, and its folder here is not complete yet. First: `harness move finish {came['move']}`")
+    below = sorted(one for one in folder.iterdir() if one.is_dir(follow_symlinks=False) and is_repo(one))
     if not source:
         if below:
             return "many", below
-        raise No(
-            f"There is no repository in {folder}, so there is nothing T3 could move."
-        )
+        raise No(f"There is no repository in {folder}, so there is nothing T3 could move.")
     unchanged(at, source[0])
     holds = set(run_git(folder, "ls-files").splitlines())
     unchanged(at, source[0])
     if below and holds <= {NOTE, _OLD_NOTE}:
         if at != folder:
-            raise No(
-                "A linked folder around several repositories cannot be moved through an alias."
-            )
+            raise No("A linked folder around several repositories cannot be moved through an alias.")
         return "many", below
     if holds and holds <= {NOTE, _OLD_NOTE}:
-        raise No(
-            f"{folder} holds only the note of an earlier move, and none of the repositories. They have to come first."
-        )
+        raise No(f"{folder} holds only the note of an earlier move, and none of the repositories. They have to come first.")
     return "one", [folder]
 
 
@@ -240,29 +217,20 @@ def _shared(link: Path, project: Path) -> bool:
 def linked(kind: str, folder: Path, project: Path) -> list[str]:
     if kind != "many":
         return []
-    return sorted(
-        one.name
-        for one in folder.iterdir()
-        if one.is_symlink() and (one / ".git").exists() and _shared(one, project)
-    )
+    return sorted(one.name for one in folder.iterdir() if one.is_symlink() and (one / ".git").exists() and _shared(one, project))
 
 
 def _git_folder(repo: Path) -> Path:
     return Path(run_git(repo, "rev-parse", "--absolute-git-dir"))
 
 
-def unchanged(
-    folder: Path, before: hidden_files.IndexStamp, *, commit: str = ""
-) -> None:
+def unchanged(folder: Path, before: hidden_files.IndexStamp, *, commit: str = "") -> None:
     now = _index(folder)
     if now != before:
         if registration(folder, now) != registration(folder, before):
             raise No(_CHANGED)
         raise Again("somebody worked in the checkout during the scan.")
-    if (
-        commit
-        and run_git(before.root, "rev-parse", "--verify", "HEAD", scan=True) != commit
-    ):
+    if commit and run_git(before.root, "rev-parse", "--verify", "HEAD", scan=True) != commit:
         raise Again("the branch moved during the scan.")
 
 
@@ -280,9 +248,7 @@ def _source(repo: Path, before: hidden_files.IndexStamp | None = None) -> Source
     trees = worktrees(repo)
     unchanged(at, before)
     home = Path(trees[0].removeprefix("worktree "))
-    if trees.count(f"worktree {before.listed}") != 1 or (
-        repo != home and before.folder.parent.parent != home / ".git"
-    ):
+    if trees.count(f"worktree {before.listed}") != 1 or (repo != home and before.folder.parent.parent != home / ".git"):
         raise No(f"{repo.name}: the checkout registration could not be checked.")
     return before, home
 
@@ -297,9 +263,7 @@ def describe(repo: Path, kind: str, *, source: Source | None = None) -> dict[str
     if home.samefile(repo):
         raise No(NO_FOLDER)
     inside = before.folder
-    if half := next(
-        (what for name, what in HALF.items() if (inside / name).exists()), ""
-    ):
+    if half := next((what for name, what in HALF.items() if (inside / name).exists()), ""):
         raise No(f"{repo.name} is in the middle of {half}. Finish it or end it first.")
     commit = run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
     if not commit:
@@ -327,36 +291,25 @@ def _index(repo: Path) -> hidden_files.IndexStamp:
         # With reftable HEAD is a dummy that stays as it is, so the slot's list of tables counts in its place: https://git-scm.com/docs/reftable
         tables = before.folder / "reftable" / "tables.list"
         try:
-            info = parity.checked_path(
-                tables, below=before.folder, allow_missing=True
-            ).lstat()
+            info = parity.checked_path(tables, below=before.folder, allow_missing=True).lstat()
         except FileNotFoundError:
             return before
         if not stat.S_ISREG(info.st_mode):
             raise No(_CHANGED)
         *rest, head = before.identity
         shared = parity.checked_path(before.folder.parent.parent / "reftable")
-        directories = (
-            file_key(shared.lstat())[-2:] + file_key(tables.parent.lstat())[-2:]
-        )
+        directories = file_key(shared.lstat())[-2:] + file_key(tables.parent.lstat())[-2:]
         return before._replace(identity=(*rest, head + file_key(info) + directories))
     except (OSError, ValueError, HarnessError) as exc:
-        raise No(
-            f"{repo.name}: the checkout or its index could not be checked."
-        ) from exc
+        raise No(f"{repo.name}: the checkout or its index could not be checked.") from exc
 
 
-def _open_work(
-    repo: Path, commit: str, before: hidden_files.IndexStamp | None = None
-) -> dict[str, str]:
+def _open_work(repo: Path, commit: str, before: hidden_files.IndexStamp | None = None) -> dict[str, str]:
     before = before or _source(repo)[0]
     repo = before.root
 
     def unchanged() -> None:
-        if (
-            before != _index(repo)
-            or run_git(repo, "rev-parse", "--verify", "HEAD", scan=True) != commit
-        ):
+        if before != _index(repo) or run_git(repo, "rev-parse", "--verify", "HEAD", scan=True) != commit:
             raise No(f"{repo.name}: the checkout changed during the scan. Try again.")
 
     if run_git(repo, "ls-files", "--unmerged", scan=True):
@@ -380,14 +333,10 @@ def _open_work(
     for line in status.split("\0"):
         part = line.split(" ", 8)
         if part[0] == "1" and part[2][0] == "S" and part[2] != "S...":
-            raise No(
-                f"{repo.name}: a submodule has work that would stay behind. Save it there first."
-            )
+            raise No(f"{repo.name}: a submodule has work that would stay behind. Save it there first.")
     lies = run_git(repo, "ls-files", "--others", "--exclude-standard", "-z", scan=True)
     if inner := [one for one in lies.split("\0") if one.endswith("/")]:
-        raise No(
-            f"{repo.name} has another repository inside that can't go along: {inner[0]}"
-        )
+        raise No(f"{repo.name} has another repository inside that can't go along: {inner[0]}")
     for sub in parts:
         if run_git(
             sub,
@@ -397,21 +346,12 @@ def _open_work(
             "--ignore-submodules=dirty",
             scan=True,
         ):
-            raise No(
-                f"{repo.name}: a submodule has work that would stay behind. Save it there first."
-            )
+            raise No(f"{repo.name}: a submodule has work that would stay behind. Save it there first.")
         if hidden := _damaged(sub, lambda _: True, decides=True):
-            raise No(
-                f"{repo.name}: the submodule {sub.relative_to(repo)} can have commits that lie only here. {hidden[0]}."
-            )
-        work, pushed = (
-            run_git(sub, "rev-parse", *what).split()
-            for what in (_ANY_WORK, ["--remotes"])
-        )
+            raise No(f"{repo.name}: the submodule {sub.relative_to(repo)} can have commits that lie only here. {hidden[0]}.")
+        work, pushed = (run_git(sub, "rev-parse", *what).split() for what in (_ANY_WORK, ["--remotes"]))
         if parity.outside(sub, work, pushed):
-            raise No(
-                f"{repo.name}: the submodule {sub.relative_to(repo)} has commits that lie only here. Push them first."
-            )
+            raise No(f"{repo.name}: the submodule {sub.relative_to(repo)} has commits that lie only here. Push them first.")
     head = run_git(repo, "rev-parse", f"{commit}^{{tree}}")
     unchanged()
     tree = work_tree(repo, before_write=unchanged)
@@ -433,10 +373,7 @@ def _open_work(
                 f"What was {key} when the thread moved",
                 env=_WHEN,
             )
-    if any(
-        _LINK in line.lstrip(":").split(" ")[:2]
-        for line in run_git(repo, "diff-tree", "-r", commit, found["open"]).splitlines()
-    ):
+    if any(_LINK in line.lstrip(":").split(" ")[:2] for line in run_git(repo, "diff-tree", "-r", commit, found["open"]).splitlines()):
         raise No(f"{repo.name} has another repository inside that can't go along.")
     if run_git(
         repo,
@@ -449,9 +386,7 @@ def _open_work(
         ":(glob)**/.gitattributes",
         check=False,
     ):
-        raise No(
-            f"{repo.name} uses Git LFS, and its large files can't go along this way."
-        )
+        raise No(f"{repo.name} uses Git LFS, and its large files can't go along this way.")
     unchanged()
     return found
 
@@ -464,9 +399,7 @@ def submodules(repo: Path) -> list[Path]:
     paths = (one.split("\t", 1)[1] for one in rows if one.startswith(_LINK))
     heads, uncertain = hidden_files.submodules(repo, paths)
     if uncertain:
-        raise No(
-            f"{repo.name}: a submodule could not be checked. Check its folder before moving."
-        )
+        raise No(f"{repo.name}: a submodule could not be checked. Check its folder before moving.")
     return [repo / path for path in heads]
 
 
@@ -477,9 +410,7 @@ _WHEN: Final = {
 
 
 def same(before: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
-    return all(
-        before[key] == now[key] for key in ("branch", "commit", "open", "staged")
-    )
+    return all(before[key] == now[key] for key in ("branch", "commit", "open", "staged"))
 
 
 def ids_in(texts: Iterable[str]) -> set[str]:
@@ -487,9 +418,7 @@ def ids_in(texts: Iterable[str]) -> set[str]:
 
 
 def named(repo: Path, ids: Sequence[str]) -> list[str]:
-    seen = run_git(
-        repo, "cat-file", "--batch-check", data="".join(f"{x}\n" for x in ids)
-    )
+    seen = run_git(repo, "cat-file", "--batch-check", data="".join(f"{x}\n" for x in ids))
     rows = [line.split() for line in seen.splitlines()]
     return sorted({row[0] for row in rows if len(row) == 3 and row[1] == "commit"})
 
@@ -497,21 +426,13 @@ def named(repo: Path, ids: Sequence[str]) -> list[str]:
 def stashes(row: Mapping[str, Any], where: str) -> list[str]:
     rows = run_git(Path(row["path"]), "stash", "list", "-z", "--format=%gs")
     found = [one for one in rows.split("\0") if one]
-    own = [
-        f"“{one[:80]}”"
-        for one in found
-        if (made := _MADE_ON.match(one)) and made[1] == row["branch"]
-    ]
+    own = [f"“{one[:80]}”" for one in found if (made := _MADE_ON.match(one)) and made[1] == row["branch"]]
     said = list[str]()
     if own:
         more = " …" if len(own) > _SHOWN else ""
-        said.append(
-            f"{row['name']}: {len(own)} stash(es) made on your branch stay on {where}: {', '.join(own[:_SHOWN])}{more}"
-        )
+        said.append(f"{row['name']}: {len(own)} stash(es) made on your branch stay on {where}: {', '.join(own[:_SHOWN])}{more}")
     if others := len(found) - len(own):
-        said.append(
-            f"{row['name']}: {others} stash(es) of other branches stay on {where}"
-        )
+        said.append(f"{row['name']}: {others} stash(es) of other branches stay on {where}")
     return said
 
 
@@ -531,10 +452,7 @@ def ignored(row: Mapping[str, Any], where: str) -> tuple[list[str], list[str]]:
     if not folders:
         return files, []
     more = " …" if len(folders) > _SHOWN else ""
-    return files, [
-        f"{row['name']}: {len(folders)} folder(s) that Git ignores stay on {where} and were not looked into: "
-        f"{', '.join(folders[:_SHOWN])}{more}"
-    ]
+    return files, [f"{row['name']}: {len(folders)} folder(s) that Git ignores stay on {where} and were not looked into: {', '.join(folders[:_SHOWN])}{more}"]
 
 
 def unshown(row: Mapping[str, Any]) -> tuple[list[str], list[str]]:
@@ -558,9 +476,7 @@ def is_named_after(ref: str, own: Iterable[str]) -> bool:
     return any(_spelled(one) in _spelled(ref) for one in own if one)
 
 
-def _damaged(
-    repo: Path, wanted: Callable[[str], bool], *, decides: bool = False
-) -> list[str]:
+def _damaged(repo: Path, wanted: Callable[[str], bool], *, decides: bool = False) -> list[str]:
     broken: dict[str, parity.Way] = {}
     parity.ref_inventory(repo, broken=broken, decides=decides)
     return [f"{repo.name}: {way}" for ref, way in broken.items() if wanted(ref)]
@@ -586,14 +502,8 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
     held = goes + [one for one, ref in refs if ref not in odd]
     mine = {ref: one for ref, one in odd.items() if is_named_after(ref, own)}
     alone = _alone(repo, mine.values(), held)
-    said = [
-        f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`"
-        for one in submodules(repo)
-    ]
-    said += [
-        f"{one}. Until then it stays here"
-        for one in _damaged(repo, lambda ref: is_named_after(ref, own))
-    ]
+    said = [f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`" for one in submodules(repo)]
+    said += [f"{one}. Until then it stays here" for one in _damaged(repo, lambda ref: is_named_after(ref, own))]
     if kept := [ref for ref, one in mine.items() if one in alone]:
         said.append(
             f"{name}: {len(kept)} name(s) of your own work, such as {kept[-1]}, hold commits that neither the "
@@ -604,16 +514,11 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
     old = _alone(repo, named(repo, ids), [*held, *odd.values()])
     if tips := [one for one in ids if one in old and one not in old[one]]:
         newest = run_git(repo, "log", "-1", "--format=%h “%s”", tips[0])
-        said.append(
-            f"{name}: {len(tips)} earlier state(s) that only the history of this folder (reflog) knows stay here, the "
-            f"newest is {newest}"
-        )
+        said.append(f"{name}: {len(tips)} earlier state(s) that only the history of this folder (reflog) knows stay here, the newest is {newest}")
     return said
 
 
-def _alone(
-    repo: Path, tips: Iterable[str], held: Iterable[str]
-) -> dict[str, frozenset[str]]:
+def _alone(repo: Path, tips: Iterable[str], held: Iterable[str]) -> dict[str, frozenset[str]]:
     found = parity.outside(repo, [*tips], [*held])
     parents = frozenset(up for above in found.values() for up in above)
     return dict.fromkeys(found, parents)
@@ -633,13 +538,9 @@ def pack(
         unchanged(checkout.root, checkout)
     asked = "".join(f"{one}\n" for one in there["refs"])
     seen = run_git(repo, "cat-file", "--batch-check", data=asked).splitlines()
-    known = [
-        f"^{line.split()[0]}\n" for line in seen if line.split()[1] in ("commit", "tag")
-    ]
+    known = [f"^{line.split()[0]}\n" for line in seen if line.split()[1] in ("commit", "tag")]
     if there["refs"] and not known:
-        raise No(
-            f"{row['name']} over there is another repository: the two have no commit in common."
-        )
+        raise No(f"{row['name']} over there is another repository: the two have no commit in common.")
     tips = [row["commit"], row["open"], row["staged"]]
     lacks: list[str] = row["named"]
     if lacks:
@@ -657,9 +558,7 @@ def pack(
         return 0, size
 
     def same_store() -> None:
-        if store is None or not os.path.samestat(
-            store, parity.checked_path(repo).lstat()
-        ):
+        if store is None or not os.path.samestat(store, parity.checked_path(repo).lstat()):
             raise No(_CHANGED)
 
     def temporary(action: str) -> None:
@@ -670,10 +569,7 @@ def pack(
         try:
             _update(repo, names, same_store)
         except (No, OSError, HarnessError, subprocess.TimeoutExpired) as exc:
-            raise No(
-                "Could not confirm the original Git store or its temporary refs. "
-                f"Check {area} in the original repository before retrying."
-            ) from exc
+            raise No(f"Could not confirm the original Git store or its temporary refs. Check {area} in the original repository before retrying.") from exc
 
     temporary("create" if checkout else "update")
     try:
@@ -778,28 +674,20 @@ def _removed(record: Mapping[str, Any]) -> bool:
         config = os.stat("config", dir_fd=fd, follow_symlinks=False)
         if not stat.S_ISREG(config.st_mode) or config.st_ctime > record["at"]:
             return False
-        if record["source_store"] != _store_proof(
-            record, at, root, project, (info.st_dev, info.st_ino)
-        ):
+        if record["source_store"] != _store_proof(record, at, root, project, (info.st_dev, info.st_ino)):
             return False
         count = 0
         if not _missing(store / "worktrees"):
             with os.scandir(store / "worktrees") as entries:
                 for item in entries:
-                    if (
-                        item.inode() == inode
-                        or sha256(os.fsencode(item.name)).hexdigest() == name
-                    ):
+                    if item.inode() == inode or sha256(os.fsencode(item.name)).hexdigest() == name:
                         return False
                     count += 1
-        trees = run_git(
-            project, "worktree", "list", "--porcelain", "-z", scan=True
-        ).split("\0")
+        trees = run_git(project, "worktree", "list", "--porcelain", "-z", scan=True).split("\0")
         if (
             trees[0] != f"worktree {project}"
             or sum(line.startswith("worktree ") for line in trees) != count + 1
-            or sum(line == "detached" or line.startswith("branch ") for line in trees)
-            != count + 1
+            or sum(line == "detached" or line.startswith("branch ") for line in trees) != count + 1
             or f"worktree {root}" in trees
             or f"worktree {at}" in trees
             or not os.path.samestat(info, store.lstat())
@@ -810,9 +698,7 @@ def _removed(record: Mapping[str, Any]) -> bool:
         return _missing(root) and (at == root or _missing(at))
 
 
-def release(
-    record: dict[str, Any], remember: Callable[[], None] | None = None
-) -> list[str]:
+def release(record: dict[str, Any], remember: Callable[[], None] | None = None) -> list[str]:
     reason = "the checkout or its Git registration changed or could not be read"
     try:
         if _removed(record):
@@ -838,11 +724,7 @@ def release(
             reason = str(exc)
         try:
             branch = record["repos"][0]["branch"]
-            what = (
-                f"branch {printable(branch)}"
-                if isinstance(branch, str) and branch
-                else "HEAD"
-            )
+            what = f"branch {printable(branch)}" if isinstance(branch, str) and branch else "HEAD"
         except KeyError, TypeError, IndexError:
             what = "the original branch"
         where = printable(str(record.get("folder") or "the original checkout"))
@@ -881,16 +763,10 @@ def _table_release(repo: Path, record: Mapping[str, Any], current: str) -> bool:
         return False
     if proof == _receipt(record, "committed", current):
         return True
-    last = run_git(
-        repo, "reflog", "show", "-1", "--format=%H%x00%gs", "HEAD", scan=True
-    )
+    last = run_git(repo, "reflog", "show", "-1", "--format=%H%x00%gs", "HEAD", scan=True)
     oid, _, message = last.partition("\0")
     marker = re.fullmatch(r"harness move ([0-9a-f]{64})", message)
-    return (
-        oid == record["repos"][0]["commit"]
-        and marker is not None
-        and proof == _receipt(record, "prepared", marker[1])
-    )
+    return oid == record["repos"][0]["commit"] and marker is not None and proof == _receipt(record, "prepared", marker[1])
 
 
 def _git_directory(fd: int, expected: tuple[int, ...], name: Path) -> Path:
@@ -902,15 +778,11 @@ def _git_directory(fd: int, expected: tuple[int, ...], name: Path) -> Path:
         if not os.path.samestat(os.stat(f"{path}/."), held):
             raise No(_CHANGED)
     except OSError as exc:
-        raise _Unconfirmed(
-            "Git cannot address the original directory by its identity on this filesystem"
-        ) from exc
+        raise _Unconfirmed("Git cannot address the original directory by its identity on this filesystem") from exc
     return path
 
 
-def _table_view(
-    stack: ExitStack, before: hidden_files.IndexStamp
-) -> tuple[Path, Path, tuple[int, int]]:
+def _table_view(stack: ExitStack, before: hidden_files.IndexStamp) -> tuple[Path, Path, tuple[int, int]]:
     repo = before.folder
     store = stack.enter_context(directory(repo.parent.parent / "reftable"))
     slot = stack.enter_context(directory(repo / "reftable"))
@@ -975,19 +847,13 @@ def let_go(
     original = registration(at, before, head=True)
     if table:
         if "source_head" not in record:
-            raise _Unconfirmed(
-                "the earlier record does not identify the original reftable HEAD"
-            )
+            raise _Unconfirmed("the earlier record does not identify the original reftable HEAD")
         for folder in (repo, repo.parent.parent):
             parity.checked_path(folder / "reftable" / "tables.list")
     elif backend != "files":
         raise _Unconfirmed("the Git ref format could not be verified")
     if not branch:
-        if row["branch"] and not (
-            _table_release(repo, record, original)
-            if table
-            else record.get("release") == _release_proof(record, repo / "HEAD")
-        ):
+        if row["branch"] and not (_table_release(repo, record, original) if table else record.get("release") == _release_proof(record, repo / "HEAD")):
             raise _Unconfirmed("there is no matching record of this detachment")
         unchanged(at, before)
         return
@@ -1018,11 +884,7 @@ def let_go(
         record["checkout"] = registration(at, before)
         record["source_head"] = original
         expected = locks() if table else ()
-        record["release"] = proof = (
-            _receipt(record, "prepared", marker)
-            if table
-            else _release_proof(record, lock)
-        )
+        record["release"] = proof = _receipt(record, "prepared", marker) if table else _release_proof(record, lock)
         remember()
         same()
         if (
@@ -1069,11 +931,7 @@ def let_go(
         )
     if table:
         after = check(record)
-        if (
-            after is None
-            or run_git(repo, "rev-parse", "--symbolic-full-name", "HEAD", scan=True)
-            != "HEAD"
-        ):
+        if after is None or run_git(repo, "rev-parse", "--symbolic-full-name", "HEAD", scan=True) != "HEAD":
             raise No(_CHANGED)
         unchanged(at, after, commit=head)
         current = registration(at, after, head=True)
@@ -1140,13 +998,8 @@ def _update(
             assert git.stdin and git.stdout
             git.stdin.write(f"start\n{updates}prepare\n".encode())
             for answer in (b"start: ok\n", b"prepare: ok\n"):
-                if (
-                    not select.select([git.stdout], [], [], GIT_S)[0]
-                    or git.stdout.readline() != answer
-                ):
-                    raise _Unconfirmed(
-                        "Git could not lock and verify the original branch and HEAD"
-                    )
+                if not select.select([git.stdout], [], [], GIT_S)[0] or git.stdout.readline() != answer:
+                    raise _Unconfirmed("Git could not lock and verify the original branch and HEAD")
             try:
                 check()
                 prepared()
@@ -1175,9 +1028,7 @@ def top_of(folder: Path) -> dict[str, Any]:
         "made": made,
         "exclude": "" if made else read_text(_exclude(folder)),
         "note": read(folder / NOTE),
-        "head": ""
-        if made
-        else run_git(folder, "symbolic-ref", "--quiet", "HEAD", check=False),
+        "head": "" if made else run_git(folder, "symbolic-ref", "--quiet", "HEAD", check=False),
         "tip": "" if made else run_git(folder, "rev-parse", "HEAD"),
     }
 
@@ -1218,9 +1069,7 @@ def cover(folder: Path, note: Mapping[str, Any], before: Mapping[str, Any]) -> N
     _lay(path, text)
     blob = run_git(folder, "hash-object", "-w", "--stdin", data=text)
     tree = run_git(folder, "mktree", data=f"100644 blob {blob}\t{NOTE}\n")
-    commit = run_git(
-        folder, *_OWN, "commit-tree", tree, "-m", "Which commits this thread works on"
-    )
+    commit = run_git(folder, *_OWN, "commit-tree", tree, "-m", "Which commits this thread works on")
     run_git(folder, "update-ref", ref, commit)
     run_git(folder, "symbolic-ref", "HEAD", ref)
     run_git(folder, "read-tree", commit)
@@ -1278,8 +1127,6 @@ def area(move: str, number: int) -> str:
     return f"{AREA}/{move}/{number}"
 
 
-def each[T](
-    work: Callable[[dict[str, Any]], T], rows: Iterable[dict[str, Any]]
-) -> list[T]:
+def each[T](work: Callable[[dict[str, Any]], T], rows: Iterable[dict[str, Any]]) -> list[T]:
     with ThreadPoolExecutor(4) as pool:
         return list(pool.map(work, rows))

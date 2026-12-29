@@ -110,8 +110,7 @@ def git_packs_check() -> Check:
         "checkout",
         "git.kept_packs",
         "you",
-        f"Git can lose a commit that several fetches bring at the same moment: {git_packs.SETTING} is"
-        f" {'not set' if value is None else 'false'}.",
+        f"Git can lose a commit that several fetches bring at the same moment: {git_packs.SETTING} is {'not set' if value is None else 'false'}.",
         f"Run `{git_packs.SET}`.",
         note=value is False,
     )
@@ -204,11 +203,7 @@ def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
         return Check("agents", code, "ok", f"{label} reports that you're signed in.")
     step = f"{PROVIDERS} → {label} and sign in if needed."
     if result.status == 1:
-        message = (
-            "Claude Code reports that you're signed out."
-            if binary == "claude"
-            else "Check your Codex sign-in."
-        )
+        message = "Claude Code reports that you're signed out." if binary == "claude" else "Check your Codex sign-in."
         return Check("agents", code, "you", message, step)
     return Check(
         "agents",
@@ -222,20 +217,14 @@ def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
 def version_check(key: str, label: str, binary: str) -> Check:
     if key == "codex":
         with TemporaryDirectory() as scratch:
-            result = run(
-                binary, "--version", capture=True, overrides={"CODEX_HOME": scratch}
-            )
+            result = run(binary, "--version", capture=True, overrides={"CODEX_HOME": scratch})
     else:
         result = run(binary, "--version", capture=True)
-    match = re.search(
-        rb"(?<![\w.@])v?([0-9]+\.[0-9]+\.[0-9]+)(?![\w.@])", result.output
-    )
+    match = re.search(rb"(?<![\w.@])v?([0-9]+\.[0-9]+\.[0-9]+)(?![\w.@])", result.output)
     section = "t3" if key == "t3" else "agents"
     code = key + ".version"
     if result.status == 0 and match:
-        return Check(
-            section, code, "ok", f"{label} {match[1].decode('ascii')} is installed."
-        )
+        return Check(section, code, "ok", f"{label} {match[1].decode('ascii')} is installed.")
     return Check(
         section,
         code,

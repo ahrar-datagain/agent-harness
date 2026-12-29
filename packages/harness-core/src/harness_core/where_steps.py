@@ -12,13 +12,16 @@ from typing import Final, NamedTuple
 from harness_core import reach, routes, where, where_facts, where_map
 from harness_core.where_facts import CHANGES, MAKES, READS, REMOVES
 
-PAGE, ROUTE, COMMAND, JOB, EVENT, CALL = "page", "route", "command", "job", "event", "call"  # fmt: skip
+PAGE, ROUTE, COMMAND, JOB, EVENT, CALL = "page", "route", "command", "job", "event", "call"
 DEEP: Final = 14
 LEAST: Final = 0.12
 _ROWS: Final = 4
 _SETTINGS: Final = re.compile(r"(?:^|/)(?:pyproject\.toml|package\.json)$")
-_WORKS: Final = re.compile(r"(?:^|[/_.-])(?:workers?|jobs?|cron|tasks?|scheduler?|sweep\w*|daemon)(?:[/_.-]|$)", re.I)  # fmt: skip
-_HELPS: Final = re.compile(r"(?:^|/)(?:scripts?|tools?|docs?|examples?|bench\w*|demos?|migrations?|alembic|deploy|probes?|design|ways|\.\w+|e2e|qa|testing)/|(?:^|[/_.-])(?:tests?|seed|fixtures?|mocks?|bench)[_.-][^/]*$|[_.-](?:tests?|seed|fixtures?|mocks?|bench)\.\w+$", re.I)  # fmt: skip
+_WORKS: Final = re.compile(r"(?:^|[/_.-])(?:workers?|jobs?|cron|tasks?|scheduler?|sweep\w*|daemon)(?:[/_.-]|$)", re.I)
+_HELPS: Final = re.compile(
+    r"(?:^|/)(?:scripts?|tools?|docs?|examples?|bench\w*|demos?|migrations?|alembic|deploy|probes?|design|ways|\.\w+|e2e|qa|testing)/|(?:^|[/_.-])(?:tests?|seed|fixtures?|mocks?|bench)[_.-][^/]*$|[_.-](?:tests?|seed|fixtures?|mocks?|bench)\.\w+$",
+    re.I,
+)
 _BY_HAND: Final = re.compile(r"(?:^|/)(?:scripts?|tools?)/[^/]+$", re.I)
 _LIBRARY: Final = 3
 
@@ -55,8 +58,10 @@ class Program(NamedTuple):
 
 
 def load(db: sqlite3.Connection) -> Program:
-    files = {-i: (path, lines, says) for i, path, lines, says in db.execute("SELECT id, path, lines, says FROM files") if not where.COPIED.search(path)}  # fmt: skip
-    places = {i: (files[-file][0], name, a, b, doc) for i, file, name, a, b, doc in db.execute("SELECT id, file, name, a, b, doc FROM places") if -file in files}  # fmt: skip
+    files = {-i: (path, lines, says) for i, path, lines, says in db.execute("SELECT id, path, lines, says FROM files") if not where.COPIED.search(path)}
+    places = {
+        i: (files[-file][0], name, a, b, doc) for i, file, name, a, b, doc in db.execute("SELECT id, file, name, a, b, doc FROM places") if -file in files
+    }
     to: dict[int, list[int]] = defaultdict(list)
     users = Counter[int]()
     for a, b in db.execute(
@@ -75,7 +80,7 @@ def load(db: sqlite3.Connection) -> Program:
             to[a].append(b)
             users[b] += 1
     facts: dict[int, list[tuple[str, str, str]]] = defaultdict(list)
-    for place, what, name, more in db.execute("SELECT place, what, name, more FROM does"):  # fmt: skip
+    for place, what, name, more in db.execute("SELECT place, what, name, more FROM does"):
         if place in places or place in files:
             facts[place].append((what, name, more))
     named: dict[str, list[int]] = defaultdict(list)
@@ -85,10 +90,17 @@ def load(db: sqlite3.Connection) -> Program:
     return Program(db, places, to, users, facts, named)
 
 
-def _started(db: sqlite3.Connection, files: Mapping[int, tuple[str, int, str]], places: dict[int, tuple[str, str, int, int, str]], to: dict[int, list[int]], facts: Mapping[int, list[tuple[str, str, str]]], named: Mapping[str, list[int]]) -> None:  # fmt: skip
+def _started(
+    db: sqlite3.Connection,
+    files: Mapping[int, tuple[str, int, str]],
+    places: dict[int, tuple[str, str, int, int, str]],
+    to: dict[int, list[int]],
+    facts: Mapping[int, list[tuple[str, str, str]]],
+    named: Mapping[str, list[int]],
+) -> None:
     mine = [i for i in facts if i < 0]
     brings: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    for file, name, of in db.execute("SELECT b.file, n.name, m.name FROM brings b JOIN names n ON n.id = b.name JOIN names m ON m.id = b.of"):  # fmt: skip
+    for file, name, of in db.execute("SELECT b.file, n.name, m.name FROM brings b JOIN names n ON n.id = b.name JOIN names m ON m.id = b.of"):
         brings[-file][name].add(of)
     for i in mine:
         path, lines, says = files[i]
@@ -96,7 +108,7 @@ def _started(db: sqlite3.Connection, files: Mapping[int, tuple[str, int, str]], 
         for what, name, more in facts[i]:
             word = name if what == where_facts.STARTS else more.partition(">")[2]
             of = brings[i].get(word, ())
-            to[i] += [j for j in named.get(word, ()) if places[j][0] == path or reach.module(places[j][0]) in of]  # fmt: skip
+            to[i] += [j for j in named.get(word, ()) if places[j][0] == path or reach.module(places[j][0]) in of]
 
 
 def _data(program: Program) -> dict[int, list[tuple[str, str]]]:
@@ -105,15 +117,15 @@ def _data(program: Program) -> dict[int, list[tuple[str, str]]]:
         for what, name, _ in some:
             if what == where_facts.IS:
                 table.setdefault(program.places[i][1].rpartition(".")[2], name)
-    gives = {i: name for i, some in program.facts.items() for what, name, _ in some if what == where_facts.GIVES}  # fmt: skip
-    known = {name for some in program.facts.values() for what, name, _ in some if what in (MAKES, CHANGES, where_facts.IS)} - {""}  # fmt: skip
+    gives = {i: name for i, some in program.facts.items() for what, name, _ in some if what == where_facts.GIVES}
+    known = {name for some in program.facts.values() for what, name, _ in some if what in (MAKES, CHANGES, where_facts.IS)} - {""}
     found: dict[int, list[tuple[str, str]]] = {}
     for i, some in program.facts.items():
         rows: list[tuple[str, str]] = []
         for what, name, _ in some:
             if what in (MAKES, CHANGES, REMOVES, READS):
                 if name[:1] == "@":
-                    name = next((gives[j] for j in program.to.get(i, ()) if j in gives and program.places[j][1].rpartition(".")[2] == name[1:]), "")  # fmt: skip
+                    name = next((gives[j] for j in program.to.get(i, ()) if j in gives and program.places[j][1].rpartition(".")[2] == name[1:]), "")
                 name = table.get(name[1:], "") if name[:1] == "=" else name
                 if name and (what != READS or name in known or len(known) < 5):
                     rows.append((what, name))
@@ -122,13 +134,15 @@ def _data(program: Program) -> dict[int, list[tuple[str, str]]]:
     return {i: rows for i, rows in found.items() if rows}
 
 
-_NO_FILE: Final = re.compile(r"^[^\w.]|[^\w./ -]|^(?:\.git|\.local|\.config|\.cache|\.new|\.tmp|\.venv|\.env|Library|Applications|Documents|environ|cmdline|bin|lib|src|tmp|home|proc|fd|stat|lock|usr|etc|dev|node_modules|index)$|(?:^|/)bin/|\.(?:py|ts|js|sh|lock|tmp)$")  # fmt: skip
+_NO_FILE: Final = re.compile(
+    r"^[^\w.]|[^\w./ -]|^(?:\.git|\.local|\.config|\.cache|\.new|\.tmp|\.venv|\.env|Library|Applications|Documents|environ|cmdline|bin|lib|src|tmp|home|proc|fd|stat|lock|usr|etc|dev|node_modules|index)$|(?:^|/)bin/|\.(?:py|ts|js|sh|lock|tmp)$"
+)
 
 
 def _files(program: Program, found: dict[int, list[tuple[str, str]]]) -> None:
     puts, gets, of = set[int](), set[int](), dict[int, list[str]]()
     for i, some in program.facts.items():
-        names = [name.split("/")[0] if "/" in name else name for what, name, _ in some if what == where_facts.PATH]  # fmt: skip
+        names = [name.split("/")[0] if "/" in name else name for what, name, _ in some if what == where_facts.PATH]
         names = [name for name in names if not _NO_FILE.search(name)]
         if names:
             of[i] = sorted(set(names))
@@ -138,7 +152,7 @@ def _files(program: Program, found: dict[int, list[tuple[str, str]]]) -> None:
             elif what == where_facts.GETS:
                 gets.add(i)
     for i in puts | gets:
-        near = [i, *(j for j in program.to.get(i, ()) if j in of and j not in puts and j not in gets)]  # fmt: skip
+        near = [i, *(j for j in program.to.get(i, ()) if j in of and j not in puts and j not in gets)]
         for j in near:
             for name in of.get(j, ()):
                 rows = found.setdefault(i, [])
@@ -161,10 +175,10 @@ def _at(program: Program) -> dict[str, list[int]]:
 def _goes(program: Program, i: int, said: str) -> int | None:
     module, _, word = said.rpartition(".")
     here = program.places[i][0]
-    some = [j for j in program.named.get(word, ()) if program.places[j][1] == word or not module]  # fmt: skip
+    some = [j for j in program.named.get(word, ()) if program.places[j][1] == word or not module]
     if module:
         end = "/" + module.replace(".", "/")
-        some = [j for j in some if ("/" + program.places[j][0]).rpartition(".")[0].removesuffix("/__init__").endswith(end)]  # fmt: skip
+        some = [j for j in some if ("/" + program.places[j][0]).rpartition(".")[0].removesuffix("/__init__").endswith(end)]
         return some[0] if len(some) == 1 else None
     linked = {*program.to.get(i, ())}
     some = [j for j in some if j in linked or program.places[j][0] == here]
@@ -178,8 +192,8 @@ def _web(program: Program, repo: Path, commit: str) -> list[_Door]:
         some = around.get(one["file"], ())
         page = one["method"] == "PAGE"
         hits = [i for i in some if program.places[i][1] == one["handler"]]
-        hits = hits or [i for i in some if program.places[i][2] <= one["line"] <= program.places[i][3]]  # fmt: skip
-        hits = hits or [i for i in some if program.places[i][1] in ("default", one["method"])]  # fmt: skip
+        hits = hits or [i for i in some if program.places[i][2] <= one["line"] <= program.places[i][3]]
+        hits = hits or [i for i in some if program.places[i][1] in ("default", one["method"])]
         if hits:
             label = one["path"] if page else f"{one['method']} {one['path']}"
             doors.append(_Door(PAGE if page else ROUTE, label, hits[0]))
@@ -189,7 +203,7 @@ def _web(program: Program, repo: Path, commit: str) -> list[_Door]:
 def _programs(program: Program, repo: Path, commit: str) -> list[tuple[str, int]]:
     found: list[tuple[str, int]] = []
     around = _at(program)
-    for path, text in reach.texts(repo, reach.programs(repo, commit, lambda path: bool(_SETTINGS.search(path)))):  # fmt: skip
+    for path, text in reach.texts(repo, reach.programs(repo, commit, lambda path: bool(_SETTINGS.search(path)))):
         folder = path.rpartition("/")[0]
         with suppress(ValueError, AttributeError, TypeError):
             if path.endswith(".toml"):
@@ -197,21 +211,28 @@ def _programs(program: Program, repo: Path, commit: str) -> list[tuple[str, int]
                 for name, said in scripts.items():
                     module, _, word = said.partition(":")
                     end = module.replace(".", "/")
-                    found += [(name, i) for i in program.named.get(word, ()) if program.places[i][0].removesuffix(".py").removesuffix("/__init__").endswith(end)][:1]  # fmt: skip
+                    found += [
+                        (name, i) for i in program.named.get(word, ()) if program.places[i][0].removesuffix(".py").removesuffix("/__init__").endswith(end)
+                    ][:1]
             else:
                 said = json.loads(text)
                 programs = said.get("bin", {})
-                programs = {said.get("name", "").rpartition("/")[2]: programs} if isinstance(programs, str) else programs  # fmt: skip
+                programs = {said.get("name", "").rpartition("/")[2]: programs} if isinstance(programs, str) else programs
                 for name, at in programs.items():
                     stem = at.rpartition("/")[2].partition(".")[0]
-                    found += [(name, i) for one in around for i in around[one] if one.startswith(folder) and one.rpartition("/")[2].partition(".")[0] == stem and program.places[i][1] in ("main", "run", "cli")][:1]  # fmt: skip
+                    found += [
+                        (name, i)
+                        for one in around
+                        for i in around[one]
+                        if one.startswith(folder) and one.rpartition("/")[2].partition(".")[0] == stem and program.places[i][1] in ("main", "run", "cli")
+                    ][:1]
     return found
 
 
 def _given(program: Program, i: int) -> list[tuple[int, str]]:
     path = program.places[i][0]
-    mine = {j: name for j, (at, name, *_) in program.places.items() if at == path and j > 0}  # fmt: skip
-    others = {j for k, some in program.to.items() if program.places[k][0] != path for j in some if j in mine}  # fmt: skip
+    mine = {j: name for j, (at, name, *_) in program.places.items() if at == path and j > 0}
+    others = {j for k, some in program.to.items() if program.places[k][0] != path for j in some if j in mine}
     return [(j, mine[j]) for j in sorted(others) if mine[j][:1].islower()]
 
 
@@ -228,7 +249,7 @@ def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
             if what == where_facts.TAKES:
                 doors.append(_Door(EVENT, label, i))
             if what == where_facts.AWAY and (to := _goes(program, i, label)):
-                doors.append(_Door(JOB, label.rpartition(".")[0].rpartition(".")[2] + "." + program.places[to][1], to))  # fmt: skip
+                doors.append(_Door(JOB, label.rpartition(".")[0].rpartition(".")[2] + "." + program.places[to][1], to))
                 program.to[i].append(to)
             if what != where_facts.COMES:
                 continue
@@ -248,25 +269,25 @@ def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
                 doors.append(_Door(kind, label or name, i))
         if len({door.place for door in given}) >= _ROWS or len(given) >= 2 * _ROWS:
             large.add(i)
-        elif not given or not name.isupper() or any(program.places[d.place][1].isupper() for d in given):  # fmt: skip
+        elif not given or not name.isupper() or any(program.places[d.place][1].isupper() for d in given):
             continue
         tables[i] = given
     gives = large.copy()
     for i, used in program.to.items():
         if not large.isdisjoint(used):
-            local = {j for j in used if j in tables and program.places[j][0] == program.places[i][0]}  # fmt: skip
+            local = {j for j in used if j in tables and program.places[j][0] == program.places[i][0]}
             if local & large:
                 gives.update(local)
     ordered = sorted(gives, key=lambda i: (program.places[i][0], program.places[i][2]))
     rows[:0] = [door for i in ordered for door in tables[i]]
     known = {door.place for door in (*doors, *rows)}
-    behind = {j for door in (*doors, *rows) for j in _reached(program, door.place, frozenset(), DEEP) if j != door.place}  # fmt: skip
+    behind = {j for door in (*doors, *rows) for j in _reached(program, door.place, frozenset(), DEEP) if j != door.place}
     doors += [door for door in rows if door.place not in behind]
     prog = {i for _, i in installed}
     if len({name for name, _ in installed}) == 1:
         first = installed[0][0]
-        doors = [door._replace(label=f"{first} {door.label}") if door.kind == COMMAND else door for door in doors]  # fmt: skip
-    doors += [_Door(COMMAND, name, i) for name, i in installed if not (rows and i not in known)]  # fmt: skip
+        doors = [door._replace(label=f"{first} {door.label}") if door.kind == COMMAND else door for door in doors]
+    doors += [_Door(COMMAND, name, i) for name, i in installed if not (rows and i not in known)]
     return _left(program, doors, behind | known | prog | gives)
 
 
@@ -281,19 +302,19 @@ def _left(program: Program, doors: list[_Door], behind: set[int]) -> list[_Door]
         if i > 0 and not works and not given:
             continue
         helps = _HELPS.search(path)
-        if helps and (i > 0 or _HELPS.search(path.rpartition("/")[2]) or not _BY_HAND.search(path)):  # fmt: skip
+        if helps and (i > 0 or _HELPS.search(path.rpartition("/")[2]) or not _BY_HAND.search(path)):
             continue
         reached = _reached(program, i, frozenset(), DEEP)
-        writes = [(what, one) for j in reached for what, one in data.get(j, ()) if what != READS]  # fmt: skip
-        if len(writes) < 2 and not (given and any(j in data for j in reached)) or helps and len({one for what, one in writes if what == MAKES}) < 2:  # fmt: skip
+        writes = [(what, one) for j in reached for what, one in data.get(j, ()) if what != READS]
+        if len(writes) < 2 and not (given and any(j in data for j in reached)) or helps and len({one for what, one in writes if what == MAKES}) < 2:
             continue
-        label = name if name not in ("", "main", "run", "cli") else path.rpartition("/")[2].partition(".")[0]  # fmt: skip
+        label = name if name not in ("", "main", "run", "cli") else path.rpartition("/")[2].partition(".")[0]
         kind = JOB if works else CALL if label == name else COMMAND
-        doors.append(_Door(kind, f"{reach.module(path)}.{name}" if kind == CALL else label, i))  # fmt: skip
+        doors.append(_Door(kind, f"{reach.module(path)}.{name}" if kind == CALL else label, i))
     return doors
 
 
-def _reached(program: Program, start: int, ends: Iterable[int], deep: int) -> dict[int, int]:  # fmt: skip
+def _reached(program: Program, start: int, ends: Iterable[int], deep: int) -> dict[int, int]:
     ends = ends if isinstance(ends, set | frozenset) else set(ends)
     found = {start: 0}
     edge = [start]
@@ -327,13 +348,13 @@ def _keys(program: Program, doors: Mapping[int, _Door], prefix: str) -> dict[int
     files = defaultdict[str, set[str]](set)
     for i, key in keys.items():
         files[key].add(program.places[i][0])
-    folders = {i: program.places[i][0].rpartition("/")[0] for i, key in keys.items() if len(files[key]) > 1}  # fmt: skip
+    folders = {i: program.places[i][0].rpartition("/")[0] for i, key in keys.items() if len(files[key]) > 1}
     if folders:
         for i, used in program.to.items():
             here = program.places[i][0].rpartition("/")[0]
             local = {keys[j] for j in used if folders.get(j) == here}
             if local:
-                program.to[i] = [j for j in used if keys.get(j) not in local or folders.get(j) == here]  # fmt: skip
+                program.to[i] = [j for j in used if keys.get(j) not in local or folders.get(j) == here]
         for i in folders:
             keys[i] += f" @ {program.places[i][0]}"
     return keys
@@ -353,7 +374,14 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
     def key(repo: Repo, door: _Door) -> str:
         return keys[repo][door.place]
 
-    addresses = routes.Addresses({(door.label.partition(" ")[2], door.label.partition(" ")[0]): key(repo, door) for repo, _, doors in some for door in doors.values() if door.kind == ROUTE})  # fmt: skip
+    addresses = routes.Addresses(
+        {
+            (door.label.partition(" ")[2], door.label.partition(" ")[0]): key(repo, door)
+            for repo, _, doors in some
+            for door in doors.values()
+            if door.kind == ROUTE
+        }
+    )
     found: list[Step] = []
     links: list[Link] = []
     waits: dict[str, str] = {}
@@ -368,7 +396,9 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
     return found, list(dict.fromkeys(links))
 
 
-def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], prefix: str) -> tuple[list[Step], list[Link]]:  # fmt: skip
+def _does(
+    program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], prefix: str
+) -> tuple[list[Step], list[Link]]:
     data = _data(program)
     ends = frozenset(doors)
     reached = {i: _reached(program, i, ends, DEEP) for i in doors}
@@ -382,12 +412,12 @@ def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str],
     links: list[Link] = []
     for i, door in doors.items():
         path, name, _, _, says = program.places[i]
-        does: dict[str, dict[str, float]] = {what: {} for what in (READS, MAKES, CHANGES, REMOVES)}  # fmt: skip
+        does: dict[str, dict[str, float]] = {what: {} for what in (READS, MAKES, CHANGES, REMOVES)}
         by: dict[tuple[str, str], tuple[str, int]] = {}
         outside = Counter[str]()
         for j, far in reached[i].items():
             if j != i and j in ends:
-                links.append(Link(keys[i], keys[j], "call" if doors[j].kind in (JOB, EVENT, CALL) else INSIDE))  # fmt: skip
+                links.append(Link(keys[i], keys[j], "call" if doors[j].kind in (JOB, EVENT, CALL) else INSIDE))
                 continue
             weight = much(j) * 0.93**far
             for what, one in data.get(j, ()):
@@ -396,10 +426,10 @@ def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str],
             for what, one, more in program.facts.get(j, ()):
                 if what == where_facts.OUTSIDE and weight >= LEAST:
                     outside[one] += 1
-                elif what == where_facts.SENDS and (to := waits.get(one)) and to != keys[i]:  # fmt: skip
+                elif what == where_facts.SENDS and (to := waits.get(one)) and to != keys[i]:
                     links.append(Link(keys[i], to, "call"))
-                elif what == where_facts.ASKS and (more or door.kind != ROUTE) and (address := _address(one)):  # fmt: skip
-                    links += [Link(keys[i], to, "call") for to in addresses.of(address, more) if to != keys[i]]  # fmt: skip
+                elif what == where_facts.ASKS and (more or door.kind != ROUTE) and (address := _address(one)):
+                    links += [Link(keys[i], to, "call") for to in addresses.of(address, more) if to != keys[i]]
         found.append(
             Step(
                 *(keys[i], door.kind, door.label, prefix + path, name),
@@ -409,5 +439,5 @@ def _does(program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str],
                 {f"{prefix}{program.places[j][0]}:{program.places[j][1]}": much(j) * 0.93**far for j, far in reached[i].items() if j == i or j not in ends},
                 says,
             )
-        )  # fmt: skip
+        )
     return found, links

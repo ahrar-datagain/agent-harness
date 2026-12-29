@@ -49,9 +49,7 @@ def answer(provider: str, event: dict[str, Any], until: float) -> inbox.Object:
     folder = Path(cwd) if isinstance(cwd, str) else Path()
     if not operation.possible(command, folder):
         return {}
-    overrides = {
-        fields[k] for k in ("Cwd", "cwd", "workdir") if fields.get(k) is not None
-    }
+    overrides = {fields[k] for k in ("Cwd", "cwd", "workdir") if fields.get(k) is not None}
     if len(overrides) > 1 or not folder.is_absolute() or fields.get("env"):
         return _warn(acp, UNAVAILABLE)
     if overrides:
@@ -66,9 +64,7 @@ def answer(provider: str, event: dict[str, Any], until: float) -> inbox.Object:
     try:
         config = paths.resolve()
         module = Path(__file__).resolve()
-        if module.is_relative_to(
-            config.data / "runtime"
-        ) and not installation.runs_from_installed(config, module):
+        if module.is_relative_to(config.data / "runtime") and not installation.runs_from_installed(config, module):
             return _warn(acp, UNAVAILABLE)
         verdict = discard.decide(command, folder, until)
     except ValueError, IndexError, OSError, HarnessError:

@@ -69,7 +69,7 @@ def _cause(exc: Exception) -> Exception:
 def _reason(exc: Exception) -> str:
     if isinstance(exc, sqlite3.Error):
         return f", {_QUOTED.sub('…', str(exc))}"
-    return f", {os.strerror(exc.errno)}" if isinstance(exc, OSError) and exc.errno else ""  # fmt: skip
+    return f", {os.strerror(exc.errno)}" if isinstance(exc, OSError) and exc.errno else ""
 
 
 def note(part: str, exc: Exception) -> None:

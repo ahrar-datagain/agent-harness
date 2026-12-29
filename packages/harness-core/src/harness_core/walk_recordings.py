@@ -32,11 +32,7 @@ class Recordings:
         in_bucket: bool,
         wait: Callable[[str], None],
     ) -> None:
-        self.sent = {
-            name: file
-            for name, file in walk.files.items()
-            if in_bucket and media.suffix(name) in RECORDINGS
-        }
+        self.sent = {name: file for name, file in walk.files.items() if in_bucket and media.suffix(name) in RECORDINGS}
         self._service, self._access, self._rules = service, access, rules
         self._folder, self._wait = walk.beside, wait
         self.numbers = {
@@ -49,11 +45,7 @@ class Recordings:
             for name, (_, digest) in self.sent.items()
         }
         there = stored(service, set(self.numbers.values()))
-        self.known = {
-            name: there[number]
-            for name, number in self.numbers.items()
-            if number in there
-        }
+        self.known = {name: there[number] for name, number in self.numbers.items() if number in there}
         self._to = self._connection() if self.missing else ""
         self._under_way = ""
         self.arrived = False
@@ -63,12 +55,8 @@ class Recordings:
         return [name for name in self.sent if name not in self.known]
 
     def _connection(self) -> str:
-        self._wait(
-            "Asking Colophon for your bucket. It is slow to answer, that can take a minute or more."
-        )
-        done = colophon_tickets.storage(
-            ["list"], self._service.workspace, stopping=self._service.stopping
-        )
+        self._wait("Asking Colophon for your bucket. It is slow to answer, that can take a minute or more.")
+        done = colophon_tickets.storage(["list"], self._service.workspace, stopping=self._service.stopping)
         said, _ = self._service.understood(done, self._rules)
         if done.returncode:
             if "unknown command" in said or "--workspace-id is for" in said:
@@ -85,8 +73,7 @@ class Recordings:
                 f"uploads on for one of them at {_PRESS}, Workspace connections."
             )
         raise Stop(
-            f"A recording goes into your bucket, and uploads to it are off. Press Enable uploads at {_PRESS}, "
-            f"Workspace connections, {own[0]['name']}."
+            f"A recording goes into your bucket, and uploads to it are off. Press Enable uploads at {_PRESS}, Workspace connections, {own[0]['name']}."
             if own
             else "A recording goes into your bucket, and none of yours is connected. Press Connect a bucket at "
             f"{_PRESS}, Your connections, and then Enable uploads."
@@ -113,9 +100,7 @@ class Recordings:
                 refused = error.code != "colophon_timeout"
             if (file := stored(self._service, {number}).get(number)) is None:
                 way = " Another name in the folder gives the recording a new id."
-                raise (Refused if refused else Stop)(
-                    f"{name}: {said}{way if 'deleted since' in said else ''}"
-                )
+                raise (Refused if refused else Stop)(f"{name}: {said}{way if 'deleted since' in said else ''}")
             self.known[name] = file
             self._under_way, self.arrived = "", True
 
@@ -125,11 +110,7 @@ class Recordings:
             yield
         except BaseException:
             if self._access == "unlisted":
-                said += [
-                    f"{name}, {file['url']}"
-                    for name, file in self.known.items()
-                    if file["url"] and live.get(name) != file["url"]
-                ]
+                said += [f"{name}, {file['url']}" for name, file in self.known.items() if file["url"] and live.get(name) != file["url"]]
                 if name := self._under_way:
                     said.append(f"{name} perhaps, as media-{self.numbers[name]}")
             raise
@@ -141,9 +122,7 @@ class Recordings:
             sent, site = self.sent[name], file["site_id"]
             if not self._service.read(path, name, sent, site):
                 raise Stop(f"Not the same as here: {name}")
-            self._service.door(
-                file["url"], name, sent, site, self._access == "unlisted"
-            )
+            self._service.door(file["url"], name, sent, site, self._access == "unlisted")
 
     def ends(self) -> str | None:
         ends: list[str] = []
@@ -163,32 +142,21 @@ class Recordings:
         return min(ends, default=None)
 
     def write(self, copy: Path) -> tuple[int, str]:
-        lines = "".join(
-            f"/{name} {file['url']} 302\n" for name, file in sorted(self.known.items())
-        ).encode()
+        lines = "".join(f"/{name} {file['url']} 302\n" for name, file in sorted(self.known.items())).encode()
         (copy / LINES).write_bytes(lines)
         return len(lines), hashlib.sha256(lines).hexdigest()
 
-    def against(
-        self, live: Mapping[str, str]
-    ) -> tuple[list[str], list[str], list[str]]:
+    def against(self, live: Mapping[str, str]) -> tuple[list[str], list[str], list[str]]:
         urls = {name: file["url"] for name, file in self.known.items()}
         return (
             [name for name in self.sent if name not in live],
-            [
-                name
-                for name in self.sent
-                if name in live and live[name] != urls.get(name)
-            ],
+            [name for name in self.sent if name in live and live[name] != urls.get(name)],
             [name for name in live if name not in self.sent],
         )
 
     def record(self, last: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
         keep = ("id", "site_id", "version_id", "url", "etag", "size", "sha256")
-        now: dict[str, Any] = {
-            name: {key: self.known.get(name, {"id": number}).get(key) for key in keep}
-            for name, number in self.numbers.items()
-        }
+        now: dict[str, Any] = {name: {key: self.known.get(name, {"id": number}).get(key) for key in keep} for name, number in self.numbers.items()}
         before: dict[str, Any] = dict((last or {}).get("earlier_recordings", {}))
         for name, one in (last or {}).get("recordings", {}).items():
             before[one["id"]] = {"name": name, **one}

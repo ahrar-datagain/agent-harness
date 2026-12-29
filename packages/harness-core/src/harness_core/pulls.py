@@ -79,7 +79,7 @@ def left(state: Path) -> dict[str, list[float]]:
     def fits(both: object) -> bool:
         if not isinstance(both, list) or len(times := cast(list[object], both)) != 2:
             return False
-        return all(type(one) in (int, float) and abs(cast(float, one)) <= FOR_GOOD for one in times)  # fmt: skip
+        return all(type(one) in (int, float) and abs(cast(float, one)) <= FOR_GOOD for one in times)
 
     if not isinstance(said, dict) or not all(map(fits, cast(Row, said).values())):
         raise ValueError(f"{left_file(state)} is damaged")
@@ -104,9 +104,7 @@ def hearer(all_: World, row: Row) -> tuple[Address | None, str]:
     from harness_core import threads
 
     linked = all_.linked.get(row["url"])
-    ways = [
-        (threads.follow(all_.moved, address(who)), kind) for who, kind in linked or ()
-    ]
+    ways = [(threads.follow(all_.moved, address(who)), kind) for who, kind in linked or ()]
 
     def latest(of: Collection[Address]) -> Address | None:
         there = [who for who in of if _open(all_, who)]
@@ -114,22 +112,11 @@ def hearer(all_: World, row: Row) -> tuple[Address | None, str]:
 
     if who := latest([one for one, kind in ways if kind == "thread"]):
         return who, "its thread"
-    same = [
-        who
-        for who, about in all_.people.items()
-        if about["own"]
-        and about["branch"] == row["branch"]
-        and row["id"] in about["repos"]
-        and row["id"]
-    ]
+    same = [who for who, about in all_.people.items() if about["own"] and about["branch"] == row["branch"] and row["id"] in about["repos"] and row["id"]]
     if who := latest(same):
         return who, "the thread on its branch"
     above = [one for one, kind in ways if kind == "parent"]
-    above += [
-        threads.follow(all_.moved, (one[0], all_.people[one]["parent"]))
-        for one, _ in ways
-        if one in all_.people
-    ]
+    above += [threads.follow(all_.moved, (one[0], all_.people[one]["parent"])) for one, _ in ways if one in all_.people]
     if who := latest(above):
         return who, "the thread that its closed thread worked for"
     closed = linked is not None
@@ -146,11 +133,7 @@ def tell(
 ) -> Iterator[tuple[str, Row]]:
     ask = "SELECT me, url, at FROM pulls"
     told = {(me, url): at for me, url, at in db.execute(ask).fetchall()}
-    gone = [
-        key
-        for key, at in told.items()
-        if at == READY and neighbours.slot(key[0]) not in lying
-    ]
+    gone = [key for key, at in told.items() if at == READY and neighbours.slot(key[0]) not in lying]
     times = {me: neighbours.read_at(state, me) or now for me in {me for me, _ in gone}}
     told |= {(me, url): times[me] for me, url in gone}
     shown: list[Row] = []
@@ -161,9 +144,7 @@ def tell(
         row = {**row, "left": all_.left.get(url, (0.0, 0.0))}
         who, how = hearer(all_, row)
         title = neighbours.called(all_.people[who]) if who else ""
-        shown.append(
-            {**row, "hears": list(who) if who else [], "how": how, "of": title}
-        )
+        shown.append({**row, "hears": list(who) if who else [], "how": how, "of": title})
         if who and who[0] == here and row["left"][1] <= now:
             key = who[1], url
             at = told.get(key, 0.0)
@@ -172,20 +153,12 @@ def tell(
             told[key] = READY
             lies.add(key)
             yield who[1], {**row, "peer": "", "pull": url, "how": how}
-    keep = [
-        (*key, at)
-        for key, at in told.items()
-        if (key in lies if at == READY else at > now - KEPT_S)
-    ]
+    keep = [(*key, at) for key, at in told.items() if (key in lies if at == READY else at > now - KEPT_S)]
     db.execute("DELETE FROM pulls")
     db.executemany("INSERT INTO pulls(me, url, at) VALUES(?, ?, ?)", keep)
     from harness_core.neighbours_list import keep as remember
 
-    lacks = {
-        id_: why
-        for id_, why in all_.lacks.items()
-        if not 0 <= now - all_.covered.get(id_, 0.0) < OLD_S
-    }
+    lacks = {id_: why for id_, why in all_.lacks.items() if not 0 <= now - all_.covered.get(id_, 0.0) < OLD_S}
     said = {"rows": shown, "holds": all_.holds, "lacks": lacks, "more": all_.more}
     remember(db, now, **{SHOWN: {**said, "covered": all_.covered}})
 
@@ -203,7 +176,7 @@ def _what(row: Row, now: float) -> str:
 def _old(rows: Collection[Row], whose: str) -> list[str]:
     if not (days := [row["old"] for row in rows if row["old"]]):
         return []
-    many = "1 forgotten pull request" if len(days) == 1 else f"{len(days)} forgotten pull requests"  # fmt: skip
+    many = "1 forgotten pull request" if len(days) == 1 else f"{len(days)} forgotten pull requests"
     verb = "is" if len(days) == 1 else "are"
     return [f"{many}{whose} {verb} older than {min(days)} days: `harness radar pulls`."]
 
@@ -221,9 +194,7 @@ def told(things: list[Row], now: float) -> list[str]:
         waits = one["why"][0] in OTHERS
         out.append(f"{whose} {_what(one, now)} {rest if waits else way}")
     if len(things) > MOST:
-        out.append(
-            f"{len(things) - MOST} more pull requests of yours: `harness radar pulls`."
-        )
+        out.append(f"{len(things) - MOST} more pull requests of yours: `harness radar pulls`.")
     return out + _old(old, " of yours")
 
 
@@ -261,10 +232,7 @@ def _of_project(state: Path, ws: Path) -> Row:
     repos: dict[str, Row] = {}
     for id_, its in same.items():
         whys = [why(git) for git in its]
-        name, *also = [
-            threads.one_line((way.parent if way.name == ".git" else way).name, 80)
-            for way in map(Path, its)
-        ]
+        name, *also = [threads.one_line((way.parent if way.name == ".git" else way).name, 80) for way in map(Path, its)]
         repos[id_] = {
             **{"name": name, "also": also, "asked": shown["covered"].get(id_, 0.0)},
             **{"lacks": shown["lacks"].get(id_, "")},
@@ -307,9 +275,7 @@ def _one(row: Row, now: float) -> str:
     return f"{_what(row, now)} {who[:1].upper()}{who[1:]}."
 
 
-def brief(
-    state: Path, found: Row, me: Collection[str], now: float, once: bool
-) -> list[str]:
+def brief(state: Path, found: Row, me: Collection[str], now: float, once: bool) -> list[str]:
     rows: list[Row] = found.get("rows", [])
     if once and rows:
         mine = {(found["here"], one) for one in me}
@@ -318,9 +284,7 @@ def brief(
     old, rows = rows, [row for row in rows if not row["old"]]
     out = [f"Forgotten pull request: {_one(row, now)}" for row in rows[:MOST]]
     if len(rows) > MOST:
-        out.append(
-            f"{len(rows) - MOST} more forgotten pull requests: `harness radar pulls`."
-        )
+        out.append(f"{len(rows) - MOST} more forgotten pull requests: `harness radar pulls`.")
     return out + _old(old, "")
 
 
@@ -361,9 +325,7 @@ def listing(found: Row, now: float) -> list[str]:
         how = "for good" if good else f"until {day_of(row['until'])}"
         out.append(f"  * {row['url']} {neighbours.called(row)} is left alone {how}.")
     if found["rows"]:
-        out.append(
-            "To leave one alone: `harness radar pulls leave URL --until YYYY-MM-DD`, or `--for-good`."
-        )
+        out.append("To leave one alone: `harness radar pulls leave URL --until YYYY-MM-DD`, or `--for-good`.")
     elif not found["left"] and any(one["asked"] for one in found["repos"]):
         out.append("No pull request of ours is forgotten.")
     return out + _numbers(found)
@@ -395,18 +357,10 @@ def _numbers(found: Row) -> list[str]:
     if found["hold"]:
         out.append(f"Pull requests on hold: {found['hold']}")
     if found["nowhere"]:
-        out.append(
-            f"Forgotten pull requests in repositories of no project here: {found['nowhere']}"
-        )
+        out.append(f"Forgotten pull requests in repositories of no project here: {found['nowhere']}")
     if found["more"]:
         out.append(f"Open pull requests that nobody has looked at: {found['more']}")
-    out += [
-        f"Pull requests of {one['name']} are not looked at: {one['lacks']}"
-        for one in found["repos"]
-        if one["lacks"]
-    ]
+    out += [f"Pull requests of {one['name']} are not looked at: {one['lacks']}" for one in found["repos"] if one["lacks"]]
     if found["damaged"]:
-        out.append(
-            f"Which ones are to be left alone cannot be read: {found['damaged']}"
-        )
+        out.append(f"Which ones are to be left alone cannot be read: {found['damaged']}")
     return out

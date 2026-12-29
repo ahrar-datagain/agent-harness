@@ -24,9 +24,7 @@ def due(since: float, now: float) -> bool:
     return age > disk.LATE_S or night and not 0 <= age <= _AGAIN_S
 
 
-def hourly(
-    config: paths.HarnessPaths, now: Callable[[], float] = time.time
-) -> dict[str, Any] | None:
+def hourly(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> dict[str, Any] | None:
     said = disk.read(config)
     with suppress(OSError, HarnessError):
         said = disk.note(config, now())
@@ -79,7 +77,4 @@ def remove(config: paths.HarnessPaths) -> bool:
 
 
 def shown() -> str:
-    return "\n".join(
-        f"# {shlex.quote(str(folder() / name))}\n{text}"
-        for name, text in units().items()
-    )
+    return "\n".join(f"# {shlex.quote(str(folder() / name))}\n{text}" for name, text in units().items())

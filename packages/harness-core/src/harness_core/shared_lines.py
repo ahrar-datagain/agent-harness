@@ -48,34 +48,20 @@ def _ours(repo: Path, urls: list[tuple[str, str]] | None = None) -> _Here:
     names = shared.line_names(repo)
     refs = shared.tracking(repo, *names, *map(_twin, names))
     twins = {name: refs[_twin(name)] for name in names if _twin(name) in refs}
-    ours = {
-        name: refs.get(name, "")
-        for name in names
-        if refs.get(name) == twins.get(name) and refs.get(name) != ""
-    }
+    ours = {name: refs.get(name, "") for name in names if refs.get(name) == twins.get(name) and refs.get(name) != ""}
     separate = names - ours.keys()
     existing = {name: refs[name] for name in separate if refs.get(name)}
-    return _Here(
-        repo, ours, existing, twins, shared.copied_lines(repo, existing, urls=urls)
-    )
+    return _Here(repo, ours, existing, twins, shared.copied_lines(repo, existing, urls=urls))
 
 
 def _choose(local: _Here, row: Row, stays: list[str]) -> dict[str, str]:
     offered: dict[str, str] = row["tips"]
-    tips = {
-        name: oid
-        for name, oid in offered.items()
-        if name in local.ours and oid != local.ours[name]
-    }
+    tips = {name: oid for name, oid in offered.items() if name in local.ours and oid != local.ours[name]}
     for ref, oid in local.existing.items():
         if ref not in offered:
             continue
         mark = local.logs.get(ref)
-        if (
-            mark
-            and mark == row.get("copies", {}).get(ref)
-            and local.twins.get(ref) != ""
-        ):
+        if mark and mark == row.get("copies", {}).get(ref) and local.twins.get(ref) != "":
             tips[ref] = offered[ref]
             continue
         count = row.get("behind", {}).get(ref)
@@ -85,9 +71,7 @@ def _choose(local: _Here, row: Row, stays: list[str]) -> dict[str, str]:
         elif type(count) is int:
             reason = f"{count} commit{'s' if count != 1 else ''} behind"
         label = ref.removeprefix(parity.REMOTE)
-        stays.append(
-            shared.plain(f"{local.repo.name}: {label} stays at {oid[:12]} ({reason})")
-        )
+        stays.append(shared.plain(f"{local.repo.name}: {label} stays at {oid[:12]} ({reason})"))
     return tips
 
 
@@ -99,20 +83,13 @@ def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
             raise No("a published name just changed here")
         if ahead:
             short = name.removeprefix(parity.REMOTE)
-            result["why"].append(
-                shared.plain(
-                    f"{repo.name}: {short} was rewritten or went back. Kept {oid[:12]}."
-                )
-            )
+            result["why"].append(shared.plain(f"{repo.name}: {short} was rewritten or went back. Kept {oid[:12]}."))
             del tips[name]
     adopting = tips.keys() & local.existing.keys()
     current = _ours(repo)
     for ref in tips:
         if ref in adopting:
-            same = (
-                current.existing.get(ref) == old[ref]
-                and current.logs.get(ref) == local.logs[ref]
-            )
+            same = current.existing.get(ref) == old[ref] and current.logs.get(ref) == local.logs[ref]
         else:
             same = current.ours.get(ref) == old[ref]
         if not same or current.twins.get(ref) != local.twins.get(ref):
@@ -125,16 +102,12 @@ def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
         else:
             orders.append(f"update {ref} {oid} {old[ref] or empty}")
         orders.append(f"update {_twin(ref)} {oid} {local.twins.get(ref, empty)}")
-    shared_git.update(
-        repo, (word for order in orders for word in ("option no-deref", order))
-    )
+    shared_git.update(repo, (word for order in orders for word in ("option no-deref", order)))
     result["moved"] += sum(oid != old[ref] for ref, oid in tips.items())
     result["adopted"] += len(adopting)
 
 
-def _visit(
-    config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path], result: Row
-) -> None:
+def _visit(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path], result: Row) -> None:
     why: list[str] = result["why"]
     ask: Row = {}
     here: dict[str, _Here] = {}
@@ -169,10 +142,7 @@ def _visit(
                 greeted = True
                 batches.append(batch)
                 continue
-            why.extend(
-                shared.plain(f"{here[k].repo.name} cannot be read there")
-                for k in answer["unread"]
-            )
+            why.extend(shared.plain(f"{here[k].repo.name} cannot be read there") for k in answer["unread"])
             used = False
             for key, row in answer["lines"].items():
                 local = here[key]
@@ -180,21 +150,11 @@ def _visit(
                 try:
                     stays: list[str] = []
                     tips = _choose(local, row, stays)
-                    if key not in batch or not all(
-                        OID.fullmatch(oid) and oid.strip("0") for oid in tips.values()
-                    ):
+                    if key not in batch or not all(OID.fullmatch(oid) and oid.strip("0") for oid in tips.values()):
                         raise No("the list of commits cannot be read")
-                    commits = {
-                        oid
-                        for name, oid in tips.items()
-                        if oid != local.existing.get(name)
-                    }
+                    commits = {oid for name, oid in tips.items() if oid != local.existing.get(name)}
                     missing = commits.difference(own_changes.here(repo, commits))
-                    anew = (
-                        bool(commits)
-                        and not missing
-                        and not shared_get.complete(repo, commits)
-                    )
+                    anew = bool(commits) and not missing and not shared_get.complete(repo, commits)
                     if anew:
                         missing = commits
                     if missing and used:
@@ -210,17 +170,8 @@ def _visit(
                             if missing and not shared_get.complete(repo, commits):
                                 raise No("what came is not whole")
                             _move(local, tips, result)
-                    known = {
-                        name: oid for name, oid in (local.ours | tips).items() if oid
-                    }
-                    if (
-                        known
-                        and len(why) == before
-                        and key not in answer["unread"]
-                        and all(
-                            row["tips"].get(name) == oid for name, oid in known.items()
-                        )
-                    ):
+                    known = {name: oid for name, oid in (local.ours | tips).items() if oid}
+                    if known and len(why) == before and key not in answer["unread"] and all(row["tips"].get(name) == oid for name, oid in known.items()):
                         result["repos"][stores[key]] = {
                             "ok": True,
                             "at": time.time(),
@@ -235,9 +186,7 @@ def due(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path]) ->
     if 0 <= time.time() - previous.get("at", 0) < EVERY_S:
         return
     last = previous.get("repos", {})
-    checked = {
-        str(git): {**last[str(git)], "ok": False} for git in repos if str(git) in last
-    }
+    checked = {str(git): {**last[str(git)], "ok": False} for git in repos if str(git) in last}
     result: Row = {"moved": 0, "adopted": 0, "stays": [], "why": [], "repos": checked}
     try:
         _visit(config, place, repos, result)

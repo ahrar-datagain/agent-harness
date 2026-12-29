@@ -67,16 +67,14 @@ def writing(state: Path) -> Generator[sqlite3.Connection]:
 
 def spend(db: sqlite3.Connection, tokens: int, now: float) -> None:
     day = time.strftime("%Y-%m-%d", time.gmtime(now))
-    db.execute("INSERT INTO costs(day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens", (day, tokens))  # fmt: skip
+    db.execute("INSERT INTO costs(day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens", (day, tokens))
 
 
 def packed(moment: dict[str, Any]) -> bytes:
     return zlib.compress(json.dumps(moment, ensure_ascii=False).encode())
 
 
-def moments(
-    db: sqlite3.Connection, ids: Iterable[str] | None = None
-) -> list[dict[str, Any]]:
+def moments(db: sqlite3.Connection, ids: Iterable[str] | None = None) -> list[dict[str, Any]]:
     ask = "SELECT data, kind, about, quote, why FROM moments"
     if ids is None:
         rows = db.execute(f"{ask} ORDER BY at, id")
@@ -98,7 +96,7 @@ def tidy(state: Path, db: sqlite3.Connection, now: float) -> None:
     unjudge(state, old[0])
     for table in ("steps", "shown", "moments", "trials"):
         db.execute(f"DELETE FROM {table} WHERE at < ?", old)
-    db.execute("DELETE FROM answers WHERE trial NOT IN (SELECT id FROM trials) OR moment NOT IN (SELECT id FROM moments)")  # fmt: skip
+    db.execute("DELETE FROM answers WHERE trial NOT IN (SELECT id FROM trials) OR moment NOT IN (SELECT id FROM moments)")
 
 
 def unjudge(state: Path, before: float = math.inf) -> None:

@@ -40,11 +40,7 @@ def environment() -> str:
     home = paths.resolve().home
     now = {**os.environ, "T3CODE_HOME": str(paths.t3_home(home=home))}
     env = {"PATH": f"{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin"}
-    env |= {
-        name: value
-        for name, usual in _PASSED_ON.items()
-        if (value := now.get(name)) and Path(value) != home / usual
-    }
+    env |= {name: value for name, usual in _PASSED_ON.items() if (value := now.get(name)) and Path(value) != home / usual}
     return "".join(f"Environment={quoted(f'{k}={v}')}\n" for k, v in env.items())
 
 
@@ -77,10 +73,7 @@ def asks(what: Literal["enabled", "active"], unit: str) -> str:
 
 
 def lasting(files: Mapping[str, str]) -> dict[str, list[str]]:
-    return {
-        name: [x for x in text.splitlines() if not x.startswith("Environment=")]
-        for name, text in files.items()
-    }
+    return {name: [x for x in text.splitlines() if not x.startswith("Environment=")] for name, text in files.items()}
 
 
 class Stays(NamedTuple):
@@ -152,12 +145,7 @@ class Stays(NamedTuple):
 
 def places(files: Mapping[str, str]) -> dict[str, list[str]]:
     return {
-        name: sorted(
-            x
-            for x in text.splitlines()
-            if x.startswith("Environment=") and not x.startswith('Environment="PATH=')
-        )
-        for name, text in files.items()
+        name: sorted(x for x in text.splitlines() if x.startswith("Environment=") and not x.startswith('Environment="PATH=')) for name, text in files.items()
     }
 
 
@@ -188,9 +176,7 @@ class Timer(NamedTuple):
             found[name] = text
         return found
 
-    def state(
-        self, wanted: Mapping[str, str]
-    ) -> Literal["none", "old", "elsewhere", "off", "ok"]:
+    def state(self, wanted: Mapping[str, str]) -> Literal["none", "old", "elsewhere", "off", "ok"]:
         present = self.present()
         if not present:
             return "none"

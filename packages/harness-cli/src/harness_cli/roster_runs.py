@@ -8,8 +8,7 @@ from harness_core.errors import HarnessError
 
 ACTIONS = ("sync", "reconcile")
 _TERMINAL = (
-    "Run harness roster reconcile from a terminal before the first new T3 run on the replacement. "
-    "Asking a T3 agent there adds a run and prevents a match."
+    "Run harness roster reconcile from a terminal before the first new T3 run on the replacement. Asking a T3 agent there adds a run and prevents a match."
 )
 
 
@@ -32,8 +31,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         if name == "reconcile":
             sub.description = "Check that the entire local run history matches a replacement T3 database."
             sub.epilog = (
-                _TERMINAL
-                + " A cancellation before start, a missing list of models that "
+                _TERMINAL + " A cancellation before start, a missing list of models that "
                 "answered or an unanswered failure older than two days can prevent proof."
             )
             sub.add_argument(
@@ -47,9 +45,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
 def _act(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "reconcile":
         result = selection.reconcile(apply=args.apply)
-        result["hint"] = _reconcile_hint(
-            needs_apply=not result["applied"] and not result["already_bound"]
-        )
+        result["hint"] = _reconcile_hint(needs_apply=not result["applied"] and not result["already_bound"])
         return result
     result = selection.sync()
     if not result["more"]:
@@ -85,17 +81,9 @@ def refusal(run: dict[str, Any]) -> str:
 
 def _show(result: dict[str, Any]) -> None:
     if "matched" in result:
-        what = (
-            "Already bound"
-            if result["already_bound"]
-            else "Binding changed"
-            if result["applied"]
-            else "Check only"
-        )
+        what = "Already bound" if result["already_bound"] else "Binding changed" if result["applied"] else "Check only"
         runs = result["runs"]
-        print(
-            f"{what} · {runs} matching run{'s' if runs != 1 else ''}. {result['hint']}"
-        )
+        print(f"{what} · {runs} matching run{'s' if runs != 1 else ''}. {result['hint']}")
         return
     print(f"Source {result['source']}")
     print(f"Last sync page · rows not accepted: {result['rows_not_accepted']}")
@@ -105,16 +93,10 @@ def _show(result: dict[str, Any]) -> None:
         print(f"Refused runs in total {result['refused']['count']}")
     if unread := result.get("unread"):
         for row in unread["lines"]:
-            print(
-                f"No advice reads {row['instance']}/{row['line']} · {row['runs']} runs lost to it · asked for {row['asked']}"
-            )
+            print(f"No advice reads {row['instance']}/{row['line']} · {row['runs']} runs lost to it · asked for {row['asked']}")
         if unread["unchecked"]:
-            print(
-                f"Names of {unread['unchecked']} runs not checked. T3's model list is unavailable."
-            )
-    print(
-        f"{result['runs']} retained · {result['unknown']} unknown status · {result['missing']} missing · {result['pruned']} retired"
-    )
+            print(f"Names of {unread['unchecked']} runs not checked. T3's model list is unavailable.")
+    print(f"{result['runs']} retained · {result['unknown']} unknown status · {result['missing']} missing · {result['pruned']} retired")
     if result["more"]:
         print("More pages pending. Run harness roster sync again.")
     if result["newer_host"]:
@@ -168,12 +150,7 @@ def _reconcile_hint(code: str = "", *, needs_apply: bool = False) -> str:
                 return "Run harness roster reconcile --apply in the terminal before any new T3 run."
             return "Run harness roster sync to refresh the record."
         with selection.store(binding=True, wait=0.25) as db:
-            if (
-                code == "selection_schema"
-                and db.execute(
-                    "SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') LIMIT 1"
-                ).fetchone()
-            ):
+            if code == "selection_schema" and db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') LIMIT 1").fetchone():
                 return _STORE_HINTS[code]
             state = db.execute("SELECT host,salt FROM state WHERE id=1").fetchone()
             if state is None:

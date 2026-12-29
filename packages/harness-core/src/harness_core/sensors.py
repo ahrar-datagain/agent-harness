@@ -71,9 +71,7 @@ _IO_ATTRS: Final[frozenset[str]] = frozenset(
         "urlopen",
     }
 )
-_IO_HTTP_RECEIVERS: Final[frozenset[str]] = frozenset(
-    {"requests", "httpx", "client", "http", "session", "redis", "cache", "s3", "sqs"}
-)
+_IO_HTTP_RECEIVERS: Final[frozenset[str]] = frozenset({"requests", "httpx", "client", "http", "session", "redis", "cache", "s3", "sqs"})
 _IO_HTTP_METHODS: Final[frozenset[str]] = frozenset(
     {
         "get",
@@ -108,9 +106,7 @@ _IGNORE_TENANT_LITERALS: Final[frozenset[str]] = frozenset(
         "test",
     }
 )
-_BROAD_GIT_RE: Final = re.compile(
-    r"\bgit\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|reset\s+--hard|checkout\s+--\s+\.|restore\s+\.(?:\s|$)|clean\s+-[a-zA-Z]*f)"
-)
+_BROAD_GIT_RE: Final = re.compile(r"\bgit\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|reset\s+--hard|checkout\s+--\s+\.|restore\s+\.(?:\s|$)|clean\s+-[a-zA-Z]*f)")
 
 
 @dataclass(frozen=True)
@@ -186,17 +182,9 @@ def load_config(workspace: Path) -> SensorConfig:
         return SensorConfig()
     typed = cast(dict[str, Any], raw)
     disabled_raw = typed.get("disabled_rules", [])
-    disabled: frozenset[str] = (
-        frozenset(str(r) for r in cast(list[Any], disabled_raw) if isinstance(r, str))
-        if isinstance(disabled_raw, list)
-        else frozenset()
-    )
+    disabled: frozenset[str] = frozenset(str(r) for r in cast(list[Any], disabled_raw) if isinstance(r, str)) if isinstance(disabled_raw, list) else frozenset()
     ignore_raw = typed.get("ignore_globs", [])
-    ignores: tuple[str, ...] = (
-        tuple(str(g) for g in cast(list[Any], ignore_raw) if isinstance(g, str))
-        if isinstance(ignore_raw, list)
-        else ()
-    )
+    ignores: tuple[str, ...] = tuple(str(g) for g in cast(list[Any], ignore_raw) if isinstance(g, str)) if isinstance(ignore_raw, list) else ()
     check_tests = bool(typed.get("check_tests", False))
     return SensorConfig(
         disabled_rules=disabled,
@@ -226,14 +214,10 @@ def _is_test_path(rel: str) -> bool:
     )
 
 
-def _has_inline_allow(
-    lines: Sequence[str], lineno: int, marker: str, *, require_reason: bool = False
-) -> bool:
+def _has_inline_allow(lines: Sequence[str], lineno: int, marker: str, *, require_reason: bool = False) -> bool:
     for idx in (lineno - 1, lineno - 2):
         if 0 <= idx < len(lines) and marker in lines[idx]:
-            if not require_reason or re.search(
-                r"#\s*" + re.escape(marker) + r"\s+\S", lines[idx]
-            ):
+            if not require_reason or re.search(r"#\s*" + re.escape(marker) + r"\s+\S", lines[idx]):
                 return True
     return False
 
@@ -259,10 +243,7 @@ def _is_silent_body(body: Sequence[ast.stmt]) -> bool:
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
             if stmt.value.value is Ellipsis or isinstance(stmt.value.value, str):
                 continue
-        if isinstance(stmt, ast.Return) and (
-            stmt.value is None
-            or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)
-        ):
+        if isinstance(stmt, ast.Return) and (stmt.value is None or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)):
             continue
         return False
     return True
@@ -277,10 +258,7 @@ def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
     ):
         return True
     if isinstance(handler.type, ast.Tuple):
-        return any(
-            isinstance(elt, ast.Name) and elt.id in ("Exception", "BaseException")
-            for elt in handler.type.elts
-        )
+        return any(isinstance(elt, ast.Name) and elt.id in ("Exception", "BaseException") for elt in handler.type.elts)
     return False
 
 
@@ -314,18 +292,10 @@ def _scan_python(
         and not {"docs", "evals", ".harness-evals"}.intersection(rel.lower().split("/"))
         and re.search(r"(?:^|/)src/harness_[a-z0-9_]+/", rel) is not None
     )
-    check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
-    check_silent = "arch.silent_except" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
-    check_tenant = "arch.hardcoded_customer_branch" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
-    check_thread = "arch.raw_thread_equality" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
+    check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
+    check_silent = "arch.silent_except" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
+    check_tenant = "arch.hardcoded_customer_branch" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
+    check_thread = "arch.raw_thread_equality" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
 
     class Visitor(ast.NodeVisitor):
         diagnostic = False
@@ -341,12 +311,7 @@ def _scan_python(
                 self.generic_visit(node)
 
         def visit_Constant(self, node: ast.Constant) -> None:
-            if (
-                check_model
-                and isinstance(node.value, str)
-                and node.lineno not in self.reported_model_lines
-                and _MODEL_VERSION.search(node.value)
-            ):
+            if check_model and isinstance(node.value, str) and node.lineno not in self.reported_model_lines and _MODEL_VERSION.search(node.value):
                 self.reported_model_lines.add(node.lineno)
                 findings.append(
                     SensorFinding(
@@ -417,9 +382,7 @@ def _scan_python(
                 if (
                     io_name is not None
                     and node.lineno not in self.reported_loop_lines
-                    and not _has_inline_allow(
-                        lines, node.lineno, "harness: allow-loop-io"
-                    )
+                    and not _has_inline_allow(lines, node.lineno, "harness: allow-loop-io")
                     and any(loops.per_row(one, node, self.scope) for one in self.loops)
                 ):
                     self.reported_loop_lines.add(node.lineno)
@@ -441,8 +404,7 @@ def _scan_python(
             if (isinstance(func, ast.Name) and func.id == "print") or (
                 isinstance(func, ast.Attribute)
                 and last_name(func.value) in {"logger", "logging", "log"}
-                and func.attr
-                in {"debug", "info", "warning", "error", "exception", "critical"}
+                and func.attr in {"debug", "info", "warning", "error", "exception", "critical"}
             ):
                 self.diagnostic = True
             self.generic_visit(node)
@@ -452,9 +414,7 @@ def _scan_python(
             if check_thread and not self.diagnostic:
                 left = node.left
                 for op, right in zip(node.ops, node.comparators, strict=True):
-                    if isinstance(op, (ast.Eq, ast.NotEq)) and (
-                        _raw_actor_id(left) or _raw_actor_id(right)
-                    ):
+                    if isinstance(op, (ast.Eq, ast.NotEq)) and (_raw_actor_id(left) or _raw_actor_id(right)):
                         line = left.lineno
                         if not _has_inline_allow(
                             lines,
@@ -481,9 +441,7 @@ def _scan_python(
                 check_silent
                 and _is_broad_handler(node)
                 and _is_silent_body(node.body)
-                and not _has_inline_allow(
-                    lines, node.lineno, "harness: allow-silent-except"
-                )
+                and not _has_inline_allow(lines, node.lineno, "harness: allow-silent-except")
             ):
                 findings.append(
                     SensorFinding(
@@ -503,9 +461,7 @@ def _scan_python(
         def visit_If(self, node: ast.If) -> None:
             if check_tenant and isinstance(node.test, ast.Compare):
                 cmp = node.test
-                if len(cmp.ops) == 1 and isinstance(
-                    cmp.ops[0], (ast.Eq, ast.NotEq, ast.In)
-                ):
+                if len(cmp.ops) == 1 and isinstance(cmp.ops[0], (ast.Eq, ast.NotEq, ast.In)):
                     lhs_name = last_name(cmp.left)
                     if lhs_name and _TENANT_VAR_RE.search(lhs_name):
                         rhs = cmp.comparators[0]
@@ -514,18 +470,10 @@ def _scan_python(
                             literals.append(rhs.value)
                         elif isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
                             for elt in rhs.elts:
-                                if isinstance(elt, ast.Constant) and isinstance(
-                                    elt.value, str
-                                ):
+                                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
                                     literals.append(elt.value)
-                        suspicious = [
-                            lit
-                            for lit in literals
-                            if lit.strip().lower() not in _IGNORE_TENANT_LITERALS
-                        ]
-                        if suspicious and not _has_inline_allow(
-                            lines, node.lineno, "harness: allow-tenant-branch"
-                        ):
+                        suspicious = [lit for lit in literals if lit.strip().lower() not in _IGNORE_TENANT_LITERALS]
+                        if suspicious and not _has_inline_allow(lines, node.lineno, "harness: allow-tenant-branch"):
                             findings.append(
                                 SensorFinding(
                                     rule="arch.hardcoded_customer_branch",
@@ -533,8 +481,7 @@ def _scan_python(
                                     line=node.lineno,
                                     message=f"Hardcoded customer/tenant comparison on '{lhs_name}'.",
                                     fix=(
-                                        "Replace customer-specific branches with a validated, "
-                                        "database-backed setting applied through shared code in its scope."
+                                        "Replace customer-specific branches with a validated, database-backed setting applied through shared code in its scope."
                                     ),
                                 )
                             )
@@ -545,9 +492,7 @@ def _scan_python(
 
 
 def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
-    if "arch.broad_git_stage" in cfg.disabled_rules or (
-        not cfg.check_tests and _is_test_path(rel)
-    ):
+    if "arch.broad_git_stage" in cfg.disabled_rules or (not cfg.check_tests and _is_test_path(rel)):
         return []
     findings: list[SensorFinding] = []
     lines = text.splitlines()
@@ -555,19 +500,14 @@ def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
         stripped = line.strip()
         if stripped.startswith("#"):
             continue
-        if _BROAD_GIT_RE.search(line) and not _has_inline_allow(
-            lines, idx, "harness: allow-broad-git"
-        ):
+        if _BROAD_GIT_RE.search(line) and not _has_inline_allow(lines, idx, "harness: allow-broad-git"):
             findings.append(
                 SensorFinding(
                     rule="arch.broad_git_stage",
                     path=rel,
                     line=idx,
                     message="Broad git command risks sweeping up or discarding neighbor work in a shared checkout.",
-                    fix=(
-                        "Use path-scoped git commands ('git add -- <paths>'). "
-                        "For isolated temp repos, annotate with '# harness: allow-broad-git <reason>'."
-                    ),
+                    fix=("Use path-scoped git commands ('git add -- <paths>'). For isolated temp repos, annotate with '# harness: allow-broad-git <reason>'."),
                 )
             )
     return findings
@@ -594,14 +534,8 @@ def _scan(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
         ]
 
 
-def idle_marks(
-    rel: str, text: str, comments: Iterable[tuple[int, str]], cfg: SensorConfig
-) -> list[SensorFinding]:
-    marks = [
-        (first + said.count("\n", 0, one.start()), one[1])
-        for first, said in comments
-        for one in _MARK.finditer(said)
-    ]
+def idle_marks(rel: str, text: str, comments: Iterable[tuple[int, str]], cfg: SensorConfig) -> list[SensorFinding]:
+    marks = [(first + said.count("\n", 0, one.start()), one[1]) for first, said in comments for one in _MARK.finditer(said)]
     if not marks or IDLE in cfg.disabled_rules:
         return []
     if rel.endswith(".py"):
@@ -618,8 +552,8 @@ def idle_marks(
         rule = _ALLOWS.get(name)
         if rule in cfg.disabled_rules or {(rule, line), (rule, line + 1)} & red:
             continue
-        why = f"`{rule}` finds nothing on its line or the one below" if rule else "no check knows it"  # fmt: skip
-        found.append(SensorFinding(IDLE, rel, line, f"`harness: allow-{name}` allows nothing here: {why}.", "Take the mark out."))  # fmt: skip
+        why = f"`{rule}` finds nothing on its line or the one below" if rule else "no check knows it"
+        found.append(SensorFinding(IDLE, rel, line, f"`harness: allow-{name}` allows nothing here: {why}.", "Take the mark out."))
     return found
 
 
@@ -669,9 +603,7 @@ def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
     return rev, downs, unread["revision"] or unread["down_revision"]
 
 
-def parse_alembic_source(
-    text: str, filename: str = "<migration>"
-) -> tuple[str | None, tuple[str, ...]]:
+def parse_alembic_source(text: str, filename: str = "<migration>") -> tuple[str | None, tuple[str, ...]]:
     try:
         tree = ast.parse(text, filename=filename)
     except SyntaxError:
@@ -865,18 +797,8 @@ def scan_alembic_dirs(
             rel_dir = folder.resolve().relative_to(ws).as_posix()
         except ValueError:
             rel_dir = str(folder)
-        if (
-            check_multi
-            and len(graph.heads) > 1
-            and (
-                not advisory
-                or any(graph.revisions[h].path.name in touched_set for h in graph.heads)
-            )
-        ):
-            labeled = [
-                f"{h}[untracked]" if graph.revisions[h].untracked else h
-                for h in graph.heads[:6]
-            ]
+        if check_multi and len(graph.heads) > 1 and (not advisory or any(graph.revisions[h].path.name in touched_set for h in graph.heads)):
+            labeled = [f"{h}[untracked]" if graph.revisions[h].untracked else h for h in graph.heads[:6]]
             findings.append(
                 SensorFinding(
                     rule="arch.alembic_multi_head",
@@ -897,10 +819,7 @@ def scan_alembic_dirs(
                     parent_obj = graph.revisions.get(parent_rev)
                     if parent_obj is None or not parent_obj.untracked:
                         continue
-                    if (
-                        parent_obj.path.name in touched_set
-                        or parent_obj.path.name in graph.origin_names
-                    ):
+                    if parent_obj.path.name in touched_set or parent_obj.path.name in graph.origin_names:
                         continue
                     try:
                         rel_path = rev_obj.path.resolve().relative_to(ws).as_posix()
@@ -944,11 +863,7 @@ def scan_paths(
         if not full.is_file() or full.is_symlink():
             continue
         parts = rel.split("/")
-        if (
-            len(parts) >= 3
-            and parts[-2] == "versions"
-            and parts[-3] in ("alembic", "migrations")
-        ):
+        if len(parts) >= 3 and parts[-2] == "versions" and parts[-3] in ("alembic", "migrations"):
             alembic_dirs.add(full.parent)
             touched_migrations.append(rel)
         if CLASH not in cfg.disabled_rules:

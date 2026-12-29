@@ -25,7 +25,7 @@ def keep_in(*free: str) -> None:
         bad |= call(_FREE, rules, 1, struct.pack("=Qi", kinds, at), 0) != 0
         os.close(at)
     if bad or ctypes.CDLL(None).prctl(38, 1, 0, 0, 0) or call(_KEEP, rules, 0):
-        sys.exit("This program can't be kept inside of its folder, so it wasn't started.")  # fmt: skip
+        sys.exit("This program can't be kept inside of its folder, so it wasn't started.")
 
 
 def main(folder: str, which: str, *words: str) -> None:

@@ -21,7 +21,7 @@ def share(part: int, whole: int) -> tuple[float, float]:
     return max(0.0, middle - wide), min(1.0, middle + wide)
 
 
-def drawn[T](cases: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> tuple[float, float] | None:  # fmt: skip
+def drawn[T](cases: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> tuple[float, float] | None:
     if len(cases) < 2:
         return None
     dice, found = random.Random(len(cases)), list[float]()
@@ -34,7 +34,7 @@ def drawn[T](cases: Sequence[T], value: Callable[[Sequence[T]], float | None]) -
     return found[int(len(found) * 0.025)], found[int(len(found) * 0.975)]
 
 
-def shuffled[T](before: Sequence[T], now: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> float | None:  # fmt: skip
+def shuffled[T](before: Sequence[T], now: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> float | None:
     old, new = value(before), value(now)
     if old is None or new is None:
         return None
@@ -61,19 +61,19 @@ def signs(gains: Sequence[float]) -> float:
         as_far, many = sum(one >= seen for one in sums), len(sums)
     else:
         dice, many = random.Random(len(sizes)), 5 * _DRAWS
-        as_far = sum(sum(size if dice.random() < 0.5 else -size for size in sizes) >= seen for _ in range(many))  # fmt: skip
+        as_far = sum(sum(size if dice.random() < 0.5 else -size for size in sizes) >= seen for _ in range(many))
         as_far += 1
         many += 1
     return as_far / many if whole > 0 else -as_far / many
 
 
-def swapped[T](one: Sequence[T], other: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> float | None:  # fmt: skip
+def swapped[T](one: Sequence[T], other: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> float | None:
     if len(one) + len(other) <= _EXACT:
         return shuffled(one, other, value)
     old, new = value(one), value(other)
     if old is None or new is None or old == new:
         return None
-    all_, dice, as_far, many = [*one, *other], random.Random(len(one) * 1000 + len(other)), 1, 1  # fmt: skip
+    all_, dice, as_far, many = [*one, *other], random.Random(len(one) * 1000 + len(other)), 1, 1
     for _ in range(_DRAWS):
         dice.shuffle(all_)
         a, b = value(all_[: len(one)]), value(all_[len(one) :])
@@ -94,7 +94,14 @@ class Sums(NamedTuple):
     @classmethod
     def of(cls, cases: Iterable[tuple[int, int]]) -> Self:
         rows = [(n, got) for n, got in cases if n]
-        return cls(len(rows), sum(n for n, _ in rows), sum(n * n for n, _ in rows), sum(got for _, got in rows), sum(got * got for _, got in rows), sum(n * got for n, got in rows))  # fmt: skip
+        return cls(
+            len(rows),
+            sum(n for n, _ in rows),
+            sum(n * n for n, _ in rows),
+            sum(got for _, got in rows),
+            sum(got * got for _, got in rows),
+            sum(n * got for n, got in rows),
+        )
 
     def plus(self, other: Sums) -> Sums:
         return Sums(*(a + b for a, b in zip(self, other, strict=True)))
@@ -117,6 +124,6 @@ def always(one: Sums, other: Sums, matters: float) -> tuple[float, float]:
     if not math.isfinite(wide) or not mix:
         return -math.inf, math.inf
     wide = max(wide, 1e-12)
-    half = math.sqrt(2 * wide * (wide + mix) / mix * (math.log(20) + math.log((wide + mix) / wide) / 2))  # fmt: skip
+    half = math.sqrt(2 * wide * (wide + mix) / mix * (math.log(20) + math.log((wide + mix) / wide) / 2))
     middle = other.rate - one.rate
     return middle - half, middle + half

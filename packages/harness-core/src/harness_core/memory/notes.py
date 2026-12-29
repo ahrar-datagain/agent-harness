@@ -20,18 +20,14 @@ MAX_CITES: Final = 64
 HEAD_BYTES: Final = 64 * 1024
 
 _LABEL: Final = re.compile(r"^\W*(SUPERSEDED|OBSOLETE|RETIRED|ARCHIVED|DEPRECATED)\b")
-_CREDENTIAL_WORDS: Final = re.compile(
-    r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I
-)
+_CREDENTIAL_WORDS: Final = re.compile(r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I)
 _FIELD: Final = re.compile(r"^([ \t]*)([A-Za-z_][\w-]*):[ \t]*(.*)$")
 _CLOSE: Final = re.compile(r"---[ \t]*")
 _HEADING: Final = re.compile(r"#{1,6}[ \t]+(.+?)[ \t]*")
 _MD_LINK: Final = re.compile(r"\]\(<?([^)>#\s]+\.md)>?(?:#[^)]*)?\)")
 _WIKI: Final = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 _URL: Final = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+")
-_PATH: Final = re.compile(
-    r"(?<![\w/.~-])((?:~/|\.{1,2}/|/)?(?:[\w.@+-]+/)+[\w.@+-]*[\w@+-]\.[A-Za-z][A-Za-z0-9]{0,7})(?![\w/-])"
-)
+_PATH: Final = re.compile(r"(?<![\w/.~-])((?:~/|\.{1,2}/|/)?(?:[\w.@+-]+/)+[\w.@+-]*[\w@+-]\.[A-Za-z][A-Za-z0-9]{0,7})(?![\w/-])")
 _BARE: Final = re.compile(r"`([\w@+-][\w.@+-]*\.[A-Za-z][A-Za-z0-9]{0,7})`")
 _TOKEN: Final = re.compile(r"[^\W_]+")
 
@@ -62,9 +58,7 @@ class _Field(NamedTuple):
 def _token_shapes() -> leak.Ruleset:
     from harness_core import leak
 
-    return leak.Ruleset.local(
-        None, classes=frozenset(c for c in leak.ALL_CLASSES if c.startswith("token."))
-    )
+    return leak.Ruleset.local(None, classes=frozenset(c for c in leak.ALL_CLASSES if c.startswith("token.")))
 
 
 def token_shape_hits(text: str) -> list[leak.Hit]:
@@ -140,11 +134,7 @@ def _unquoted(value: str) -> str:
 
 
 def plain(text: str) -> str:
-    return (
-        text
-        if text.isprintable()
-        else "".join(c if c.isprintable() else " " for c in text)
-    )
+    return text if text.isprintable() else "".join(c if c.isprintable() else " " for c in text)
 
 
 def _frontmatter(

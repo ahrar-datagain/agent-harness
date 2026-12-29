@@ -51,9 +51,7 @@ def _linux(home: Path, row: Row, ticks: Row) -> None:
         for line in (proc / "meminfo").read_bytes().splitlines():
             key, _, rest = line.partition(b":")
             if key in (b"MemAvailable", b"MemTotal"):
-                field = (
-                    "memory_free_gb" if key == b"MemAvailable" else "memory_total_gb"
-                )
+                field = "memory_free_gb" if key == b"MemAvailable" else "memory_total_gb"
                 row[field] = round(int(rest.split()[0]) / (1 << 20), 2)
     for field, wait in (
         ("cpu_wait", cpu_wait()),
@@ -98,9 +96,7 @@ def _mac_io(ticks: Row) -> None:
     cf.CFRelease.restype = None
     iterator = ct.c_uint32()
     driver = io.IOServiceMatching(b"IOBlockStorageDriver")
-    if not driver or io.IOServiceGetMatchingServices(
-        0, ptr(driver), ct.byref(iterator)
-    ):
+    if not driver or io.IOServiceGetMatchingServices(0, ptr(driver), ct.byref(iterator)):
         return
     devices: list[int] = []
     read = written = count = ns = 0
@@ -133,16 +129,10 @@ def _mac_io(ticks: Row) -> None:
                     values: list[int] = []
                     for key in keys[1:]:
                         value = cf.CFDictionaryGetValue(ptr(stats), key)
-                        if (
-                            not value
-                            or cf.CFGetTypeID(ptr(value)) != cf.CFNumberGetTypeID()
-                        ):
+                        if not value or cf.CFGetTypeID(ptr(value)) != cf.CFNumberGetTypeID():
                             break
                         n = ct.c_int64()
-                        if (
-                            not cf.CFNumberGetValue(ptr(value), signed64, ct.byref(n))
-                            or n.value < 0
-                        ):
+                        if not cf.CFNumberGetValue(ptr(value), signed64, ct.byref(n)) or n.value < 0:
                             break
                         values.append(n.value)
                     if len(values) != len(keys) - 1:
@@ -181,28 +171,18 @@ def _mac(row: Row, ticks: Row) -> None:
     with suppress(*_MISSING):
         total = ct.c_uint64()
         size = ct.c_size_t(ct.sizeof(total))
-        if not lib.sysctlbyname(
-            b"hw.memsize", ct.byref(total), ct.byref(size), None, 0
-        ):
+        if not lib.sysctlbyname(b"hw.memsize", ct.byref(total), ct.byref(size), None, 0):
             row["memory_total_gb"] = round(total.value / _GIB, 2)
     port = lib.mach_host_self()
     try:
         data = (ct.c_uint32 * 15)()
         count = ct.c_uint32(4)
-        if (
-            not lib.host_statistics(port, _HOST_CPU_LOAD_INFO, data, ct.byref(count))
-            and count.value == 4
-        ):
+        if not lib.host_statistics(port, _HOST_CPU_LOAD_INFO, data, ct.byref(count)) and count.value == 4:
             ticks["cpu"] = [sum(data[:4]), data[2]]
         count.value = len(data)
-        if (
-            not lib.host_statistics(port, _HOST_VM_INFO, data, ct.byref(count))
-            and count.value >= 3
-        ):
+        if not lib.host_statistics(port, _HOST_VM_INFO, data, ct.byref(count)) and count.value >= 3:
             # Speculative pages are in the free ones already: https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/vm_statistics.h
-            row["memory_free_gb"] = round(
-                (data[0] + data[2]) * os.sysconf("SC_PAGE_SIZE") / _GIB, 2
-            )
+            row["memory_free_gb"] = round((data[0] + data[2]) * os.sysconf("SC_PAGE_SIZE") / _GIB, 2)
     finally:
         lib.mach_port_deallocate(ct.c_uint32.in_dll(lib, "mach_task_self_"), port)
 
@@ -269,9 +249,7 @@ def _rates(previous: Row, current: Row) -> None:
 
 
 def _last(state: Path) -> Row:
-    with suppress(
-        HarnessError, OSError, ValueError, TypeError, AttributeError, KeyError
-    ):
+    with suppress(HarnessError, OSError, ValueError, TypeError, AttributeError, KeyError):
         saved = cast(Row, files.read_state(listener_cost.folder(state) / _STATE))
         if isinstance(saved.get("row"), dict) and isinstance(saved.get("ticks"), dict):
             if 0 <= time.time() - saved["row"]["at"] < STALE:

@@ -79,7 +79,7 @@ class Window:
 @dataclass
 class Said:
     file: Path
-    days: dict[str, dict[str, list[int]]] = field(default_factory=dict[str, dict[str, list[int]]])  # fmt: skip
+    days: dict[str, dict[str, list[int]]] = field(default_factory=dict[str, dict[str, list[int]]])
     trial: str = ""
     since: float = 0.0
     gone: frozenset[str] = frozenset()
@@ -88,21 +88,15 @@ class Said:
     changed: bool = False
 
     def _goes(self, name: str, who: Who, thread: str, now: float) -> bool:
-        return name not in self.gone and (
-            name != self.trial or self._gets(who, thread, now)
-        )
+        return name not in self.gone and (name != self.trial or self._gets(who, thread, now))
 
     def size(self, who: Who, thread: str, said: said_once.Text, now: float) -> int:
         if not self.trial and not self.gone:
             return len(said[1])
-        goes = [
-            piece
-            for name, piece in texts.named(*said)
-            if self._goes(name, who, thread, now)
-        ]
+        goes = [piece for name, piece in texts.named(*said) if self._goes(name, who, thread, now)]
         return len("\n".join(goes))
 
-    def lets(self, who: Who, thread: str, said: Iterable[said_once.Text], now: float) -> list[said_once.Text]:  # fmt: skip
+    def lets(self, who: Who, thread: str, said: Iterable[said_once.Text], now: float) -> list[said_once.Text]:
         out: list[said_once.Text] = []
         today = self.days.setdefault(_day(now), {})
         for part, text in said:
@@ -125,7 +119,7 @@ class Said:
         return now - self.since > LONGEST_S + DAY_S
 
     def _counts(self, who: Who, now: float) -> bool:
-        return not self._over(now) and bool(who[0]) and not who[0].startswith("antigravity:")  # fmt: skip
+        return not self._over(now) and bool(who[0]) and not who[0].startswith("antigravity:")
 
     def _gets(self, who: Who, thread: str, now: float) -> bool:
         return not self._counts(who, now) or halves.with_it(self.trial, thread)
@@ -156,12 +150,12 @@ class Said:
 
     def follow(self, state: Path) -> bool:
         decided, before = decisions(state), (self.gone, self.trial, self.since)
-        self.gone = frozenset(name for name, one in found(decided).items() if one.says == GONE and texts.can_be_tried(name))  # fmt: skip
+        self.gone = frozenset(name for name, one in found(decided).items() if one.says == GONE and texts.can_be_tried(name))
         trial = _trial(decided)
-        now = (trial["name"], trial["since"]) if texts.can_be_tried(trial["name"]) else ("", 0.0)  # fmt: skip
+        now = (trial["name"], trial["since"]) if texts.can_be_tried(trial["name"]) else ("", 0.0)
         if now != (self.trial, self.since):
-            (self.trial, self.since), self.cases, self.open, self.changed = now, {}, {}, True  # fmt: skip
-        return before != (self.gone, self.trial, self.since) or bool(self.trial) and self._over(time.time())  # fmt: skip
+            (self.trial, self.since), self.cases, self.open, self.changed = now, {}, {}, True
+        return before != (self.gone, self.trial, self.since) or bool(self.trial) and self._over(time.time())
 
     def tidy(self, there: Container[Who]) -> None:
         self.open = {who: one for who, one in self.open.items() if who in there}
@@ -177,8 +171,8 @@ class Said:
         if not self.changed:
             return
         self.days = dict(sorted(self.days.items())[-KEPT_DAYS:])
-        open_ = [[*who, one.key, one.left, one.did, one.failed, one.letters] for who, one in self.open.items()]  # fmt: skip
-        row = {"days": self.days, "trial": self.trial, "since": self.since, "cases": self.cases, "open": open_}  # fmt: skip
+        open_ = [[*who, one.key, one.left, one.did, one.failed, one.letters] for who, one in self.open.items()]
+        row = {"days": self.days, "trial": self.trial, "since": self.since, "cases": self.cases, "open": open_}
         files.atomic_write(self.file, json.dumps(row).encode(), durable=False)
         self.changed = False
 
@@ -191,9 +185,9 @@ def seen(name: str, calls: Iterable[Row]) -> tuple[bool, bool]:
 
     shows, did, failed = re.compile(texts.TEXTS[name].shows, re.M), False, False
     for call in calls:
-        did = did or bool(shows.search(f"{call.get('tool_name')} {json.dumps(call.get('tool_input'))}"))  # fmt: skip
+        did = did or bool(shows.search(f"{call.get('tool_name')} {json.dumps(call.get('tool_input'))}"))
         answer = call.get("tool_response")
-        head = cast(Row, answer).get("stdout", "") if isinstance(answer, dict) else answer  # fmt: skip
+        head = cast(Row, answer).get("stdout", "") if isinstance(answer, dict) else answer
         failed = failed or tool_failed(call) or bool(_FAILED.match(str(head)[:60]))
     return did, failed
 
@@ -223,37 +217,37 @@ def found(decided: Row) -> dict[str, Found]:
 def own(state: Path) -> Row:
     said = Said(folder(state) / "texts.json")
     said.load()
-    sums = [[[*one] for one in _sums([row for key, row in said.cases.items() if key[0] == side])] for side in "+-"]  # fmt: skip
+    sums = [[[*one] for one in _sums([row for key, row in said.cases.items() if key[0] == side])] for side in "+-"]
     trial = {"name": said.trial, "since": said.since} if said.trial else {}
     days = dict(sorted(said.days.items())[-SAID_DAYS:])
-    return {"days": days, "trial": trial, "sums": sums, "starts": starts.own(state, time.time())}  # fmt: skip
+    return {"days": days, "trial": trial, "sums": sums, "starts": starts.own(state, time.time())}
 
 
 def _sums(rows: Sequence[list[int]]) -> list[sure.Sums]:
     from harness_core.bench import sure
 
-    return [sure.Sums.of((row[0], row[n]) for row in rows) for n in range(1, len(MEASURES) + 1)]  # fmt: skip
+    return [sure.Sums.of((row[0], row[n]) for row in rows) for n in range(1, len(MEASURES) + 1)]
 
 
 def exchange(state: Path, last: Row, others: Iterable[Row], now: float) -> Row | None:
     decided = before = decisions(state)
     for one in others:
-        if (theirs := cast(Row, one.get("decided") or {})) and theirs["at"] > decided.get("at", 0):  # fmt: skip
+        if (theirs := cast(Row, one.get("decided") or {})) and theirs["at"] > decided.get("at", 0):
             decided = theirs
     if decided != before:
         _decide(state, decided)
-    if last.get("decided", {}).get("at") == decided.get("at") and now - last.get("counted", 0) < SAYS_S:  # fmt: skip
+    if last.get("decided", {}).get("at") == decided.get("at") and now - last.get("counted", 0) < SAYS_S:
         return None
     return {**own(state), "counted": now, "decided": decided}
 
 
-def judge(name: str, with_: list[sure.Sums], without: list[sure.Sums], tried_s: float) -> tuple[str, str] | None:  # fmt: skip
+def judge(name: str, with_: list[sure.Sums], without: list[sure.Sums], tried_s: float) -> tuple[str, str] | None:
     from harness_core.bench import sure
 
     if min(with_[0].cases, without[0].cases) >= LEAST:
         same = tried_s >= SOONEST_S and with_[0].got >= SEEN
         matters = with_[0].rate / 3, max(with_[1].rate, 0.1) / 4, 8 * 0.6
-        for why, one, other, much in zip(MEASURES, with_, without, matters, strict=True):  # fmt: skip
+        for why, one, other, much in zip(MEASURES, with_, without, matters, strict=True):
             low, high = sure.always(one, other, much)
             if why == WORKS and not texts.TEXTS[name].less:
                 low, high = -high, -low
@@ -268,7 +262,7 @@ def judge(name: str, with_: list[sure.Sums], without: list[sure.Sums], tried_s: 
 def each_day(said: Iterable[Row], now: float) -> dict[str, tuple[int, int]]:
     days: dict[str, dict[str, list[int]]] = {}
     for one in said:
-        for day, names in cast(dict[str, dict[str, list[int]]], one.get("days") or {}).items():  # fmt: skip
+        for day, names in cast(dict[str, dict[str, list[int]]], one.get("days") or {}).items():
             if _day(now - SAID_DAYS * DAY_S) < day < _day(now):
                 for name, (times, words) in names.items():
                     row = days.setdefault(day, {}).setdefault(name, [0, 0])
@@ -276,16 +270,15 @@ def each_day(said: Iterable[Row], now: float) -> dict[str, tuple[int, int]]:
                     row[1] += words
     names = {name for one in days.values() for name in one}
     rows = {name: [one.get(name, [0, 0]) for one in days.values()] for name in names}
-    return {name: (sum(a for a, _ in row) // len(row), sum(b for _, b in row) // len(row)) for name, row in rows.items()}  # fmt: skip
+    return {name: (sum(a for a, _ in row) // len(row), sum(b for _, b in row) // len(row)) for name, row in rows.items()}
 
 
-def next_(known: dict[str, Found], daily: dict[str, tuple[int, int]], now: float) -> str:  # fmt: skip
+def next_(known: dict[str, Found], daily: dict[str, tuple[int, int]], now: float) -> str:
     free = [
         (words, name)
         for name, (times, words) in daily.items()
         if texts.can_be_tried(name) and times >= OFTEN
-        if (one := known.get(name)) is None
-        or (one.says == STAYS and now - one.at > AGAIN_S)  # fmt: skip
+        if (one := known.get(name)) is None or (one.says == STAYS and now - one.at > AGAIN_S)
     ]
     return max(free, default=(0, ""))[1]
 
@@ -298,17 +291,17 @@ def after(decided: Row, said: list[Row], now: float) -> Row:
         one = other = [sure.Sums()] * len(MEASURES)
         for its in said:
             if its.get("trial") == trial:
-                one, other = ([a.plus(sure.Sums(*b)) for a, b in zip(side, more, strict=True)] for side, more in zip((one, other), its["sums"], strict=True))  # fmt: skip
+                one, other = ([a.plus(sure.Sums(*b)) for a, b in zip(side, more, strict=True)] for side, more in zip((one, other), its["sums"], strict=True))
         what = judge(name, one, other, now - trial["since"])
         if not what:
             return decided
-        with_, without = ((side[0].cases, round(1000 * side[0].rate)) for side in (one, other))  # fmt: skip
+        with_, without = ((side[0].cases, round(1000 * side[0].rate)) for side in (one, other))
         known[name] = Found(*what, now, with_, without, daily.get(name, (0, 0))[1])
     new = next_(known, daily, now)
     if not name and not new:
         return decided
     rows = {name: [*one] for name, one in known.items() if one != KNOWN.get(name)}
-    return {"at": now, "trial": {"name": new, "since": now} if new else {}, "found": rows}  # fmt: skip
+    return {"at": now, "trial": {"name": new, "since": now} if new else {}, "found": rows}
 
 
 def everywhere(config: paths.HarnessPaths) -> list[Row]:
@@ -331,16 +324,16 @@ def look(config: paths.HarnessPaths, now: float) -> None:
     if (decided := after(before, said, now)) != before:
         _decide(config.state, decided)
     who_hears.matter(config.state, PART, "THE HARNESS", week(found(decided), now))
-    grown = starts.tell(config.state, [one["starts"] for one in said if one.get("starts")], now)  # fmt: skip
+    grown = starts.tell(config.state, [one["starts"] for one in said if one.get("starts")], now)
     who_hears.matter(config.state, starts.PART, "THE HARNESS", grown)
 
 
 def week(known: dict[str, Found], now: float) -> str:
     begins = (now // DAY_S - 4) // 7 * 7 * DAY_S + 4 * DAY_S
-    new = {name: one for name, one in known.items() if begins - 7 * DAY_S <= one.at < begins}  # fmt: skip
-    gone = [f'"{name}" ({one.words:,} words a day; {rates(one)})' for name, one in new.items() if one.says == GONE]  # fmt: skip
-    stays = [f'"{name}" ({one.why})' for name, one in new.items() if one.says == STAYS and one.at != _BY_HAND]  # fmt: skip
-    out = [f"Left out by itself since last week, because nothing went differently without it: {', '.join(gone)}. Its code can go."] if gone else []  # fmt: skip
+    new = {name: one for name, one in known.items() if begins - 7 * DAY_S <= one.at < begins}
+    gone = [f'"{name}" ({one.words:,} words a day; {rates(one)})' for name, one in new.items() if one.says == GONE]
+    stays = [f'"{name}" ({one.why})' for name, one in new.items() if one.says == STAYS and one.at != _BY_HAND]
+    out = [f"Left out by itself since last week, because nothing went differently without it: {', '.join(gone)}. Its code can go."] if gone else []
     out += [f"Tried and stays: {', '.join(stays)}."] if stays else []
     return f"{' '.join(out)[:260]} See: harness listener texts" if out else ""
 
@@ -356,12 +349,12 @@ def shown(config: paths.HarnessPaths, now: float) -> list[str]:
     sizes = starts.shown([one.get("starts") for one in said], now)
     if not daily:
         return ["No day is over yet since we count by name.", *sizes]
-    out = [f"{sum(words for _, words in daily.values()):,} words a day from us, in the conversations of {len(said)} machines"]  # fmt: skip
+    out = [f"{sum(words for _, words in daily.values()):,} words a day from us, in the conversations of {len(said)} machines"]
     for name, (times, words) in sorted(daily.items(), key=lambda row: -row[1][1]):
         its, one = texts.TEXTS.get(name), known.get(name)
         if name == trial["name"]:
-            both = [sum(row["sums"][side][0][0] for row in said if row.get("trial") == trial) for side in (0, 1)]  # fmt: skip
-            why = f"every second thread goes without it since {_day(trial['since'])}: {both[0]} with it, {both[1]} without so far"  # fmt: skip
+            both = [sum(row["sums"][side][0][0] for row in said if row.get("trial") == trial) for side in (0, 1)]
+            why = f"every second thread goes without it since {_day(trial['since'])}: {both[0]} with it, {both[1]} without so far"
         elif one:
             why = f"{one.says} since {_day(one.at)}, {one.why}: {rates(one)}"
         elif not its:
@@ -371,6 +364,6 @@ def shown(config: paths.HarnessPaths, now: float) -> list[str]:
         elif not its.shows:
             why = "not tried, no step would show whether it helps"
         else:
-            why = "not tried yet" if times >= OFTEN else "comes too seldom to be tried"  # fmt: skip
+            why = "not tried yet" if times >= OFTEN else "comes too seldom to be tried"
         out.append(f"  {name:<26} {words:>8,} words {times:>7,} times  {why}")
     return [*out, *sizes]

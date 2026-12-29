@@ -12,7 +12,7 @@ _MOVES_S: Final = 2.0
 _LISTENER: Final = "/harness-listener.service"
 
 
-def apart(command: Sequence[str], *, idle: bool = False) -> subprocess.Popen[bytes]:  # fmt: skip
+def apart(command: Sequence[str], *, idle: bool = False) -> subprocess.Popen[bytes]:
 
     last = ("nice", "-n", "19") if idle else ()
 
@@ -63,9 +63,7 @@ def _unit(pid: int | str) -> str:
         return ""
 
 
-def finish_group(
-    process: subprocess.Popen[bytes] | subprocess.Popen[str], *, timeout: float = 5
-) -> None:
+def finish_group(process: subprocess.Popen[bytes] | subprocess.Popen[str], *, timeout: float = 5) -> None:
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError, PermissionError:

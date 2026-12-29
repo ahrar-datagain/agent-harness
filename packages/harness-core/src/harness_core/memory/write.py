@@ -12,9 +12,7 @@ from harness_core.errors import HarnessError
 from harness_core.memory import ask, folders, notes, policy, retire, sharing, stores
 
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
-_NOT_TEXT: Final = frozenset(
-    {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
-)
+_NOT_TEXT: Final = frozenset({"true", "false", "null", "yes", "no", "on", "off", "y", "n"})
 
 
 @dataclass(frozen=True)
@@ -103,9 +101,7 @@ def _fits(draft: Draft, text: str, rules: policy.MemoryPolicy) -> bytes:
     return data
 
 
-def _acceptable(
-    config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str
-) -> None:
+def _acceptable(config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str) -> None:
     data = _fits(draft, text, store.rules)
     if store.scope != "machine":
         return
@@ -133,9 +129,7 @@ def ready(draft: Draft, rules: policy.MemoryPolicy) -> None:
         raise _refuse("memory_note_stays", **_place(draft, text, first))
 
 
-def recorded(
-    config: paths.HarnessPaths, store: stores.Store, draft: Draft, replaces: str
-) -> bool:
+def recorded(config: paths.HarnessPaths, store: stores.Store, draft: Draft, replaces: str) -> bool:
     try:
         rel, file = retire.inside(config, store, draft.name)
         old = retire.inside(config, store, replaces)[0] if replaces else ""

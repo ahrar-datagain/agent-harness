@@ -53,17 +53,13 @@ def sign(store: Path, *, roots: Iterable[str] = shared.GOES) -> str:
     return digest(found)
 
 
-def visit(
-    config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]
-) -> Row:
+def visit(config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]) -> Row:
     with suppress(Again):
         return _visit(config, place, store, repos)
     return _visit(config, place, store, repos)
 
 
-def _visit(
-    config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]
-) -> Row:
+def _visit(config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]) -> Row:
     main = repos[store]
     if not machines.may_have(config, place.name, main):
         raise shared.Chosen(f"{place.name} may not have it by the settings here")
@@ -97,9 +93,7 @@ def _visit(
                 late.cancel()
                 late = threading.Timer(SEND_S, finish_group, (line,))
                 late.start()
-                with shared_git.offer(
-                    config, store, {*goes.values()}, source, sink
-                ) as offered:
+                with shared_git.offer(config, store, {*goes.values()}, source, sink) as offered:
                     line.stdin.close()
                     offered.wait()
             else:
@@ -159,16 +153,10 @@ def _first(main: Path) -> str:
     return ""
 
 
-def go(
-    config: paths.HarnessPaths, place: Place, repos: dict[Path, Path], *, all_: bool
-) -> Row:
+def go(config: paths.HarnessPaths, place: Place, repos: dict[Path, Path], *, all_: bool) -> Row:
     now, kept = time.time(), shared.kept(config, "sent.json")
     marks, may = {store: sign(store) for store in repos}, _may(config)
-    due = [
-        store
-        for store, mark in marks.items()
-        if all_ or _due(kept.get(str(store), {}), mark, may, now)
-    ]
+    due = [store for store, mark in marks.items() if all_ or _due(kept.get(str(store), {}), mark, may, now)]
     if not due or not all_ and _rests(kept.get(LINE, {}), now):
         return {}
 

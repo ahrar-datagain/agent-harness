@@ -29,7 +29,7 @@ def _own(root: Path) -> tuple[set[str], set[str], set[str], set[str]]:
     programs, scripts, targets = set[str](), set[str](), set[str]()
     for name in tracked:
         last = name.rpartition("/")[2]
-        if name.count("/") > 2 or last not in ("package.json", "pyproject.toml", "Makefile", "justfile"):  # fmt: skip
+        if name.count("/") > 2 or last not in ("package.json", "pyproject.toml", "Makefile", "justfile"):
             continue
         with suppress(OSError, ValueError, AttributeError):
             text = (root / name).read_text()
@@ -42,7 +42,7 @@ def _own(root: Path) -> tuple[set[str], set[str], set[str], set[str]]:
     return programs, scripts, targets, {one for one in tracked if _SCRIPT.search(one)}
 
 
-def _called(command: str, own: tuple[set[str], set[str], set[str], set[str]]) -> set[str]:  # fmt: skip
+def _called(command: str, own: tuple[set[str], set[str], set[str], set[str]]) -> set[str]:
     programs, scripts, targets, tracked = own
     found = set[str]()
     for one in _CALL.finditer(command):
@@ -70,8 +70,8 @@ def _texts(root: Path, command: str) -> str:
         with suppress(OSError):
             if at.is_file() and at.stat().st_size < 300_000:
                 said.append(at.read_text(errors="replace"))
-                beside = (one for one in sorted(at.parent.iterdir())[:200] if one != at and one.suffix == at.suffix)  # fmt: skip
-                said += [one.read_text(errors="replace") for one in beside if re.search(rf"\b{re.escape(one.stem)}\b", said[1])]  # fmt: skip
+                beside = (one for one in sorted(at.parent.iterdir())[:200] if one != at and one.suffix == at.suffix)
+                said += [one.read_text(errors="replace") for one in beside if re.search(rf"\b{re.escape(one.stem)}\b", said[1])]
     return "\n".join(said)
 
 
@@ -79,19 +79,19 @@ def _named(step: Mapping[str, Any]) -> re.Pattern[str]:
     label = str(step["label"])
     if step["kind"] == "command":
         program, _, word = label.partition(" ")
-        said = rf"\b{re.escape(program)}[\"',\s]+{re.escape(word)}" if word else re.escape(label)  # fmt: skip
+        said = rf"\b{re.escape(program)}[\"',\s]+{re.escape(word)}" if word else re.escape(label)
         return re.compile(rf"(?:{said}|[\"'`]{re.escape(word or label)})(?![\w-])")
     path = label.rpartition(" ")[2]
-    parts = [r"[^\"'`\s/]+" if _PARAMETER.fullmatch(one) else re.escape(one) for one in path.split("/")]  # fmt: skip
+    parts = [r"[^\"'`\s/]+" if _PARAMETER.fullmatch(one) else re.escape(one) for one in path.split("/")]
     return re.compile(rf"{'/'.join(parts)}(?![\w/-])")
 
 
-def not_gone(root: Path, named: Iterable[str], found: Sequence[Mapping[str, Any]]) -> list[str]:  # fmt: skip
+def not_gone(root: Path, named: Iterable[str], found: Sequence[Mapping[str, Any]]) -> list[str]:
     texts = [_texts(root, command) for command in named]
     left: list[str] = []
     for way in found:
-        doors = [_named(step) for step in way["steps"] if step["kind"] not in _BY_ITSELF]  # fmt: skip
-        if doors and not any(2 * sum(bool(door.search(text)) for door in doors) >= len(doors) for text in texts):  # fmt: skip
+        doors = [_named(step) for step in way["steps"] if step["kind"] not in _BY_ITSELF]
+        if doors and not any(2 * sum(bool(door.search(text)) for door in doors) >= len(doors) for text in texts):
             left.append(str(way["name"]))
     return left
 
@@ -100,11 +100,11 @@ def often(root: Path, state: Path, most: int = 6) -> list[tuple[str, int]]:
     store = state / "bench" / "bench.sqlite3"
     if not store.is_file():
         return []
-    main = Path(calm_git.look(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()).parent  # fmt: skip
+    main = Path(calm_git.look(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()).parent
     own, seen = _own(root), Counter[str]()
     with files.connection(store, 5) as db, suppress(sqlite3.OperationalError):
-        for (data,) in db.execute("SELECT data FROM moments WHERE project IN (?, ?)", (main.name, main.parent.name)):  # fmt: skip
+        for (data,) in db.execute("SELECT data FROM moments WHERE project IN (?, ?)", (main.name, main.parent.name)):
             steps: list[list[Any]] = json.loads(zlib.decompress(data))["steps"]
             lines = (line for _, line, *_ in steps if line.startswith("shell: "))
-            seen.update({x for one in lines for x in _called(one.partition(" | ")[2], own)})  # fmt: skip
+            seen.update({x for one in lines for x in _called(one.partition(" | ")[2], own)})
     return [(one, times) for one, times in seen.most_common(most) if times > 1]

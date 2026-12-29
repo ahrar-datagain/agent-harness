@@ -32,7 +32,7 @@ OTHERS: Final = {
         **{"Verilog": "sv svh", "VHDL": "vhd vhdl", "Terraform": "tf", "GDScript": "gd", "assembler": "asm s"},
     }.items()
     for ending in endings.split()
-}  # fmt: skip
+}
 _READ: Final = r"\.(?:pyi?|[mc]?[jt]sx?)$"
 
 HAS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
@@ -40,18 +40,14 @@ HAS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
     "a program": (
         "a program",
         re.compile(rf"{_READ}|\.(?:{'|'.join(OTHERS)})$", re.I),
-    ),  # fmt: skip
+    ),
     "alembic": (
         "migrations of Alembic",
-        re.compile(
-            r"(?:^|/)(?:alembic|migrations)/versions/[^/]+\.py$|(?:^|/)alembic(?:\.ini)?$"
-        ),
-    ),  # fmt: skip
+        re.compile(r"(?:^|/)(?:alembic|migrations)/versions/[^/]+\.py$|(?:^|/)alembic(?:\.ini)?$"),
+    ),
     "other migrations": (
         "migrations of another kind",
-        re.compile(
-            r"(?:^|/)(?:migrations?|migrate)/(?!versions/)(?:[^/]+/)?[a-zV]*\d[^/]*(?:/[^/]+)?\.(?:py|rb|sql|[jt]s|php|exs?|go|java|kt|cs)$"
-        ),  # fmt: skip
+        re.compile(r"(?:^|/)(?:migrations?|migrate)/(?!versions/)(?:[^/]+/)?[a-zV]*\d[^/]*(?:/[^/]+)?\.(?:py|rb|sql|[jt]s|php|exs?|go|java|kt|cs)$"),
     ),
 }
 
@@ -93,7 +89,7 @@ _kept: Final[dict[Path, tuple[float, frozenset[str]]]] = {}
 def _walk(root: Path) -> Iterator[str]:
     seen = 0
     for at, dirs, names in os.walk(root):
-        dirs[:] = [one for one in dirs if one[0] != "." and one not in ("node_modules", "venv", "target", "vendor", "dist", "build")]  # fmt: skip
+        dirs[:] = [one for one in dirs if one[0] != "." and one not in ("node_modules", "venv", "target", "vendor", "dist", "build")]
         for name in names:
             yield os.path.relpath(os.path.join(at, name), root)
         if (seen := seen + len(names)) > _WALKED:
@@ -105,7 +101,7 @@ def _of_git(repo: Path) -> tuple[str, ...]:
     from harness_core import calm_git
 
     with suppress(HarnessError):
-        raw = calm_git.look(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")  # fmt: skip
+        raw = calm_git.look(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         return tuple(os.fsdecode(name) for name in raw.split(b"\0") if name)
     return (UNSEEN,)
 
@@ -125,7 +121,7 @@ def _shown(root: Path) -> frozenset[str]:
     if (had := _kept.get(root)) and now - had[0] < _KEPT_S:
         return had[1]
     names = [name for its in files(root).values() for name in its]
-    its = frozenset(what for what, (_, shows) in HAS.items() if not names or UNSEEN in names or any(map(shows.search, names)))  # fmt: skip
+    its = frozenset(what for what, (_, shows) in HAS.items() if not names or UNSEEN in names or any(map(shows.search, names)))
     _kept[root] = now, its
     return its
 
@@ -137,7 +133,7 @@ def fits(part: str, root: Path, step: str = "") -> bool:
         if not _shown(root).isdisjoint(asks):
             return True
         named = [found.groups() for one in asks if (found := _USES.fullmatch(one))]
-        if any(tool in _used(root) and (not beside or (root / beside).is_file()) for tool, beside in named):  # fmt: skip
+        if any(tool in _used(root) and (not beside or (root / beside).is_file()) for tool, beside in named):
             return True
     except HarnessError, OSError:
         return True
@@ -152,7 +148,7 @@ def lacks(part: str, root: Path) -> str:
     asks = NEEDS[part]
     said = f"This is only for {' or '.join(HAS[one][0] for one in asks)}"
     like = [_LIKE[one] for one in asks if one in _LIKE]
-    shows = (name for names in files(root).values() for name in sorted(names, reverse=True) if any(HAS[one][1].search(name) for one in like))  # fmt: skip
+    shows = (name for names in files(root).values() for name in sorted(names, reverse=True) if any(HAS[one][1].search(name) for one in like))
     if one := next(shows, ""):
         return f"{said}. Those of this project are of another kind, such as {screen.name(one)}."
     return f"{said}, and this project has none."
@@ -171,8 +167,8 @@ class Way(NamedTuple):
     by: str
 
 
-_LOCKS: Final = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))  # fmt: skip
-_PYTHONS: Final = (("uv.lock", "uv run "), ("poetry.lock", "poetry run "), ("pdm.lock", "pdm run "), ("Pipfile.lock", "pipenv run "))  # fmt: skip
+_LOCKS: Final = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))
+_PYTHONS: Final = (("uv.lock", "uv run "), ("poetry.lock", "poetry run "), ("pdm.lock", "pdm run "), ("Pipfile.lock", "pipenv run "))
 _TARGET: Final = re.compile(r"^([\w.-]+(?: +[\w.-]+)*) *:(?!=)", re.M)
 _TASK: Final = re.compile(r"^  ([\w:-]+):", re.M)
 _ALWAYS: Final[Sequence[tuple[str, str, Mapping[str, str]]]] = (
@@ -207,11 +203,11 @@ _ALWAYS: Final[Sequence[tuple[str, str, Mapping[str, str]]]] = (
     ("meson.build", "", {TESTED: "meson test -C build", BUILT: "meson compile -C build"}),
     ("CMakeLists.txt", "enable_testing|include.CTest", {TESTED: "ctest --test-dir build", BUILT: "cmake --build build"}),
     ("CMakeLists.txt", "", {BUILT: "cmake --build build"}),
-)  # fmt: skip
-_SERVER: Final = re.compile(r"^(?:\.(?:github|gitea|forgejo)/workflows/[^/]+|\.gitlab-ci|\.circleci/config|azure-pipelines|bitbucket-pipelines|\.travis)\.ya?ml$")  # fmt: skip
-_RUNS: Final = re.compile(
-    r"^(\s*)(?:- )?(?:run|script|command): *(?:[|>][-+]?)? *(.*)$"
 )
+_SERVER: Final = re.compile(
+    r"^(?:\.(?:github|gitea|forgejo)/workflows/[^/]+|\.gitlab-ci|\.circleci/config|azure-pipelines|bitbucket-pipelines|\.travis)\.ya?ml$"
+)
+_RUNS: Final = re.compile(r"^(\s*)(?:- )?(?:run|script|command): *(?:[|>][-+]?)? *(.*)$")
 _RUNNERS: Final = "pytest|py\\.test|unittest|rspec|vitest|jest|mocha|ava|ctest|bats|phpunit|nosetests|runtests|tox|nox"
 _TOOLS_OF: Final = "npm|pnpm|yarn|bun|deno|node|nx|turbo|lerna|go|cargo|g?make|just|task|mix|swift|dotnet|flutter|dart|sbt|gradlew?|mvnw?|rake|rails|composer|bazel(?:isk)?|zig|stack|cabal|dune|meson|python3?|manage\\.py|php|ruby|perl"
 _TESTS: Final = re.compile(
@@ -227,7 +223,7 @@ _FEW: Final = 50
 def _read(at: Path) -> str | None:
     try:
         with open(os.open(at, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
-            if stat.S_ISREG(os.fstat(file.fileno()).st_mode) and len(raw := file.read(_LARGEST + 1)) <= _LARGEST:  # fmt: skip
+            if stat.S_ISREG(os.fstat(file.fileno()).st_mode) and len(raw := file.read(_LARGEST + 1)) <= _LARGEST:
                 return raw.decode(errors="replace")
     except FileNotFoundError:
         return ""
@@ -240,34 +236,40 @@ def _text(at: Path) -> str:
     return _read(at) or ""
 
 
-def _named(folder: Path, names: Iterable[str], above: Iterable[str]) -> Iterator[tuple[str, str, list[str]]]:  # fmt: skip
+def _named(folder: Path, names: Iterable[str], above: Iterable[str]) -> Iterator[tuple[str, str, list[str]]]:
     names, above = {*names}, {*above}
     if "package.json" in names:
         scripts: object = None
         with suppress(ValueError, AttributeError):
             scripts = json.loads(_text(folder / "package.json")).get("scripts")
-        chosen = next((by for there in (names, above) for lock, by in (*_LOCKS, ("package-lock.json", "npm")) if lock in there), "npm")  # fmt: skip
+        chosen = next((by for there in (names, above) for lock, by in (*_LOCKS, ("package-lock.json", "npm")) if lock in there), "npm")
         if isinstance(scripts, dict):
-            real = [str(k) for k, v in cast(dict[object, object], scripts).items() if "no test specified" not in str(v)]  # fmt: skip
+            real = [str(k) for k, v in cast(dict[object, object], scripts).items() if "no test specified" not in str(v)]
             yield "package.json", f"{chosen} run ", real
-    for one, starts, finds in (("Makefile", "make ", _TARGET), ("GNUmakefile", "make ", _TARGET), ("justfile", "just ", _TARGET), ("Taskfile.yml", "task ", _TASK), ("Taskfile.yaml", "task ", _TASK)):  # fmt: skip
+    for one, starts, finds in (
+        ("Makefile", "make ", _TARGET),
+        ("GNUmakefile", "make ", _TARGET),
+        ("justfile", "just ", _TARGET),
+        ("Taskfile.yml", "task ", _TASK),
+        ("Taskfile.yaml", "task ", _TASK),
+    ):
         if one in names:
-            yield one, starts, [str(name) for said in finds.findall(_text(folder / one)) for name in said.split()]  # fmt: skip
+            yield one, starts, [str(name) for said in finds.findall(_text(folder / one)) for name in said.split()]
 
 
-def _own(folder: Path, names: Iterable[str], above: Iterable[str]) -> dict[str, Way]:  # fmt: skip
+def _own(folder: Path, names: Iterable[str], above: Iterable[str]) -> dict[str, Way]:
     out: dict[str, Way] = {}
     for file, starts, there in _named(folder, names, above):
-        if not shutil.which(starts.split()[0]) and starts.split()[0] in ("task", "just"):  # fmt: skip
+        if not shutil.which(starts.split()[0]) and starts.split()[0] in ("task", "just"):
             continue
         for what, called in _CALLED.items():
-            if what not in out and (name := next(filter({*there}.__contains__, called), "")):  # fmt: skip
-                command = "npm test" if (starts, name) == ("npm run ", "test") else f"{starts}{name}"  # fmt: skip
+            if what not in out and (name := next(filter({*there}.__contains__, called), "")):
+                command = "npm test" if (starts, name) == ("npm run ", "test") else f"{starts}{name}"
                 out[what] = Way(command, file)
     return out
 
 
-def _always(folder: Path, names: Sequence[str], above: Iterable[str]) -> dict[str, Way]:  # fmt: skip
+def _always(folder: Path, names: Sequence[str], above: Iterable[str]) -> dict[str, Way]:
     out: dict[str, Way] = {}
     top = {*names, *above}
     python = next((by for lock, by in _PYTHONS if lock in top), "")
@@ -295,22 +297,35 @@ def _commands(text: str) -> Iterator[str]:
             yield line.strip().removeprefix("- ")
 
 
-_SORTS: Final = "all|api|backend|ci|client|core|cov|coverage|e2e|fast|frontend|full|integration|quick|run|safety|server|short|slow|smoke|ui|unit|watch|web"  # fmt: skip
-_OUR_WORDS: Final = "|".join([_RUNNERS, _TOOLS_OF, *map(re.escape, (
-    "uv poetry pdm pipenv hatch rye bundle npx bunx xvfb-run coverage bash sh run exec -m -- . ./... //... ./gradlew ./mvnw ./manage.py bin/rails bin/rake bin/rspec"
-    " vendor/bin/phpunit spec check verify build clean lint all unit -v -vv -q -x -s -r -i -B -ra -ntp -race -short -cover -count=1 --all --all-extras --all-features"
-    " --all-groups --all-targets --batch-mode --ci --continue --cov --coverage --doc --frozen --if-present --info --lib --locked --no-build --no-daemon"
-    " --no-default-features --no-pub --no-restore --no-sync --no-transfer-progress --output-on-failure --parallel --race --recursive --release --run --runInBand"
-    " --silent --stacktrace --verbose --workspace --workspaces"
-).split()), "-n auto", r"tests?/", rf"tests?[:_-](?:{_SORTS})|(?:{_SORTS})[:_-]tests?", r"(?:\./)?(?:(?:bin|ci|scripts?|tests?|tools?)/)?(?:run[_-]?)?tests?(?:\.sh|\.py)?"])  # fmt: skip
+_SORTS: Final = "all|api|backend|ci|client|core|cov|coverage|e2e|fast|frontend|full|integration|quick|run|safety|server|short|slow|smoke|ui|unit|watch|web"
+_OUR_WORDS: Final = "|".join(
+    [
+        _RUNNERS,
+        _TOOLS_OF,
+        *map(
+            re.escape,
+            (
+                "uv poetry pdm pipenv hatch rye bundle npx bunx xvfb-run coverage bash sh run exec -m -- . ./... //... ./gradlew ./mvnw ./manage.py bin/rails bin/rake bin/rspec"
+                " vendor/bin/phpunit spec check verify build clean lint all unit -v -vv -q -x -s -r -i -B -ra -ntp -race -short -cover -count=1 --all --all-extras --all-features"
+                " --all-groups --all-targets --batch-mode --ci --continue --cov --coverage --doc --frozen --if-present --info --lib --locked --no-build --no-daemon"
+                " --no-default-features --no-pub --no-restore --no-sync --no-transfer-progress --output-on-failure --parallel --race --recursive --release --run --runInBand"
+                " --silent --stacktrace --verbose --workspace --workspaces"
+            ).split(),
+        ),
+        "-n auto",
+        r"tests?/",
+        rf"tests?[:_-](?:{_SORTS})|(?:{_SORTS})[:_-]tests?",
+        r"(?:\./)?(?:(?:bin|ci|scripts?|tests?|tools?)/)?(?:run[_-]?)?tests?(?:\.sh|\.py)?",
+    ]
+)
 _OURS: Final = re.compile(rf"(?:{_OUR_WORDS})(?: (?:{_OUR_WORDS}))*")
 
 
 def _on_server(repo: Path, names: Iterable[str]) -> dict[str, Way]:
     found = ""
-    for file in sorted(filter(_SERVER.match, names), key=lambda one: (not re.search(r"test|\bci\b", one), one)):  # fmt: skip
+    for file in sorted(filter(_SERVER.match, names), key=lambda one: (not re.search(r"test|\bci\b", one), one)):
         for line in _commands(_text(repo / file)):
-            if not any(_TESTS.match(one.strip()) for one in re.split(r"&&|\|\||;", line)):  # fmt: skip
+            if not any(_TESTS.match(one.strip()) for one in re.split(r"&&|\|\||;", line)):
                 continue
             if len(line) <= _LONGEST and _OURS.fullmatch(line):
                 return {TESTED: Way(line, file)}
@@ -318,11 +333,11 @@ def _on_server(repo: Path, names: Iterable[str]) -> dict[str, Way]:
     return {TESTED: Way("", found)} if found else {}
 
 
-_BEGINS: Final = re.compile(r"(?:package\.json|pyproject\.toml|go\.mod|Cargo\.toml|Makefile|manage\.py|pytest\.ini|Gemfile|pom\.xml|mix\.exs)")  # fmt: skip
-_ASIDE: Final = re.compile(r"(?:^|/)(?:tests?|fixtures?|testdata|examples?|samples?|templates?|node_modules|vendor|third_party|\.[^/]+)/", re.I)  # fmt: skip
+_BEGINS: Final = re.compile(r"(?:package\.json|pyproject\.toml|go\.mod|Cargo\.toml|Makefile|manage\.py|pytest\.ini|Gemfile|pom\.xml|mix\.exs)")
+_ASIDE: Final = re.compile(r"(?:^|/)(?:tests?|fixtures?|testdata|examples?|samples?|templates?|node_modules|vendor|third_party|\.[^/]+)/", re.I)
 _TELLS: Final = re.compile(
     rf"(?:^|/)(?:{'|'.join([*(at for at, _, _ in _ALWAYS), *(re.escape(lock) for lock, _ in (*_LOCKS, *_PYTHONS)), 'package(?:-lock)?.json', '(?:GNUm|M)akefile', 'justfile', 'Taskfile.ya?ml', 'Gemfile'])})$"
-)  # fmt: skip
+)
 PLACES: Final = 3
 
 
@@ -332,19 +347,19 @@ class Found(NamedTuple):
 
 
 def _package(repo: Path, folder: str, names: Sequence[str]) -> dict[str, Way]:
-    there = itertools.takewhile(lambda one: one.startswith(folder), itertools.islice(names, bisect_left(names, folder), None))  # fmt: skip
+    there = itertools.takewhile(lambda one: one.startswith(folder), itertools.islice(names, bisect_left(names, folder), None))
     its = [name.removeprefix(folder) for name in there]
     above = [name for name in names if "/" not in name] if folder else its
     return _always(repo / folder, its, above) | _own(repo / folder, its, above)
 
 
 def _parts(repo: Path, names: Sequence[str]) -> Found:
-    tops = {f"{at}/" for at, _, name in (one.rpartition("/") for one in names) if at and _BEGINS.fullmatch(name)}  # fmt: skip
+    tops = {f"{at}/" for at, _, name in (one.rpartition("/") for one in names) if at and _BEGINS.fullmatch(name)}
 
     def kind(top: str) -> tuple[bool, bool]:
         return bool(_ASIDE.search(top)), top.count("/") > 2
 
-    for _, group in itertools.groupby(sorted(tops, key=lambda top: (kind(top), top.count("/"), top)), kind):  # fmt: skip
+    for _, group in itertools.groupby(sorted(tops, key=lambda top: (kind(top), top.count("/"), top)), kind):
         left, found = [*group], dict[str, dict[str, Way]]()
         while left and len(found) < PLACES:
             if TESTED in (its := _package(repo, top := left.pop(0), names)):
@@ -362,7 +377,7 @@ def ways(root: Path, below: bool = False) -> Found:
     out: dict[str, dict[str, Way]] = {}
     more = 0
     for repo, names in files(root).items():
-        before = "" if repo == root or root.is_relative_to(repo) else f"{repo.relative_to(root).as_posix()}/"  # fmt: skip
+        before = "" if repo == root or root.is_relative_to(repo) else f"{repo.relative_to(root).as_posix()}/"
         some = _names(names)
         found = _package(repo, "", some)
         if TESTED not in found and (below or (repo / ".git").exists()):
@@ -398,27 +413,25 @@ def _how(way: Way) -> str:
 
 def told(root: Path, provider: str = "", asked: bool = False) -> str:
     found, more = ways(root, below=asked)
-    tops = dict.fromkeys([root, *(repo for repo in files(root) if root.is_relative_to(repo))])  # fmt: skip
+    tops = dict.fromkeys([root, *(repo for repo in files(root) if root.is_relative_to(repo))])
     said = "\n".join(_reads(top, provider) for top in tops) if provider else ""
     lines: dict[str, list[str]] = {}
     for place, its in found.items():
         words = said + (_reads(root / place, provider) if provider and place else "")
-        says = [(what, way) for what in (TESTED, CHECKED, BUILT) if (way := its.get(what))]  # fmt: skip
+        says = [(what, way) for what in (TESTED, CHECKED, BUILT) if (way := its.get(what))]
         if not _in(says[0][1].command or says[0][1].by, words):
-            how = ", ".join(f"{what} {_how(way)}" for what, way in (says if len(found) == 1 else says[:1]))  # fmt: skip
-            lines.setdefault(how, []).append(
-                screen.name(place.rstrip("/")) or "This project"
-            )
+            how = ", ".join(f"{what} {_how(way)}" for what, way in (says if len(found) == 1 else says[:1]))
+            lines.setdefault(how, []).append(screen.name(place.rstrip("/")) or "This project")
     if lines:
-        others = f" {more} more {'parts are' if more > 1 else 'part is'} here, and `harness verify-changed` names the test of what you change." if more else ""  # fmt: skip
-        return f"{'; '.join(f'{_and(where)} {how}' for how, where in [*lines.items()][:PLACES])}.{others}"  # fmt: skip
+        others = f" {more} more {'parts are' if more > 1 else 'part is'} here, and `harness verify-changed` names the test of what you change." if more else ""
+        return f"{'; '.join(f'{_and(where)} {how}' for how, where in [*lines.items()][:PLACES])}.{others}"
     names = [name for its in files(root).values() for name in its]
     program = any(map(HAS["a program"][1].search, names))
     if asked:
         if not files(root):
             return "Many projects lie here, and each says for itself how it is tested."
-        return UNKNOWN if program or UNSEEN in names else "No program is here, so there is nothing to test."  # fmt: skip
-    if found or not program or _in("test", said) or not any((repo / ".git").exists() for repo in files(root)):  # fmt: skip
+        return UNKNOWN if program or UNSEEN in names else "No program is here, so there is nothing to test."
+    if found or not program or _in("test", said) or not any((repo / ".git").exists() for repo in files(root)):
         return ""
     return UNKNOWN
 
@@ -433,13 +446,13 @@ def _and(names: Sequence[str]) -> str:
 
 
 def tests_of(root: Path, changed: Iterable[str]) -> str:
-    folders = {f"{name.rpartition('/')[0]}/" for name in changed if HAS["a program"][1].search(name)}  # fmt: skip
+    folders = {f"{name.rpartition('/')[0]}/" for name in changed if HAS["a program"][1].search(name)}
     found: dict[str, Way] = {}
     unknown = False
     for repo, names in files(root).items() if folders else ():
-        before = "" if repo == root or root.is_relative_to(repo) else f"{repo.relative_to(root).as_posix()}/"  # fmt: skip
-        inside = "" if before or repo == root else f"{root.relative_to(repo).as_posix()}/"  # fmt: skip
-        mine = {(inside + at.removeprefix(before)).strip("/") for at in folders if at.startswith(before)}  # fmt: skip
+        before = "" if repo == root or root.is_relative_to(repo) else f"{repo.relative_to(root).as_posix()}/"
+        inside = "" if before or repo == root else f"{root.relative_to(repo).as_posix()}/"
+        mine = {(inside + at.removeprefix(before)).strip("/") for at in folders if at.startswith(before)}
         if not mine:
             continue
         some = _names(names)
@@ -457,13 +470,13 @@ def tests_of(root: Path, changed: Iterable[str]) -> str:
     alike: dict[str, list[str]] = {}
     for place, way in found.items():
         alike.setdefault(_how(way), []).append(screen.name(place.rstrip("/")))
-    its = [f"{how}{f' in {_places(where)}' if where != [''] else ''}" for how, where in alike.items()]  # fmt: skip
-    more = f", and {len(its) - PLACES} more ways in its other parts" if len(its) > PLACES else ""  # fmt: skip
+    its = [f"{how}{f' in {_places(where)}' if where != [''] else ''}" for how, where in alike.items()]
+    more = f", and {len(its) - PLACES} more ways in its other parts" if len(its) > PLACES else ""
     return f"This project is tested {' and '.join(its[:PLACES])}{more}. That is not started here."
 
 
-def _around(repo: Path, names: Sequence[str], folders: Iterable[str]) -> dict[str, Way | None]:  # fmt: skip
-    begins = {at for at, _, name in (one.rpartition("/") for one in names) if _BEGINS.fullmatch(name)}  # fmt: skip
+def _around(repo: Path, names: Sequence[str], folders: Iterable[str]) -> dict[str, Way | None]:
+    begins = {at for at, _, name in (one.rpartition("/") for one in names) if _BEGINS.fullmatch(name)}
     its: dict[str, Way | None] = {}
     nearest = set[str]()
     for at in folders:
@@ -479,10 +492,10 @@ def _around(repo: Path, names: Sequence[str], folders: Iterable[str]) -> dict[st
 
 def _in(command: str, words: str) -> bool:
     short = re.sub(r"\b(?:run|exec|python|uv|poetry|bundle) ", "", command)
-    return command in words or short in re.sub(r"\b(?:run|exec|python|uv|poetry|bundle) ", "", words)  # fmt: skip
+    return command in words or short in re.sub(r"\b(?:run|exec|python|uv|poetry|bundle) ", "", words)
 
 
-_TOOLS: Final = {found[1] for asks in NEEDS.values() for one in asks if (found := _USES.fullmatch(one))}  # fmt: skip
+_TOOLS: Final = {found[1] for asks in NEEDS.values() for one in asks if (found := _USES.fullmatch(one))}
 _SAID: Final = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, _TOOLS))})(?!\w)")
 _ITS_FILE: Final = re.compile(
     rf"(?:^|/)\.?({'|'.join(map(re.escape, _TOOLS))})(?:rc|(?:rc|[.-]?config)(?:\.[\w-]+)?\.(?:toml|jsonc?|[cm]?[jt]s|ya?ml)|\.toml)$"
@@ -495,16 +508,16 @@ _LISTS: Final = re.compile(
 
 
 def _beside(root: Path) -> Iterator[tuple[Path, str]]:
-    for folder in itertools.takewhile(lambda at: at != Path.home(), (root, *root.parents)):  # fmt: skip
+    for folder in itertools.takewhile(lambda at: at != Path.home(), (root, *root.parents)):
         with suppress(OSError):
-            yield from ((folder, name) for name in os.listdir(folder) if _ITS_FILE.search(name) or name in ("pyproject.toml", "package.json"))  # fmt: skip
+            yield from ((folder, name) for name in os.listdir(folder) if _ITS_FILE.search(name) or name in ("pyproject.toml", "package.json"))
 
 
 @functools.lru_cache(maxsize=8)
 def _used(root: Path) -> frozenset[str]:
     if not (its := files(root)) or any(UNSEEN in names for names in its.values()):
         return frozenset(_TOOLS)
-    all_ = [*_beside(root), *((repo, name) for repo, names in its.items() for name in names)]  # fmt: skip
+    all_ = [*_beside(root), *((repo, name) for repo, names in its.items() for name in names)]
     found = {one[1] for _, name in all_ if (one := _ITS_FILE.search(name))}
     for folder, name in all_:
         if found >= _TOOLS:

@@ -29,26 +29,17 @@ _CHILDREN: Final = "orchestration_v2_projection_subagents"
 _LINKS: Final = "peer_environment_links"
 _RECEIPTS: Final = "orchestration_command_receipts"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _THREADS: dict.fromkeys(
-        ("thread_id", "project_id", "title", "payload_json"), "TEXT"
-    ),
-    _MESSAGES: dict.fromkeys(
-        ("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"
-    ),
+    _THREADS: dict.fromkeys(("thread_id", "project_id", "title", "payload_json"), "TEXT"),
+    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"),
     _RUNS: {
         **dict.fromkeys(("thread_id", "status", "requested_at"), "TEXT"),
         **{"completed_at": "TEXT", "ordinal": "INTEGER", "payload_json": "TEXT"},
     },
-    _REQUESTS: dict.fromkeys(
-        ("thread_id", "kind", "status", "created_at", "payload_json"), "TEXT"
-    ),
+    _REQUESTS: dict.fromkeys(("thread_id", "kind", "status", "created_at", "payload_json"), "TEXT"),
     _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root"), "TEXT"),
 }
 _FOR_WORK: Final[dict[str, Mapping[str, str]]] = {
-    _PROJECTS: {
-        name: "TEXT"
-        for name in ("project_id", "workspace_root", "deleted_at", "archived_at")
-    },
+    _PROJECTS: {name: "TEXT" for name in ("project_id", "workspace_root", "deleted_at", "archived_at")},
     _LINKS: {"environment_id": "TEXT"},
 }
 _INDEXES: Final = {
@@ -70,7 +61,7 @@ _END_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
             "completion_delivery_state",
             "payload_json",
         ),
-        "TEXT",  # fmt: skip
+        "TEXT",
     ),
 }
 _END_INDEXES: Final = {
@@ -103,7 +94,7 @@ _LATEST: Final = f"""
 
 
 def asked(row: str) -> str:
-    runs = f"{_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = {row}.thread_id"  # fmt: skip
+    runs = f"{_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = {row}.thread_id"
     return f"""CASE WHEN {row}.status = 'queued' THEN (SELECT x.requested_at FROM {runs} AND x.status = 'queued' ORDER BY x.ordinal LIMIT 1)
         WHEN {row}.status IN ('preparing', 'starting') THEN max({row}.requested_at, coalesce({_json(row, "startedAt")}, ''),
              coalesce((SELECT x.completed_at FROM {runs} AND x.ordinal < {row}.ordinal AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1), '')) END"""
@@ -206,9 +197,7 @@ _BY_T3: Final = f"""{_SETTLED}
                WHERE c.aggregate_kind = 'thread' AND c.aggregate_id = t.thread_id AND c.status = 'accepted'
                  AND c.command_type IN ('thread.settle', 'thread.auto-settle')
                ORDER BY c.result_sequence DESC LIMIT 1) = 'thread.auto-settle'"""
-_PUT_TO_REST: Final = _which(
-    f"t.thread_id IN (SELECT value FROM json_each(?)) AND {_BY_T3}"
-)
+_PUT_TO_REST: Final = _which(f"t.thread_id IN (SELECT value FROM json_each(?)) AND {_BY_T3}")
 _RECENT: Final = f"""{_json("t", "updatedAt")} >= ? AND coalesce({_json("t", "lineage.relationshipToParent")}, '') <> 'subagent'"""
 _LATELY: Final = f"""
     SELECT t.thread_id FROM {_THREADS} t
@@ -326,9 +315,7 @@ def look(since: float) -> Look | None:
         return None
     functions = ("coalesce", "json_extract", "json_valid", "max")
     try:
-        with t3_runs.table_reader(
-            _COLUMNS, _INDEXES, functions=functions, queries=("open",)
-        ) as db:
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions, queries=("open",)) as db:
             rows = db.execute(_OPEN).fetchall()
             begin = datetime.fromtimestamp(since, UTC).isoformat()[:19]
             ids = json.dumps([row[0] for row in rows])
@@ -336,9 +323,7 @@ def look(since: float) -> Look | None:
     except OSError, sqlite3.OperationalError:
         return Look(here, [], {}, {}, "T3 cannot be read there now")
     except sqlite3.Error, HarnessError:
-        return Look(
-            here, [], {}, {}, "T3 there has a form that this harness cannot read"
-        )
+        return Look(here, [], {}, {}, "T3 there has a form that this harness cannot read")
     found: list[Thread] = []
     moved: dict[str, tuple[Address, str]] = {}
     left: dict[str, float] = {}
@@ -353,14 +338,14 @@ def look(since: float) -> Look | None:
             continue
         one = _thread(row, about)
         if _leaves(one.id, state, going):
-            one = one._replace(moving=True, state=WAITS if one.state in RESTS else one.state)  # fmt: skip
+            one = one._replace(moving=True, state=WAITS if one.state in RESTS else one.state)
         found.append(one)
     last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
     moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
     return Look(here, found, moved, _wrote(here, wrote), left=left)
 
 
-def _wrote(here: str, rows: Collection[tuple[Any, ...]]) -> dict[tuple[str, Address], float]:  # fmt: skip
+def _wrote(here: str, rows: Collection[tuple[Any, ...]]) -> dict[tuple[str, Address], float]:
     heard: dict[tuple[str, Address], float] = {}
     for to, local, linked, machine_, when in rows:
         sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))
@@ -377,7 +362,7 @@ class Ends(NamedTuple):
 def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) -> Ends:
     from harness_core import credential_text
 
-    since, at = (datetime.fromtimestamp(x, UTC).isoformat()[:19] for x in (now - HEARD_S, now))  # fmt: skip
+    since, at = (datetime.fromtimestamp(x, UTC).isoformat()[:19] for x in (now - HEARD_S, now))
     names = json.dumps([*rests])
     with t3_runs.table_reader(
         *(_END_COLUMNS, _END_INDEXES),
@@ -387,7 +372,7 @@ def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) 
             "json_extract",
             "json_valid",
             "max",
-        ),  # fmt: skip
+        ),
     ) as db:
         left = db.execute(_LEFT, (names, at)).fetchall()
         wrote = db.execute(_HEARD, (names, since)).fetchall()
@@ -396,8 +381,8 @@ def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) 
     for name, wakes, text in left:
         said = str(text or "")[:2000]
         plain = re.sub(r"[*#`|]+|\[([^\]]*)\]\([^)]*\)", r"\1", said)
-        words[name] = bool(wakes), "" if credential_text.find(said) else one_line(plain, 240)  # fmt: skip
-    told = {(to, (str(where), str(who))): _seconds(when) for to, where, who, when in reported}  # fmt: skip
+        words[name] = bool(wakes), "" if credential_text.find(said) else one_line(plain, 240)
+    told = {(to, (str(where), str(who))): _seconds(when) for to, where, who, when in reported}
     return Ends(words, _wrote(here, wrote), told)
 
 
@@ -407,11 +392,7 @@ REST_UNKNOWN: Final = "T3 cannot say right now which threads it put to rest"
 def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thread]:
     if not names and since is None:
         return []
-    begin = (
-        datetime.fromtimestamp(since, UTC).isoformat()[:19]
-        if since is not None
-        else None
-    )
+    begin = datetime.fromtimestamp(since, UTC).isoformat()[:19] if since is not None else None
     try:
         return _automatic(names, begin)
     except HarnessError as exc:
@@ -420,9 +401,7 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
         functions = ("coalesce", "json_extract", "json_valid")
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions) as db:
             named = f"SELECT 1 FROM {_THREADS} t WHERE t.thread_id IN (SELECT value FROM json_each(?)) AND {_SETTLED} LIMIT 1"
-            recent = (
-                f"SELECT 1 FROM {_THREADS} t WHERE {_SETTLED} AND {_RECENT} LIMIT 1"
-            )
+            recent = f"SELECT 1 FROM {_THREADS} t WHERE {_SETTLED} AND {_RECENT} LIMIT 1"
             if names and db.execute(named, (json.dumps(sorted(names)),)).fetchone():
                 raise
             if begin and db.execute(recent, (begin,)).fetchone():
@@ -438,16 +417,14 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
             **{"command_type": "TEXT", "status": "TEXT", "result_sequence": "INTEGER"},
         },
     }
-    indexes = {**_INDEXES, "idx_orch_command_receipts_aggregate": ("aggregate_kind", "aggregate_id")}  # fmt: skip
+    indexes = {**_INDEXES, "idx_orch_command_receipts_aggregate": ("aggregate_kind", "aggregate_id")}
     functions = ("coalesce", "json_extract", "json_valid", "max")
-    with t3_runs.table_reader(
-        columns, indexes, functions=functions, queries=("open",)
-    ) as db:
+    with t3_runs.table_reader(columns, indexes, functions=functions, queries=("open",)) as db:
         its = {*names}
         if begin is not None:
             its.update(name for (name,) in db.execute(_LATELY, (begin,)))
         rows = db.execute(_PUT_TO_REST, (json.dumps(sorted(its)),)).fetchall()
-        stops, going = (rests([row[0] for row in rows]), _going()) if rows else ({}, set[str]())  # fmt: skip
+        stops, going = (rests([row[0] for row in rows]), _going()) if rows else ({}, set[str]())
         found: list[Thread] = []
         for row in rows:
             one = _thread(row, json.loads(row[4] or "[null, null, null, null]"))
@@ -462,15 +439,11 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
 def over(names: Collection[str]) -> set[str]:
     asked = json.dumps([*names])
     functions = ("coalesce", "json_extract", "json_valid", "max")
-    with t3_runs.table_reader(
-        _COLUMNS, _INDEXES, functions=functions, queries=("open",)
-    ) as db:
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions, queries=("open",)) as db:
         shut = {name for (name,) in db.execute(_SHUT, (asked,))}
         rows = db.execute(_NAMED, (asked,)).fetchall()
-    some = [_thread(row, json.loads(row[4] or "[null, null, null, null]")) for row in rows]  # fmt: skip
-    hang = {
-        one.id for one in some if stands(one.state, one.asked, time.time()) == HANGS
-    }
+    some = [_thread(row, json.loads(row[4] or "[null, null, null, null]")) for row in rows]
+    hang = {one.id for one in some if stands(one.state, one.asked, time.time()) == HANGS}
     stopped = {name for name, rest in rests(names).items() if rest.at}
     rest = {one.id for one in put_to_rest(shut) if not one.finished}
     return shut - rest | stopped | hang
@@ -494,7 +467,7 @@ def rests(names: Collection[str]) -> dict[str, Rest]:
         _THREADS: dict.fromkeys(("thread_id", "payload_json"), "TEXT"),
         _RUNS: {**dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
         _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "status", "updated_at", "payload_json"), "TEXT"),
-    }  # fmt: skip
+    }
     indexes = {
         _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
         _ITEMS + "_stop_request_idx": ("thread_id", "run_id"),
@@ -505,8 +478,8 @@ def rests(names: Collection[str]) -> dict[str, Rest]:
     for name, until, stop in rows:
         when, said, there, by = json.loads(stop or "[null, null, null, null]")
         said = one_line(said, 400)
-        by = "\t".join((str(there or here), str(by))) if by else AGENT if said.startswith(_BY_AGENT) else PERSON  # fmt: skip
-        rest = Rest(_seconds(when), by if when else "", said.removeprefix(_BY_AGENT).removeprefix(": ") if by != PERSON else "", _seconds(until))  # fmt: skip
+        by = "\t".join((str(there or here), str(by))) if by else AGENT if said.startswith(_BY_AGENT) else PERSON
+        rest = Rest(_seconds(when), by if when else "", said.removeprefix(_BY_AGENT).removeprefix(": ") if by != PERSON else "", _seconds(until))
         if rest.at or rest.until:
             found[name] = rest
     return found
@@ -549,9 +522,7 @@ def linked(
         gone = state == "departed" and there and thread
         closed = not gone and (archived or deleted or settled == "settled")
         way = (there, thread) if gone else (here, parent if closed else id_)
-        for pull in _tables(json.loads(many or "[]")) + _tables(
-            json.loads(one or "[]")
-        ):
+        for pull in _tables(json.loads(many or "[]")) + _tables(json.loads(one or "[]")):
             if not (url := same.get(str(pull.get("url")).lower())):
                 continue
             its = ways.setdefault(url, [])
@@ -601,8 +572,8 @@ def came(thread: str, message: str) -> Came | None:
     columns: dict[str, Mapping[str, str]] = {
         _THREADS: dict.fromkeys(("thread_id", "title"), "TEXT"),
         _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"),
-    }  # fmt: skip
-    indexes = {f"{_MESSAGES}_latest_user_idx": ("thread_id", "updated_at", "message_id")}  # fmt: skip
+    }
+    indexes = {f"{_MESSAGES}_latest_user_idx": ("thread_id", "updated_at", "message_id")}
     functions = ("json_valid", "json_extract")
     with t3_runs.table_reader(columns, indexes, functions=functions) as db:
         row = db.execute(_CAME, (thread, message)).fetchone()
@@ -614,21 +585,17 @@ def about(thread: str) -> tuple[str, dict[str, Any]]:
     columns: dict[str, Mapping[str, str]] = {_THREADS: {one: "TEXT" for one in names}}
     asked = f"""SELECT t.project_id, {_json("t", "modelSelection")} FROM {_THREADS} t WHERE t.thread_id = ?"""
     with suppress(OSError, sqlite3.Error, HarnessError, ValueError):
-        with t3_runs.table_reader(
-            columns, {}, functions=("json_valid", "json_extract")
-        ) as db:
+        with t3_runs.table_reader(columns, {}, functions=("json_valid", "json_extract")) as db:
             row = db.execute(asked, (thread,)).fetchone()
         if row:
             model: object = json.loads(row[1] or "{}")
-            return str(row[0]), cast(dict[str, Any], model) if isinstance(
-                model, dict
-            ) else {}
+            return str(row[0]), cast(dict[str, Any], model) if isinstance(model, dict) else {}
     return "", {}
 
 
 _WORKTREE: Final = r"""CASE WHEN json_valid(payload_json)
                 THEN lower(rtrim(replace(trim(json_extract(payload_json, '$.worktreePath')), '\', '/'), '/')) END"""
-_FOLDER_FUNCTIONS: Final = ("json_valid", "json_extract", "lower", "rtrim", "replace", "trim")  # fmt: skip
+_FOLDER_FUNCTIONS: Final = ("json_valid", "json_extract", "lower", "rtrim", "replace", "trim")
 
 
 def got_a_folder(thread: str) -> bool:
@@ -640,9 +607,7 @@ def got_a_folder(thread: str) -> bool:
         return db.execute(query, (thread,)).fetchone() == (thread,)
 
 
-def checkout_bindings(
-    root: Path, until: float, *, container: Path | None = None
-) -> tuple[tuple[str, str], ...]:
+def checkout_bindings(root: Path, until: float, *, container: Path | None = None) -> tuple[tuple[str, str], ...]:
     try:
         return _bindings(root, until, container, tracked=True)
     except HarnessError as exc:
@@ -651,9 +616,7 @@ def checkout_bindings(
         return _bindings(root, until, container, tracked=False)
 
 
-def _bindings(
-    root: Path, until: float, container: Path | None, *, tracked: bool
-) -> tuple[tuple[str, str], ...]:
+def _bindings(root: Path, until: float, container: Path | None, *, tracked: bool) -> tuple[tuple[str, str], ...]:
     names = ("thread_id", "payload_json", "archived_at", "deleted_at", "project_id")
     columns: dict[str, Mapping[str, str]] = {
         _THREADS: dict.fromkeys(names, "TEXT"),
@@ -682,17 +645,12 @@ def _bindings(
     path = str(root)
     with t3_runs.table_reader(columns, {}, functions=_FOLDER_FUNCTIONS) as db:
         with t3_runs.deadline(db, until):
-            for kind, key, workspace, raw in db.execute(
-                query, (path, str(container) if container else None)
-            ):
+            for kind, key, workspace, raw in db.execute(query, (path, str(container) if container else None)):
                 if kind == "thread" or workspace == path:
                     found.append((kind, key))
                     continue
                 folders: object = json.loads(raw)
-                if isinstance(folders, list) and any(
-                    item.get("path") == path
-                    for item in _tables(cast(list[object], folders))
-                ):
+                if isinstance(folders, list) and any(item.get("path") == path for item in _tables(cast(list[object], folders))):
                     found.append((kind, key))
     return tuple(found)
 
@@ -721,8 +679,8 @@ def own_worktree(thread: str) -> tuple[Path, int] | None:
 
 def born(thread: str) -> float:
     try:
-        with t3_runs.table_reader({_THREADS: {"thread_id": "TEXT", "created_at": "TEXT"}}, {}, functions=()) as db:  # fmt: skip
-            row = db.execute(f"SELECT created_at FROM {_THREADS} WHERE thread_id = ?", (thread,)).fetchone()  # fmt: skip
+        with t3_runs.table_reader({_THREADS: {"thread_id": "TEXT", "created_at": "TEXT"}}, {}, functions=()) as db:
+            row = db.execute(f"SELECT created_at FROM {_THREADS} WHERE thread_id = ?", (thread,)).fetchone()
     except OSError, sqlite3.Error, HarnessError:
         return 0
     return _seconds(row[0]) if row else 0
@@ -733,14 +691,10 @@ def edited(thread: str) -> list[str]:
     nodes = "orchestration_v2_projection_nodes"
     columns: dict[str, Mapping[str, str]] = {
         items: {
-            **dict.fromkeys(
-                ("thread_id", "type", "status", "node_id", "payload_json"), "TEXT"
-            ),
+            **dict.fromkeys(("thread_id", "type", "status", "node_id", "payload_json"), "TEXT"),
             "ordinal": "INTEGER",
         },
-        nodes: dict.fromkeys(
-            ("thread_id", "node_id", "parent_node_id", "root_node_id"), "TEXT"
-        ),
+        nodes: dict.fromkeys(("thread_id", "node_id", "parent_node_id", "root_node_id"), "TEXT"),
     }
     index = items + "_thread_type_idx"
     indexes = {index: ("thread_id", "type", "status")}
@@ -753,9 +707,7 @@ def edited(thread: str) -> list[str]:
          ORDER BY i.ordinal DESC
     """
     found: dict[str, None] = {}
-    with t3_runs.table_reader(
-        columns, indexes, functions=("json_valid", "json_extract")
-    ) as db:
+    with t3_runs.table_reader(columns, indexes, functions=("json_valid", "json_extract")) as db:
         for (raw,) in db.execute(query, (thread,)):
             name, changes, skipped = json.loads(raw or "[null,null,null]")
             if skipped:

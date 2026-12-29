@@ -120,9 +120,7 @@ def tidy(config: paths.HarnessPaths, main: Path) -> Row:
         went = _elsewhere(main, found.good) if found.good else {}
         if found.good:
             shared_git.pack_names(main)
-            shared_git.update(
-                main, (f"delete {name} {oid}" for name, oid in went.items())
-            )
+            shared_git.update(main, (f"delete {name} {oid}" for name, oid in went.items()))
     return {
         "names": len(found.good) - len(went),
         "went": {str(name): oid for name, oid in went.items()},
@@ -138,9 +136,7 @@ def _elsewhere(main: Path, refs: Mapping[str, str]) -> dict[Name, str]:
         old = {name: oid for name, oid in own.items() if name.over}
         now = {oid for name, oid in own.items() if not name.over and name.kind == HEADS}
         commits = {*old.values()}
-        apart = shared_take.outside(
-            main, commits, {*line, *now, *_parents(main, commits)}
-        )
+        apart = shared_take.outside(main, commits, {*line, *now, *_parents(main, commits)})
         found |= {name: oid for name, oid in old.items() if oid not in apart}
     return found
 

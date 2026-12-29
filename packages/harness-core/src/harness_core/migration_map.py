@@ -91,9 +91,7 @@ class Facts(NamedTuple):
     computed: bool = False
 
 
-_FIRST: Final = frozenset(
-    "create_table drop_table add_column drop_column alter_column batch_alter_table table Table".split()
-)
+_FIRST: Final = frozenset("create_table drop_table add_column drop_column alter_column batch_alter_table table Table".split())
 _SECOND: Final = frozenset(
     "create_index create_unique_constraint create_check_constraint create_primary_key create_foreign_key"
     " create_exclude_constraint drop_constraint drop_index".split()
@@ -115,9 +113,7 @@ _FUNCTION: Final = re.compile(
     re.I,
 )
 _SQL_COMMENT: Final = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
-_BODY: Final = re.compile(
-    r"(\bDO\s+(?:LANGUAGE\s+\w+\s+)?)?(\$\w*\$)(.*?)\2", re.S | re.I
-)
+_BODY: Final = re.compile(r"(\bDO\s+(?:LANGUAGE\s+\w+\s+)?)?(\$\w*\$)(.*?)\2", re.S | re.I)
 
 
 def _touched(tree: ast.Module) -> tuple[set[str], set[str], bool]:
@@ -128,9 +124,7 @@ def _touched(tree: ast.Module) -> tuple[set[str], set[str], bool]:
         text = ""
         if isinstance(node, ast.JoinedStr):
             inner.update(map(id, node.values))
-            parts = [
-                v.value if isinstance(v, ast.Constant) else "{" for v in node.values
-            ]
+            parts = [v.value if isinstance(v, ast.Constant) else "{" for v in node.values]
             text = "".join(map(str, parts))
         elif isinstance(node, ast.Constant) and id(node) not in inner:
             text = node.value if isinstance(node.value, str) else ""
@@ -173,16 +167,12 @@ def facts(source: bytes) -> Facts:
     number, parents, problem = sensors.alembic_header(tree)
     acts = False
     for node in ast.walk(tree):
-        if isinstance(
-            node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        ):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if ast.get_docstring(node, clean=False) is not None:
                 node.body = node.body[1:] or [ast.Pass()]
             if isinstance(node, ast.FunctionDef) and node.name == "upgrade":
                 acts = any(isinstance(n, ast.Call) for n in ast.walk(node))
-    tree.body = [
-        n for n in tree.body if sensors.alembic_name(n) not in sensors.ALEMBIC_NAMES
-    ]
+    tree.body = [n for n in tree.body if sensors.alembic_name(n) not in sensors.ALEMBIC_NAMES]
     tables, functions, computed = _touched(tree)
     logic = hashlib.sha256(ast.dump(tree).encode(errors="replace")).hexdigest()[:16]
     touched = tuple(sorted(tables)), tuple(sorted(functions))
@@ -233,9 +223,7 @@ class _Look:
     away: set[str] = field(default_factory=set[str])
     logs: Row = field(default_factory=dict[str, Any])
     trees: Row = field(default_factory=dict[str, Any])
-    lines: list[tuple[str, str, str]] = field(
-        default_factory=list[tuple[str, str, str]]
-    )
+    lines: list[tuple[str, str, str]] = field(default_factory=list[tuple[str, str, str]])
     places: list[_Place] = field(default_factory=list[_Place])
     history: dict[str, _Commit] = field(default_factory=dict[str, _Commit])
     past: Row = field(default_factory=dict[str, Any])
@@ -267,11 +255,7 @@ def _find_lines(look: _Look, refs: Mapping[str, str], root: Mapping[str, str]) -
 
 def _find_places(look: _Look, refs: Mapping[str, str], trees: Sequence[Row]) -> None:
     look.away = {tip for ref, tip in refs.items() if ref.startswith(parity.REMOTE)}
-    at = {
-        ref: _Place(ref.removeprefix(_HEADS), tip, ref.removeprefix(_HEADS))
-        for ref, tip in refs.items()
-        if ref.startswith(_HEADS)
-    }
+    at = {ref: _Place(ref.removeprefix(_HEADS), tip, ref.removeprefix(_HEADS)) for ref, tip in refs.items() if ref.startswith(_HEADS)}
     look.places = list(at.values())
     for tree in trees:
         folder = str(tree["worktree"])
@@ -289,9 +273,7 @@ def _find_places(look: _Look, refs: Mapping[str, str], trees: Sequence[Row]) -> 
             look.away.add(tip)
 
 
-def _log(
-    look: _Look, *asked: str, tips: Iterable[str], exact: bool = False
-) -> dict[str, _Commit]:
+def _log(look: _Look, *asked: str, tips: Iterable[str], exact: bool = False) -> dict[str, _Commit]:
     raw = parity.read(
         look.repo,
         *("-c", "core.quotePath=false", "log", "--stdin"),
@@ -348,18 +330,11 @@ def _history(look: _Look, folders: set[str]) -> None:
                 "--stdin",
                 data=lines(sorted(roots | {"^" + tip for tip in ends})),
             )
-            graph = {
-                oid: parents
-                for oid, *parents in (
-                    line.split() for line in raw.decode().splitlines()
-                )
-            }
+            graph = {oid: parents for oid, *parents in (line.split() for line in raw.decode().splitlines())}
             for oid in parity.overlooked(look.repo, graph, ends):
                 del graph[oid]
         new = [oid for oid in graph if oid not in old]
-        fresh = (
-            _log(look, "--sparse", "--", *names, tips=new, exact=True) if new else {}
-        )
+        fresh = _log(look, "--sparse", "--", *names, tips=new, exact=True) if new else {}
         if fresh.keys() == set(new):
             if same:
                 live: set[str] = set()
@@ -372,14 +347,9 @@ def _history(look: _Look, folders: set[str]) -> None:
                             todo.extend(old[oid][1])
                         elif oid in fresh:
                             todo.extend(fresh[oid].parents)
-                look.history = fresh | {
-                    oid: _Commit(*row) for oid, row in old.items() if oid in live
-                }
+                look.history = fresh | {oid: _Commit(*row) for oid, row in old.items() if oid in live}
             else:
-                look.history = {
-                    oid: fresh[oid] if oid in fresh else _Commit(*old[oid])
-                    for oid in graph
-                }
+                look.history = {oid: fresh[oid] if oid in fresh else _Commit(*old[oid]) for oid in graph}
             look.past = dict(tips=sorted(tips), folders=names, changes=look.history)
             return
     look.history = _log(look, "--sparse", "--", *names, tips=tips)
@@ -411,11 +381,7 @@ def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
             try:
                 if tip != place.commit or previous is None:
                     log = parity.ref_moves(look.repo, _HEADS + place.branch)
-                    moves = [
-                        (to, when, not old.strip("0"))
-                        for old, to, when, _ in log
-                        if to in look.history
-                    ]
+                    moves = [(to, when, not old.strip("0")) for old, to, when, _ in log if to in look.history]
                     made = set(own_changes.read_log(log).made)
                     for to in made:
                         if to in look.history and look.history[to].changes:
@@ -448,9 +414,7 @@ def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
     return first, written
 
 
-def _replayed(
-    history: Mapping[str, _Commit], log: Sequence[tuple[str, str, int, str]]
-) -> set[str]:
+def _replayed(history: Mapping[str, _Commit], log: Sequence[tuple[str, str, int, str]]) -> set[str]:
     seen: set[str] = set()
     changed: set[str] = set()
     for _, tip, _, why in reversed(log):
@@ -513,9 +477,7 @@ def _on_disk(
 
 
 def _tree_ids(look: _Look, folder: str, past: Row) -> dict[str, str]:
-    commits = (
-        {p.commit for p in look.places} | look.away | {tip for _, _, tip in look.lines}
-    )
+    commits = {p.commit for p in look.places} | look.away | {tip for _, _, tip in look.lines}
     known = {oid: past[oid] for oid in sorted(commits) if oid in past}
     new = sorted(commits - known.keys() - {""})
     if new:
@@ -561,9 +523,7 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
                     raw = ask(key, "tree") if commit in ids else None
                     if raw is None and (commit in ids or ask(commit, "commit") is None):
                         raise HarnessError("leak_git_failed", detail={"reason": "gone"})
-                    found = trees[key] = (
-                        None if raw is None else _tree(raw, len(commit) // 2)
-                    )
+                    found = trees[key] = None if raw is None else _tree(raw, len(commit) // 2)
                     current[key] = None
                     if found is not None:
                         if not base and not tips and len(current) == 1:
@@ -589,11 +549,7 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
                     at = Path(place.checkout, folder)
                     _on_disk(look, place, at, published, texts)
             except FileNotFoundError, NotADirectoryError:
-                without += (
-                    [place.name]
-                    if trees[ids.get(place.commit, place.commit)] is None
-                    else []
-                )
+                without += [place.name] if trees[ids.get(place.commit, place.commit)] is None else []
             except OSError:
                 look.shut(f"the folder of {place.name}")
         if without:
@@ -650,19 +606,13 @@ class _Folder:
         self.edits: set[tuple[str, str, str]] = set()
         steps = self._history()
         self.held, self.numbers = _fill(look, folder)
-        nodes = {
-            oid: {"number": fact.number, "parents": fact.parents}
-            for oid, fact in look.facts.items()
-            if fact.number
-        }
+        nodes = {oid: {"number": fact.number, "parents": fact.parents} for oid, fact in look.facts.items() if fact.number}
         heads: dict[int, list[str]] = {}
         self.people: dict[str, Row] = {}
         for p in look.places:
             key = id(p.files)
             if key not in heads:
-                heads[key] = view.ends(
-                    nodes[oid] for oid in p.files.values() if oid in nodes
-                )
+                heads[key] = view.ends(nodes[oid] for oid in p.files.values() if oid in nodes)
             self.people[p.name] = dict(people[p.name], heads=heads[key])
         self.known: dict[str, State] = {}
         self.line: dict[State, str] = {}
@@ -671,9 +621,7 @@ class _Folder:
         self.computed: list[str] = []
         self._states()
         for place in look.places:
-            steps += [
-                (place.held[f], place.files[f]) for f in place.loose if f in place.held
-            ]
+            steps += [(place.held[f], place.files[f]) for f in place.loose if f in place.held]
         self.links: dict[State | str, set[State | str]] = defaultdict(set)
         for before, after in steps:
             self.links[self.known.get(before, before)].add(self.known.get(after, after))
@@ -740,11 +688,7 @@ class _Folder:
         for place in look.places:
             key = id(place.files)
             if key not in changed:
-                changed[key] = sorted(
-                    (file, oid)
-                    for file, oid in place.files.items()
-                    if oid not in published and (oid in self.new or file in place.loose)
-                )
+                changed[key] = sorted((file, oid) for file, oid in place.files.items() if oid not in published and (oid in self.new or file in place.loose))
             for file, oid in changed[key]:
                 loose = file in place.loose
                 state, about = self._state(file, oid), look.facts[oid]
@@ -766,9 +710,7 @@ class _Folder:
                 one.loose += [place.name] if loose else []
                 written = [one.written, self.new.get(oid, 0)]
                 one.written = max(written + [place.loose.get(file, 0)] * loose)
-        look.unread += [
-            f"{what}, on {view.listed(on)}" for what, on in problems.items()
-        ]
+        look.unread += [f"{what}, on {view.listed(on)}" for what, on in problems.items()]
         self.line = {state: label for state, label in self.line.items() if state[0]}
 
     def _same(self) -> dict[State, int]:
@@ -795,9 +737,7 @@ class _Folder:
         homes = [home for home in self.homes.get(one.file, ()) if home[2] in one.places]
         if homes:
             return min(homes)[2]
-        alone = len(one.places) == 1 and (
-            one.loose or one.places[0] not in self.look.logs
-        )
+        alone = len(one.places) == 1 and (one.loose or one.places[0] not in self.look.logs)
         return one.places[0] if alone else ""
 
     def _row(self, state: State) -> Row:
@@ -829,9 +769,7 @@ class _Folder:
             threads=who["files"].get(one.file) or who["threads"],
         )
 
-    def warn(
-        self, kind: str, row: Row, places: Iterable[str], red: bool = True, **more: Any
-    ) -> None:
+    def warn(self, kind: str, row: Row, places: Iterable[str], red: bool = True, **more: Any) -> None:
         about = dict(kind=kind, red=red, number=row["number"], name=row.get("name", ""))
         self.warnings.append({**about, "places": sorted({*places}), **more})
 
@@ -844,9 +782,7 @@ class _Folder:
                 self.links[state].add(taken[state[0]])
         self.later = {state: _reach(self.links, state) for state in self.of}
         index = {s: i for i, s in enumerate(self.of)}
-        relatives = [
-            sorted(index[v] for v in self.later[s] if v in index) for s in self.of
-        ]
+        relatives = [sorted(index[v] for v in self.later[s] if v in index) for s in self.of]
         participants = [
             (
                 s,
@@ -861,9 +797,7 @@ class _Folder:
             )
             for s, row in self.of.items()
         ]
-        key = hashlib.sha256(
-            json.dumps([participants, relatives, to]).encode()
-        ).hexdigest()
+        key = hashlib.sha256(json.dumps([participants, relatives, to]).encode()).hexdigest()
         old = self.look.kept.get("comparisons", {}).get(self.folder)
         self.look.comparisons[self.folder] = [key, len(self.warnings)]
         if old and old[0] == key and len(last.get("migrations", ())) == len(self.rows):
@@ -887,15 +821,9 @@ class _Folder:
             possible[self.groups[published]].add(published)
         for state in self.open:
             row = self.of[state]
-            matches = possible[self.groups[state]] | (
-                self.line.keys() & self.later[state]
-            )
+            matches = possible[self.groups[state]] | (self.line.keys() & self.later[state])
             for twin in sorted(matches, key=index.__getitem__):
-                if (
-                    twin[0] != state[0]
-                    and self._twins(state, twin)
-                    and self._copy(state, twin)
-                ):
+                if twin[0] != state[0] and self._twins(state, twin) and self._copy(state, twin):
                     row["out"] = to[state[0]] = twin[0]
                     where = self.line[twin]
                     self.warn("out", row, row["places"], to=twin[0], where=where)
@@ -931,15 +859,10 @@ class _Folder:
         return self.warnings
 
     def _versions(self, sides: list[State]) -> None:
-        newer = {
-            s: [o for o in sides if o in self.later[s] and s not in self.later[o]]
-            for s in sides
-        }
+        newer = {s: [o for o in sides if o in self.later[s] and s not in self.later[o]] for s in sides}
         tips: list[State] = []
         older: dict[State, set[str]] = defaultdict(set)
-        published = {
-            s for s in sides if s in self.line and not self.line[s].startswith("local ")
-        }
+        published = {s for s in sides if s in self.line and not self.line[s].startswith("local ")}
         for state in sides:
             if state in self.open and newer[state]:
                 last = next((o for o in newer[state] if o in published), None)
@@ -973,12 +896,7 @@ class _Folder:
                     for s in tips
                 }
             )
-            parent_only = (
-                len(versions) == 1
-                and not published
-                and not any(r["problem"] for r in rows)
-                and sum(len(r["places"]) for r in rows) == len(on)
-            )
+            parent_only = len(versions) == 1 and not published and not any(r["problem"] for r in rows) and sum(len(r["places"]) for r in rows) == len(on)
             for places in older.values():
                 on.update(places)
             self.warn(
@@ -986,10 +904,7 @@ class _Folder:
                 rows[-1],
                 on,
                 sides=both,
-                where=[
-                    r.get("owner") or next(iter(r.get("edited", ())), view.at(r))
-                    for r in rows
-                ],
+                where=[r.get("owner") or next(iter(r.get("edited", ())), view.at(r)) for r in rows],
                 names=len({s[1] for s in tips}),
                 status_only=parent_only,
                 version=versions,
@@ -999,11 +914,7 @@ class _Folder:
         on = self.on[state]
 
         def near(number: str) -> set[State]:
-            return {
-                s
-                for s in self.by_number.get(number, ())
-                if not self.on[s] or not on.isdisjoint(self.on[s])
-            }
+            return {s for s in self.by_number.get(number, ()) if not self.on[s] or not on.isdisjoint(self.on[s])}
 
         seen: set[str] = set()
         found, ahead = set[State](), [*state[3]]
@@ -1104,9 +1015,7 @@ class _Folder:
                 who = tuple((n, view.at(first[n])) for n in sorted(first))
                 about = together.setdefault(who, ([], set()))
                 about[0].append(name)
-                about[1].update(
-                    *([r["owner"]] if r["owner"] else r["places"] for r in found)
-                )
+                about[1].update(*([r["owner"]] if r["owner"] else r["places"] for r in found))
             together.pop((), None)
             for who, (names, places) in together.items():
                 row = {"number": who[0][0]}
@@ -1129,9 +1038,7 @@ class _Folder:
             return line
         issues: list[str] = []
         counts = Counter(r["number"] for r in rows)
-        if twice := sorted(
-            (n for n, count in counts.items() if count > 1), key=view.order
-        ):
+        if twice := sorted((n for n, count in counts.items() if count > 1), key=view.order):
             issues.append(f"several files use {view.listed(twice)}")
         if len(heads) > 1:
             issues.append(f"{len(heads)} ends, {view.listed(heads)}")
@@ -1164,9 +1071,7 @@ def _given(look: _Look, folder: _Folder, kept: Row) -> dict[str, Row]:
     return found
 
 
-def _dropped(
-    rows: list[Row], here: Collection[str], kept: Row, now: float
-) -> list[Row]:
+def _dropped(rows: list[Row], here: Collection[str], kept: Row, now: float) -> list[Row]:
 
     def key(row: Row) -> str:
         return row["name"] or row["number"]
@@ -1249,15 +1154,11 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     copy: Row = {"at": 0, "slots": [], "next": {}, "numbers": {}}
     try:
         with view.opened(store) as db:
-            rows_ = (
-                view.kept(db, "look", "giver", "history", "trees", "logs") if db else {}
-            )
+            rows_ = view.kept(db, "look", "giver", "history", "trees", "logs") if db else {}
             copy |= rows_.get("giver", {})
             kept = rows_.get("look", {})
             if kept.get("version") == view.READER:
-                kept.update(
-                    {k: rows_[k] for k in ("history", "trees", "logs") if k in rows_}
-                )
+                kept.update({k: rows_[k] for k in ("history", "trees", "logs") if k in rows_})
             elif kept.get("reader") != view.READER:
                 kept = {}
             asked = "SELECT oid, said FROM facts WHERE reader = ?"
@@ -1300,9 +1201,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     with suppress(*_ERRORS):
         locks.remember_numbers(config, repo, min(folders), ())
     try:
-        slots = locks.list_migrations(
-            config, ws, repo_rel=key, include_closed=True, strict=True
-        )
+        slots = locks.list_migrations(config, ws, repo_rel=key, include_closed=True, strict=True)
         if machine := giver(config):
             there = {"machine": machine, "at": copy.get("at", 0)}
             slots += [slot | {"copied": True} for slot in copy.get("slots", ())]
@@ -1337,9 +1236,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         names = {k: r for r in rows for k in (r["name"], digits(r["number"]))}
         reserved = list[Row]()
         over: dict[str, list[str]] = {"landed": [], "unseen": []}
-        seen_open = {
-            digits(r["number"]) for r in last.get("migrations", ()) if r["places"]
-        }
+        seen_open = {digits(r["number"]) for r in last.get("migrations", ()) if r["places"]}
         others = {w["number"] for w in last.get("warnings", ()) if w["kind"] == "held"}
         for slot in filter(is_open, here):
             row = names.get(slot["slug"] or slot["revision"])
@@ -1349,9 +1246,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                     folder.warn("held", row, row["places"], slot=slot, at=of)
                     row = None
                 elif not row["places"]:
-                    seen_ = slot["status"] == "reserved" and (
-                        slot["revision"] in seen_open or "copied" in slot
-                    )
+                    seen_ = slot["status"] == "reserved" and (slot["revision"] in seen_open or "copied" in slot)
                     over["landed" if seen_ else "unseen"].append(slot["revision"])
                     if not seen_:
                         of = view.whose(row)
@@ -1364,9 +1259,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         with suppress(*_ERRORS):
             nobody = radar.Actor("", "", False)
             for status, numbers in over.items():
-                locks.close_migration_slots(
-                    config, ws, nobody, numbers, repo_rel=key, status=status, force=True
-                )
+                locks.close_migration_slots(config, ws, nobody, numbers, repo_rel=key, status=status, force=True)
         top = max((int(digits(r["number"]) or 0) for r in lines_), default=0)
         high = view.highest(settings, top, {*seen, *copy["numbers"].get(name, ())})
         for row in folder.rows:
@@ -1383,9 +1276,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             old_copy=old,
             rules=settings | {"width": width},
             top=top,
-            writing=[
-                f"{r['number']} ({view.at(r)})" for r in folder.rows if r.get("loose")
-            ],
+            writing=[f"{r['number']} ({view.at(r)})" for r in folder.rows if r.get("loose")],
             warnings=folder.compare(given, last),
             migrations=folder.rows,
             given=given,
@@ -1440,23 +1331,15 @@ def _published(look: _Look) -> list[str]:
     return [os.fsdecode(name) for name in raw.split(b"\0") if name.endswith(b".py")]
 
 
-def _keep(
-    config: paths.HarnessPaths, ws: Path, store: Path, look: _Look, maps: list[Row]
-) -> str:
+def _keep(config: paths.HarnessPaths, ws: Path, store: Path, look: _Look, maps: list[Row]) -> str:
     try:
         with radar.open_db(config, ws) as settings:
             quiet = not radar.effective_settings(settings)["enabled"]
-        rows: Row = {
-            "at:" + p.checkout: [view.for_turn(m, p.name) for m in maps]
-            for p in look.places
-            if p.checkout
-        }
+        rows: Row = {"at:" + p.checkout: [view.for_turn(m, p.name) for m in maps] for p in look.places if p.checkout}
         rows["at:"] = [view.part(m, "") for m in maps]
         rows = {"at:": []} if quiet else rows
         rows["ledger"] = str(locks.db_path(config, look.repo))
-        rows["reserved"] = {
-            m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps
-        }
+        rows["reserved"] = {m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps}
         at = maps[0]["at"]
         since = look.kept.get("since", at)
         for key, parts in rows.items():
@@ -1516,9 +1399,7 @@ def of_workspace(
     return maps
 
 
-def each(
-    config: paths.HarnessPaths, ws: Path, only: str = "", git: Path | None = None
-) -> tuple[list[Row], dict[Path, parity.Broken]]:
+def each(config: paths.HarnessPaths, ws: Path, only: str = "", git: Path | None = None) -> tuple[list[Row], dict[Path, parity.Broken]]:
     ws = radar.canonical_workspace(ws)
     names: dict[Path, set[str]] = {}
     for at in parity.members(ws):
@@ -1618,9 +1499,7 @@ def reader() -> None:
                         continue
                     with suppress(*_ERRORS):
                         refresh_if_old(config, radar.canonical_workspace(folder))
-                    maps, broken = each(
-                        config, radar.resolve_workspace(folder), git=git
-                    )
+                    maps, broken = each(config, radar.resolve_workspace(folder), git=git)
                     if not broken:
                         with suppress(*_ERRORS):
                             _report(config, at, git, maps)

@@ -60,9 +60,7 @@ def _homes() -> history_sessions.Homes:
     return history_sessions.Homes(Path.home() / ".codex", Path.home() / ".claude")
 
 
-def typed(
-    config: paths.HarnessPaths, now: float
-) -> tuple[dict[str, Words], dict[str, str]]:
+def typed(config: paths.HarnessPaths, now: float) -> tuple[dict[str, Words], dict[str, str]]:
     found = shared_words.everywhere(config)
     here = next((age for age in found.ages if not age.machine), None)
     if here and here.why and not found.rows:
@@ -148,12 +146,7 @@ def _tasks(
                 if path.suffix == ".zst":
                     begin, end = 0, _WHOLE
                 step = end if end == _WHOLE else PIECE
-                tasks += [
-                    Task(
-                        str(path), source.native, codex, at, min(end, at + step), since
-                    )  # fmt: skip
-                    for at in range(begin, end, step)
-                ]
+                tasks += [Task(str(path), source.native, codex, at, min(end, at + step), since) for at in range(begin, end, step)]
     return tasks, now
 
 
@@ -187,21 +180,19 @@ def cut_up(
 ) -> tuple[list[dict[str, Any]], float]:
     times = [step[0] for step in steps]
     asked = _asked((one for one in words if one[0] >= base), times)
-    if asked and now - asked[-1].last < TOGETHER_S and len(times) - bisect_right(times, asked[-1].last) < TOGETHER_STEPS:  # fmt: skip
+    if asked and now - asked[-1].last < TOGETHER_S and len(times) - bisect_right(times, asked[-1].last) < TOGETHER_STEPS:
         asked.pop()
     said, found = [one[0] for one in shown], list[dict[str, Any]]()
     for before, after in zip(asked, asked[1:], strict=False):
         mine = steps[bisect_right(times, before.last) : bisect_left(times, after.first)]
         if len(mine) < WORK:
             continue
-        last = shown[bisect_right(said, before.last) : bisect_left(said, after.first)][-1:]  # fmt: skip
+        last = shown[bisect_right(said, before.last) : bisect_left(said, after.first)][-1:]
         over = bool(last and last[0][2] and mine[-1][0] <= last[0][0] + 1)
         until = bisect_right(words, before.last, key=lambda one: one[0])
         found.append(
             {
-                "id": hashlib.sha256(f"{thread}\n{after.first}".encode()).hexdigest()[
-                    :16
-                ],  # fmt: skip
+                "id": hashlib.sha256(f"{thread}\n{after.first}".encode()).hexdigest()[:16],
                 "project": project,
                 "thread": thread,
                 "at": after.first,
@@ -228,14 +219,8 @@ def _cut(
         name = f"{'codex' if one.task.codex else 'claude'}:{one.task.session}"
         return threads.get(session) or threads.get(one.task.session, name)
 
-    steps = {
-        row[0]: row[1:]
-        for row in db.execute("SELECT id, thread, at, line, folder FROM steps")
-    }
-    shown = {
-        row[0]: row[1:]
-        for row in db.execute("SELECT id, thread, at, text, ended FROM shown")
-    }
+    steps = {row[0]: row[1:] for row in db.execute("SELECT id, thread, at, line, folder FROM steps")}
+    shown = {row[0]: row[1:] for row in db.execute("SELECT id, thread, at, text, ended FROM shown")}
     old_steps, old_shown = {**steps}, {**shown}
     for one in got:
         for x in one.steps:
@@ -250,37 +235,31 @@ def _cut(
     bases = dict[str, float](db.execute("SELECT thread, base FROM threads"))
     new, rows = Counter[str](), list[tuple[Any, ...]]()
     for thread in did.keys() & words.keys():
-        found, bases[thread] = cut_up(thread, projects[thread], words[thread], did[thread], said[thread], bases.get(thread, 0.0), now)  # fmt: skip
+        found, bases[thread] = cut_up(thread, projects[thread], words[thread], did[thread], said[thread], bases.get(thread, 0.0), now)
         new[projects[thread]] += len(found)
-        rows += [(x["id"], x["project"], thread, x["at"], x["ended"], store.packed(x)) for x in found]  # fmt: skip
+        rows += [(x["id"], x["project"], thread, x["at"], x["ended"], store.packed(x)) for x in found]
     db.executemany(
         "INSERT OR IGNORE INTO moments(id, project, thread, at, ended, data) VALUES (?, ?, ?, ?, ?, ?)",
         rows,
     )
-    db.executemany(
-        "INSERT OR REPLACE INTO threads(thread, base) VALUES (?, ?)", [*bases.items()]
-    )
-    for table, last, whole, old in (("steps", "line, folder", steps, old_steps), ("shown", "text, ended", shown, old_shown)):  # fmt: skip
+    db.executemany("INSERT OR REPLACE INTO threads(thread, base) VALUES (?, ?)", [*bases.items()])
+    for table, last, whole, old in (("steps", "line, folder", steps, old_steps), ("shown", "text, ended", shown, old_shown)):
         db.executemany(
             f"INSERT OR REPLACE INTO {table}(id, thread, at, {last}) VALUES (?, ?, ?, ?, ?)",
-            [
-                (id_, *row)
-                for id_, row in whole.items()
-                if old.get(id_) != row and row[1] >= bases.get(row[0], 0.0)
-            ],  # fmt: skip
+            [(id_, *row) for id_, row in whole.items() if old.get(id_) != row and row[1] >= bases.get(row[0], 0.0)],
         )
-        db.execute(f"DELETE FROM {table} WHERE at < (SELECT base FROM threads t WHERE t.thread = {table}.thread)")  # fmt: skip
+        db.execute(f"DELETE FROM {table} WHERE at < (SELECT base FROM threads t WHERE t.thread = {table}.thread)")
     return +new
 
 
 def _forget(state: Path, db: sqlite3.Connection) -> None:
     past = history_state.look(history_state.settings())
-    names = [str(row[0]) for row in db.execute("SELECT thread FROM moments UNION SELECT thread FROM steps UNION SELECT thread FROM shown")]  # fmt: skip
+    names = [str(row[0]) for row in db.execute("SELECT thread FROM moments UNION SELECT thread FROM steps UNION SELECT thread FROM shown")]
     gone = [name for name in names if past and key_of(name) in past.forgotten]
     if gone:
         store.unjudge(state)
     for table in ("moments", "steps", "shown") if gone else ():
-        db.execute(f"DELETE FROM {table} WHERE thread IN (SELECT value FROM json_each(?))", (json.dumps(gone),))  # fmt: skip
+        db.execute(f"DELETE FROM {table} WHERE thread IN (SELECT value FROM json_each(?))", (json.dumps(gone),))
 
 
 def collect(state: Path) -> Collected:
@@ -289,22 +268,16 @@ def collect(state: Path) -> Collected:
         words, projects = typed(paths.resolve(), began)
         threads = _threads()
         with store.writing(state) as db:
-            known = {
-                row[0]: row[1:]
-                for row in db.execute("SELECT path, inode, size, upto FROM files")
-            }
+            known = {row[0]: row[1:] for row in db.execute("SELECT path, inode, size, upto FROM files")}
             bases = dict(db.execute("SELECT thread, base FROM threads"))
-            before = {
-                row[0]: row[1:]
-                for row in db.execute("SELECT path, thread, upto FROM sought")
-            }
-        with ProcessPoolExecutor(AT_ONCE, initializer=start, initargs=(_starts(words),)) as pool:  # fmt: skip
+            before = {row[0]: row[1:] for row in db.execute("SELECT path, thread, upto FROM sought")}
+        with ProcessPoolExecutor(AT_ONCE, initializer=start, initargs=(_starts(words),)) as pool:
             sought = _found(before, words, threads, pool, began)
             tasks, stand = _tasks(words, threads, known, bases)
-            begins = {thread: max(rows[0][0], bases.get(thread, began - others.FIRST_S)) for thread, rows in words.items()}  # fmt: skip
+            begins = {thread: max(rows[0][0], bases.get(thread, began - others.FIRST_S)) for thread, rows in words.items()}
             told = others.rows(begins)
             threads |= {thread: thread for thread in told}
-            more = [pool.submit(of_t3, thread, rows, begins[thread]) for thread, rows in told.items()]  # fmt: skip
+            more = [pool.submit(of_t3, thread, rows, begins[thread]) for thread, rows in told.items()]
             got = [*pool.map(read, tasks), *(one.result() for one in more)]
         upto = {path: begin for path, (_, _, begin) in stand.items()}
         for one in got:
@@ -313,10 +286,7 @@ def collect(state: Path) -> Collected:
         with store.writing(state) as db:
             db.executemany(
                 "INSERT OR REPLACE INTO files(path, inode, size, upto) VALUES (?, ?, ?, ?)",
-                [
-                    (path, inode, size, upto[path])
-                    for path, (inode, size, _) in stand.items()
-                ],  # fmt: skip
+                [(path, inode, size, upto[path]) for path, (inode, size, _) in stand.items()],
             )
             db.executemany(
                 "INSERT OR REPLACE INTO sought(path, thread, upto) VALUES (?, ?, ?)",

@@ -63,10 +63,7 @@ class _Asks:
 
     def _number(self, word: str) -> str:
         ends = [
-            end
-            if NUMBER.fullmatch(end) or shared.named(end)
-            else next((of[end] for of in self.here.values() if end in of), "")
-            for end in word.rsplit("..", 1)
+            end if NUMBER.fullmatch(end) or shared.named(end) else next((of[end] for of in self.here.values() if end in of), "") for end in word.rsplit("..", 1)
         ]
         return "..".join(ends) if all(ends) else ""
 
@@ -77,9 +74,7 @@ def words_of(config: paths.HarnessPaths, typed: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(called(one, me) for one in lines or typed))
 
 
-def ask(
-    config: paths.HarnessPaths, ws: Path, listed: Row, words: Sequence[str], get: bool
-) -> Row | None:
+def ask(config: paths.HarnessPaths, ws: Path, listed: Row, words: Sequence[str], get: bool) -> Row | None:
     found: Row = {"name": "", "why": "", "repos": [], "unread": [], "shut": []}
     found |= {"lacks": listed["unknown"], "alone": False}
     got: dict[str, Row] = {}
@@ -173,9 +168,7 @@ def _bring(
 
 
 @contextmanager
-def _alone(
-    config: paths.HarnessPaths, repo: Path, what: str, limit: float
-) -> Generator[None]:
+def _alone(config: paths.HarnessPaths, repo: Path, what: str, limit: float) -> Generator[None]:
     lock = shared.file(config, f"{what}-{digest(str(parity.store(repo)))}.lock")
     files.ensure_private_dir(lock.parent, base=config.state)
     with files.exclusive_lock(lock, timeout_s=limit):
@@ -240,9 +233,7 @@ def _checked(said: Row, asks: _Asks) -> Row:
             "many": [w for w in asks.words if w in said["many"]],
         }
     except LookupError, TypeError, ValueError, AttributeError, ArithmeticError, OSError:
-        raise shared.No(
-            "its answer can't be read, or is about something else"
-        ) from None
+        raise shared.No("its answer can't be read, or is about something else") from None
 
 
 def _repo(said: Row, asks: _Asks) -> Row:
@@ -288,24 +279,16 @@ def _one_meaning(asks: _Asks, said: Row, place: str, got: dict[str, Row]) -> Non
 
 
 def _only_more(repos: Sequence[Row], listed: Row) -> None:
-    known = {
-        row["commit"]
-        for repo in listed["repos"]
-        for block in repo["blocks"]
-        for row in block["commits"]
-    }
+    known = {row["commit"] for repo in listed["repos"] for block in repo["blocks"] for row in block["commits"]}
     for repo in repos:
         repo["blocks"] = [
             block
             for block in repo["blocks"]
-            if any(block.get(key) for key in ("sent", "made_on"))
-            or not known.issuperset(row["commit"] for row in block["commits"])
+            if any(block.get(key) for key in ("sent", "made_on")) or not known.issuperset(row["commit"] for row in block["commits"])
         ]
 
 
-def _left(
-    config: paths.HarnessPaths, asks: _Asks, repos: Sequence[Row], got: dict[str, Row]
-) -> list[tuple[Row, dict[str, str]]]:
+def _left(config: paths.HarnessPaths, asks: _Asks, repos: Sequence[Row], got: dict[str, Row]) -> list[tuple[Row, dict[str, str]]]:
     left: dict[str, tuple[Row, dict[str, str]]] = {}
     for word in asks.words:
         have = [one for one in repos if word in one["ends"]]
@@ -313,9 +296,7 @@ def _left(
             continue
         if len(have) > 1:
             names = " and ".join(one["repo"] for one in have)
-            raise shared.No(
-                f"{names} both have a commit {word}. Give more digits, if it is a number"
-            )
+            raise shared.No(f"{names} both have a commit {word}. Give more digits, if it is a number")
         name, commit = have[0]["repo"], _end(have[0], word)
         _keep(config, asks.repos[name], {word: commit}, got)
         if word not in got:
@@ -358,9 +339,7 @@ def complete(repo: Path, commits: Iterable[str]) -> bool:
     return True
 
 
-def _have(
-    config: paths.HarnessPaths, asks: _Asks, word: str, got: dict[str, Row]
-) -> None:
+def _have(config: paths.HarnessPaths, asks: _Asks, word: str, got: dict[str, Row]) -> None:
     if len({known[word] for known in asks.here.values() if word in known}) > 1:
         raise shared.No(f"more than one repository here has a commit {word}")
     for name, known in asks.here.items():
@@ -445,9 +424,7 @@ def _fetch(
 
 
 @contextmanager
-def receiving(
-    line: subprocess.Popen[bytes], repo: Path, at: Row, commits: set[str], *, anew: bool
-) -> Generator[None]:
+def receiving(line: subprocess.Popen[bytes], repo: Path, at: Row, commits: set[str], *, anew: bool) -> Generator[None]:
     area = f"refs/harness/receiving/{token_hex(16)}/"
     try:
         if commits:
@@ -470,9 +447,7 @@ def _not_here(found: Row, ws: Path) -> list[str]:
         return []
     lacks: dict[str, None] = {}
     for word in found["lacks"]:
-        for commit in [
-            _end(one, word) for one in found["repos"] if word in one["ends"]
-        ]:
+        for commit in [_end(one, word) for one in found["repos"] if word in one["ends"]]:
             typed = word.rpartition("..")[2]
             lacks[typed if commit.startswith(typed) else commit[:12]] = None
     if not lacks:
@@ -499,23 +474,13 @@ def lines_of(found: Row, ws: Path) -> list[str]:
             " this on the machine where the commit was made."
         )
     elif name and not any(repo["ends"] for repo in found["repos"]):
-        out.append(
-            f"{name} knows no such commit either, or more than one that begins so. A machine sends a new one there within a"
-            " minute."
-        )
+        out.append(f"{name} knows no such commit either, or more than one that begins so. A machine sends a new one there within a minute.")
     if found["unread"]:
-        out.append(
-            f"On {name} nobody can look into this, so something can be missing: {few(found['unread'])}."
-        )
+        out.append(f"On {name} nobody can look into this, so something can be missing: {few(found['unread'])}.")
     out += [f"{name} can't say everything: {one}." for one in found["shut"]]
-    out += [
-        f"{name} was not asked for all of it: {x}." for x in found.get("cannot", ())
-    ]
+    out += [f"{name} was not asked for all of it: {x}." for x in found.get("cannot", ())]
     if found["alone"] and found["lacks"]:
-        out.append(
-            "No machine is set as the place for the commits of all, so only this one was looked at. docs/commits.md of the "
-            "harness says how to set it."
-        )
+        out.append("No machine is set as the place for the commits of all, so only this one was looked at. docs/commits.md of the harness says how to set it.")
     got: dict[str, Row] = found["got"] or {}
     rows = {row["commit"]: row for row in got.values()}
     looks = [line for row in rows.values() for line in _look(row, len(rows) == 1)]

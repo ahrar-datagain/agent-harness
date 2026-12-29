@@ -29,9 +29,7 @@ _DAMAGED: Final = (
 
 _WAITING_IS_NO_HELP: Final = ("history_secrets_lost", "t3_run_schema")
 
-type Verdict = Literal[
-    "off", "new", "running", "good", "stopped", "late", "died", "failed", "unknown"
-]
+type Verdict = Literal["off", "new", "running", "good", "stopped", "late", "died", "failed", "unknown"]
 _BAD: Final = ("late", "died", "failed")
 
 
@@ -66,10 +64,7 @@ def health(now: datetime | None = None) -> Health:
                 return found._replace(state="failed", what=what, asks=True)
         return found
     except HarnessError as exc:
-        if (
-            exc.code == "history_zone_unset"
-            and not paths.resolve().history_toml.exists()
-        ):
+        if exc.code == "history_zone_unset" and not paths.resolve().history_toml.exists():
             return Health("off")
         if exc.code not in _DAMAGED:
             what = f"How the nightly run went cannot be read from here: {exc.code}. This says nothing about the night."
@@ -85,10 +80,7 @@ def _shut(where: object) -> str:
 def judge(config: Settings, state: State | None, now: datetime | None = None) -> Health:
     now = datetime.now(UTC) if now is None else now
     run = state.run if state else {}
-    began, ended, good = (
-        datetime.fromisoformat(run[name]) if run.get(name) else None
-        for name in ("began", "ended", "good")
-    )
+    began, ended, good = (datetime.fromisoformat(run[name]) if run.get(name) else None for name in ("began", "ended", "good"))
 
     def shown(when: datetime) -> str:
         return f"{when.astimezone(config.zone):%-d %b %H:%M}"
@@ -115,7 +107,7 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing. Bring each back, or remove it to have it written again."
         return Health("failed", what, whole, asks=True)
     if good is None and not began and now - _set_up() <= _LATE:
-        return Health("new", "The first run comes tonight. Until then there is nothing to find.")  # fmt: skip
+        return Health("new", "The first run comes tonight. Until then there is nothing to find.")
     if good is None or now - good > _LATE:
         since = f"since {shown(good)}" if good else "yet"
         what = f"No run was started {since}. Does anything start it?"
@@ -186,7 +178,4 @@ def remove() -> bool:
 
 
 def shown() -> str:
-    return "\n".join(
-        f"# {shlex.quote(str(folder() / name))}\n{text}"
-        for name, text in units().items()
-    )
+    return "\n".join(f"# {shlex.quote(str(folder() / name))}\n{text}" for name, text in units().items())

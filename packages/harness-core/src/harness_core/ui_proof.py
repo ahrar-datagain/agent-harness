@@ -42,19 +42,13 @@ _UI_EXTENSIONS: Final[tuple[str, ...]] = (
     ".less",
 )
 _JS_TS_EXTENSIONS: Final[tuple[str, ...]] = (".tsx", ".ts", ".jsx", ".js", ".mjs")
-_PAGE_NAMES: Final[frozenset[str]] = frozenset(
-    {"page.tsx", "page.ts", "page.jsx", "page.js"}
-)
-_LAYOUT_NAMES: Final[frozenset[str]] = frozenset(
-    {"layout.tsx", "layout.ts", "layout.jsx", "layout.js"}
-)
+_PAGE_NAMES: Final[frozenset[str]] = frozenset({"page.tsx", "page.ts", "page.jsx", "page.js"})
+_LAYOUT_NAMES: Final[frozenset[str]] = frozenset({"layout.tsx", "layout.ts", "layout.jsx", "layout.js"})
 _TEST_FILE_RE: Final = re.compile(
     r"(^|/)(__tests__|e2e|playwright|stories)/|\.(test|spec|stories)\.[a-z]+$",
     re.IGNORECASE,
 )
-_IMPORT_RE: Final = re.compile(
-    r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)"""
-)
+_IMPORT_RE: Final = re.compile(r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)""")
 _DEFAULT_VIEW_TRAP_RES: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
         "query_param_view_gate",
@@ -64,16 +58,12 @@ _DEFAULT_VIEW_TRAP_RES: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ),
     (
         "query_param_boolean_branch",
-        re.compile(
-            r"""\b(?:searchParams|params)\s*\.\s*has\(\s*['"][^'"]+['"]\s*\)\s*(?:\|\||&&|\?)"""
-        ),
+        re.compile(r"""\b(?:searchParams|params)\s*\.\s*has\(\s*['"][^'"]+['"]\s*\)\s*(?:\|\||&&|\?)"""),
     ),
 )
 _TOKEN_SPLIT_RE: Final = re.compile(r"[^a-z0-9]+")
 _VIEWPORT_RE: Final = re.compile(r"^(\d{3,4})x(\d{3,4})$")
-_BLOCKED_METADATA_HOSTS: Final[frozenset[str]] = frozenset(
-    {"metadata.google.internal", "metadata.goog", "169.254.169.254"}
-)
+_BLOCKED_METADATA_HOSTS: Final[frozenset[str]] = frozenset({"metadata.google.internal", "metadata.goog", "169.254.169.254"})
 _UNREAD: Final = (
     "require_evaluator",
     "version_url",
@@ -146,9 +136,7 @@ def validate_http_url(url: str, *, field: str = "url") -> str:
         _ = parsed.port
         host = (parsed.hostname or "").strip().lower().rstrip(".")
     except ValueError:
-        raise HarnessError(
-            "invalid_http_url", detail={"field": field, "url": cleaned[:160]}
-        ) from None
+        raise HarnessError("invalid_http_url", detail={"field": field, "url": cleaned[:160]}) from None
     if parsed.scheme not in ("http", "https") or not parsed.netloc or not host:
         raise HarnessError(
             "invalid_http_url",
@@ -175,14 +163,9 @@ def validate_http_url(url: str, *, field: str = "url") -> str:
                 cand_ip.is_link_local
                 or cand_ip.is_unspecified
                 or cand_ip.is_multicast
-                or (
-                    isinstance(cand_ip, ipaddress.IPv4Address)
-                    and (cand_ip.is_reserved or cand_ip.packed[0] == 0)
-                )
+                or (isinstance(cand_ip, ipaddress.IPv4Address) and (cand_ip.is_reserved or cand_ip.packed[0] == 0))
             ):
-                raise HarnessError(
-                    "invalid_http_url", detail={"field": field, "host": host}
-                )
+                raise HarnessError("invalid_http_url", detail={"field": field, "host": host})
     except ValueError:
         pass
     return cleaned
@@ -280,9 +263,7 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
         viewports=tuple(viewports) or defaults.viewports,
         has_explicit_viewports=bool(viewports),
         route_specs=tuple(routes.items()),
-        ignore_routes=tuple(
-            route(r, "ignore_routes") for r in strings("ignore_routes")
-        ),
+        ignore_routes=tuple(route(r, "ignore_routes") for r in strings("ignore_routes")),
         source=str(path),
         unread=tuple(key for key in _UNREAD if key in ui),
     )
@@ -355,9 +336,7 @@ def _load_ts_path_aliases(repo: Path, *, ref: str = "") -> list[tuple[str, str, 
                 joined = f"{base_url.rstrip('/')}/{t_clean.lstrip('./')}"
             else:
                 joined = t_clean.lstrip("./")
-            full_target = (
-                f"{cfg_dir}/{joined}".strip("/") if cfg_dir else joined.strip("/")
-            )
+            full_target = f"{cfg_dir}/{joined}".strip("/") if cfg_dir else joined.strip("/")
             aliases.append((cfg_dir, p_clean, full_target))
     aliases.extend(
         [
@@ -421,11 +400,7 @@ def detect_default_view_traps(
         text = js_sources.get(rel)
         if not text:
             continue
-        if (
-            "searchParams" not in text
-            and "params." not in text
-            and "query." not in text
-        ):
+        if "searchParams" not in text and "params." not in text and "query." not in text:
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
             stripped = line.lstrip()
@@ -449,10 +424,7 @@ def detect_default_view_traps(
                                 "verify bare default route (ZERO query params) renders the intended new UI, "
                                 "not a legacy fallback screen."
                             ),
-                            "fix": (
-                                "Capture the bare default route, without `?view=...` query params, "
-                                "and inspect it visually."
-                            ),
+                            "fix": ("Capture the bare default route, without `?view=...` query params, and inspect it visually."),
                         }
                     )
                     break
@@ -520,13 +492,7 @@ def analyze_ui_impact(
     for repo in sorted(by_repo, key=lambda p: str(p)):
         repo_label = "" if repo == ws else repo.relative_to(ws).as_posix()
         display_repo = receipts.canonical_repo_key(repo, ws)
-        changed = sorted(
-            {
-                p
-                for p in by_repo[repo]
-                if p.endswith(_UI_EXTENSIONS) and not _TEST_FILE_RE.search(p)
-            }
-        )
+        changed = sorted({p for p in by_repo[repo] if p.endswith(_UI_EXTENSIONS) and not _TEST_FILE_RE.search(p)})
         if not changed:
             continue
         for c in changed:
@@ -536,9 +502,7 @@ def analyze_ui_impact(
         if not js_sources:
             continue
 
-        traps.extend(
-            detect_default_view_traps(js_sources, changed, repo_label=repo_label)
-        )
+        traps.extend(detect_default_view_traps(js_sources, changed, repo_label=repo_label))
 
         page_files: dict[str, str] = {}
         for rel in js_sources:
@@ -570,9 +534,7 @@ def analyze_ui_impact(
                 if target:
                     rev_graph.setdefault(target, set()).add(rel)
 
-        sorted_pages = sorted(
-            page_files.items(), key=lambda kv: ("[" in kv[1], kv[1], kv[0])
-        )
+        sorted_pages = sorted(page_files.items(), key=lambda kv: ("[" in kv[1], kv[1], kv[0]))
 
         parent: dict[str, str | None] = {}
         queue: deque[str] = deque()
@@ -645,18 +607,14 @@ def analyze_ui_impact(
         "policy": {
             "require_visual_proof": policy.require_visual_proof,
             "base_url": policy.base_url,
-            "viewports": [f"{w}x{h}" for w, h in policy.viewports]
-            if policy.has_explicit_viewports
-            else [],
+            "viewports": [f"{w}x{h}" for w, h in policy.viewports] if policy.has_explicit_viewports else [],
             "source": policy.source,
         },
     }
 
 
 # harness: commands-about screens
-def attach_command(
-    pages: Sequence[Mapping[str, Any]], sizes: Sequence[str], files: Sequence[str]
-) -> str:
+def attach_command(pages: Sequence[Mapping[str, Any]], sizes: Sequence[str], files: Sequence[str]) -> str:
     pictures: list[str] = []
     for page in pages:
         said = f"<a page of {page['route']}>" if page["dynamic"] else str(page["route"])
@@ -680,11 +638,7 @@ def _route_tokens(route: str) -> set[str]:
     norm = normalize_route(route).strip("/")
     if not norm:
         return set()
-    return {
-        tok
-        for tok in _TOKEN_SPLIT_RE.split(norm.lower())
-        if len(tok) >= 3 and tok not in ("app", "api", "web", "new", "edit", "view")
-    }
+    return {tok for tok in _TOKEN_SPLIT_RE.split(norm.lower()) if len(tok) >= 3 and tok not in ("app", "api", "web", "new", "edit", "view")}
 
 
 @workspace_policy.only_shows()
@@ -818,9 +772,7 @@ def discover_design_specs(
                         )
                         else 0
                     )
-                    scored.append(
-                        (overlap * 10 + vis_bonus + design_bonus, overlap, site)
-                    )
+                    scored.append((overlap * 10 + vis_bonus + design_bonus, overlap, site))
             scored.sort(key=lambda t: (-t[0], t[2]["slug"]))
             for _, _, site in scored[:3]:
                 if site["url"] not in seen_urls:
@@ -882,9 +834,7 @@ def probe_browser_runtime() -> dict[str, Any]:
             Path("/usr/lib/node_modules/playwright-core"),
             Path("/opt/homebrew/lib/node_modules/playwright-core"),
             Path("/opt/homebrew/lib/node_modules/playwright"),
-            Path(
-                "/opt/homebrew/lib/node_modules/agent-browser/node_modules/playwright-core"
-            ),
+            Path("/opt/homebrew/lib/node_modules/agent-browser/node_modules/playwright-core"),
         ]
     )
     for cand in trusted_candidates:
@@ -910,11 +860,7 @@ def probe_browser_runtime() -> dict[str, Any]:
             "chromium",
             "chromium-browser",
         ):
-            found = (
-                name
-                if (name.startswith("/") and Path(name).is_file())
-                else shutil.which(name)
-            )
+            found = name if (name.startswith("/") and Path(name).is_file()) else shutil.which(name)
             if found:
                 chrome_bin = found
                 break
@@ -924,11 +870,7 @@ def probe_browser_runtime() -> dict[str, Any]:
         "node": node_bin,
         "playwright_module": pw_module,
         "chrome_executable": chrome_bin,
-        "reason": (
-            ""
-            if ready
-            else "Install Node.js, `npm install -g playwright-core` and Chrome or Chromium."
-        ),
+        "reason": ("" if ready else "Install Node.js, `npm install -g playwright-core` and Chrome or Chromium."),
     }
 
 
@@ -969,9 +911,7 @@ def _resolve_repo_for_capture(
     if among:
         repos = [r for r in repos if receipts.canonical_repo_key(r, ws) in among]
     for r in repos:
-        if (r / "package.json").is_file() or (
-            r / "apps" / "web" / "package.json"
-        ).is_file():
+        if (r / "package.json").is_file() or (r / "apps" / "web" / "package.json").is_file():
             return r, receipts.canonical_repo_key(r, ws)
     if repos:
         r = repos[0]
@@ -1016,11 +956,7 @@ def attach_visual_proof(
             detail={"pictures": len(pictures), "before": len(before)},
         )
     olds = [_picture(old) if old else None for old in before]
-    extra = [
-        (kind, _picture(path))
-        for kind, path in (("spec", spec_image_path), ("compare", compare_image_path))
-        if path
-    ]
+    extra = [(kind, _picture(path)) for kind, path in (("spec", spec_image_path), ("compare", compare_image_path)) if path]
     taken: list[tuple[str, tuple[Path, int, int], str]] = []
     for route, image in pictures:
         if "?" in route:
@@ -1042,9 +978,7 @@ def attach_visual_proof(
         taken.append((normalize_route(route), picture, size))
     for kind, (_, width, height) in extra:
         size = taken[0][2]
-        if kind == "spec" and not receipts.fold_dims_match_viewport(
-            width, height, size
-        ):
+        if kind == "spec" and not receipts.fold_dims_match_viewport(width, height, size):
             raise HarnessError(
                 "invalid_png_dimensions",
                 detail={
@@ -1059,16 +993,10 @@ def attach_visual_proof(
     fp_targets = list(raw_paths)
     if not fp_targets:
         st = radar.git_repo_status(target_repo, target_repo)
-        prefix = (
-            "" if target_repo == ws else target_repo.relative_to(ws).as_posix() + "/"
-        )
-        fp_targets = [
-            f"{prefix}{d.path}" for d in st.dirty if d.path.endswith(_UI_EXTENSIONS)
-        ]
+        prefix = "" if target_repo == ws else target_repo.relative_to(ws).as_posix() + "/"
+        fp_targets = [f"{prefix}{d.path}" for d in st.dirty if d.path.endswith(_UI_EXTENSIONS)]
     fp = receipts.compute_tree_fingerprint(ws, fp_targets)
-    repo_tree = fp.repo_trees.get(repo_key) or receipts.git_tree_sha_for_commit(
-        target_repo, "HEAD"
-    )
+    repo_tree = fp.repo_trees.get(repo_key) or receipts.git_tree_sha_for_commit(target_repo, "HEAD")
     if repo_tree:
         fp = receipts.TreeFingerprint(
             repo=repo_key,
@@ -1168,14 +1096,8 @@ def evaluate_visual_gate(
     traps = cast(list[dict[str, Any]], impact["default_view_traps"])
     ui_changed = cast(list[str], impact["ui_files_changed"])
 
-    latest_any = (
-        receipts.latest_visual_receipt(config, ws, repo=repo_key, tree_sha=tree_sha)
-        if tree_sha
-        else None
-    )
-    needs_dynamic_proof = bool(
-        eff_require_visual and not default_routes and dynamic_routes
-    )
+    latest_any = receipts.latest_visual_receipt(config, ws, repo=repo_key, tree_sha=tree_sha) if tree_sha else None
+    needs_dynamic_proof = bool(eff_require_visual and not default_routes and dynamic_routes)
 
     if not default_routes and not traps and not needs_dynamic_proof:
         return {
@@ -1192,11 +1114,7 @@ def evaluate_visual_gate(
             "visual_issues": [],
         }
 
-    req_viewports = (
-        [f"{w}x{h}" for w, h in policy.viewports]
-        if policy.has_explicit_viewports
-        else []
-    )
+    req_viewports = [f"{w}x{h}" for w, h in policy.viewports] if policy.has_explicit_viewports else []
     route_specs_cfg = policy.route_specs_map()
     req_spec_routes = [r for r in default_routes if r in route_specs_cfg]
     pages = cast(list[dict[str, Any]], impact["affected_routes"])
@@ -1239,17 +1157,13 @@ def evaluate_visual_gate(
                     f" `{attach_cmd}`."
                 ]
         else:
-            reasons = [
-                f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."
-            ]
+            reasons = [f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."]
 
     warnings: list[str] = []
     visual_issues: list[dict[str, Any]] = []
 
     for trap in traps:
-        warnings.append(
-            f"Default-view query-param trap at {trap['path']}:{trap['line']} — verify bare default route without query params."
-        )
+        warnings.append(f"Default-view query-param trap at {trap['path']}:{trap['line']} — verify bare default route without query params.")
         visual_issues.append(
             {
                 "rule": trap["rule"],
@@ -1268,16 +1182,11 @@ def evaluate_visual_gate(
         )
 
     if default_routes and valid_receipt is None:
-        msg = (
-            f"UI diff affects bare default route(s) ({routes_said(default_routes)}): "
-            + "; ".join(reasons[:2])
-        )
+        msg = f"UI diff affects bare default route(s) ({routes_said(default_routes)}): " + "; ".join(reasons[:2])
         warnings.append(msg)
         visual_issues.append(
             {
-                "rule": "ui.visual_proof_required"
-                if eff_require_visual
-                else "ui.visual_proof_advisory",
+                "rule": "ui.visual_proof_required" if eff_require_visual else "ui.visual_proof_advisory",
                 "path": str(pages[0]["page_file"]) if pages else repo_key,
                 "line": 1,
                 "message": msg,
@@ -1286,11 +1195,7 @@ def evaluate_visual_gate(
             }
         )
 
-    blocking = (
-        eff_require_visual
-        and bool(default_routes or dynamic_routes)
-        and valid_receipt is None
-    )
+    blocking = eff_require_visual and bool(default_routes or dynamic_routes) and valid_receipt is None
     return {
         "ui_touched": True,
         "required": eff_require_visual,
@@ -1306,19 +1211,14 @@ def evaluate_visual_gate(
     }
 
 
-def format_ui_routes_text(
-    impact: Mapping[str, Any], specs: Sequence[Mapping[str, Any]] = ()
-) -> str:
+def format_ui_routes_text(impact: Mapping[str, Any], specs: Sequence[Mapping[str, Any]] = ()) -> str:
     affected = cast(list[dict[str, Any]], impact.get("affected_routes", []))
     traps = cast(list[dict[str, Any]], impact.get("default_view_traps", []))
     lines = [
         f"UI Impact ({Path(str(impact.get('workspace', '.'))).name}): "
         f"{len(cast(list[Any], impact.get('ui_files_changed', [])))} UI file(s) -> "
         f"{len(affected)} affected route(s), {len(traps)} default-view trap(s)",
-        *(
-            f"  NOT READ: {name}. What has changed there is missing here."
-            for name in impact.get("unread", ())
-        ),
+        *(f"  NOT READ: {name}. What has changed there is missing here." for name in impact.get("unread", ())),
     ]
     if affected:
         for a in affected[:20]:
@@ -1336,16 +1236,12 @@ def format_ui_routes_text(
         for s in specs[:8]:
             label = s.get("slug") or s.get("title") or s.get("source")
             route_p = f" [{s['route']}]" if s.get("route") else ""
-            lines.append(
-                f"  - {label}{route_p} ({s.get('visibility', '')}) -> {s.get('url', '')}"
-            )
+            lines.append(f"  - {label}{route_p} ({s.get('visibility', '')}) -> {s.get('url', '')}")
     return "\n".join(lines)
 
 
 def _asked_with(**given: str) -> str:
-    return "".join(
-        f" --{name}={shlex.quote(value)}" for name, value in given.items() if value
-    )
+    return "".join(f" --{name}={shlex.quote(value)}" for name, value in given.items() if value)
 
 
 # harness: commands-about screens
@@ -1364,9 +1260,7 @@ def format_visual_receipt_text(rec: Mapping[str, Any] | None, *, repo: str = "")
     for cap in cast(list[dict[str, Any]], rec["captures"]):
         lines.append(f"  - {cap['route']} ({cap['viewport']})")
         for shot in cast(list[dict[str, Any]], cap["screenshots"]):
-            lines.append(
-                f"      {shot['kind']}: {shot['path']} ({shot['width']}x{shot['height']})"
-            )
+            lines.append(f"      {shot['kind']}: {shot['path']} ({shot['width']}x{shot['height']})")
         if cap.get("before") == NOTHING:
             lines.append("      before: nothing, this screen is new")
     return "\n".join(lines)

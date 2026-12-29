@@ -79,12 +79,8 @@ class Comparison:
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
-        payload = json.dumps(
-            [fp.policy_hash, self.bases, self.new, self.older], sort_keys=True
-        )
-        return replace(
-            fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest()
-        )
+        payload = json.dumps([fp.policy_hash, self.bases, self.new, self.older], sort_keys=True)
+        return replace(fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest())
 
 
 class CutHistory(ValueError):
@@ -133,9 +129,7 @@ def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
 def base_of(repo: Path) -> str:
     if not (repo / ".git").exists():
         return ""
-    head = git(
-        repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True
-    ).strip()
+    head = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True).strip()
     if not head:
         ref = git(repo, "symbolic-ref", "HEAD").decode().strip()
         if git(repo, "for-each-ref", "--format=%(refname)", ref):
@@ -143,9 +137,7 @@ def base_of(repo: Path) -> str:
         return ""
     canonical = radar.canonical_workspace(repo)
     if canonical != repo:
-        target = oid(
-            git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-        )
+        target = oid(git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip())
         base = git(repo, "merge-base", target, head.decode(), missing=True)
         if not base:
             if parity.history_cut(repo):
@@ -174,9 +166,7 @@ def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
     missing = [os.fsdecode(p) for p in deleted.split(b"\0") if p]
     names = {p: p for p in selected}
     if missing:
-        tree = receipts.compute_tree_fingerprint(
-            repo, sorted(set(selected + missing))
-        ).tree_sha
+        tree = receipts.compute_tree_fingerprint(repo, sorted(set(selected + missing))).tree_sha
         if not tree:
             raise ValueError("missing candidate tree")
         raw = git(
@@ -260,23 +250,13 @@ def _sensor_rows(
                     stack: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
                     while stack:
                         node, scope = stack.pop()
-                        if isinstance(
-                            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                        ):
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                             scope += "." + node.name
-                        if isinstance(
-                            node, (ast.Call, ast.ExceptHandler, ast.If, ast.Compare)
-                        ):
+                        if isinstance(node, (ast.Call, ast.ExceptHandler, ast.If, ast.Compare)):
                             body = node.test if isinstance(node, ast.If) else node
-                            nodes[path].setdefault(node.lineno, []).append(
-                                scope + ":" + ast.dump(body)
-                            )
-                        stack.extend(
-                            (child, scope) for child in ast.iter_child_nodes(node)
-                        )
-            signature = json.dumps(
-                nodes[path].get(finding.line) or sources[path][finding.line - 1].strip()
-            )
+                            nodes[path].setdefault(node.lineno, []).append(scope + ":" + ast.dump(body))
+                        stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+            signature = json.dumps(nodes[path].get(finding.line) or sources[path][finding.line - 1].strip())
         yield (
             ((aliases or {}).get(path, path), finding.rule, signature),
             {**finding.to_dict(), "path": prefix + path, "category": "sensor"},
@@ -287,9 +267,7 @@ def _bare(text: str) -> str:
     return "\n".join(line.strip() for line in text.split("\n"))
 
 
-def _previous_comments(
-    root: Path, refs: dict[str, BlobRef], ours: bool
-) -> dict[str, Counter[str]]:
+def _previous_comments(root: Path, refs: dict[str, BlobRef], ours: bool) -> dict[str, Counter[str]]:
     files = [ref.path for ref in refs.values()]
     found = code_rules.scan(root, files, [code_rules.RULES / "parts.yml"])
     found = comments.unhidden(root, files, found)
@@ -328,28 +306,24 @@ def _rule_rows(
                 for path, notes in _previous_comments(Path(folder), refs, ours).items():
                     previous.setdefault(path, Counter()).update(notes)
     else:
-        previous = _previous_comments(
-            parent, {p: r for p, r in prior.items() if p in found}, ours
-        )
+        previous = _previous_comments(parent, {p: r for p, r in prior.items() if p in found}, ours)
     for path, hits in sorted(found.items()):
         if cfg.ignores(path):
             continue
         data = (repo / path).read_bytes()
         text = data.decode("utf-8", "replace")
-        was = (parent / prior[path].path).read_bytes().decode("utf-8", "replace") if path in prior else None  # fmt: skip
+        was = (parent / prior[path].path).read_bytes().decode("utf-8", "replace") if path in prior else None
         where = code_rules.change(was, text)
-        said = [(one.first, one.text) for one in hits if one.rule == code_rules.PART + "comment"]  # fmt: skip
+        said = [(one.first, one.text) for one in hits if one.rule == code_rules.PART + "comment"]
         for row in sensors.idle_marks(path, text, said, cfg):
             if where.at & {row.line, row.line + 1}:
-                result.new.append({**row.to_dict(), "path": prefix + path, "category": "sensor"})  # fmt: skip
+                result.new.append({**row.to_dict(), "path": prefix + path, "category": "sensor"})
         near = ["", *text.split("\n"), ""] if notice is not None else []
         old = previous.get(path, Counter[str]())
         notes = comments.faults(path, data, hits, ours)
 
         def touched(h: code_rules.Hit) -> bool:
-            return not where.lines.isdisjoint(
-                range(h.first, h.last + 1)
-            ) or not where.gone.keys().isdisjoint(range(h.first, h.last))
+            return not where.lines.isdisjoint(range(h.first, h.last + 1)) or not where.gone.keys().isdisjoint(range(h.first, h.last))
 
         for hit in (*code_rules.faults(hits, where), *sorted(notes, key=touched)):
             if hit.rule in cfg.disabled_rules:
@@ -373,9 +347,7 @@ def _rule_rows(
                             around=around,
                         )
                     )
-            row = sensors.SensorFinding(
-                hit.rule, prefix + path, hit.first, hit.says, hit.fix
-            )
+            row = sensors.SensorFinding(hit.rule, prefix + path, hit.first, hit.says, hit.fix)
             result.new.append({**row.to_dict(), "category": "sensor"})
 
 
@@ -449,9 +421,7 @@ def _lines(text: str) -> list[str]:
     return list(io.StringIO(text, newline=""))
 
 
-def _formatted(
-    root: Path, files: set[str], answer: str
-) -> dict[str, tuple[list[str], list[str]]]:
+def _formatted(root: Path, files: set[str], answer: str) -> dict[str, tuple[list[str], list[str]]]:
     rows, at = _lines(answer), 0
     found: dict[str, tuple[list[str], list[str]]] = {}
     while at < len(rows):
@@ -520,9 +490,7 @@ def _format_rows(
 
     changed = _ruff(root, files, tool, ("format", "--diff"), read)
     for rel, (lines, target) in changed.items():
-        for tag, i, j, k, end in difflib.SequenceMatcher(
-            None, lines, target
-        ).get_opcodes():
+        for tag, i, j, k, end in difflib.SequenceMatcher(None, lines, target).get_opcodes():
             if tag != "equal":
                 key = (
                     (aliases or {}).get(rel, rel),
@@ -563,11 +531,7 @@ def _leaks(
         return
     if prior:
         scan_git(review.rules, repo, blobs=list(prior.values()), evidence=before)
-    rename = {
-        after.token("path", path): before.token("path", ref.path)
-        for path, ref in prior.items()
-        if path != ref.path
-    }
+    rename = {after.token("path", path): before.token("path", ref.path) for path, ref in prior.items() if path != ref.path}
 
     def rows(matches: Sequence[Match], *, old: bool) -> Iterable[Occurrence]:
         for match in review.filter(matches):
@@ -611,9 +575,7 @@ def compare(
         try:
             base = base_of(repo)
             result.bases.append(base)
-            selected = [
-                p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()
-            ]
+            selected = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
             prior = _prior(repo, base, selected)
             if (repo / ".git").exists():
                 review = review_for(Repository.at(repo))
@@ -637,11 +599,7 @@ def compare(
                         (result.older, extra.older),
                     ):
                         seen = {json.dumps(r, sort_keys=True) for r in dest}
-                        dest.extend(
-                            r
-                            for r in observations
-                            if json.dumps(r, sort_keys=True) not in seen
-                        )
+                        dest.extend(r for r in observations if json.dumps(r, sort_keys=True) not in seen)
             else:
                 scan = scan_tree(
                     ruleset or (local_rules(repo) if local_rules else Ruleset.local()),
@@ -665,25 +623,15 @@ def compare(
                 found = comments.unhidden(repo, selected, found)
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
-                marked = {
-                    p for p in selected if clash_left.clashes((repo / p).read_bytes())
-                }
+                marked = {p for p in selected if clash_left.clashes((repo / p).read_bytes())}
                 source_prior = {
                     name: ref
                     for name, ref in prior.items()
-                    if name in marked
-                    or name in found
-                    or name.endswith(
-                        (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
-                    )
+                    if name in marked or name in found or name.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"))
                 }
                 _stage(parent, source_prior, repo)
                 aliases = {ref.path: name for name, ref in source_prior.items()}
-                broken = {
-                    path
-                    for path in aliases
-                    if path.endswith(".py") and not _parses(parent / path)
-                }
+                broken = {path for path in aliases if path.endswith(".py") and not _parses(parent / path)}
                 if include_sensors:
                     result.add(
                         _sensor_rows(parent, list(aliases), cfg, prefix, aliases),
@@ -693,13 +641,7 @@ def compare(
                 py = [p for p in selected if p.endswith(".py")]
                 tool = tools(repo, "ruff") if py else None
                 if tool:
-                    old = [
-                        prior[p].path
-                        for p in py
-                        if p in prior
-                        and prior[p].path.endswith(".py")
-                        and prior[p].path not in broken
-                    ]
+                    old = [prior[p].path for p in py if p in prior and prior[p].path.endswith(".py") and prior[p].path not in broken]
                     _configure(parent, repo, old)
                     only = () if needs.fits("ruff", repo) else REAL
                     if not only:
@@ -712,8 +654,7 @@ def compare(
                         _lint_rows(repo, py, tool, prefix, only=only),
                     )
                 result.notes += [
-                    f"{prefix}{aliases[path]} could not be parsed before this change, "
-                    "so what ruff and the code sensors find in it counts as new"
+                    f"{prefix}{aliases[path]} could not be parsed before this change, so what ruff and the code sensors find in it counts as new"
                     for path in sorted(broken)
                 ]
             if base_of(repo) != base:
@@ -728,18 +669,12 @@ def compare(
             HarnessError,
             subprocess.SubprocessError,
         ) as exc:
-            why = (
-                f": {exc}."
-                if isinstance(exc, (CutHistory, Unreadable, code_rules.BrokenRule))
-                else ""
-            )
+            why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable, code_rules.BrokenRule)) else ""
             if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
                 why = f": {parity.unreadable(repo)}"
             if not scanned:
                 result.unscanned.append(prefix or repo.name)
-            result.errors.append(
-                f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
-            )
+            result.errors.append(f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}")
     return result
 
 

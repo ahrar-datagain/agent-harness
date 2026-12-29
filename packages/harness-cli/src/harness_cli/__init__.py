@@ -142,7 +142,7 @@ def _called(argv: Sequence[str]) -> None:
     from harness_core import files, paths
 
     with suppress(HarnessError, OSError):
-        if (its := paths.resolve().state / "called").parent.is_dir() and {*argv[:1]} & _COMMANDS.keys() and not {"-h", "--help", "--dry-run"} & {*argv}:  # fmt: skip
+        if (its := paths.resolve().state / "called").parent.is_dir() and {*argv[:1]} & _COMMANDS.keys() and not {"-h", "--help", "--dry-run"} & {*argv}:
             if not its.is_dir():
                 files.ensure_private_dir(its, base=its.parent)
                 (its / "since").touch()
@@ -168,9 +168,7 @@ def _dispatch(argv: Sequence[str]) -> int:
         help_requested = bool(argv and argv[0] in ("-h", "--help"))
         stream = sys.stdout if help_requested else sys.stderr
         print(
-            _usage()
-            if help_requested
-            else "usage: harness {" + ",".join(_CORE_COMMANDS) + "} ...",
+            _usage() if help_requested else "usage: harness {" + ",".join(_CORE_COMMANDS) + "} ...",
             file=stream,
         )
         return 0 if help_requested else 2
@@ -204,11 +202,7 @@ def _dispatch(argv: Sequence[str]) -> int:
         if not isinstance(exc, workspace_policy.InDoubt):
             raise
         told = {"ok": False, "code": exc.code, "folder": exc.name}
-        print(
-            json.dumps({**told, "message": exc.said})
-            if "--json" in argv
-            else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}"
-        )
+        print(json.dumps({**told, "message": exc.said}) if "--json" in argv else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}")
         return 3
     if type(result) is not int:
         raise HarnessError("command_status_invalid")

@@ -49,13 +49,9 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         if name == "versions":
             continue
         whole = name == "release"
-        sub.add_argument(
-            "target", metavar="INSTANCE/LINE" if whole else "INSTANCE/MODEL"
-        )
+        sub.add_argument("target", metavar="INSTANCE/LINE" if whole else "INSTANCE/MODEL")
         sub.add_argument("--by", required=True, choices=line_versions.PEOPLE)
-        sub.add_argument(
-            "--reason", required=True, help="Why, in the words of who decided."
-        )
+        sub.add_argument("--reason", required=True, help="Why, in the words of who decided.")
     return parser.parse_args(argv)
 
 
@@ -85,9 +81,7 @@ def _versions(snapshot: catalog.Catalog) -> dict[str, Any]:
 
 
 def _say(snapshot: catalog.Catalog, args: argparse.Namespace) -> dict[str, Any]:
-    key, name, already, line = line_versions.say(
-        snapshot, args.action, args.target, by=args.by, reason=args.reason
-    )
+    key, name, already, line = line_versions.say(snapshot, args.action, args.target, by=args.by, reason=args.reason)
     model, why = line.answer(snapshot.listed(*key))
     trouble = snapshot.list_trouble(*key)
     stays = ""
@@ -139,9 +133,7 @@ def _show_line(row: dict[str, Any]) -> None:
     parts.append(f"{row['in_use'] or 'none'} in use: {_ANSWERS[row['why']]}")
     if choice := row["choice"]:
         day = datetime.fromtimestamp(choice["at"], UTC).date().isoformat()
-        parts.append(
-            f"{choice['word']} {choice['model']} {day} by the {choice['by']}, from {choice['thread'] or 'no thread'}: {choice['why']}"
-        )
+        parts.append(f"{choice['word']} {choice['model']} {day} by the {choice['by']}, from {choice['thread'] or 'no thread'}: {choice['why']}")
     for model, word in row["left"].items():
         parts.append(f"{model} left by the {word['by']}: {word['why']}")
     print(" · ".join(parts))

@@ -143,24 +143,16 @@ class World:
     board: desk.World
     jobs: dict[str, Job] = field(default_factory=dict[str, Job])
     out: dict[str, Out] = field(default_factory=dict[str, Out])
-    read: dict[str, set[Address]] = field(
-        default_factory=lambda: defaultdict[str, set[Address]](set)
-    )
+    read: dict[str, set[Address]] = field(default_factory=lambda: defaultdict[str, set[Address]](set))
     noted: dict[str, float] = field(default_factory=dict[str, float])
     names: dict[str, str] = field(default_factory=dict[str, str])
     heard: dict[str, float] = field(default_factory=dict[str, float])
     none: set[str] = field(default_factory=set[str])
     kept: set[str] = field(default_factory=set[str])
-    lost: dict[str, tuple[float, str]] = field(
-        default_factory=dict[str, tuple[float, str]]
-    )
-    unreached: dict[str, tuple[float, str]] = field(
-        default_factory=dict[str, tuple[float, str]]
-    )
+    lost: dict[str, tuple[float, str]] = field(default_factory=dict[str, tuple[float, str]])
+    unreached: dict[str, tuple[float, str]] = field(default_factory=dict[str, tuple[float, str]])
 
-    received: dict[tuple[str, Address], float] = field(
-        default_factory=dict[tuple[str, Address], float]
-    )
+    received: dict[tuple[str, Address], float] = field(default_factory=dict[tuple[str, Address], float])
 
     @property
     def here(self) -> str:
@@ -191,10 +183,10 @@ class World:
         return [job for job in self.jobs.values() if self.giver(job) == mine]
 
     def has_read(self, what: str, mine: Address) -> bool:
-        return any(who_hears.same(self.board, who, mine) for who in self.read.get(what, ()))  # fmt: skip
+        return any(who_hears.same(self.board, who, mine) for who in self.read.get(what, ()))
 
     def news(self, mine: Address) -> list[Job]:
-        new = [job for job in self.of(mine) if job.ended and not self.has_read(job.id, mine)]  # fmt: skip
+        new = [job for job in self.of(mine) if job.ended and not self.has_read(job.id, mine)]
         return sorted(new, key=lambda job: job.when)
 
 
@@ -239,35 +231,29 @@ def _jobs(state: Path, since: float = 0, *, running: bool = False) -> list[Row]:
         if db is None:
             return []
         db.row_factory = sqlite3.Row
-        ask = (
-            db.execute("SELECT * FROM handed_jobs WHERE ended = 0")
-            if running
-            else db.execute(_JOBS, (since,))
-        )
+        ask = db.execute("SELECT * FROM handed_jobs WHERE ended = 0") if running else db.execute(_JOBS, (since,))
         rows = [dict(row) for row in ask]
     for row in rows:
-        row |= {"waits": 0.0, "why": ""} if row["ended"] else _room(_folder(state, row["id"]))  # fmt: skip
+        row |= {"waits": 0.0, "why": ""} if row["ended"] else _room(_folder(state, row["id"]))
     return rows
 
 
 type Read = list[tuple[str, str, float]]
 
 
-def _own(state: Path, since: float = 0) -> tuple[list[Row], list[Out], list[Row], Read, dict[str, tuple[float, str]]]:  # fmt: skip
+def _own(state: Path, since: float = 0) -> tuple[list[Row], list[Out], list[Row], Read, dict[str, tuple[float, str]]]:
     with reading(state) as db:
         if db is None:
             return [], [], [], [], {}
         db.row_factory = sqlite3.Row
         out = [Out(*row) for row in db.execute(_OUT, (since,))]
         home = [dict(row) for row in db.execute("SELECT * FROM handed_home")]
-        read = [(id_, thread, at) for id_, thread, at in db.execute("SELECT id, thread, at FROM handed_read")]  # fmt: skip
-        unreached = {row[0]: (row[1], row[2]) for row in db.execute("SELECT place, at, why FROM handed_unreached")}  # fmt: skip
+        read = [(id_, thread, at) for id_, thread, at in db.execute("SELECT id, thread, at FROM handed_read")]
+        unreached = {row[0]: (row[1], row[2]) for row in db.execute("SELECT place, at, why FROM handed_unreached")}
     return _jobs(state, since), out, home, read, unreached
 
 
-_SAID: Final = (
-    "id giver kind name begun ended how code said result waited waits why".split()
-)
+_SAID: Final = "id giver kind name begun ended how code said result waited waits why".split()
 
 
 PART: Final = "handed"
@@ -276,16 +262,16 @@ PART: Final = "handed"
 def everywhere(state: Path, now: float) -> list[Row]:
     settle(state, now)
     jobs = _jobs(state)
-    rows = [{key: job[key] for key in _SAID} for job in jobs if not job["ended"] or job["ended"] > now - KEPT_S]  # fmt: skip
+    rows = [{key: job[key] for key in _SAID} for job in jobs if not job["ended"] or job["ended"] > now - KEPT_S]
     running = [row for row in rows if not row["ended"]]
-    ended_ = sorted((row for row in rows if row["ended"]), key=lambda row: -row["ended"])  # fmt: skip
+    ended_ = sorted((row for row in rows if row["ended"]), key=lambda row: -row["ended"])
     return running + ended_[:MOST]
 
 
 _parts: desk.Reports = {}
 
 
-def world(state: Path, here: str, now: float, board: desk.World | None = None, since: float = 0) -> World:  # fmt: skip
+def world(state: Path, here: str, now: float, board: desk.World | None = None, since: float = 0) -> World:
     global _parts
     current: desk.Reports = {}
     found = World(board or desk.world(state, here))
@@ -302,15 +288,15 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None, s
                 found.names = {id_: name for id_, name, _ in machines}
                 found.heard = {id_: heard for id_, _, heard in machines}
                 ask = "SELECT id, tried, problem FROM lines WHERE problem <> '' AND id <> ''"
-                found.lost = {id_: (tried, why) for id_, tried, why in db.execute(ask)}  # fmt: skip
+                found.lost = {id_: (tried, why) for id_, tried, why in db.execute(ask)}
                 ask = "SELECT machine, at, said FROM parts WHERE name = ?"
                 for machine, at, packed in db.execute(ask, (PART,)).fetchall():
-                    with suppress(*neighbours.broken(), zlib.error, LookupError, TypeError, AttributeError):  # fmt: skip
+                    with suppress(*neighbours.broken(), zlib.error, LookupError, TypeError, AttributeError):
                         said = desk.decoded(_parts, current, machine, packed)
                         shift = at - said["made"]
                         for row in said.get("jobs", ()) if machine != here else ():
                             add(machine, row, shift)
-                        for id_, thread in said.get("read", ()) if machine != here else ():  # fmt: skip
+                        for id_, thread in said.get("read", ()) if machine != here else ():
                             found.read[id_].add((machine, thread))
     _parts = current
     jobs, out, home, read, found.unreached = _own(state, since)
@@ -328,7 +314,7 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None, s
         add(here, row, 0)
     found.out, found.heard[here] = {one.id: one for one in out}, now
     began = [((here, one.thread), one.begun) for one in out]
-    began += [(job.giver, job.begun + job.when - job.ended) for job in found.jobs.values() if job.ended]  # fmt: skip
+    began += [(job.giver, job.begun + job.when - job.ended) for job in found.jobs.values() if job.ended]
     alive = found.board.alive
     for giver, at in began:
         alive[giver] = max(alive.get(giver, 0), at)
@@ -363,11 +349,11 @@ def _reads(found: World, read: Read) -> None:
 
 def read_here(state: Path, here: str, now: float) -> list[list[str]]:
     found = world(state, here, now)
-    rows = [[id_, thread] for id_ in found.jobs for machine, thread in found.read.get(id_, ()) if machine == here]  # fmt: skip
+    rows = [[id_, thread] for id_ in found.jobs for machine, thread in found.read.get(id_, ()) if machine == here]
     return sorted(rows, key=lambda row: (-found.jobs[row[0]].when, row))
 
 
-def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: float = 5, *, once: Collection[str] = ()) -> set[str]:  # fmt: skip
+def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: float = 5, *, once: Collection[str] = ()) -> set[str]:
     if not ids:
         return set()
     packed = json.dumps([*ids])
@@ -390,9 +376,7 @@ def pending(state: Path) -> set[str]:
     with reading(state) as db:
         if not db:
             return set()
-        rows = db.execute(
-            "SELECT DISTINCT thread FROM handed_out WHERE over = 0 AND id NOT IN (SELECT id FROM handed_read)"
-        )
+        rows = db.execute("SELECT DISTINCT thread FROM handed_out WHERE over = 0 AND id NOT IN (SELECT id FROM handed_read)")
         return {row[0] for row in rows}
 
 
@@ -440,7 +424,7 @@ def _room(folder: Path) -> Row:
             else:
                 now_.append((state, float(since_), float(before), why))
     waits = [one for one in now_ if one[0] == "waits"]
-    first = min(waits, key=lambda one: one[1]) if waits and len(waits) == len(now_) else ("", 0.0, 0.0, "")  # fmt: skip
+    first = min(waits, key=lambda one: one[1]) if waits and len(waits) == len(now_) else ("", 0.0, 0.0, "")
     waited += max((before for _, _, before, _ in now_), default=0.0)
     return {"waited": waited, "waits": first[1], "why": first[3]}
 
@@ -459,9 +443,11 @@ def _systemd(*argv: str, seconds: float = 20) -> subprocess.CompletedProcess[str
             timeout=seconds,
         )
     except FileNotFoundError:
-        raise No("handed_no_manager", "This machine has no systemd, so nothing here can say how a command ended. Start it on another one: --on MACHINE.") from None  # fmt: skip
+        raise No(
+            "handed_no_manager", "This machine has no systemd, so nothing here can say how a command ended. Start it on another one: --on MACHINE."
+        ) from None
     except subprocess.TimeoutExpired:
-        raise Unknown("handed_no_answer", "The service manager of this machine did not answer in time.") from None  # fmt: skip
+        raise Unknown("handed_no_answer", "The service manager of this machine did not answer in time.") from None
 
 
 def _prefix(state: Path) -> str:
@@ -479,7 +465,7 @@ def _surroundings() -> dict[str, str]:
     return {name: os.environ[name] for name in names if os.environ.get(name)}
 
 
-_LOAD: Final = "import sys; sys.path.append(sys.argv[1]); from harness_core.handed import came; came()"  # fmt: skip
+_LOAD: Final = "import sys; sys.path.append(sys.argv[1]); from harness_core.handed import came; came()"
 
 
 STAYS: Final = "--property=KillMode=process"
@@ -503,7 +489,7 @@ def _last_line(folder: Path) -> str:
     given = [f"export {shlex.join([f'{k}={v}'])}" for k, v in _surroundings().items()]
     names = [f"--setenv={name}" for name in _surroundings()]
     unit = f"--unit={_prefix(folder.parents[2])}tells-{folder.name}"
-    tell = ["systemd-run", "--user", "--quiet", "--collect", unit, STAYS, *names, "--", *_came()]  # fmt: skip
+    tell = ["systemd-run", "--user", "--quiet", "--collect", unit, STAYS, *names, "--", *_came()]
     at = shlex.quote(str(folder))
     return "\n".join(
         [
@@ -535,15 +521,15 @@ while read -r one; do [ "$one" = $$ ] || ps -o comm= -p "$one"; done < "$at" 2> 
 
 def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
     id_, giver, name = checked(ask["id"]), str(ask["giver"]), str(ask["name"])
-    where, longest = Path(ask["folder"] or Path.home()).expanduser(), float(ask["longest"])  # fmt: skip
+    where, longest = Path(ask["folder"] or Path.home()).expanduser(), float(ask["longest"])
     if not where.is_absolute():
         where = Path.home() / where
     if not where.is_dir():
         raise No("handed_no_folder", f"There is no folder {where} here.")
     if not _lingers():
-        raise No("handed_no_linger", "This user's services end when nobody is signed in. Once: `loginctl enable-linger`.")  # fmt: skip
+        raise No("handed_no_linger", "This user's services end when nobody is signed in. Once: `loginctl enable-linger`.")
     folder, unit = _folder(state, id_), f"{_prefix(state)}{id_}.service"
-    promised = str(where / Path(ask["promised"]).expanduser()) if ask["promised"] else ""  # fmt: skip
+    promised = str(where / Path(ask["promised"]).expanduser()) if ask["promised"] else ""
     _tidy(state, now)
     with writing(state) as db:
         done = db.execute(
@@ -574,7 +560,7 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
         group = () if ask.get("full_speed") else (f"--slice={GIVES_WAY}",)
         if group:
             with suppress(Unknown):
-                _systemd("systemctl", "--user", "set-property", "--runtime", GIVES_WAY, *WEIGHTS, seconds=5)  # fmt: skip
+                _systemd("systemctl", "--user", "set-property", "--runtime", GIVES_WAY, *WEIGHTS, seconds=5)
         started = _systemd(
             *("systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}"),
             *group,
@@ -623,7 +609,7 @@ def _tidy(state: Path, now: float) -> None:
             if 0 < ended_ < now - PRINTED_S:
                 shutil.rmtree(folder, ignore_errors=True)
     with writing(state) as db:
-        db.execute("DELETE FROM handed_jobs WHERE ended > 0 AND ended < ?", (now - KEPT_S,))  # fmt: skip
+        db.execute("DELETE FROM handed_jobs WHERE ended > 0 AND ended < ?", (now - KEPT_S,))
         db.execute("DELETE FROM handed_out WHERE begun < ?", (now - 2 * KEPT_S,))
         db.execute("DELETE FROM handed_home WHERE at < ?", (now - 2 * KEPT_S,))
         db.execute("DELETE FROM handed_read WHERE at < ?", (now - 3 * KEPT_S,))
@@ -635,9 +621,7 @@ def _tidy(state: Path, now: float) -> None:
         )
 
 
-def _how(
-    result: str, code: str, status: str, stopped: bool, *, stopping: bool = False
-) -> tuple[str, int | None]:
+def _how(result: str, code: str, status: str, stopped: bool, *, stopping: bool = False) -> tuple[str, int | None]:
     if result == "timeout":
         if stopped and stopping:
             return STOPPED, None
@@ -691,7 +675,7 @@ def _promised(path: str) -> str:
 def _behind(folder: Path) -> str:
     with suppress(OSError):
         names = (folder / "left").read_text().split()
-        return ", ".join(sorted({threads.one_line(name, 30) for name in names} - {"ps", "sed"})[:3])  # fmt: skip
+        return ", ".join(sorted({threads.one_line(name, 30) for name in names} - {"ps", "sed"})[:3])
     return ""
 
 
@@ -706,9 +690,7 @@ def settle(state: Path, now: float, asks: bool = True) -> int:
         folder = _folder(state, job["id"])
         at = now
         with suppress(OSError, ValueError):
-            result, code, status, when, *extra = (
-                (folder / "ended").read_text().splitlines()
-            )
+            result, code, status, when, *extra = (folder / "ended").read_text().splitlines()
             at = float(when)
             how, number = _how(
                 result,
@@ -719,14 +701,14 @@ def settle(state: Path, now: float, asks: bool = True) -> int:
             )
             left = _behind(folder)
             how = LEFT if left and how == FINISHED else how
-            more = ". ".join(filter(None, (_promised(job["promised"]), left and f"Left running: {left}")))  # fmt: skip
+            more = ". ".join(filter(None, (_promised(job["promised"]), left and f"Left running: {left}")))
             waited = job["waited"] + (at - job["waits"] if job["waits"] else 0)
             rows.append((at, how, number, _printed(folder), more, waited, job["id"]))
             continue
-        if alive is None or not job["boot"] or now - job["begun"] <= FRESH_S or job["id"] in alive:  # fmt: skip
+        if alive is None or not job["boot"] or now - job["begun"] <= FRESH_S or job["id"] in alive:
             continue
         why = "the machine was restarted meanwhile" if job["boot"] != _boot() else ""
-        rows.append((at, GONE, None, why, _promised(job["promised"]), 0.0, job["id"]))  # fmt: skip
+        rows.append((at, GONE, None, why, _promised(job["promised"]), 0.0, job["id"]))
     if rows:
         with writing(state, 5 if asks else HOOK_S) as db:
             db.execute(
@@ -741,7 +723,7 @@ def settle(state: Path, now: float, asks: bool = True) -> int:
 def _alive(state: Path) -> set[str] | None:
     prefix = _prefix(state)
     try:
-        asked = _systemd("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "--full", f"{prefix}*.service")  # fmt: skip
+        asked = _systemd("systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "--full", f"{prefix}*.service")
     except No:
         return None
     if asked.returncode:
@@ -753,7 +735,7 @@ def _alive(state: Path) -> set[str] | None:
 def stop(state: Path, id_: str) -> Row:
     folder = _folder(state, id_)
     with reading(state) as db:
-        job = db.execute("SELECT boot FROM handed_jobs WHERE id = ? AND ended = 0", (id_,)).fetchone() if db else None  # fmt: skip
+        job = db.execute("SELECT boot FROM handed_jobs WHERE id = ? AND ended = 0", (id_,)).fetchone() if db else None
     if job is None:
         raise No("handed_not_running", "It does not run any more.")
     (stopped := folder / "stopped").touch(0o600)
@@ -762,10 +744,10 @@ def stop(state: Path, id_: str) -> Row:
             invocation = (folder / "invocation").read_bytes()
             if re.fullmatch(rb"[0-9a-f]{32}\n", invocation):
                 stopped.write_bytes(invocation)
-    done = _systemd("systemctl", "--user", "stop", f"{_prefix(state)}{id_}.service", seconds=STOP_S + 15)  # fmt: skip
+    done = _systemd("systemctl", "--user", "stop", f"{_prefix(state)}{id_}.service", seconds=STOP_S + 15)
     if done.returncode:
         stopped.unlink(missing_ok=True)
-        raise No("handed_not_stopped", f"It could not be stopped: {threads.one_line(done.stderr, 200)}")  # fmt: skip
+        raise No("handed_not_stopped", f"It could not be stopped: {threads.one_line(done.stderr, 200)}")
     return {"ok": True, "id": id_}
 
 
@@ -775,7 +757,7 @@ def show(state: Path, id_: str, lines: int) -> Row:
             log.seek(max(0, log.seek(0, os.SEEK_END) - 400 * lines))
             text = log.read().decode(errors="replace").splitlines()
     except FileNotFoundError:
-        raise No("handed_no_output", "It has printed nothing, or it ended more than two days ago. Only how it ended is kept longer.") from None  # fmt: skip
+        raise No("handed_no_output", "It has printed nothing, or it ended more than two days ago. Only how it ended is kept longer.") from None
     return {"ok": True, "id": id_, "lines": text[-lines:]}
 
 
@@ -784,8 +766,8 @@ def begins(state: Path, giver: Address, name: str, now: float) -> str:
     id_ = token_hex(6)
     _tidy(state, now)
     with writing(state) as db:
-        if db.execute("SELECT 1 FROM handed_jobs WHERE name = ? AND ended = 0", (name,)).fetchone():  # fmt: skip
-            raise No("handed_twice", f"Something called {name} is still out. Take another name, or end that one first.")  # fmt: skip
+        if db.execute("SELECT 1 FROM handed_jobs WHERE name = ? AND ended = 0", (name,)).fetchone():
+            raise No("handed_twice", f"Something called {name} is still out. Take another name, or end that one first.")
         db.execute(
             "INSERT INTO handed_jobs(id, giver, kind, name, boot, promised, begun) VALUES(?, ?, ?, ?, '', '', ?)",
             (id_, "\t".join(giver), COMMAND, name, now),
@@ -826,7 +808,7 @@ _NEVER: Final = re.compile(
 def tell(state: Path, ids: Collection[str]) -> Row:
     now = time.time()
     settle(state, now)
-    rows = [{key: job[key] for key in _SAID} for job in _jobs(state) if job["id"] in ids]  # fmt: skip
+    rows = [{key: job[key] for key in _SAID} for job in _jobs(state) if job["id"] in ids]
     return {"ok": True, "machine": threads.machine(), "now": now, "jobs": rows}
 
 
@@ -869,7 +851,7 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
     row = machines.load(config).get(place)
     if row is None:
         known = ", ".join(sorted(machines.load(config))) or "none"
-        raise No("handed_no_machine", f"No machine is called {place} in host.toml. There are: {known}.")  # fmt: skip
+        raise No("handed_no_machine", f"No machine is called {place} in host.toml. There are: {known}.")
     reach = machines.reach(row)
     first = f"{THERE}\n" if reach.shell else ""
     try:
@@ -883,7 +865,7 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
             start_new_session=True,
         )
     except subprocess.TimeoutExpired:
-        raise Unknown("handed_no_answer", f"{place} did not answer in {ANSWER_S} s.") from None  # fmt: skip
+        raise Unknown("handed_no_answer", f"{place} did not answer in {ANSWER_S} s.") from None
     if why := _WHY.get(done.returncode):
         raise No("handed_not_there", f"Nothing was done on {place}: {why}.")
     try:
@@ -893,11 +875,9 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
         refusal = str(said["said"])
     except ValueError, LookupError, TypeError:
         if done.returncode == 255 and _NEVER.search(done.stderr):
-            raise No("handed_not_there", f"{place} can't be reached, so nothing was done there.") from None  # fmt: skip
-        raise Unknown("handed_no_answer", f"The connection to {place} broke off without an answer.") from None  # fmt: skip
-    raise (Unknown if said.get("unknown") else No)(
-        str(said["code"]), f"{place}: {refusal}"
-    )
+            raise No("handed_not_there", f"{place} can't be reached, so nothing was done there.") from None
+        raise Unknown("handed_no_answer", f"The connection to {place} broke off without an answer.") from None
+    raise (Unknown if said.get("unknown") else No)(str(said["code"]), f"{place}: {refusal}")
 
 
 def fetch(config: paths.HarnessPaths, now: float) -> None:
@@ -907,7 +887,7 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
     found = world(state, threads.machine(), now)
     where: dict[str, list[str]] = defaultdict(list)
     for one in found.out.values():
-        if one.place and not one.over and not found.told(one.id) and not found.ended(one.id):  # fmt: skip
+        if one.place and not one.over and not found.told(one.id) and not found.ended(one.id):
             where[one.place].append(one.id)
     rows: list[tuple[str, str, float, float, str]] = []
     lost: dict[str, str] = {}
@@ -915,16 +895,16 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
         try:
             said = there(config, place, {"do": "tell", "ids": ids})
             jobs = {job["id"]: job for job in plain_jobs(said["jobs"])}
-            machine, shift = str(said["machine"]) or place, time.time() - float(said["now"])  # fmt: skip
+            machine, shift = str(said["machine"]) or place, time.time() - float(said["now"])
         except (HarnessError, ValueError, LookupError, TypeError) as exc:
-            lost[place] = threads.one_line(getattr(exc, "said", "") or "no answer that can be read", 160)  # fmt: skip
+            lost[place] = threads.one_line(getattr(exc, "said", "") or "no answer that can be read", 160)
             continue
         rows += [(id_, machine, shift, now, json.dumps(jobs.get(id_))) for id_ in ids]
     if where or found.unreached:
         with writing(state) as db:
-            db.executemany("INSERT OR REPLACE INTO handed_home(id, machine, shift, at, said) VALUES(?, ?, ?, ?, ?)", rows)  # fmt: skip
+            db.executemany("INSERT OR REPLACE INTO handed_home(id, machine, shift, at, said) VALUES(?, ?, ?, ?, ?)", rows)
             db.execute("DELETE FROM handed_unreached")
-            db.executemany("INSERT INTO handed_unreached(place, at, why) VALUES(?, ?, ?)", [(place, now, why) for place, why in lost.items()])  # fmt: skip
+            db.executemany("INSERT INTO handed_unreached(place, at, why) VALUES(?, ?, ?)", [(place, now, why) for place, why in lost.items()])
 
 
 def serve(argv: Sequence[str] = ()) -> int:
@@ -935,18 +915,16 @@ def serve(argv: Sequence[str] = ()) -> int:
             raise No("handed_older", "Its harness is older and doesn't know this yet.")
         said = DOES[ask["do"]](paths.resolve().state, ask)
     except No as exc:
-        said = {"ok": False, "code": exc.code, "said": exc.said, "unknown": isinstance(exc, Unknown)}  # fmt: skip
+        said = {"ok": False, "code": exc.code, "said": exc.said, "unknown": isinstance(exc, Unknown)}
     except (OSError, sqlite3.Error, HarnessError, ValueError, LookupError) as exc:
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-        said = {"ok": False, "code": "handed_failed", "said": f"It failed there ({name}).", "unknown": True}  # fmt: skip
+        said = {"ok": False, "code": "handed_failed", "said": f"It failed there ({name}).", "unknown": True}
     print(json.dumps(said))
     return 0
 
 
 def _has_target(db: sqlite3.Connection) -> bool:
-    return any(
-        row[1] == "target" for row in db.execute("PRAGMA table_info(handed_out)")
-    )
+    return any(row[1] == "target" for row in db.execute("PRAGMA table_info(handed_out)"))
 
 
 def targets(state: Path, ids: Collection[str]) -> dict[str, str]:
@@ -1004,9 +982,7 @@ def hand_out(
     try:
         said = there(config, place, ask)
         with writing(config.state) as db:
-            db.execute(
-                "UPDATE handed_out SET sure = ? WHERE id = ?", (time.time(), id_)
-            )
+            db.execute("UPDATE handed_out SET sure = ? WHERE id = ?", (time.time(), id_))
         watch(config.state, now, min(by + 1, AGAIN_S) if by else 0)
         return said
     except Unknown:
@@ -1023,14 +999,14 @@ _ALL: Final = "Read the last day's job details with `harness handed --recent`."
 
 
 def ended(job: Job, world_: World) -> str:
-    place = one.place if (one := world_.out.get(job.id)) else world_.names.get(job.machine, "another machine")  # fmt: skip
+    place = one.place if (one := world_.out.get(job.id)) else world_.names.get(job.machine, "another machine")
     where = f" on {place}" if place and job.machine != world_.here else ""
     code = ""
     if job.code:
         code = f" (exit {job.code})" if job.code > 0 else f" (signal {-job.code})"
     last = f" {job.said}." if job.how == GONE and job.said else ""
     if job.said and not last:
-        last = f" Its last line {job.said}." if job.said == HIDDEN else f' Its last line: "{job.said}".'  # fmt: skip
+        last = f" Its last line {job.said}." if job.said == HIDDEN else f' Its last line: "{job.said}".'
     result = f" {job.result}." if job.result else ""
     seconds = max(0.0, job.ended - job.begun)
     took = f"{seconds:.0f} s" if seconds < 90 else since(seconds)
@@ -1046,9 +1022,7 @@ class News(NamedTuple):
     waits: bool = False
 
 
-def _back(
-    found: World, mine: Address, now: float, *, at_step: bool = False
-) -> tuple[list[News], float]:
+def _back(found: World, mine: Address, now: float, *, at_step: bool = False) -> tuple[list[News], float]:
     lines: list[News] = []
     before: list[tuple[float, str, str]] = []
     for job in found.news(mine):
@@ -1059,11 +1033,7 @@ def _back(
                 name = desk.unit_of(found.board.titles.get(owner, (owner[1], 0))[0])
                 why = f"{name} handed this out and cannot hear the result. "
             lines.append(News([job.id], why + ended(job, found)))
-        elif (
-            now - job.when < OLD_S
-            and found.now(job.giver) != mine
-            and not found.has_read("notice:" + job.id, mine)
-        ):
+        elif now - job.when < OLD_S and found.now(job.giver) != mine and not found.has_read("notice:" + job.id, mine):
             before.append((job.when, job.id, job.name))
     more, wait = _open(found, mine, now)
     lines += [News([key], text) for key, text in more if not found.has_read(key, mine)]
@@ -1074,18 +1044,24 @@ def _back(
             since(now - before[0][0]),
             ["notice:" + id_ for _, id_, _ in before],
         )
-        lines.append(News(all_, f"{len(before)} ended earlier, the last one {last} ago, and that went to whoever led until now: {names}. `harness handed --recent` shows how.", True))  # fmt: skip
+        lines.append(
+            News(
+                all_,
+                f"{len(before)} ended earlier, the last one {last} ago, and that went to whoever led until now: {names}. `harness handed --recent` shows how.",
+                True,
+            )
+        )
     return lines, wait
 
 
-def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]], float]:  # fmt: skip
+def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]], float]:
     lines: list[tuple[str, str]] = []
     waits: list[float] = []
     where: dict[str, list[str]] = defaultdict(list)
     at = {name: id_ for id_, name in found.names.items()}
     heard: dict[str, float] = defaultdict(float)
     for one in sorted(found.out.values(), key=lambda one: one.begun):
-        if found.giver(one) != mine or one.over or found.told(one.id) or found.ended(one.id):  # fmt: skip
+        if found.giver(one) != mine or one.over or found.told(one.id) or found.ended(one.id):
             continue
         if one.place:
             where[one.place].append(one.name)
@@ -1093,25 +1069,30 @@ def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]
         job, place = found.jobs.get(one.id), f" on {one.place}" if one.place else ""
         if job and job.waits:
             if now - (one.begun + job.waits - job.begun) >= AGAIN_S:
-                lines.append((f"room:{one.id}", f"{one.name}{place} {stands(one, found, now)} [{one.id[:6]}]."))  # fmt: skip
+                lines.append((f"room:{one.id}", f"{one.name}{place} {stands(one, found, now)} [{one.id[:6]}]."))
             continue
         left = one.begun + one.by + (job.waited if job else 0) - now
         if one.by and left > 0:
             waits.append(left)
         elif one.by:
-            lines.append((f"late:{one.id}", f"{one.name}{place} should have been through after {since(one.by)}: {stands(one, found, now)} [{one.id[:6]}]."))  # fmt: skip
+            lines.append((f"late:{one.id}", f"{one.name}{place} should have been through after {since(one.by)}: {stands(one, found, now)} [{one.id[:6]}]."))
     for who in _away(found).get(mine, ()):
         title, _ = found.board.titles.get(who, (who[1], 0))
         where[found.names[who[0]]].append(desk.unit_of(title))
     for place, names in where.items():
         machine = at.get(place, place)
         last = max(heard[place], found.heard.get(machine, 0.0))
-        tried, why = max(found.unreached.get(place, (0.0, "")), found.lost.get(machine, (0.0, "")))  # fmt: skip
+        tried, why = max(found.unreached.get(place, (0.0, "")), found.lost.get(machine, (0.0, "")))
         if not last or tried - last <= LOST_S:
             continue
-        told = [key for key in found.read if key.startswith(f"lost:{place}:") and found.has_read(key, mine)]  # fmt: skip
-        if not any(abs(float(key.rpartition(":")[2]) - last) < 2 * FRESH_S for key in told):  # fmt: skip
-            lines.append((f"lost:{place}:{round(last)}", f"Nobody knows how these stand: {', '.join(names[:SHOWN])}. {place} was last heard {since(now - last)} ago ({why.rstrip('.')})."))  # fmt: skip
+        told = [key for key in found.read if key.startswith(f"lost:{place}:") and found.has_read(key, mine)]
+        if not any(abs(float(key.rpartition(":")[2]) - last) < 2 * FRESH_S for key in told):
+            lines.append(
+                (
+                    f"lost:{place}:{round(last)}",
+                    f"Nobody knows how these stand: {', '.join(names[:SHOWN])}. {place} was last heard {since(now - last)} ago ({why.rstrip('.')}).",
+                )
+            )
     return lines, min(waits, default=0.0)
 
 
@@ -1124,9 +1105,7 @@ def _away(found: World) -> dict[Address, list[Address]]:
     return away
 
 
-def _step(
-    found: World, mine: Address, now: float, room: int
-) -> tuple[list[News], int, list[str]]:
+def _step(found: World, mine: Address, now: float, room: int) -> tuple[list[News], int, list[str]]:
     found.board.states[mine] = "running"
     found.board.done.discard(mine)
     news, _ = _back(found, mine, now, at_step=True)
@@ -1148,11 +1127,7 @@ def between(state: Path, thread: str, now: float, room: int) -> str:
     if room <= len(HEAD) + 62:
         return ""
     found, mine = glimpse(state, here, now), (here, thread)
-    if (
-        here not in found.board.machines
-        and found.jobs
-        and who_hears.may_lead(found.board, mine)
-    ):
+    if here not in found.board.machines and found.jobs and who_hears.may_lead(found.board, mine):
         who_hears.fresh(found.board)
     news, shown, ids = _step(found, mine, now, room)
     if not ids:
@@ -1161,14 +1136,8 @@ def between(state: Path, thread: str, now: float, room: int) -> str:
     try:
         with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
             _received(state, found, now, ids)
-            ends = [
-                one.ids[0]
-                for one in news[:shown]
-                if not one.waits and one.ids[0] in found.jobs
-            ]
-            substitutes = [
-                key for key in ends if found.now(found.jobs[key].giver) != mine
-            ]
+            ends = [one.ids[0] for one in news[:shown] if not one.waits and one.ids[0] in found.jobs]
+            substitutes = [key for key in ends if found.now(found.jobs[key].giver) != mine]
             new = seen(state, ids, now, thread, HOOK_S, once=substitutes)
     except HarnessError as exc:
         if exc.code in ("state_lock_busy", "state_lock_reentrant"):
@@ -1188,9 +1157,7 @@ _BEGINS: Final = f"{who_hears.OURS} What you handed out"
 WAKES: Final = f"{_BEGINS} has come back:"
 
 
-def _received(
-    state: Path, found: World, now: float, only: Collection[str] | None = None
-) -> None:
+def _received(state: Path, found: World, now: float, only: Collection[str] | None = None) -> None:
     from harness_core import kept_messages
 
     attempts: dict[str, dict[str, float]] = defaultdict(dict)
@@ -1201,13 +1168,8 @@ def _received(
         if (job := found.jobs.get(id_)) and (only is None or id_ in only):
             attempts[thread][id_] = job.when
     for thread, when in attempts.items():
-        messages = kept_messages.direct(found.here, thread, min(when.values()) - desk.NEAR_S)  # fmt: skip
-        came_ = {
-            id_
-            for _, text, _ in messages
-            if text.startswith(_BEGINS)
-            for id_ in re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", text)
-        }
+        messages = kept_messages.direct(found.here, thread, min(when.values()) - desk.NEAR_S)
+        came_ = {id_ for _, text, _ in messages if text.startswith(_BEGINS) for id_ in re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", text)}
         received = sorted(when.keys() & came_)
         seen(state, received, now, thread, HOOK_S)
         for id_ in received:
@@ -1241,7 +1203,7 @@ def _keeps(state: Path, found: World) -> None:
         if one.place and one.id not in found.kept and job and job.ended:
             said = {key: getattr(job, key) for key in _SAID}
             said["giver"] = "\t".join(job.giver)
-            rows.append((one.id, job.machine, job.when - job.ended, job.when, json.dumps(said)))  # fmt: skip
+            rows.append((one.id, job.machine, job.when - job.ended, job.when, json.dumps(said)))
     if rows:
         with writing(state) as db:
             db.execute(
@@ -1253,12 +1215,7 @@ def _keeps(state: Path, found: World) -> None:
 
 def _counts(state: Path, found: World, now: float) -> None:
     new = {
-        one.id: (one, job)
-        for one in found.out.values()
-        if one.folder
-        and f"took:{one.id}" not in found.noted
-        and (job := found.jobs.get(one.id))
-        and job.ended
+        one.id: (one, job) for one in found.out.values() if one.folder and f"took:{one.id}" not in found.noted and (job := found.jobs.get(one.id)) and job.ended
     }
     if not new:
         return
@@ -1272,7 +1229,7 @@ def _counts(state: Path, found: World, now: float) -> None:
     for one, job in (new[id_] for id_ in mine):
         took = job.ended - job.begun - job.waited
         actor = radar.current_actor({"T3CODE_THREAD_ID": one.thread})
-        usual.took(config, Path(one.folder), actor, PART, one.name, took, finished=job.how == FINISHED)  # fmt: skip
+        usual.took(config, Path(one.folder), actor, PART, one.name, took, finished=job.how == FINISHED)
 
 
 def project(config: paths.HarnessPaths, folder: Path) -> Path:
@@ -1292,11 +1249,11 @@ def usually(config: paths.HarnessPaths, folder: Path, name: str) -> tuple[float,
 
     if not (found := usual.usual(PART, name, workspace=folder, config=config)):
         return 0, ""
-    return math.ceil(max(1.5 * found.most, found.most + 60) / 60) * 60.0, usual.words(found)  # fmt: skip
+    return math.ceil(max(1.5 * found.most, found.most + 60) / 60) * 60.0, usual.words(found)
 
 
 def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
-    leads = [found.giver(one) for one in found.out.values() if not one.over and not found.told(one.id) and one.begun + one.longest > now - OLD_S]  # fmt: skip
+    leads = [found.giver(one) for one in found.out.values() if not one.over and not found.told(one.id) and one.begun + one.longest > now - OLD_S]
     waits: list[float] = []
     for job in found.jobs.values():
         if job.ended and not found.told(job.id) and now - job.when < OLD_S:
@@ -1311,7 +1268,7 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
     return sorted({lead for lead in (*leads, *away) if lead[0] == found.here}), waits
 
 
-def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:  # fmt: skip
+def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:
     waits: list[float] = []
     declined: list[tuple[str, str]] = []
     for lead in leads:
@@ -1323,11 +1280,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             news = [
                 line
                 for line in news
-                if not line.waits
-                and (job := found.jobs.get(line.ids[0]))
-                and job.ended
-                and found.now(job.giver) == lead
-                and now - job.when < OLD_S
+                if not line.waits and (job := found.jobs.get(line.ids[0])) and job.ended and found.now(job.giver) == lead and now - job.when < OLD_S
             ]
         if soon:
             waits.append(soon + 1)
@@ -1337,7 +1290,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             waits.append(min(wait, TOGETHER_S) + 1)
             continue
         ends = [one.ids[0] for one in news[:SHOWN] if one.ids[0] in found.jobs]
-        lines = {f"handed:{(id_ := one.ids[0])}": f"[handed:{id_}] " * (id_ in ends) + one.text for one in news[:SHOWN]}  # fmt: skip
+        lines = {f"handed:{(id_ := one.ids[0])}": f"[handed:{id_}] " * (id_ in ends) + one.text for one in news[:SHOWN]}
         markers = ["sending:" + id_ for id_ in ends]
         started = seen(state, markers, now, lead[1])
         sent = who_hears.wake(
@@ -1414,7 +1367,7 @@ def _later(state: Path, seconds: float = 0) -> bool:
     when = [f"--on-active={round(seconds)}"] if seconds else []
     when.append(f"--unit={_prefix(state)}tells-{token_hex(4)}")
     try:
-        return not _systemd("systemd-run", "--user", "--quiet", "--collect", STAYS, *when, *names, "--", *_came()).returncode  # fmt: skip
+        return not _systemd("systemd-run", "--user", "--quiet", "--collect", STAYS, *when, *names, "--", *_came()).returncode
     except Unknown:
         return False
     except No:
@@ -1467,38 +1420,28 @@ def stands(one: Out, found: World, now: float) -> str:
     if not heard:
         return f"out for {for_}. Nobody knows whether it began"
     if now - heard > SILENT_S:
-        return f"nobody knows. {name} was last heard {since(now - heard)} ago, and then it was running"  # fmt: skip
+        return f"nobody knows. {name} was last heard {since(now - heard)} ago, and then it was running"
     lately = f" as of {since(now - heard)} ago" if now - heard >= FRESH_S else ""
     if job and job.waits:
         waits = since(max(0.0, now - one.begun - (job.waits - job.begun)))
-        return f"has waited for room for {waits} and does not run yet{lately}: {job.why}"  # fmt: skip
+        return f"has waited for room for {waits} and does not run yet{lately}: {job.why}"
     return f"running for {for_}{lately}"
 
 
-def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, str]], list[Job], World]:  # fmt: skip
+def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, str]], list[Job], World]:
     settle(state, now)
     found = world(state, mine[0], now)
-    back = [
-        job
-        for job in found.jobs.values()
-        if job.ended and (found.giver(job) == mine or found.has_read(job.id, mine))
-    ]
+    back = [job for job in found.jobs.values() if job.ended and (found.giver(job) == mine or found.has_read(job.id, mine))]
     back.sort(key=lambda job: -job.when)
     ids = {job.id for job in back}
-    still = [one for one in found.out.values() if found.giver(one) == mine and one.id not in ids and not one.over and not found.told(one.id)]  # fmt: skip
+    still = [one for one in found.out.values() if found.giver(one) == mine and one.id not in ids and not one.over and not found.told(one.id)]
     still.sort(key=lambda one: one.begun)
     return [(one, stands(one, found, now)) for one in still], back, found
 
 
-def pick(
-    state: Path, mine: Address, name: str, now: float, *, showing: bool = False
-) -> tuple[str, str]:
+def pick(state: Path, mine: Address, name: str, now: float, *, showing: bool = False) -> tuple[str, str]:
     _, back, found = listed(state, mine, now)
-    fits = [
-        one
-        for one in found.out.values()
-        if found.owner(one) == mine and (one.name == name or one.id.startswith(name))
-    ]
+    fits = [one for one in found.out.values() if found.owner(one) == mine and (one.name == name or one.id.startswith(name))]
     if showing and not fits:
         for job in back:
             if job.name == name or job.id.startswith(name):
@@ -1513,7 +1456,7 @@ def pick(
                     "The result is here, but this machine has no route to its output.",
                 )
     if not fits:
-        raise No("handed_unknown", f"You have handed out nothing called {name}. `harness handed` shows what there is.")  # fmt: skip
+        raise No("handed_unknown", f"You have handed out nothing called {name}. `harness handed` shows what there is.")
     one = max(fits, key=lambda one: one.begun)
     return one.id, one.place
 
@@ -1522,7 +1465,7 @@ def forget(state: Path, mine: Address, name: str, now: float) -> str:
     id_, _ = pick(state, mine, name, now)
     with writing(state) as db:
         db.execute("UPDATE handed_out SET over = ? WHERE id = ?", (now, id_))
-        db.execute("INSERT OR IGNORE INTO handed_read(id, thread, at) VALUES(?, ?, ?)", (id_, mine[1], now))  # fmt: skip
+        db.execute("INSERT OR IGNORE INTO handed_read(id, thread, at) VALUES(?, ?, ?)", (id_, mine[1], now))
     return id_
 
 

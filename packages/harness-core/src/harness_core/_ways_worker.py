@@ -68,7 +68,7 @@ def _interrupted(_number: int, _frame: object) -> None:
     raise SystemExit(128 + signal.SIGINT)
 
 
-def _begin(command: str, source: str, env: dict[str, str], log: Path) -> subprocess.Popen[bytes]:  # fmt: skip
+def _begin(command: str, source: str, env: dict[str, str], log: Path) -> subprocess.Popen[bytes]:
     if _OVER.is_set():
         raise RuntimeError("interrupted")
     with log.open("ab") as out:
@@ -85,9 +85,9 @@ def _begin(command: str, source: str, env: dict[str, str], log: Path) -> subproc
     return child
 
 
-def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subprocess.Popen[bytes], str]:  # fmt: skip
+def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subprocess.Popen[bytes], str]:
     began, ended = time.monotonic(), 0.0
-    child = _begin(job["start"], job["source"], env, Path(job["folder"], "log", "start"))  # fmt: skip
+    child = _begin(job["start"], job["source"], env, Path(job["folder"], "log", "start"))
     while not _answers(port):
         now = time.monotonic()
         if code := _ended(child):
@@ -95,14 +95,14 @@ def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subproc
         if code == 0:
             ended = ended or now
             if now - ended > _END_S:
-                return child, f"nothing answered on $PORT within {_END_S} s after `start` had ended with 0. It has to stay in the foreground"  # fmt: skip
+                return child, f"nothing answered on $PORT within {_END_S} s after `start` had ended with 0. It has to stay in the foreground"
         if now - began > job["limit"]:
             return child, f"the copy didn't answer on $PORT within {job['limit']:g} s"
         time.sleep(_LOOK_S)
     return child, ""
 
 
-def _go(job: dict[str, Any], name: str, command: str, env: dict[str, str]) -> dict[str, Any]:  # fmt: skip
+def _go(job: dict[str, Any], name: str, command: str, env: dict[str, str]) -> dict[str, Any]:
     folder = Path(job["folder"])
     out = folder / "out" / name
     out.mkdir(parents=True)
@@ -161,12 +161,7 @@ def main(file: str) -> int:
                 _end(copy)
         else:
             with ThreadPoolExecutor(job["beside"]) as those:
-                runs = {
-                    name: those.submit(
-                        _go, job, name, command, _own(folder / "own" / name, env)
-                    )  # fmt: skip
-                    for name, command in ways
-                }
+                runs = {name: those.submit(_go, job, name, command, _own(folder / "own" / name, env)) for name, command in ways}
                 done["ways"] = {name: run.result() for name, run in runs.items()}
     finally:
         _rest(job["folder"])

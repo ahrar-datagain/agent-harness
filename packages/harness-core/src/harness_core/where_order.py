@@ -22,14 +22,14 @@ _FILE: Final = re.compile(r"(?<![\w.])(?:~|/)[\w./@+-]+\.(?:md|txt)\b")
 def _named(order: str) -> str:
     for name in _FILE.findall(order) if len(order) < SHORT else ():
         with suppress(OSError, RuntimeError):
-            with Path(name).expanduser().open(encoding="utf-8", errors="replace") as file:  # fmt: skip
+            with Path(name).expanduser().open(encoding="utf-8", errors="replace") as file:
                 if text := file.read(FIRST):
                     return text
     return ""
 
 
 def wishes(came: moments.Came) -> list[str]:
-    name, order = (came.title, came.text) if came.first else packet.new_piece(came.text)  # fmt: skip
+    name, order = (came.title, came.text) if came.first else packet.new_piece(came.text)
     if not order:
         return []
     more = [order[:FIRST], *filter(None, [_named(order)])]

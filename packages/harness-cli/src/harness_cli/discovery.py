@@ -46,9 +46,7 @@ def locations(home: Path) -> list[Agent]:
     ]
     profiles = agent_home(home, "T3CODE_HOME") / "userdata/providers/antigravity"
     if profiles.is_dir():
-        for i, folder in enumerate(
-            sorted(p for p in profiles.iterdir() if p.is_dir()), 1
-        ):
+        for i, folder in enumerate(sorted(p for p in profiles.iterdir() if p.is_dir()), 1):
             agents.append(
                 Agent(
                     f"T3 Antigravity {i}",
@@ -60,9 +58,7 @@ def locations(home: Path) -> list[Agent]:
 
 
 def _default_skill_mode(provider: str) -> Literal["link", "copy"]:
-    if sys.platform == "linux" and (
-        provider == "Antigravity" or provider.startswith("T3 Antigravity ")
-    ):
+    if sys.platform == "linux" and (provider == "Antigravity" or provider.startswith("T3 Antigravity ")):
         return "copy"
     return "link"
 
@@ -71,9 +67,7 @@ def skill_homes(agents: list[Agent], *, absent: bool = False) -> list[skills.Hom
     return [
         skills.Home(a.provider, a.skills_dir, _default_skill_mode(a.provider))
         for a in agents
-        if absent
-        or a.instructions.parent.is_dir()
-        or (a.provider == "Codex" and a.skills_dir.is_dir())
+        if absent or a.instructions.parent.is_dir() or (a.provider == "Codex" and a.skills_dir.is_dir())
     ]
 
 

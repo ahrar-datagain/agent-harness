@@ -27,7 +27,7 @@ LINES: Final = 2_000
 LATE_S: Final = 4 * 3_600
 PART: Final = "starts"
 
-KINDS: Final = {"lead": "whoever leads", "helper": "a helper", "reader": "a reader", "terminal": "a person in a terminal"}  # fmt: skip
+KINDS: Final = {"lead": "whoever leads", "helper": "a helper", "reader": "a reader", "terminal": "a person in a terminal"}
 LOOK: Final = {
     "claude": 'claude -p "/context"',
     "codex": "codex debug prompt-input hello",
@@ -58,7 +58,7 @@ class Size(NamedTuple):
     @property
     def grown(self) -> bool:
         factor, more = GROWN
-        return bool(self.least) and self.many >= FEW and self.size > self.least * factor and self.size - self.least > more  # fmt: skip
+        return bool(self.least) and self.many >= FEW and self.size > self.least * factor and self.size - self.least > more
 
     @property
     def name(self) -> str:
@@ -73,12 +73,12 @@ def letters(content: object) -> int:
     if isinstance(content, str):
         return len(content)
     rows = cast(list[object], content) if isinstance(content, list) else []
-    return sum(letters(cast(Row, one).get("text") or cast(Row, one).get("content")) for one in rows if isinstance(one, dict))  # fmt: skip
+    return sum(letters(cast(Row, one).get("text") or cast(Row, one).get("content")) for one in rows if isinstance(one, dict))
 
 
 def first(file: Path, claude: bool) -> Begun | None:
     with file.open("rb") as lines:
-        rows = (cast(Row, json.loads(raw)) for raw in islice(lines, LINES) if raw.endswith(b"\n"))  # fmt: skip
+        rows = (cast(Row, json.loads(raw)) for raw in islice(lines, LINES) if raw.endswith(b"\n"))
         return _claude(rows) if claude else _codex(rows)
 
 
@@ -90,8 +90,8 @@ def _claude(rows: Iterable[Row]) -> Begun | None:
             order += letters(said.get("content"))
         elif row.get("type") == "assistant" and said.get("model") != "<synthetic>":
             used = cast(Row, said["usage"])
-            tokens = sum(int(used.get(name) or 0) for name in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))  # fmt: skip
-            return Begun(str(row["timestamp"]), tokens, order, str(row.get("version") or ""), str(row.get("entrypoint") or ""), str(row.get("cwd") or ""))  # fmt: skip
+            tokens = sum(int(used.get(name) or 0) for name in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            return Begun(str(row["timestamp"]), tokens, order, str(row.get("version") or ""), str(row.get("entrypoint") or ""), str(row.get("cwd") or ""))
     return None
 
 
@@ -101,14 +101,14 @@ def _codex(rows: Iterable[Row]) -> Begun | None:
         said = cast(Row, row.get("payload") or {})
         what = said.get("type")
         if row.get("type") == "session_meta":
-            version, by, folder = (str(said.get(name) or "") for name in ("cli_version", "originator", "cwd"))  # fmt: skip
+            version, by, folder = (str(said.get(name) or "") for name in ("cli_version", "originator", "cwd"))
         elif what == "task_started":
             turn = True
         elif what == "message" and said.get("role") == "assistant" and not turn:
             return None
         elif what == "message" and said.get("role") == "user":
             parts = cast(list[Row], said.get("content") or [])
-            order += sum(len(text) for one in parts if not (text := str(one.get("text") or "")).startswith(_NO_ORDER))  # fmt: skip
+            order += sum(len(text) for one in parts if not (text := str(one.get("text") or "")).startswith(_NO_ORDER))
         elif what == "token_count" and said.get("info"):
             tokens = int(said["info"]["last_token_usage"]["input_tokens"])
             return Begun(str(row["timestamp"]), tokens, order, version, by, folder)
@@ -122,7 +122,7 @@ def look(config: paths.HarnessPaths, now: float) -> None:
     file = _file(config.state)
     kept = cast(Row, files.read_state(file, default={}))
     since = max(float(kept.get("at") or 0) - 3_600, now - KEPT_S)
-    rows = {at: row for at, row in cast(dict[str, list[Any]], kept.get("rows") or {}).items() if row[0] > now - KEPT_S}  # fmt: skip
+    rows = {at: row for at, row in cast(dict[str, list[Any]], kept.get("rows") or {}).items() if row[0] > now - KEPT_S}
     homes = history_sessions.Homes(config.home / ".codex", config.home / ".claude")
     new = dict[str, New]()
     for source in history_sessions.sources(homes).values():
@@ -139,7 +139,7 @@ def look(config: paths.HarnessPaths, now: float) -> None:
                 new[key] = New(program, source.native, at, begun)
     for key, kind in _kinds(config.state, new, now).items():
         program, _, at, begun = new[key]
-        rows[key] = [at, kind, project_of(begun.folder), begun.tokens - round(begun.order / LETTERS[program]), begun.version]  # fmt: skip
+        rows[key] = [at, kind, project_of(begun.folder), begun.tokens - round(begun.order / LETTERS[program]), begun.version]
     config.ensure_state_dir(file.parent)
     files.atomic_write(file, json.dumps({"at": now, "rows": rows}).encode())
 
@@ -158,15 +158,15 @@ def _kinds(state: Path, new: dict[str, New], now: float) -> dict[str, str]:
     if here := threads.machine():
         for program, driver in _DRIVERS.items():
             its = [one.native for one in new.values() if one.program == program]
-            of |= {(program, native): thread for native, thread in t3_runs.threads_of(driver, its).items()}  # fmt: skip
-        begun = {of[one[:2]]: one.at for one in sorted(new.values(), key=lambda one: -one.at) if one[:2] in of}  # fmt: skip
+            of |= {(program, native): thread for native, thread in t3_runs.threads_of(driver, its).items()}
+        begun = {of[one[:2]]: one.at for one in sorted(new.values(), key=lambda one: -one.at) if one[:2] in of}
         lead = rules_lead.leading(state, begun)
         known = readings.known(state, desk.world(state, here), now).readings
         readers = {one.reader[1] for one in known if one.reader}
     out: dict[str, str] = {}
     for key, one in new.items():
         if thread := of.get(one[:2]):
-            out[key] = "reader" if thread in readers else "lead" if thread in lead else "helper"  # fmt: skip
+            out[key] = "reader" if thread in readers else "lead" if thread in lead else "helper"
         elif one.begun.by in ("cli", "codex-tui"):
             out[key] = "terminal"
     return out
@@ -179,14 +179,14 @@ def own(state: Path, now: float) -> Row:
     of: defaultdict[tuple[str, str, str], defaultdict[int, list[tuple[int, str]]]]
     of = defaultdict(lambda: defaultdict(list))
     rows = cast(dict[str, list[Any]], kept.get("rows") or {})
-    for key, (at, kind, project, tokens, version) in sorted(rows.items(), key=lambda row: row[1][0]):  # fmt: skip
-        of[key.partition(" ")[0], kind, project][int((now - at) // NOW_S)].append((tokens, version))  # fmt: skip
+    for key, (at, kind, project, tokens, version) in sorted(rows.items(), key=lambda row: row[1][0]):
+        of[key.partition(" ")[0], kind, project][int((now - at) // NOW_S)].append((tokens, version))
     out = list[Size]()
     for whose, spans in of.items():
-        before = [(_middle(some), some[-1][1]) for ago, some in spans.items() if ago > 0 and len(some) >= FEW]  # fmt: skip
+        before = [(_middle(some), some[-1][1]) for ago, some in spans.items() if ago > 0 and len(some) >= FEW]
         if its := spans.get(0):
-            out.append(Size(*whose, len(its), _middle(its), its[-1][1], *min(before, default=(0, ""))))  # fmt: skip
-    return {"on": neighbours.name_here(state), "sizes": out, "at": kept["at"]} if out else {}  # fmt: skip
+            out.append(Size(*whose, len(its), _middle(its), its[-1][1], *min(before, default=(0, ""))))
+    return {"on": neighbours.name_here(state), "sizes": out, "at": kept["at"]} if out else {}
 
 
 def _middle(some: Sequence[tuple[int, str]]) -> int:
@@ -198,7 +198,7 @@ def _sizes(said: Iterable[Row | None]) -> list[tuple[str, Size]]:
 
 
 def tell(state: Path, said: Iterable[Row | None], now: float) -> str:
-    grown = {" ".join((on, *one[:3])): (on, one) for on, one in _sizes(said) if one.grown}  # fmt: skip
+    grown = {" ".join((on, *one[:3])): (on, one) for on, one in _sizes(said) if one.grown}
     note = _file(state).with_name("starts-told.json")
     told = cast(Row, files.read_state(note, default={}))
     if told.get("what", []) == sorted(grown):
@@ -206,10 +206,10 @@ def tell(state: Path, said: Iterable[Row | None], now: float) -> str:
     text = ""
     if grown:
         on, one = max(grown.values(), key=lambda row: row[1].size - row[1].least)
-        since = f", since {one.version} instead of {one.old}" if one.version != one.old else ""  # fmt: skip
+        since = f", since {one.version} instead of {one.old}" if one.version != one.old else ""
         more = f" {len(grown) - 1} more like it." if len(grown) > 1 else ""
-        text = f"A conversation of {one.name} on {on} begins with {one.size:,} tokens, and it was {one.least:,}{since}. Every step reads that again.{more} What is in it: {LOOK[one.program]}. All: harness listener texts"  # fmt: skip
-    files.atomic_write(note, json.dumps({"what": sorted(grown), "text": text, "at": now}).encode())  # fmt: skip
+        text = f"A conversation of {one.name} on {on} begins with {one.size:,} tokens, and it was {one.least:,}{since}. Every step reads that again.{more} What is in it: {LOOK[one.program]}. All: harness listener texts"
+    files.atomic_write(note, json.dumps({"what": sorted(grown), "text": text, "at": now}).encode())
     return text
 
 
@@ -218,14 +218,16 @@ def shown(said: Sequence[Row | None], now: float) -> list[str]:
     many = [(on, one) for on, one in all_ if one.many >= FEW]
     if not all_:
         return []
-    out = ["", "What a conversation begins with, before its order: the middle one of the last two days, in tokens"]  # fmt: skip
+    out = ["", "What a conversation begins with, before its order: the middle one of the last two days, in tokens"]
     for on, one in sorted(many, key=lambda row: -row[1].size):
-        was = f"the least before was {one.least:,}" if one.least else "nothing to compare with yet"  # fmt: skip
-        out.append(f"  {one.size:>7,}  {one.name}, {on}: {one.many} of them, {one.version}, {was}{'  HAS GROWN' if one.grown else ''}")  # fmt: skip
+        was = f"the least before was {one.least:,}" if one.least else "nothing to compare with yet"
+        out.append(f"  {one.size:>7,}  {one.name}, {on}: {one.many} of them, {one.version}, {was}{'  HAS GROWN' if one.grown else ''}")
     if late := [one["on"] for one in said if one and now - one["at"] > LATE_S]:
-        out.append(f"  Nobody has counted for hours on {', '.join(late)}, so these numbers are old. Why: python -c 'from harness_core.starts import away; away()' with the Python of the harness there")  # fmt: skip
+        out.append(
+            f"  Nobody has counted for hours on {', '.join(late)}, so these numbers are old. Why: python -c 'from harness_core.starts import away; away()' with the Python of the harness there"
+        )
     if few := len(all_) - len(many):
-        out.append(f"  {few} more kinds had fewer than {FEW} conversations each, and that says nothing.")  # fmt: skip
+        out.append(f"  {few} more kinds had fewer than {FEW} conversations each, and that says nothing.")
     return out
 
 

@@ -97,13 +97,7 @@ def observe(config: paths.HarnessPaths, now: float) -> None:
 
 
 def _budget(cores: float | None, memory: int | None) -> tuple[float, int] | None:
-    if (
-        cores is not None
-        and type(cores) in (int, float)
-        and 0 <= cores < math.inf
-        and type(memory) is int
-        and memory >= 0
-    ):
+    if cores is not None and type(cores) in (int, float) and 0 <= cores < math.inf and type(memory) is int and memory >= 0:
         return cores, memory
     return None
 
@@ -133,9 +127,7 @@ def capacity(
         )
     if (run := history.get("cores")) and (room := _budget(run_cores, run_bytes)):
         available, remaining = room
-        fit["cores"] = math.floor(
-            min(cores, available, min(memory, remaining) / run["bytes_per_core"])
-        )
+        fit["cores"] = math.floor(min(cores, available, min(memory, remaining) / run["bytes_per_core"]))
     return fit, history
 
 

@@ -36,15 +36,9 @@ def read(
             parent = _directories.open_folder("/", fd=None, owner="any", search=True)
             stack.callback(os.close, parent)
             for depth, name in enumerate((*root, *relative.parent.parts), 1):
-                parent = _directories.open_folder(
-                    name, fd=parent, owner="any", search=True
-                )
+                parent = _directories.open_folder(name, fd=parent, owner="any", search=True)
                 stack.callback(os.close, parent)
-                if (
-                    directory
-                    and depth == len(root)
-                    and _directories.key(os.fstat(parent))[-2:] != directory[-2:]
-                ):
+                if directory and depth == len(root) and _directories.key(os.fstat(parent))[-2:] != directory[-2:]:
                     return Raw("100644", why=UNREAD)
             return _read(parent, relative.name, path, limit_mb, known)
     except _directories.Refused as exc:
@@ -62,9 +56,7 @@ def _read(parent: int, name: str, path: str, limit_mb: float, known: bool) -> Ra
     if stat.S_ISDIR(info.st_mode):
         return Raw("")
     link = stat.S_ISLNK(info.st_mode)
-    mode = (
-        copies_allowed.LINK if link else "100755" if info.st_mode & 0o100 else "100644"
-    )
+    mode = copies_allowed.LINK if link else "100755" if info.st_mode & 0o100 else "100644"
     out = Raw(mode, when=info.st_mtime)
     if why := copies_allowed.why_not(path, mode, False, known):
         return out._replace(why=why)
@@ -74,11 +66,7 @@ def _read(parent: int, name: str, path: str, limit_mb: float, known: bool) -> Ra
         return out._replace(why=why)
     try:
         most = int(limit_mb * 1_000_000) + 1
-        data = (
-            os.readlink(os.fsencode(name), dir_fd=parent)
-            if link
-            else _plain(parent, name, most, info)
-        )
+        data = os.readlink(os.fsencode(name), dir_fd=parent) if link else _plain(parent, name, most, info)
         after = os.stat(name, dir_fd=parent, follow_symlinks=False)
         if _directories.key(after) != _directories.key(info):
             return out._replace(why=UNREAD)

@@ -72,9 +72,7 @@ class StepResult:
             "complete": bool(tests) and all(path in observed for path in tests),
         }
         if not attempt["complete"]:
-            attempt["observed_indexes"] = [
-                i for i, path in enumerate(tests) if path in observed
-            ]
+            attempt["observed_indexes"] = [i for i, path in enumerate(tests) if path in observed]
         evidence: Execution = {
             "schema": 1,
             "selected_count": len(tests),
@@ -160,11 +158,7 @@ def _defer_termination(progress: _Progress) -> Generator[None]:
     def request(signum: int, _frame: object) -> None:
         progress.termination = progress.termination or signum
 
-    previous = {
-        sig: signal.signal(sig, request)
-        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-        if signal.getsignal(sig) != signal.SIG_IGN
-    }
+    previous = {sig: signal.signal(sig, request) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP) if signal.getsignal(sig) != signal.SIG_IGN}
     try:
         yield
     finally:
@@ -237,20 +231,14 @@ def _monitor(
             quiet = time.monotonic() - progress.last
             if not progress.warned and quiet >= 0.8 * idle:
                 print(
-                    f"verify: {repo} reached 80% of {idle:g}s idle limit "
-                    f"during {progress.phase} {progress.file}",
+                    f"verify: {repo} reached 80% of {idle:g}s idle limit during {progress.phase} {progress.file}",
                     file=sys.stderr,
                     flush=True,
                 )
                 progress.warned = True
             if quiet >= idle:
                 return True
-            exited = (
-                os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                is not None
-                if hasattr(os, "waitid")
-                else child.poll() is not None
-            )
+            exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None if hasattr(os, "waitid") else child.poll() is not None
             events = selector.select(0 if exited else min(0.05, idle - quiet))
             if exited and not events:
                 return False
@@ -287,11 +275,7 @@ def project_env(repo: Path, executable: str = "") -> dict[str, str]:
         local.insert(0, binary)
         if (binary.parent / "pyvenv.cfg").is_file():
             env["VIRTUAL_ENV"] = str(binary.parent)
-    host = [
-        Path(p)
-        for p in os.get_exec_path()
-        if Path(p).is_absolute() and Path(p) not in foreign
-    ]
+    host = [Path(p) for p in os.get_exec_path() if Path(p).is_absolute() and Path(p) not in foreign]
     env["PATH"] = os.pathsep.join(map(str, (*local, *host)))
     return env
 
@@ -314,9 +298,7 @@ def run_pytest(
     return _run("pytest-mapped", repo, label, cmd, tests, idle, env)
 
 
-def run_node(
-    repo: Path, label: str, command: list[str], tests: list[str], idle: float
-) -> StepResult:
+def run_node(repo: Path, label: str, command: list[str], tests: list[str], idle: float) -> StepResult:
     cmd = [
         *command,
         "--test-reporter=spec",
@@ -327,13 +309,9 @@ def run_node(
         *tests,
     ]
     env = project_env(repo)
-    probe = _run(
-        "node-version", repo, label, [command[0], "--version"], [], idle, env.copy()
-    )
+    probe = _run("node-version", repo, label, [command[0], "--version"], [], idle, env.copy())
     if not probe.ok:
-        return replace(
-            probe, name="node-test", runtime=f"Node unavailable at {command[0]}"
-        ).with_execution(tests)
+        return replace(probe, name="node-test", runtime=f"Node unavailable at {command[0]}").with_execution(tests)
     version = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", probe.output)
     found = probe.output if version else "unknown version"
     runtime = f"Node {found} at {command[0]}"
@@ -351,12 +329,7 @@ def run_node(
     inline_flags = {"--test-isolation=none", "--experimental-test-isolation=none"}
     env["HARNESS_NODE_INLINE"] = "1" if inline_flags.intersection(command) else "0"
     if numbers[0] == 22:
-        cmd = [
-            "--experimental-test-isolation=none"
-            if item == "--test-isolation=none"
-            else item
-            for item in cmd
-        ]
+        cmd = ["--experimental-test-isolation=none" if item == "--test-isolation=none" else item for item in cmd]
     result = _run("node-test", repo, label, cmd, tests, idle, env)
     return replace(
         result,
@@ -394,9 +367,7 @@ def _run(
         )
         if name == "node-version":
             return step
-        return step.with_execution(
-            tests, progress.executed, stream_complete=stream_complete
-        )
+        return step.with_execution(tests, progress.executed, stream_complete=stream_complete)
 
     reader, writer = os.pipe()
     with (
@@ -424,9 +395,7 @@ def _run(
         with child:
             try:
                 channel.close()
-                timed_out = _monitor(
-                    child, events.fileno(), label, idle, progress, output
-                )
+                timed_out = _monitor(child, events.fileno(), label, idle, progress, output)
             except ValueError, TypeError:
                 return result("unverified", "Invalid test progress report.")
             finally:

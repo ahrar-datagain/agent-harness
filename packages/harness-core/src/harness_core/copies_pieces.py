@@ -77,9 +77,7 @@ GONE: Final = "deleted"
 CONFLICT: Final = "in conflict"
 UNCHECKED: Final = "not compared"
 PRIVATE: Final = "Private submodule work excluded by name. Keep the originals"
-UNCERTAIN: Final = (
-    "Ownership of a private folder could not be verified. Keep the originals"
-)
+UNCERTAIN: Final = "Ownership of a private folder could not be verified. Keep the originals"
 
 
 def private_part(path: str) -> bool:
@@ -111,11 +109,9 @@ class Checkout:
         owner = main if self.at != main else None
         with suppress(HarnessError, OSError, ValueError):
             now = hidden_files.index_stamp(self.at, main=owner)
-            if before.directory[-2:] == now.directory[-2:] and before._replace(directory=now.directory, index_key=now.index_key) == now:  # fmt: skip
+            if before.directory[-2:] == now.directory[-2:] and before._replace(directory=now.directory, index_key=now.index_key) == now:
                 return True
-        self.incomplete(
-            "The checkout changed before it was read. Keep the originals and try again"
-        )
+        self.incomplete("The checkout changed before it was read. Keep the originals and try again")
         self.inside.clear()
         self.files.clear()
         self.stamp = None
@@ -209,16 +205,12 @@ def _until(raw: str, at: int) -> tuple[str, str, int]:
     return raw[at:first], raw[first + 1 : second], second + 1
 
 
-def changes(
-    repo: Path, pairs: Iterable[Pair]
-) -> Generator[tuple[Pair, list[Row] | None]]:
+def changes(repo: Path, pairs: Iterable[Pair]) -> Generator[tuple[Pair, list[Row] | None]]:
     for these in batched(sorted({*pairs}), AT_ONCE):
         yield from _changes(repo, these)
 
 
-def _changes(
-    repo: Path, pairs: Sequence[Pair]
-) -> Generator[tuple[Pair, list[Row] | None]]:
+def _changes(repo: Path, pairs: Sequence[Pair]) -> Generator[tuple[Pair, list[Row] | None]]:
     how = "diff-tree", "--stdin", "-r", "--raw", "--no-renames", "--no-abbrev", "-z"
     data = "".join(f"{a} {b}\n" for a, b in pairs).encode()
     try:
@@ -262,14 +254,10 @@ _HERE: Final = re.compile(r"|localhost(\.localdomain)?|127(\.\d+){3}|0\.0\.0\.0"
 
 def _wanted(servers: Collection[str], lasting: Collection[str]) -> set[str]:
     named = {one.removeprefix(_REMOTES) for one in lasting}
-    return {f"{at}/{line}" for at in servers for line in _MAIN} | {
-        one for one in named if one.partition("/")[0] in servers
-    }
+    return {f"{at}/{line}" for at in servers for line in _MAIN} | {one for one in named if one.partition("/")[0] in servers}
 
 
-def ask_servers(
-    repo: Path, lasting: Collection[str], mine: Collection[str]
-) -> tuple[dict[str, str], list[str]]:
+def ask_servers(repo: Path, lasting: Collection[str], mine: Collection[str]) -> tuple[dict[str, str], list[str]]:
     servers = _servers(repo, mine)
     wanted = _wanted(servers, lasting)
     env = parity.git_environment(repo)
@@ -282,11 +270,7 @@ def ask_servers(
     silent: list[str] = []
     for at in servers:
         begin = f"{at}/"
-        refs = {
-            _HEADS + one.removeprefix(begin): one
-            for one in wanted
-            if one.startswith(begin)
-        }
+        refs = {_HEADS + one.removeprefix(begin): one for one in wanted if one.startswith(begin)}
         try:
             raw = git(repo, "ls-remote", "--refs", "--", at, *sorted(refs), env=env)
         except HarnessError:
@@ -312,19 +296,13 @@ def behind(repo: Path, wanted: Collection[str]) -> dict[str, str]:
         return {}
     data = "".join(f"{one}^{{commit}}\n" for one in asked_).encode()
     said = own_changes.ask(repo, "cat-file", "--batch-check", data=data).splitlines()
-    return {
-        one: row.split()[0]
-        for one, row in zip(asked_, said, strict=True)
-        if row.split()[1:2] == ["commit"]
-    }
+    return {one: row.split()[0] for one, row in zip(asked_, said, strict=True) if row.split()[1:2] == ["commit"]}
 
 
 _ONE: Final = "%m%H%x01%T%x01%P%x01%ct%x01%B"
 
 
-def _walk(
-    repo: Path, tips: Sequence[str], server: Collection[str]
-) -> tuple[dict[str, Commit], set[str], set[str]]:
+def _walk(repo: Path, tips: Sequence[str], server: Collection[str]) -> tuple[dict[str, Commit], set[str], set[str]]:
     if not tips:
         return {}, set(), set()
     data = lines([*tips, *("^" + one for one in sorted(server))])
@@ -354,9 +332,7 @@ def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[s
     for line in warned:
         if not scan_problem(line):
             continue
-        if folder := re.fullmatch(
-            r"warning: could not open directory '(.+/)': .+", line
-        ):
+        if folder := re.fullmatch(r"warning: could not open directory '(.+/)': .+", line):
             path = folder[1] + "file.py"
         elif access := re.fullmatch(r"warning: unable to access '(.+)': .+", line):
             path = access[1]
@@ -372,11 +348,7 @@ def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[s
     if failed:
         for row in rows:
             path = row.partition("\t")[2]
-            if (
-                path
-                and path.rpartition("\n")[2] in failed
-                and why_not(path, "", False) != NAMED
-            ):
+            if path and path.rpartition("\n")[2] in failed and why_not(path, "", False) != NAMED:
                 unreadable.add(path)
     return partial or bool(unreadable), unreadable
 
@@ -390,11 +362,7 @@ def _removed_parts(at: Path, head: str, warned: list[str]) -> dict[str, str]:
     deleted, end = _rows(raw, 0)
     if end != len(raw):
         raise failed("eof")
-    return {
-        one.path: one.before
-        for one in deleted
-        if one.was == PART and private_part(one.path)
-    }
+    return {one.path: one.before for one in deleted if one.was == PART and private_part(one.path)}
 
 
 def _former(at: Path, head: str, paths: set[str]) -> set[str]:
@@ -415,9 +383,7 @@ def ownership(at: Path, paths: set[str]) -> tuple[hidden_files.IndexStamp, set[s
     before = hidden_files.index_stamp(at)
     warned: list[str] = []
     listed = own_changes.ask(at, *hidden_files.LISTED, warned=warned)
-    parts = {
-        row.partition("\t")[2] for row in listed.split("\0") if row[2:].startswith(PART)
-    }
+    parts = {row.partition("\t")[2] for row in listed.split("\0") if row[2:].startswith(PART)}
     head = own_changes.ask(at, "rev-parse", "--verify", "HEAD", warned=warned).strip()
     parts.update(_removed_parts(at, head, warned))
     parts.update(_former(at, head, paths - parts))
@@ -430,11 +396,7 @@ def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
     at = checkout.root
     try:
         with tree.directory(at) as folder, os.scandir(folder) as entries:
-            names = {
-                entry.name
-                for entry in entries
-                if entry.is_dir(follow_symlinks=False) and private_part(entry.name)
-            }
+            names = {entry.name for entry in entries if entry.is_dir(follow_symlinks=False) and private_part(entry.name)}
     except PermissionError:
         checkout.incomplete("The folder could not be listed. Keep the originals")
         return []
@@ -453,9 +415,7 @@ def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
             dot = at / name / ".git"
             if os.path.lexists(dot):
                 hidden.add(name)
-                if not dot.is_dir(follow_symlinks=False) or (
-                    checkout.stamp and checkout.stamp.folder != at / ".git"
-                ):
+                if not dot.is_dir(follow_symlinks=False) or (checkout.stamp and checkout.stamp.folder != at / ".git"):
                     checkout.incomplete(UNCERTAIN)
     return [f":(exclude,top,literal){name}" for name in sorted(hidden)]
 
@@ -491,13 +451,9 @@ def _open(checkout: Checkout) -> None:
     partial, unreadable = _incomplete(warned, rows)
     unknown |= unreadable
     if partial:
-        checkout.incomplete(
-            "Git could not list all open files. Keep the originals and check folder access"
-        )
+        checkout.incomplete("Git could not list all open files. Keep the originals and check folder access")
     if uncertain:
-        checkout.incomplete(
-            "A submodule could not be checked. Keep the originals and check its folder"
-        )
+        checkout.incomplete("A submodule could not be checked. Keep the originals and check its folder")
     found: dict[str, Open] = {}
     for row in raw.split("\0"):
         match row[:1]:
@@ -514,11 +470,7 @@ def _open(checkout: Checkout) -> None:
                 then = (was, before) if before.strip("0") else ("", "")
                 if path in unknown:
                     how = UNCHECKED
-                twice = (
-                    xy[0] != "."
-                    and (xy[1] != "." or path in unknown)
-                    and staged != _NOBODY
-                )
+                twice = xy[0] != "." and (xy[1] != "." or path in unknown) and staged != _NOBODY
                 also = (staged, oid) if twice else ("", "")
                 stands = heads.get(path, oid) if mode == PART else None
                 found[path] = Open(path, how, *then, *also, stands)
@@ -528,7 +480,7 @@ def _open(checkout: Checkout) -> None:
                 found[path] = Open(path, CONFLICT, *then)
             case "?":
                 path = row[2:]
-                then = (found[path].was, found[path].before, _NOBODY) if path in found else ()  # fmt: skip
+                then = (found[path].was, found[path].before, _NOBODY) if path in found else ()
                 found[path] = Open(path, CHANGED if any(then) else NEW, *then)
             case _:
                 pass
@@ -537,9 +489,7 @@ def _open(checkout: Checkout) -> None:
             try:
                 tree = own_changes.ask(at, "ls-tree", "-r", "-z", checkout.head)
             except LeakError as exc:
-                checkout.incomplete(
-                    f"Git could not list the committed files ({_why(exc)}). Keep the originals"
-                )
+                checkout.incomplete(f"Git could not list the committed files ({_why(exc)}). Keep the originals")
                 tree = ""
             for row in tree.split("\0"):
                 about, _, path = row.partition("\t")
@@ -548,18 +498,9 @@ def _open(checkout: Checkout) -> None:
                     found[path] = Open(path, UNCHECKED, mode, oid)
         for path in sorted(left - found.keys()):
             found[path] = Open(path, UNCHECKED)
-    private.update(
-        one.path.rstrip("/")
-        for one in found.values()
-        if (one.was == PART or one.path.endswith("/"))
-        and private_part(one.path.rstrip("/"))
-    )
+    private.update(one.path.rstrip("/") for one in found.values() if (one.was == PART or one.path.endswith("/")) and private_part(one.path.rstrip("/")))
     candidates = {
-        str(parent)
-        for one in found.values()
-        if one.how == NEW
-        for parent in Path(one.path).parents
-        if parent.name and private_part(str(parent))
+        str(parent) for one in found.values() if one.how == NEW for parent in Path(one.path).parents if parent.name and private_part(str(parent))
     } - private
     if candidates:
         try:
@@ -573,9 +514,7 @@ def _open(checkout: Checkout) -> None:
     checkout.incomplete(PRIVATE)
     for one in found.values():
         path = Path(one.path)
-        if str(path) not in private and not any(
-            str(parent) in private for parent in path.parents
-        ):
+        if str(path) not in private and not any(str(parent) in private for parent in path.parents):
             checkout.files.append(one)
 
 
@@ -597,19 +536,13 @@ def _checkouts(repo: Path) -> list[Checkout]:
                 raise parity.UnsafeCheckout(at)
             main = repo if at != repo and store.name == ".git" else None
             before = one.stamp = hidden_files.index_stamp(at, main=main)
-            busy = (
-                said for name, said in _BUSY.items() if (before.folder / name).exists()
-            )
+            busy = (said for name, said in _BUSY.items() if (before.folder / name).exists())
             one.busy = next(busy, "")
             with within(STATUS_S):
                 _open(one)
             one.unchanged(repo)
         except (HarnessError, OSError, ValueError) as exc:
-            one.incomplete(
-                "the folder is gone"
-                if isinstance(exc, FileNotFoundError) and not os.path.lexists(at)
-                else _why(exc)
-            )
+            one.incomplete("the folder is gone" if isinstance(exc, FileNotFoundError) and not os.path.lexists(at) else _why(exc))
             one.inside.clear()
             one.files.clear()
             one.stamp = None
@@ -628,9 +561,7 @@ def _empty(like: str) -> str:
     return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
-def _below(
-    commits: Mapping[str, Commit], order: Iterable[str], these: Collection[str]
-) -> dict[str, str]:
+def _below(commits: Mapping[str, Commit], order: Iterable[str], these: Collection[str]) -> dict[str, str]:
     found: dict[str, str] = {}
     for oid in order:
         if oid in these:
@@ -641,9 +572,7 @@ def _below(
     return found
 
 
-def _newest(
-    commits: Mapping[str, Commit], under: Mapping[str, str], parents: Iterable[str]
-) -> str:
+def _newest(commits: Mapping[str, Commit], under: Mapping[str, str], parents: Iterable[str]) -> str:
     these = (under[one] for one in parents if one in under)
     return max(these, key=lambda one: commits[one].when, default="")
 
@@ -682,16 +611,10 @@ def read(
     here = {one: refs[_REMOTES + one] for one in wanted if _REMOTES + one in refs}
     said = {one: known.lines[one] for one in wanted if one in known.lines}
     begins = tuple(one.rstrip("/") + "/" for one in old)
-    olds = {
-        name: oid for name, oid in refs.items() if begins and name.startswith(begins)
-    }
-    heads = {
-        name.removeprefix(_HEADS): oid
-        for name, oid in refs.items()
-        if name.startswith(_HEADS)
-    }
+    olds = {name: oid for name, oid in refs.items() if begins and name.startswith(begins)}
+    heads = {name.removeprefix(_HEADS): oid for name, oid in refs.items() if name.startswith(_HEADS)}
     stashes = list(dict.fromkeys([*aside, *before]))
-    heads |= {one.branch: one.head for one in folders if one.branch in heads and one.head}  # fmt: skip
+    heads |= {one.branch: one.head for one in folders if one.branch in heads and one.head}
 
     at = behind(
         repo,
@@ -720,12 +643,8 @@ def read(
     tips |= {at[one.head] for one in folders if one.head in at}
     states = {at[oid]: name for name, oid in sorted(olds.items()) if oid in at}
     before = {at[one] for one in was if one in at}
-    commits, edge, broken = _walk(
-        repo, sorted({*tips, *states, *before}), {one.oid for one in server.values()}
-    )
-    order = [
-        *TopologicalSorter({a: b.parents for a, b in commits.items()}).static_order()
-    ]
+    commits, edge, broken = _walk(repo, sorted({*tips, *states, *before}), {one.oid for one in server.values()})
+    order = [*TopologicalSorter({a: b.parents for a, b in commits.items()}).static_order()]
     order = [oid for oid in order if oid in commits]
 
     has: dict[str, int] = defaultdict(int)
@@ -735,11 +654,7 @@ def read(
         for parent in commits[oid].parents:
             has[parent] |= has[oid]
     stale = {at[here[one]] for one in moved if here.get(one) in at}
-    common = {
-        oid
-        for oid in order
-        if oid not in edge and (has[oid].bit_count() >= SHARED or oid in stale)
-    }
+    common = {oid for oid in order if oid not in edge and (has[oid].bit_count() >= SHARED or oid in stale)}
     base = _below(commits, order, edge)
     ends = edge | common
     near = _below(commits, order, ends)
@@ -747,9 +662,7 @@ def read(
     def tree(oid: str, like: str) -> str:
         return commits[oid].tree if oid in commits else _empty(like)
 
-    def piece(
-        kind: str, name: str, tip: str, checkout: Checkout | None = None
-    ) -> Piece:
+    def piece(kind: str, name: str, tip: str, checkout: Checkout | None = None) -> Piece:
         if tip not in commits or tip in edge:
             below = "" if tip in broken else tip
             return Piece(kind, name, tip, below, below, 0, ("", ""), checkout=checkout)
@@ -764,9 +677,7 @@ def read(
         if made != below and made in commits:
             on = commits[made].tree
             under, pair = (pair[0], on), (on, pair[1])
-        return Piece(
-            kind, name, tip, below, its, when, pair, under, own, checkout=checkout
-        )
+        return Piece(kind, name, tip, below, its, when, pair, under, own, checkout=checkout)
 
     def lacks(oid: str) -> bool:
         return oid in commits and oid not in edge
@@ -822,20 +733,15 @@ def read(
     def line(oid: str) -> Line:
         stands = _newest(commits, under, commits[oid].parents)
         pair = tree(stands, oid), commits[oid].tree
-        return Line(
-            stands, base.get(oid, ""), pair, _own(commits, oid, edge | stood - {oid})
-        )
+        return Line(stands, base.get(oid, ""), pair, _own(commits, oid, edge | stood - {oid}))
 
     shared = {oid: line(oid) for oid in order if oid in stood}
     counted = _HEADS, _REMOTES, _STASH, *begins
-    others = Counter(
-        "/".join(name.split("/")[:2]) for name in refs if not name.startswith(counted)
-    )
+    others = Counter("/".join(name.split("/")[:2]) for name in refs if not name.startswith(counted))
     others |= Counter(
         _REMOTES + name.removeprefix(_REMOTES).partition("/")[0]
         for name in refs
-        if name.startswith(_REMOTES)
-        and name.removeprefix(_REMOTES).partition("/")[0] not in servers
+        if name.startswith(_REMOTES) and name.removeprefix(_REMOTES).partition("/")[0] not in servers
     )
     reached = {oid for oid in before - broken if not lacks(oid)}
     return Work(
@@ -880,8 +786,6 @@ def _aside(repo: Path, commits: Mapping[str, Commit], stashes: Sequence[Piece]) 
         if one.tip in staged:
             since, other = (rows(STAGED, pair) for pair in staged[one.tip])
             again = {row.path for row in other}
-            one.aside += [
-                (STAGED, row) for row in since if row.path in again and row.oid
-            ]
+            one.aside += [(STAGED, row) for row in since if row.path in again and row.oid]
         if one.tip in loose:
             one.aside += [(UNTRACKED, row) for row in rows(UNTRACKED, loose[one.tip])]

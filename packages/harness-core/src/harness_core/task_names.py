@@ -40,10 +40,7 @@ def does(title: str) -> str:
 
 def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]:
     titles = {who: world.titles.get(who, ("", 0.0))[0] for who in addresses}
-    found = {
-        who: plain(desk.unit_of(_ADDRESS.sub("", title).partition("·")[0]))
-        for who, title in titles.items()
-    }
+    found = {who: plain(desk.unit_of(_ADDRESS.sub("", title).partition("·")[0])) for who, title in titles.items()}
     heads = found.copy()
     first = Counter(name.casefold() for name in found.values())
     for who, name in found.items():
@@ -59,16 +56,14 @@ def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]
     for who, name in found.items():
         part = _PART.search(desk.unit_of(titles[who]))
         beside = part[1] if part else threads.one_line(heads[who], 20)
-        if counts[name.casefold()] > 1 and beside.casefold() not in ("", name.casefold()):  # fmt: skip
+        if counts[name.casefold()] > 1 and beside.casefold() not in ("", name.casefold()):
             apart[who] = f"{threads.one_line(name, _NAME - len(beside) - 3)} ({beside})"
     once = Counter(name.casefold() for name in apart.values())
     found |= {who: name for who, name in apart.items() if once[name.casefold()] == 1}
     counts = Counter(name.casefold() for name in found.values())
     used = set(counts)
     numbers: Counter[str] = Counter()
-    for who in sorted(
-        who for who, name in found.items() if counts[name.casefold()] > 1
-    ):
+    for who in sorted(who for who, name in found.items() if counts[name.casefold()] > 1):
         label = found[who]
         key = label.casefold()
         while label.casefold() in used:

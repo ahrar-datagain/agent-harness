@@ -31,39 +31,25 @@ class Change(NamedTuple):
     backups: tuple[Path, ...] = ()
 
 
-def separate(
-    homes: Sequence[Home], protected: Sequence[Path], agents: Collection[Path] = ()
-) -> dict[Path, str]:
+def separate(homes: Sequence[Home], protected: Sequence[Path], agents: Collection[Path] = ()) -> dict[Path, str]:
     for folder in (folder.resolve() for folder in protected):
         if any(folder.is_relative_to(a) or a.is_relative_to(folder) for a in agents):
             raise HarnessError("skill_state_exposed")
     modes: dict[Path, str] = {}
     for home in homes:
         folder = home.skills_dir.resolve()
-        if (
-            home.mode not in ("copy", "link")
-            or not home.provider
-            or modes.setdefault(folder, home.mode) != home.mode
-        ):
+        if home.mode not in ("copy", "link") or not home.provider or modes.setdefault(folder, home.mode) != home.mode:
             raise HarnessError("skill_locations_invalid")
     locations = {*protected, *modes}
-    if len(locations) != len(modes) + len(protected) or any(
-        parent in locations for path in locations for parent in path.parents
-    ):
+    if len(locations) != len(modes) + len(protected) or any(parent in locations for path in locations for parent in path.parents):
         raise HarnessError("skill_locations_invalid")
     return modes
 
 
 def sources(root: Path, spec: manifest.Manifest, visit: Visit) -> dict[str, str | None]:
-    issues = {
-        name: visit.compare(root / "skills" / name, spec.release_id, rows)
-        for name, rows in spec.skills.items()
-    }
+    issues = {name: visit.compare(root / "skills" / name, spec.release_id, rows) for name, rows in spec.skills.items()}
     try:
-        if (
-            manifest.folders(root, checkout=visit.checkout) != tuple(spec.skills)
-            or manifest.load(root, spec.release_id) != spec
-        ):
+        if manifest.folders(root, checkout=visit.checkout) != tuple(spec.skills) or manifest.load(root, spec.release_id) != spec:
             raise HarnessError("skill_source_changed")
     except OSError, HarnessError:
         return dict.fromkeys(spec.skills, "skill_source_changed")
@@ -146,13 +132,7 @@ def _checkout_link(
         return Change(Status("ok"), "removed")
 
     switch = bool(record and record.identity.target != str(dest.source))
-    before = (
-        Status("missing", "skill_missing")
-        if old is None
-        else Status("stale_link", "skill_prior_release")
-        if switch
-        else Status("ok")
-    )
+    before = Status("missing", "skill_missing") if old is None else Status("stale_link", "skill_prior_release") if switch else Status("ok")
     if not write:
         if switch:
             return Change(before, "would_relink")
@@ -173,15 +153,7 @@ def _checkout_link(
     else:
         verify()
         install.install(dest, old, record, spec, visit, verify, discovery)
-    action = (
-        "relinked"
-        if switch
-        else "recovered"
-        if recovering
-        else "restored"
-        if old is None
-        else "none"
-    )
+    action = "relinked" if switch else "recovered" if recovering else "restored" if old is None else "none"
     return Change(Status("ok"), action)
 
 
@@ -209,11 +181,7 @@ def _process(
         if writable:
             with ownership.receipt_folder(dest.private):
                 files.ensure_private_dir(dest.private, base=dest.state)
-        lock = (
-            files.exclusive_lock(dest.private / "install.lock")
-            if writable
-            else nullcontext()
-        )
+        lock = files.exclusive_lock(dest.private / "install.lock") if writable else nullcontext()
         with lock:
             record = dest.read()
             old = identify(dest.path)
@@ -241,7 +209,7 @@ def _process(
             if _uncertain(old, record):
                 raise HarnessError(ownership.identity_unavailable())
             recovered = writable and record is not None and record.pending is not None
-            if recovered and record and record.pending and record.pending.phase == "retiring":  # fmt: skip
+            if recovered and record and record.pending and record.pending.phase == "retiring":
                 if left := install.settle_link(dest, record, old, write=True):
                     dest.save(replace(left, checkout=False))
                 record, old = dest.read(), identify(dest.path)
@@ -253,34 +221,19 @@ def _process(
                 old = identify(dest.path)
             pending = record is not None and record.pending is not None
             before = _classify(dest, old, record, spec, issue, visit)
-            if (
-                record
-                and record.pending
-                and old not in (record.identity, record.pending.old)
-            ):
+            if record and record.pending and old not in (record.identity, record.pending.old):
                 return Change(Status("foreign", "skill_path_occupied"))
             if not writable:
                 if pending or identify(dest.path) != old or dest.read() != record:
-                    raise HarnessError(
-                        "skill_pending" if pending else "skill_identity_changed"
-                    )
+                    raise HarnessError("skill_pending" if pending else "skill_identity_changed")
                 return Change(before)
             if before.state == "foreign":
                 return Change(before, backups=tuple(backups))
-            if (
-                record
-                and record.release_id != spec.release_id
-                and record.release_id != previous_pin
-                and record.release_id not in earlier
-            ):
+            if record and record.release_id != spec.release_id and record.release_id != previous_pin and record.release_id not in earlier:
                 raise HarnessError("skill_generation_conflict")
 
             if before.state == "ok":
-                if (
-                    record
-                    and old == record.identity
-                    and record.release_id != spec.release_id
-                ):
+                if record and old == record.identity and record.release_id != spec.release_id:
                     verify_source()
                     dest.save(
                         replace(
@@ -304,13 +257,7 @@ def _process(
             )
             backup = place if old is not None and old.mode == "copy" else None
             backups += [backup] if backup else []
-            action = (
-                "recovered"
-                if recovered
-                else "backed_up_and_restored"
-                if backup
-                else "restored"
-            )
+            action = "recovered" if recovered else "backed_up_and_restored" if backup else "restored"
             return Change(Status("ok"), action, tuple(backups))
     except (OSError, HarnessError) as failure:
         code = failure.code if isinstance(failure, HarnessError) else "skill_io_error"
@@ -335,11 +282,7 @@ def check(
     places: Collection[Path] | None = None,
     clock: Clock = SYSTEM,
 ) -> Report:
-    if (
-        not homes
-        or checkout
-        and (previous_pin is not None or any(home.mode != "link" for home in homes))
-    ):
+    if not homes or checkout and (previous_pin is not None or any(home.mode != "link" for home in homes)):
         raise HarnessError("skill_locations_invalid")
     root = release_root.absolute()
     state = state_dir.absolute()
@@ -356,9 +299,7 @@ def check(
     rows: list[Row] = []
     changes: dict[Path, Change] = {}
     discovery = {*modes, *agents}
-    retired: dict[Path, set[str]] = (
-        retired_links(state, root, set(modes), spec.skills) if checkout else {}
-    )
+    retired: dict[Path, set[str]] = retired_links(state, root, set(modes), spec.skills) if checkout else {}
     names = (
         *spec.skills,
         *sorted({name for group in retired.values() for name in group}),
@@ -399,10 +340,7 @@ def check(
                     change.action,
                     change.final.reason,
                     change.backups,
-                    dest.key
-                    if change.final.reason
-                    in ("skill_receipt_invalid", "skill_receipt_folder_invalid")
-                    else None,
+                    dest.key if change.final.reason in ("skill_receipt_invalid", "skill_receipt_folder_invalid") else None,
                 )
             )
     issue = "skill_source_invalid" if any(issues.values()) else None

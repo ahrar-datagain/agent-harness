@@ -78,9 +78,7 @@ _ERRORS: Final = HarnessError, OSError, ValueError
 
 
 def folder(config: paths.HarnessPaths) -> Path:
-    return (
-        config.state / f"copies-{FORM}" / (copies_text.slug(platform.node()) or "here")
-    )
+    return config.state / f"copies-{FORM}" / (copies_text.slug(platform.node()) or "here")
 
 
 def look(config: paths.HarnessPaths, to: Path | None = None) -> tuple[Path, Row]:
@@ -116,9 +114,7 @@ def _link_in(at: Path) -> Path | None:
 def in_repository(real: Path) -> bool:
 
     def bare(at: Path) -> bool:
-        return (at / "HEAD").is_file() and all(
-            (at / one).is_dir() for one in ("objects", "refs")
-        )
+        return (at / "HEAD").is_file() and all((at / one).is_dir() for one in ("objects", "refs"))
 
     return any(os.path.lexists(at / ".git") or bare(at) for at in (real, *real.parents))
 
@@ -178,9 +174,7 @@ class _Store:
     def put(self, name: str, data: bytes) -> None:
         at = self.root / name
         files.ensure_private_dir(at.parent, base=self.root)
-        current = (
-            self.root / _NEW / name if self.pending and name in self.pending else at
-        )
+        current = self.root / _NEW / name if self.pending and name in self.pending else at
         if files.read_bytes(current) != data:
             if self.pending is not None:
                 self.pending.add(name)
@@ -300,16 +294,14 @@ class _Store:
 
 
 _AWAY: Final = "it is no longer in the copy"
-_OTHER_NOW: Final = "An open file changed or could not be read. Keep the originals and try again"  # fmt: skip
+_OTHER_NOW: Final = "An open file changed or could not be read. Keep the originals and try again"
 CUTS: Final = "-cut.txt"
 _THERE: Final = (IN, copies_text.CUT)
 _MEANT: Final = (COMMITTED, UNDER)
 
 
 def _why_not(one: File) -> str:
-    return copies_allowed.why_not(
-        one.path, one.mode, one.where in _MEANT, one.how != NEW
-    )
+    return copies_allowed.why_not(one.path, one.mode, one.where in _MEANT, one.how != NEW)
 
 
 def _clean(one: Any) -> Any:
@@ -348,9 +340,7 @@ def _made_anew(root: Path, before: Row) -> Row:
     for name, was in before["repos"].items():
         name = _again(name)
         repos[name] = _taken_over(store, root, name, was)
-    days = (
-        f"lists/{at.name}" for at in root.glob("lists/*") if _DAY.fullmatch(at.name)
-    )
+    days = (f"lists/{at.name}" for at in root.glob("lists/*") if _DAY.fullmatch(at.name))
     for name in (copies_text.LIST, copies_text.MISSING, *days):
         if said := files.read_bytes(root / name):
             text = copies_allowed.safe(said.decode(errors="surrogateescape"))
@@ -477,9 +467,7 @@ def _warn(store: _Store, one: Row, reason: str, *, earlier: float | None = None)
 
     def read(suffix: str) -> bytes | None:
         name = text + suffix
-        root = (
-            store.root / _NEW if store.pending and name in store.pending else store.root
-        )
+        root = store.root / _NEW if store.pending and name in store.pending else store.root
         return files.read_bytes(root / name)
 
     if raw := read(".files"):
@@ -532,10 +520,7 @@ class _Repo:
 
             self.blob = blob
             lines = {
-                pair: None if rows is None else self._files(rows)
-                for pair, rows in copies_pieces.changes(
-                    repo, (one.pair for one in work.shared.values())
-                )
+                pair: None if rows is None else self._files(rows) for pair, rows in copies_pieces.changes(repo, (one.pair for one in work.shared.values()))
             }
             for line, one in work.shared.items():
                 its = lines[one.pair]
@@ -566,20 +551,13 @@ class _Repo:
             for text, checkout in self.checkouts.items():
                 if not checkout.trouble or checkout.trouble == copies_pieces.PRIVATE:
                     continue
-                if text in previous and (
-                    previous[text].get("open") or not self.pieces[text]["open"]
-                ):
+                if text in previous and (previous[text].get("open") or not self.pieces[text]["open"]):
                     held[text] = checkout.trouble
                     pending.difference_update((f"{text}.txt", f"{text}.files"))
                 elif checkout.trouble not in self.pieces[text]["lacks"]:
-                    self.pieces[text] = _warn(
-                        self.store, self.pieces[text], checkout.trouble
-                    )
+                    self.pieces[text] = _warn(self.store, self.pieces[text], checkout.trouble)
             conflict = any(previous[key]["line"] for key in held) and any(
-                name.startswith("lines/")
-                and name.endswith(".files")
-                and (self.store.root / name).exists()
-                for name in pending
+                name.startswith("lines/") and name.endswith(".files") and (self.store.root / name).exists() for name in pending
             )
             self.store.pending = None
             if conflict:
@@ -593,9 +571,7 @@ class _Repo:
                     )
                 return None
             for text, why in held.items():
-                self.pieces[text] = _warn(
-                    self.store, previous[text], why, earlier=self.before["at"]
-                )
+                self.pieces[text] = _warn(self.store, previous[text], why, earlier=self.before["at"])
             for name in sorted(pending):
                 (self.store.root / _NEW / name).replace(self.store.root / name)
             return found
@@ -633,9 +609,7 @@ class _Repo:
         text = f"lines/{self.place}/{line[:12]}"
         may = copies_text.doubtful(found)
         moved = line in self.work.stale
-        said = copies_text.common(
-            self.name, line, one.stands, one.base, left, may, moved
-        )
+        said = copies_text.common(self.name, line, one.stands, one.base, left, may, moved)
         said += copies_text.commits(self.work.commits, one.own)
         said += copies_text.names(found)
         about = self.about | {"commit": line, "tree": one.pair[1], "base": one.base}
@@ -652,16 +626,12 @@ class _Repo:
         self.below[line] = below
 
     def _lacks(self, found: Iterable[File], *more: str) -> copies_text.Lacks:
-        return copies_text.lacks(
-            copies_text.reasons(found) | {(said, "") for said in more}
-        )
+        return copies_text.lacks(copies_text.reasons(found) | {(said, "") for said in more})
 
     def _files(self, rows: Iterable[copies_pieces.Row]) -> list[File]:
         return [self._file(COMMITTED, row)[0] for row in rows]
 
-    def _within(
-        self, rows: Iterable[tuple[str, copies_pieces.Row]], has: int
-    ) -> tuple[list[File], int]:
+    def _within(self, rows: Iterable[tuple[str, copies_pieces.Row]], has: int) -> tuple[list[File], int]:
         found: list[File] = []
         for where, row in rows:
             one, size = self._file(where, row)
@@ -687,11 +657,7 @@ class _Repo:
             return
         loose, changes, has, last = self._open(piece.checkout)
         rest = self._within(kept, has)[0]
-        changes += [
-            _Change(one, row.path, row.was, row.before)
-            for (where, row), one in zip(kept, rest, strict=True)
-            if where == main and one.path
-        ]
+        changes += [_Change(one, row.path, row.was, row.before) for (where, row), one in zip(kept, rest, strict=True) if where == main and one.path]
         found = [*loose, *rest]
         plain = [LOST] if rows is None else []
         plain += [f"{copies_text.WHERE[one].lower()}: {LOST}" for one in piece.lost]
@@ -740,11 +706,7 @@ class _Repo:
         line = piece.stands if piece.stands in self.lines else ""
         said = self.work.commits[piece.own[0]].said if piece.own else ""
         mark = _sign(piece.kind.encode(), _bytes(piece.name))[:8]
-        name = copies_text.quoted(
-            shown(Path(piece.name))
-            if piece.kind == FOLDER
-            else copies_allowed.safe(piece.name)
-        )
+        name = copies_text.quoted(shown(Path(piece.name)) if piece.kind == FOLDER else copies_allowed.safe(piece.name))
         return {
             "kind": piece.kind,
             "name": name,
@@ -764,10 +726,7 @@ class _Repo:
 
     def _week(self, week: str) -> Row:
         text = f"old/{self.place}/{week}"
-        states = [
-            copies_text.Table(self._about_old(piece), found)
-            for piece, found in self.weeks.get(week, ())
-        ]
+        states = [copies_text.Table(self._about_old(piece), found) for piece, found in self.weeks.get(week, ())]
         now = {one.about["commit"] for one in states}
         was: Row = self.before.get("old", {}).get(week, {})
         raw = files.read_bytes(self.store.root / f"{text}.files")
@@ -787,9 +746,7 @@ class _Repo:
         earlier = {one.about["commit"] for one in before}
         said = copies_text.states(self.name, week, states, earlier)
         self.store.put(f"{text}.txt", _bytes(said))
-        self.store.put(
-            f"{text}.files", b"\n".join(copies_text.table(*one) for one in states)
-        )
+        self.store.put(f"{text}.files", b"\n".join(copies_text.table(*one) for one in states))
         plain = [copies_text.lost(lost)] if lost else []
         if cut or before and not copies_text.whole(before):
             plain.append(copies_text.CUT_OFF)
@@ -815,9 +772,7 @@ class _Repo:
             "subject": copies_text.line(tip.said.partition("\n")[0]),
         }
 
-    def _open(
-        self, at: Checkout | None
-    ) -> tuple[list[File], list[_Change], int, float]:
+    def _open(self, at: Checkout | None) -> tuple[list[File], list[_Change], int, float]:
         found: list[File] = []
         twice: list[File] = []
         changes: list[_Change] = []
@@ -855,16 +810,10 @@ class _Repo:
             return _gone(OPEN, one.path), 0, _gone_since(at / one.path)
         directory = checkout.stamp.directory if checkout.stamp else ()
         raw = open_file.read(at, one.path, limit, known=known, directory=directory)
-        if raw.why in (open_file.UNREAD, open_file.LINK_ON_THE_WAY) or (
-            not raw.mode and one.how != copies_pieces.UNCHECKED
-        ):
+        if raw.why in (open_file.UNREAD, open_file.LINK_ON_THE_WAY) or (not raw.mode and one.how != copies_pieces.UNCHECKED):
             checkout.incomplete(_OTHER_NOW)
         if one.how == copies_pieces.UNCHECKED:
-            if (
-                not raw.mode
-                or raw.mode == copies_allowed.LINK
-                or raw.why == open_file.UNREAD
-            ):
+            if not raw.mode or raw.mode == copies_allowed.LINK or raw.why == open_file.UNREAD:
                 why = copies_allowed.why_not(one.path, copies_allowed.LINK, False)
                 return out._replace(why=why or hidden_files.NOT_COMPARED), 0, raw.when
         if not raw.mode:
@@ -893,7 +842,7 @@ class _Repo:
                 said: list[int | str] = []
                 for one in job.changes:
                     its = self._sides(one)
-                    if not isinstance(its, str) and (room := room - sum(map(len, its))) < 0:  # fmt: skip
+                    if not isinstance(its, str) and (room := room - sum(map(len, its))) < 0:
                         its = "Its lines are not shown, because this text is too long already."
                     said.append(its if isinstance(its, str) else both.add(*its))
                 waits.append((job, said))
@@ -920,9 +869,7 @@ class _Repo:
             before = then.text
         return before, self.store.text(file) if file.oid else b""
 
-    def _put(
-        self, waits: Iterable[tuple[_Job, list[int | str]]], lines: Mapping[int, str]
-    ) -> None:
+    def _put(self, waits: Iterable[tuple[_Job, list[int | str]]], lines: Mapping[int, str]) -> None:
         for job, said in waits:
             text, last = job.said + PATCH, ""
             for (file, *_), its in zip(job.changes, said, strict=True):
@@ -950,10 +897,7 @@ def _gone_since(path: Path) -> float:
 
 def shown(at: Path) -> str:
     at = _from_home(at)
-    parts = (
-        "[private name removed]" if copies_pieces.private_part(part) else part
-        for part in at.parts
-    )
+    parts = ("[private name removed]" if copies_pieces.private_part(part) else part for part in at.parts)
     clean = copies_allowed.safe(str(Path(*parts)))
     return clean if clean == str(at) else f"{clean} {_short(at)}"
 
@@ -984,9 +928,7 @@ def _where(name: str) -> Path:
         if not credential_text.NOTE.search(rest[0]):
             return seek(on / rest[0], rest[1:])
         try:
-            inside = sorted(
-                one for one in on.iterdir() if one.is_dir(follow_symlinks=False)
-            )
+            inside = sorted(one for one in on.iterdir() if one.is_dir(follow_symlinks=False))
         except OSError:
             return None
         return next(filter(None, (seek(one, rest[1:]) for one in inside)), None)
@@ -1011,10 +953,7 @@ class _Places(NamedTuple):
         if child not in self.checked:
             return True
         try:
-            valid = all(
-                hidden_files.index_stamp(stamp.root) == stamp
-                for stamp in self.checked[child]
-            )
+            valid = all(hidden_files.index_stamp(stamp.root) == stamp for stamp in self.checked[child])
         except _ERRORS:
             valid = False
         if valid:
@@ -1024,9 +963,7 @@ class _Places(NamedTuple):
         return False
 
 
-def _projects(
-    folder: Path, skipped: dict[Path, str] | None = None, checked: Proofs | None = None
-) -> list[Path]:
+def _projects(folder: Path, skipped: dict[Path, str] | None = None, checked: Proofs | None = None) -> list[Path]:
 
     candidates: dict[Path, set[str]] = defaultdict(set)
 
@@ -1099,9 +1036,7 @@ def _places(more: Collection[Path]) -> _Places:
 def _settings(main: Path) -> tuple[Settings, list[str], list[str]]:
     try:
         with workspace_policy.only_shows():
-            settings = copies_allowed.validate(
-                workspace_policy.load_section(main, SECTION)
-            )
+            settings = copies_allowed.validate(workspace_policy.load_section(main, SECTION))
             line = migration_map.settings_of(main)
     except _ERRORS:
         said = "its settings could not be read, so old states and lasting lines that they name are not known"
@@ -1120,15 +1055,11 @@ ASK_S: Final = 40.0
 _ASKED_AT_ONCE: Final = 8
 
 
-def _asked(
-    mains: Mapping[str, Path], lasting: Mapping[str, list[str]], mine: Collection[str]
-) -> dict[str, _Answer]:
+def _asked(mains: Mapping[str, Path], lasting: Mapping[str, list[str]], mine: Collection[str]) -> dict[str, _Answer]:
 
     def ask(name: str) -> _Answer:
         now = time.time()
-        return _Answer(
-            now, *copies_pieces.ask_servers(mains[name], lasting[name], mine)
-        )
+        return _Answer(now, *copies_pieces.ask_servers(mains[name], lasting[name], mine))
 
     with within(ASK_S), ThreadPoolExecutor(_ASKED_AT_ONCE) as pool:
         waits = {name: pool.submit(ask, name) for name in mains}
@@ -1158,8 +1089,7 @@ def _one(
     lines: Row = before.get("below", {}) | before.get("lines", {})
     tips = {one["tip"] for one in (*was.values(), *gone.values()) if one["tip"]}
     known = copies_pieces.Known(
-        before.get("asked", {})
-        | {line: (oid, answer.at) for line, oid in answer.lines.items()},
+        before.get("asked", {}) | {line: (oid, answer.at) for line, oid in answer.lines.items()},
         before.get("told", {}) if told is None else told,
     )
     work = copies_pieces.read(main, lasting, settings.old, known, mine, tips)
@@ -1204,15 +1134,9 @@ def _chosen(places: _Places, only: Sequence[str]) -> list[str]:
     found: list[str] = []
     for one in only:
         inside = set(map(shown, _projects(Path(one).absolute())))
-        its = [
-            name
-            for name in places.main
-            if name in inside or f"/{name}".endswith(f"/{one}")
-        ]
+        its = [name for name in places.main if name in inside or f"/{name}".endswith(f"/{one}")]
         if not its:
-            raise HarnessError(
-                "copies_project_unknown", detail={"known": len(places.main)}
-            )
+            raise HarnessError("copies_project_unknown", detail={"known": len(places.main)})
         found += its
     return list(dict.fromkeys(found))
 
@@ -1262,9 +1186,7 @@ def write(
         places = _places(more)
         chosen = _chosen(places, only)
         asks = [*chosen] if ALL in ask else _chosen(places, ask) if ask else []
-        chosen = [
-            name for name in dict.fromkeys([*chosen, *asks]) if places.current(name)
-        ]
+        chosen = [name for name in dict.fromkeys([*chosen, *asks]) if places.current(name)]
         asks = [name for name in asks if name in places.main]
         at_server = _told(told, {name: places.main[name] for name in chosen})
         rows = machines.load(config) | machines.load(config, "helpers")
@@ -1293,9 +1215,7 @@ def write(
                     places.main[name],
                     was,
                     places.titles,
-                    dict.fromkeys(at_server[name], began)
-                    if name in at_server
-                    else None,
+                    dict.fromkeys(at_server[name], began) if name in at_server else None,
                     mine,
                     settings[name],
                     answers.get(name, nobody),
@@ -1310,16 +1230,11 @@ def write(
                     lasting = {one: settings[one][1] for one in ask_now}
                     answers |= _asked(ask_now, lasting, mine)
                     asks += ask_now
-                chosen += [
-                    one for one in its if one in new or one in ask_now.keys() & done
-                ]
+                chosen += [one for one in its if one in new or one in ask_now.keys() & done]
             except Exception as exc:
                 repos[name] = _EMPTY | was | {"trouble": [_said(exc, bool(was))]}
         _left(store, repos, places, full=not only)
-        missing = {
-            name: copies_text.gather(one, lambda at: files.read_bytes(root / at))
-            for name, one in repos.items()
-        }
+        missing = {name: copies_text.gather(one, lambda at: files.read_bytes(root / at)) for name, one in repos.items()}
         words: Row = {
             "repos": dict(sorted(repos.items())),
             "unknown": places.beside,
@@ -1353,9 +1268,7 @@ def _on_disk(root: Path) -> None:
         os.close(fd)
 
 
-_PARTS: Final = (
-    "pieces lines below old gone server others lacks shared kept asked told".split()
-)
+_PARTS: Final = "pieces lines below old gone server others lacks shared kept asked told".split()
 _EMPTY: Final[Row] = {
     **{key: {} for key in _PARTS},
     **{"at": 0, "held": 0, "may": 0},
@@ -1374,9 +1287,7 @@ def _said(exc: Exception, was: bool) -> str:
 def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) -> None:
     for child, why in places.skipped.items():
         if why == copies_pieces.UNCERTAIN:
-            parent = next(
-                (repos[shown(at)] for at in child.parents if shown(at) in repos), None
-            )
+            parent = next((repos[shown(at)] for at in child.parents if shown(at) in repos), None)
             if parent is not None and why not in parent["trouble"]:
                 parent["trouble"].append(why)
             elif parent is None and shown(child) not in repos:
@@ -1385,14 +1296,9 @@ def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) 
         if name in places.main:
             continue
         at = _where(name)
-        if (why := places.skipped.get(at)) or (
-            copies_pieces.private_part(at.name) and os.path.lexists(at)
-        ):
+        if (why := places.skipped.get(at)) or (copies_pieces.private_part(at.name) and os.path.lexists(at)):
             reason = why or copies_pieces.UNCERTAIN
-            held = {
-                key: _warn(store, piece, reason, earlier=one["at"])
-                for key, piece in one["pieces"].items()
-            }
+            held = {key: _warn(store, piece, reason, earlier=one["at"]) for key, piece in one["pieces"].items()}
             retained = ". Earlier copy retained" if held or one["gone"] else ""
             repos[name] = one | {
                 "pieces": held,

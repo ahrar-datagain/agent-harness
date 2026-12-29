@@ -25,11 +25,7 @@ def number(site: Mapping[str, Any], version: str) -> int:
 
 
 def _shown(rows: Rows) -> dict[str, str]:
-    return {
-        one["id"]: name
-        for row in rows
-        for name, one in row.get("recordings", {}).items()
-    }
+    return {one["id"]: name for row in rows for name, one in row.get("recordings", {}).items()}
 
 
 def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
@@ -46,21 +42,17 @@ def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
         why = "The live version is not one that was proven from here, so nothing is called due."
         return found | {"why": why}
     before = parsedate_to_datetime(service.date) - AGE
-    pinned = {row["version_id"] for row in rows if row["state"] == "proven" and row.get("shows")}  # fmt: skip
+    pinned = {row["version_id"] for row in rows if row["state"] == "proven" and row.get("shows")}
     old = {
         one["id"]: one["created_at"]
         for one in site["versions"][len(site["versions"]) - number(site, live) + 1 :]
-        if one["id"] not in pinned
-        and datetime.fromisoformat(one["created_at"]) < before
+        if one["id"] not in pinned and datetime.fromisoformat(one["created_at"]) < before
     }
     found |= {"before": before, "live": number(site, live)}
-    found["versions"] = [
-        {"id": one, "number": number(site, one), "published": published}
-        for one, published in reversed(old.items())
-    ]
+    found["versions"] = [{"id": one, "number": number(site, one), "published": published} for one, published in reversed(old.items())]
     stay = [one["id"] for one in site["versions"] if one["id"] not in old]
     kept = set(stay)
-    in_use = _shown([row for row in rows if row["state"] == "proven" and row["version_id"] in kept] + [rows[-1]])  # fmt: skip
+    in_use = _shown([row for row in rows if row["state"] == "proven" and row["version_id"] in kept] + [rows[-1]])
     named = _shown(rows)
     left = {one: named[one] for one in named.keys() - in_use.keys()}
     unknown = [number(site, one) for one in reversed(stay) if one not in proven]
@@ -80,22 +72,15 @@ def look(service: Service, walks: Mapping[str, Rows]) -> list[dict[str, Any]]:
         one["recordings"] = [
             {"id": file["id"], "name": name, "published": file["created_at"]}
             for id_, name in sorted(one["recordings"].items(), key=lambda pair: pair[1])
-            if (file := there.get(id_))
-            and datetime.fromisoformat(file["created_at"]) < before
+            if (file := there.get(id_)) and datetime.fromisoformat(file["created_at"]) < before
         ]
     return found
 
 
 def lines(found: Sequence[Mapping[str, Any]]) -> Generator[str]:
     for one in found:
-        due = [
-            f"  version {this['number']}, {day(this['published'])}, {this['id']}"
-            for this in one["versions"]
-        ]
-        due += [
-            f"  recording {this['name']}, {day(this['published'])}, its site is media-{this['id']}"
-            for this in one["recordings"]
-        ]
+        due = [f"  version {this['number']}, {day(this['published'])}, {this['id']}" for this in one["versions"]]
+        due += [f"  recording {this['name']}, {day(this['published'])}, its site is media-{this['id']}" for this in one["recordings"]]
         if due:
             yield f"{one['subject']}: due at Colophon. Live is version {one['live']}."
             yield from due

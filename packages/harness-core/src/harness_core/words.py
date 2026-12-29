@@ -66,9 +66,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         _TEXT,
     ),
     _ITEMS: dict.fromkeys(("thread_id", "type", "status", "updated_at"), _TEXT),
-    _THREADS: dict.fromkeys(
-        ("thread_id", "project_id", "title", "payload_json"), _TEXT
-    ),
+    _THREADS: dict.fromkeys(("thread_id", "project_id", "title", "payload_json"), _TEXT),
     _RUNS: {
         **dict.fromkeys(("thread_id", "status", "requested_at"), _TEXT),
         **{"payload_json": _TEXT, "ordinal": "INTEGER"},
@@ -224,9 +222,7 @@ def owner_prompt(thread: str, prompt: str) -> bool:
         flags=re.S,
     )
     if body.startswith("<user_request>") and "</user_request>" in body:
-        body = (
-            body.removeprefix("<user_request>").rpartition("</user_request>")[0].strip()
-        )
+        body = body.removeprefix("<user_request>").rpartition("</user_request>")[0].strip()
     columns = {
         _RUNS: {**_COLUMNS[_RUNS], "run_id": "TEXT"},
         _ITEMS: {
@@ -268,9 +264,7 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
     files.ensure_private_dir(at.parent, base=state)
     with (
         _own_errors(),
-        closing(
-            files.open_sqlite(at, write=True, timeout=wait, isolation_level=None)
-        ) as db,
+        closing(files.open_sqlite(at, write=True, timeout=wait, isolation_level=None)) as db,
     ):
         files.share_sqlite(db)
         db.execute("PRAGMA synchronous=FULL")
@@ -285,7 +279,7 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
                     (time.time() + MONTH_S,),
                 )
                 db.execute(f"PRAGMA user_version = {_FORM}")
-            if not db.execute("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'seen'").fetchone():  # fmt: skip
+            if not db.execute("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'seen'").fetchone():
                 db.execute("ALTER TABLE notes ADD COLUMN seen TEXT NOT NULL DEFAULT ''")
             yield db
         except BaseException:
@@ -332,12 +326,8 @@ def _t3() -> Generator[Any]:
 
 def _where(t3: Any, ids: Iterable[str]) -> dict[str, Place]:
     found: dict[str, Place] = {}
-    for id_, project, title, root, called, about in t3.execute(
-        _WHERE, (json.dumps(sorted({*ids})),)
-    ).fetchall():
-        archived, deleted, settled, away, folder, parent = json.loads(
-            about or "[null, null, null, null, null, null]"
-        )
+    for id_, project, title, root, called, about in t3.execute(_WHERE, (json.dumps(sorted({*ids})),)).fetchall():
+        archived, deleted, settled, away, folder, parent = json.loads(about or "[null, null, null, null, null, null]")
         gone = bool(archived or deleted or settled == "settled" or away == "departed")
         found[id_] = Place(
             project=str(project or ""),
@@ -353,9 +343,7 @@ def _where(t3: Any, ids: Iterable[str]) -> dict[str, Place]:
 
 def places_of(ids: Collection[str], wait: float) -> dict[str, Place]:
     tables = {table: _COLUMNS[table] for table in (_THREADS, _PROJECTS)}
-    with t3_runs.table_reader(
-        tables, {}, functions=("json_valid", "json_extract"), wait=min(wait, 0.25)
-    ) as db:
+    with t3_runs.table_reader(tables, {}, functions=("json_valid", "json_extract"), wait=min(wait, 0.25)) as db:
         return _where(db, ids)
 
 
@@ -363,9 +351,7 @@ def _known(state: str) -> str:
     return state if state in _CALLED else HEARD
 
 
-def _matters(
-    db: sqlite3.Connection, ids: Collection[int] | None = None
-) -> list[Matter]:
+def _matters(db: sqlite3.Connection, ids: Collection[int] | None = None) -> list[Matter]:
     only = "" if ids is None else " WHERE m.id IN (SELECT value FROM json_each(?))"
     given = () if ids is None else (json.dumps([*ids]),)
     rows = db.execute(
@@ -374,14 +360,9 @@ def _matters(
         given,
     ).fetchall()
     words: dict[int, list[Word]] = defaultdict(list)
-    for matter, thread, at in db.execute(
-        "SELECT matter, thread, at FROM about ORDER BY at"
-    ).fetchall():
+    for matter, thread, at in db.execute("SELECT matter, thread, at FROM about ORDER BY at").fetchall():
         words[matter].append((thread, at))
-    return [
-        Matter(id_, title, thread, project, _known(state), said, at, words[id_], seen)
-        for id_, title, thread, project, state, said, at, seen in rows
-    ]
+    return [Matter(id_, title, thread, project, _known(state), said, at, words[id_], seen) for id_, title, thread, project, state, said, at, seen in rows]
 
 
 def _listed(one: Matter, now: float) -> bool:
@@ -391,9 +372,7 @@ def _listed(one: Matter, now: float) -> bool:
 def _without(db: sqlite3.Connection, of: Collection[str] | None = None) -> list[Word]:
     those = "SELECT value FROM json_each(?)"
     if of is None:
-        those = (
-            "SELECT thread FROM threads WHERE leads = 1 EXCEPT SELECT thread FROM went"
-        )
+        those = "SELECT thread FROM threads WHERE leads = 1 EXCEPT SELECT thread FROM went"
     return [
         (thread, at)
         for thread, at in db.execute(
@@ -602,9 +581,7 @@ class _Known(NamedTuple):
     line: str
 
 
-def _take_in(
-    state: Path, t3: Any, me: str, now: float, wait: float = 5, vault: bool = False
-) -> _Known:
+def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5, vault: bool = False) -> _Known:
     unpack(state, t3, wait)
     row, away, arrived, late = None, None, "", None
     with _opened(state, wait) as db:
@@ -627,11 +604,7 @@ def _take_in(
     read, shown, told, led = row
     since = late[0] if late else read
     rows = t3.execute(_NEW, (me, min(since, read))).fetchall()
-    typed = [
-        (str(came_at), str(at), str(text or ""))
-        for came_at, at, by_hand, text, _ in rows
-        if by_hand and not _COMMAND.match(str(text or ""))
-    ]
+    typed = [(str(came_at), str(at), str(text or "")) for came_at, at, by_hand, text, _ in rows if by_hand and not _COMMAND.match(str(text or ""))]
     came = [(me, at, came_at) for came_at, at, _ in typed if came_at >= read]
     if came:
         ask = "SELECT thread, at FROM words WHERE thread = ? AND at IN (SELECT value FROM json_each(?))"
@@ -656,9 +629,7 @@ def _take_in(
                 )
                 added = {at for (at,) in saved}
             if not vault and typed:
-                current = db.execute(
-                    "SELECT read FROM threads WHERE thread = ?", (me,)
-                ).fetchone()
+                current = db.execute("SELECT read FROM threads WHERE thread = ?", (me,)).fetchone()
                 after = max(since, current[0]) if current else since
                 if after in added:
                     after = _stamp(_seconds(after) - 0.001)
@@ -675,7 +646,7 @@ def _take_in(
             if vault:
                 if rows:
                     _handed_through(db, me, since, str(rows[-1][0]), typed)
-                said = [hand(at, text) for _, at, text in typed] if hand else []  # fmt: skip
+                said = [hand(at, text) for _, at, text in typed] if hand else []
             if first:
                 _expire_listed(db, now)
                 old = (_stamp(now - MONTH_S),)
@@ -692,7 +663,7 @@ def _take_in(
     return _Known(shown, told, bool(leads), arrived, line)
 
 
-def _handed_through(db: sqlite3.Connection, me: str, since: str, through: str, typed: list[tuple[str, str, str]]) -> None:  # fmt: skip
+def _handed_through(db: sqlite3.Connection, me: str, since: str, through: str, typed: list[tuple[str, str, str]]) -> None:
     pending = db.execute(
         "SELECT since, read FROM unhanded JOIN threads USING (thread) WHERE thread = ?",
         (me,),
@@ -700,9 +671,7 @@ def _handed_through(db: sqlite3.Connection, me: str, since: str, through: str, t
     if not pending or pending[0] < since:
         return
     at_end = {at for came, at, _ in typed if came == through}
-    last = db.execute(
-        "SELECT at FROM words WHERE thread = ? AND came = ?", (me, through)
-    )
+    last = db.execute("SELECT at FROM words WHERE thread = ? AND came = ?", (me, through))
     missing = {at for (at,) in last} - at_end
     if missing:
         ask = f"""SELECT m.created_at FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
@@ -721,7 +690,7 @@ def _vault(t3: Any, me: str) -> Callable[[str, str], str]:
     from harness_core import vault_take
 
     here, conf = _where(t3, [me]).get(me), paths.resolve()
-    return lambda at, text: vault_take.typed(conf, me, at, text, here.root if here else "")  # fmt: skip
+    return lambda at, text: vault_take.typed(conf, me, at, text, here.root if here else "")
 
 
 def beside(state: Path, me: str, now: float, begins: bool, room: int) -> str:
@@ -732,9 +701,7 @@ def beside(state: Path, me: str, now: float, begins: bool, room: int) -> str:
             left = max(0, room - len(known.line) - 2) if known.line else room
             if known.leads:
                 said = _open_ones(state, t3, known, me, now, begins, left)
-            due = _due(
-                state, t3, me, now, left - (len(said) + 2 if said else 0), known.leads
-            )
+            due = _due(state, t3, me, now, left - (len(said) + 2 if said else 0), known.leads)
         except migration_view.Late, HarnessError, sqlite3.Error, OSError:
             if not known.line and not said:
                 raise
@@ -771,9 +738,7 @@ def _due(state: Path, t3: Any, me: str, now: float, room: int, leads: bool) -> s
             times = _promises(db, at, mine, here.project)
             if not times:
                 return ""
-            groups = promised.addressed(
-                db, world, times.values(), lambda ids: _where(t3, ids)
-            )
+            groups = promised.addressed(db, world, times.values(), lambda ids: _where(t3, ids))
         return promised.between(
             state,
             world,
@@ -804,22 +769,16 @@ def wake(state: Path, world: desk.World, now: float) -> float:
         if not (all_ or told or db.execute("SELECT 1 FROM given LIMIT 1").fetchone()):
             return 0
         with _t3() as t3:
-            groups = promised.addressed(
-                db, world, all_.values(), lambda ids: _where(t3, ids)
-            )
+            groups = promised.addressed(db, world, all_.values(), lambda ids: _where(t3, ids))
             its, _, retry = _given(state, db, t3, now, world)
 
     clock = partial(_clock, now=now, at=at)
     again = given_to.tell(state, world, its, now, clock)
     promise = promised.wake(state, world, now, groups, clock) if all_ else 0
-    return min(
-        filter(None, (again, promise, now + stopped.EACH_S if retry else 0)), default=0
-    )
+    return min(filter(None, (again, promise, now + stopped.EACH_S if retry else 0)), default=0)
 
 
-def _open_ones(
-    state: Path, t3: Any, known: _Known, me: str, now: float, begins: bool, room: int
-) -> str:
+def _open_ones(state: Path, t3: Any, known: _Known, me: str, now: float, begins: bool, room: int) -> str:
     broke, of = _broke(t3, me, known.came), set[str]()
     anew = _seconds(broke) - _seconds(known.shown) > AGAIN_S
     with _opened(state, _STEP_S) as db:
@@ -831,10 +790,7 @@ def _open_ones(
             held = _held(db, t3, now, me)
             of, why = (
                 _behind(state, held, me),
-                (
-                    "Another thread of this project is finished and has left this open. It is yours now, until somebody"
-                    " else notes something of it:"
-                ),
+                ("Another thread of this project is finished and has left this open. It is yours now, until somebody else notes something of it:"),
             )
             most = _LONG
             if anew:
@@ -856,7 +812,7 @@ def _open_ones(
             "UPDATE threads SET shown = max(shown, ?), told = ? WHERE thread = ?",
             (broke, now if said else known.told, me),
         )
-        db.executemany("INSERT OR IGNORE INTO heirs(thread, old) VALUES(?, ?)", [(me, one) for one in of - {me}])  # fmt: skip
+        db.executemany("INSERT OR IGNORE INTO heirs(thread, old) VALUES(?, ?)", [(me, one) for one in of - {me}])
     return said
 
 
@@ -915,16 +871,10 @@ def _reminds(
 
 def _asks(mine: Sequence[Word], texts: Callable[[Word], _Text], now: float) -> str:
     names, at = handles(mine), zone()
-    some = ", ".join(
-        f'{names[one]} ({_clock(_seconds(one[1]), now, at)} "{texts(one).begins}")'
-        for one in mine[:3]
-    )
+    some = ", ".join(f'{names[one]} ({_clock(_seconds(one[1]), now, at)} "{texts(one).begins}")' for one in mine[:3])
     more = f", and {len(mine) - 3} more" if len(mine) > 3 else ""
     many = "1 word" if len(mine) == 1 else f"{len(mine)} words"
-    return (
-        f"{many} of the owner without a note of what became of it: {some}{more}. One command can take several: {_HOW}."
-        f" {_MORE}"
-    )
+    return f"{many} of the owner without a note of what became of it: {some}{more}. One command can take several: {_HOW}. {_MORE}"
 
 
 def _again(
@@ -951,10 +901,10 @@ def _again(
         if most < _LONG:
             said = " ".join(text.plain.split())
             said = said[:most] + "…" * (len(said) > most)
-            said = "\n".join([said, *(one for one in text.files.splitlines() if one.startswith("[It lies"))])  # fmt: skip
+            said = "\n".join([said, *(one for one in text.files.splitlines() if one.startswith("[It lies"))])
         elif text.size > most:
             rest = f"[{text.size} letters in all: `harness desk open --word {names[word]}`]"
-            said = "\n".join(filter(None, (f"{text.plain[:most]}… {rest}", text.files)))  # fmt: skip
+            said = "\n".join(filter(None, (f"{text.plain[:most]}… {rest}", text.files)))
         return f"  {names[word]}, {_clock(_seconds(word[1]), now, at)}: {said}"
 
     parts = [("Without a note yet:", bare)] if bare else []
@@ -981,9 +931,7 @@ def _again(
     return "\n\n".join([why, *out, ends])
 
 
-def _fitting(
-    head: str, words: Sequence[Word], line: Callable[[Word], str], room: int
-) -> str | None:
+def _fitting(head: str, words: Sequence[Word], line: Callable[[Word], str], room: int) -> str | None:
     size, lines = len(head) + 60, list[str]()
     for word in reversed(words):
         one = line(word)
@@ -1015,7 +963,7 @@ def _uncut(text: str, name: str, most: int = SAID) -> str:
     text = credential_text_without(text)
     all_ = threads.one_line(text, len(text) + 1)
     if (more := len(all_) - most) > 0:
-        raise Refused(f"{name} may have {most} letters, and this has {more} too many. Nothing was written.")  # fmt: skip
+        raise Refused(f"{name} may have {most} letters, and this has {more} too many. Nothing was written.")
     return all_
 
 
@@ -1035,17 +983,15 @@ def note(
     now = time.time() if now is None else now
     _in_a_thread(me)
     if nothing and (matter or to or said or seen or give):
-        raise Refused(
-            "`--nothing` closes the words by themselves. Leave the rest away."
-        )
+        raise Refused("`--nothing` closes the words by themselves. Leave the rest away.")
     if nothing and not given:
         raise Refused("Say which words need nothing.")
     if not nothing and not matter:
-        raise Refused('Say what it is about: `--matter "a few words"`, or the number of one that is there.')  # fmt: skip
+        raise Refused('Say what it is about: `--matter "a few words"`, or the number of one that is there.')
     if to and to not in STATES:
         raise Refused(f"There is no state {to!r}. There are: {', '.join(STATES)}.")
     if give and (to not in ("", HEARD, WORKING) or seen):
-        raise Refused("`--to` is for what somebody works on. Leave the state away with it.")  # fmt: skip
+        raise Refused("`--to` is for what somebody works on. Leave the state away with it.")
     said, seen = _uncut(said, "`--said`"), _uncut(seen, "`--seen`")
     if to in _WHY and not said:
         raise Refused(f"The owner has to hear {_WHY[to]}. Say it with `--said`.")
@@ -1066,7 +1012,7 @@ def note(
         return found
 
 
-def _gave(state: Path, t3: Any, name: str, now: float) -> tuple[threads.Address, str, bool]:  # fmt: skip
+def _gave(state: Path, t3: Any, name: str, now: float) -> tuple[threads.Address, str, bool]:
     from harness_core import desk, given_to
 
     def closed(thread: str) -> str:
@@ -1074,7 +1020,7 @@ def _gave(state: Path, t3: Any, name: str, now: float) -> tuple[threads.Address,
         return here.called if here else ""
 
     world = desk.world(state, threads.machine())
-    who, called = given_to.find(world, name, closed, partial(_clock, now=now, at=zone()), now=now)  # fmt: skip
+    who, called = given_to.find(world, name, closed, partial(_clock, now=now, at=zone()), now=now)
     return who, called, given_to.works(world, who)
 
 
@@ -1111,12 +1057,12 @@ def _noted(
         if matter.isdecimal():
             found = _matters(db, [int(matter)])
             if not found:
-                raise Refused(f"There is no matter {matter}. `harness desk open` has all of them.")  # fmt: skip
+                raise Refused(f"There is no matter {matter}. `harness desk open` has all of them.")
             last = found[0]
             id_, there = last.id, _where(t3, [last.thread]).get(last.thread)
             of = there.project if there else last.project
             if last.thread != me and not (here and of and of == here.project):
-                raise Refused(f"Matter {matter} belongs to another project. `harness desk open` has those of this one.")  # fmt: skip
+                raise Refused(f"Matter {matter} belongs to another project. `harness desk open` has those of this one.")
             if there is None or there.gone:
                 db.execute("UPDATE matters SET thread = ? WHERE id = ?", (me, id_))
         else:
@@ -1126,7 +1072,7 @@ def _noted(
                 raise Refused("Say which words of the owner a new matter is about.")
             project = here.project if here else ""
             last = Matter(0, title, me, project, HEARD, "", now, [])
-            id_ = int(db.execute("INSERT INTO matters(title, thread, project) VALUES(?, ?, ?)", (title, me, project)).lastrowid or 0)  # fmt: skip
+            id_ = int(db.execute("INSERT INTO matters(title, thread, project) VALUES(?, ?, ?)", (title, me, project)).lastrowid or 0)
         if words:
             db.execute(
                 "INSERT OR IGNORE INTO about(matter, thread, at) SELECT ?, value ->> 0, value ->> 1 FROM json_each(?)",
@@ -1134,20 +1080,21 @@ def _noted(
             )
         holds = to or last.state
         if seen and holds not in (DONE, UNSEEN):
-            raise Refused(
-                "`--seen` is for what is finished. Say `--state done` with it."
-            )
+            raise Refused("`--seen` is for what is finished. Say `--state done` with it.")
         if not (to or seen) and holds in OVER and {*words} - {*last.words}:
             holds, said = HEARD, said or f"It was {holds} before this new word"
         elif not to or gave and last.state in (HEARD, WORKING):
             said, seen = said or last.said, seen or last.seen
         if seen or to == DONE:
             holds = DONE if seen else UNSEEN
-        db.execute("INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", (id_, now, holds, said, me, seen))  # fmt: skip
+        db.execute("INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", (id_, now, holds, said, me, seen))
         if gave or holds not in (HEARD, WORKING):
             db.execute("DELETE FROM given WHERE matter = ?", (id_,))
         if gave:
-            db.execute("INSERT INTO given(matter, machine, thread, called, at, who, began) VALUES(?, ?, ?, ?, ?, ?, ?)", (id_, *gave[0], gave[1], now, me, given_to.BUSY if gave[2] else 0))  # fmt: skip
+            db.execute(
+                "INSERT INTO given(matter, machine, thread, called, at, who, began) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (id_, *gave[0], gave[1], now, me, given_to.BUSY if gave[2] else 0),
+            )
         return {"matter": _matters(db, [id_])[0], "left": _left(db, me)}
 
 
@@ -1166,9 +1113,7 @@ def _no_word(name: str) -> Refused:
     )
 
 
-def _named(
-    db: sqlite3.Connection, t3: Any, me: str, here: Place | None, given: Sequence[str]
-) -> list[Word]:
+def _named(db: sqlite3.Connection, t3: Any, me: str, here: Place | None, given: Sequence[str]) -> list[Word]:
     if not given:
         return []
     ask = (
@@ -1178,14 +1123,7 @@ def _named(
     )
     rows = db.execute(ask, (time.time(),)).fetchall()
     where = _where(t3, {row[2] for row in rows})
-    near = {
-        (thread, at)
-        for thread, at, of, kept in rows
-        if of == me
-        or here
-        and here.project
-        and here.project == (where[of].project if of in where else kept)
-    }
+    near = {(thread, at) for thread, at, of, kept in rows if of == me or here and here.project and here.project == (where[of].project if of in where else kept)}
     by_start = defaultdict[str, list[tuple[str, Word]]](list)
     for word in near:
         full = _sum(word)
@@ -1193,19 +1131,14 @@ def _named(
     found: list[Word] = []
     for name in dict.fromkeys(one for part in given for one in part.split(",") if one):
         if not re.fullmatch(r"[0-9a-f]{4,64}", name):
-            raise Refused(
-                f"{name!r} is no short name of a word. They look like `3fa2`."
-            )
-        fits = sorted(
-            word for full, word in by_start[name[:4]] if full.startswith(name)
-        )
+            raise Refused(f"{name!r} is no short name of a word. They look like `3fa2`.")
+        fits = sorted(word for full, word in by_start[name[:4]] if full.startswith(name))
         if not fits:
             raise _no_word(name)
         if len({at for _, at in fits}) > 1:
             longer = ", ".join(sorted(set(handles(fits).values())))
             raise Refused(
-                f"Several words match {name!r}. Their longer names are {longer}. "
-                "Check each with `harness desk open --word NAME`, then use the right name."
+                f"Several words match {name!r}. Their longer names are {longer}. Check each with `harness desk open --word NAME`, then use the right name."
             )
         found.append(next((word for word in fits if word[0] == me), fits[0]))
     return found
@@ -1218,12 +1151,8 @@ class _Held(NamedTuple):
 
 
 def _held(db: sqlite3.Connection | None, t3: Any, now: float, me: str = "") -> _Held:
-    gone = {row[0] for row in db.execute("SELECT thread FROM went")} if db else set[str]()  # fmt: skip
-    matters = [
-        one
-        for one in (_matters(db) if db else [])
-        if one.thread not in gone and _listed(one, now)
-    ]
+    gone = {row[0] for row in db.execute("SELECT thread FROM went")} if db else set[str]()
+    matters = [one for one in (_matters(db) if db else []) if one.thread not in gone and _listed(one, now)]
     bare = _without(db) if db else []
     ids = {one.thread for one in matters} | {word[0] for word in bare} | {me}
     return _Held(matters, bare, _where(t3, ids - {""}))
@@ -1253,13 +1182,9 @@ def listing(state: Path, me: str, folder: Path, now: float | None = None) -> Row
             words = [word for one in held.matters for word in one.words] + held.bare
             texts = _texts(db, t3, words) if db else _Texts({}).of
             away = _went(db, t3, me, folder, now)
-            times = (
-                _promises(db, zone(), {one.thread for one in held.matters})
-                if db
-                else {}
-            )
+            times = _promises(db, zone(), {one.thread for one in held.matters}) if db else {}
             given = _given(state, db, t3, now)[1] if db else {}
-    matters = [one._replace(state=given[one.id][0]) if one.id in given else one for one in held.matters]  # fmt: skip
+    matters = [one._replace(state=given[one.id][0]) if one.id in given else one for one in held.matters]
     return {
         **{"project": title, "matters": matters, "bare": held.bare, "now": now},
         **{"texts": texts, "names": handles(words), "unread": unread},
@@ -1269,7 +1194,9 @@ def listing(state: Path, me: str, folder: Path, now: float | None = None) -> Row
     }
 
 
-def _given(state: Path, db: sqlite3.Connection, t3: Any, now: float, world: desk.World | None = None) -> tuple[list[given_to.Given], dict[int, tuple[str, str]], bool]:  # fmt: skip
+def _given(
+    state: Path, db: sqlite3.Connection, t3: Any, now: float, world: desk.World | None = None
+) -> tuple[list[given_to.Given], dict[int, tuple[str, str]], bool]:
     from harness_core import desk, given_to
 
     if not db.execute("SELECT 1 FROM given LIMIT 1").fetchone():
@@ -1330,7 +1257,7 @@ def waiting(state: Path, project: str, now: float) -> list[Matter]:
         held = _held(db, t3, now)
         its = [one for one in held.matters if one.state == WAITS]
         where = held.where | _where(t3, {one.thread for one in its} - held.where.keys())
-    return sorted((one for one in its if one.thread in where and where[one.thread].title == project), key=lambda one: one.at)  # fmt: skip
+    return sorted((one for one in its if one.thread in where and where[one.thread].title == project), key=lambda one: one.at)
 
 
 def everywhere(state: Path, now: float) -> Row:
@@ -1356,9 +1283,7 @@ def everywhere(state: Path, now: float) -> Row:
     return {thread: [*count, title(thread)] for thread, count in counts.items()}
 
 
-def elsewhere(
-    state: Path, me: str, project: str, went: Sequence[Row] = ()
-) -> list[Row]:
+def elsewhere(state: Path, me: str, project: str, went: Sequence[Row] = ()) -> list[Row]:
     here, found = threads.machine(), list[Row]()
     parts: dict[str, Row] = {}
     names: dict[str, str] = {}
@@ -1381,11 +1306,7 @@ def elsewhere(
                 found.append(about | Count(*count)._asdict())
     found += [row for row in went if (row["machine"], row["thread"]) not in known]
     return sorted(
-        (
-            {**row, "name": names.get(row["machine"], row["machine"])}
-            for row in found
-            if row["open"] or row["bare"]
-        ),
+        ({**row, "name": names.get(row["machine"], row["machine"])} for row in found if row["open"] or row["bare"]),
         key=lambda row: (-row["waits"], -row["open"], row["thread"]),
     )
 
@@ -1424,9 +1345,7 @@ def _project(where: Mapping[str, Place], folder: Path) -> str:
     fits = [
         (len(root), place.project)
         for place in where.values()
-        if place.root
-        and (root := os.path.realpath(place.root))
-        and (at == root or at.startswith(root.rstrip(os.sep) + os.sep))
+        if place.root and (root := os.path.realpath(place.root)) and (at == root or at.startswith(root.rstrip(os.sep) + os.sep))
     ]
     return max(fits, default=(0, ""))[1]
 
@@ -1447,10 +1366,7 @@ def render(found: Row, full: bool = False) -> list[str]:
         f'On {row["name"]}, in "{row["called"] or row["thread"]}": {_many(row)}. The list lies there: {neighbours.send(row["machine"], row["thread"], row.get("state", ""))}'
         for row in found["elsewhere"]
     ]
-    away += [
-        f"A list that came here with a thread cannot be read, so something can be missing: {one}"
-        for one in found["unread"]
-    ]
+    away += [f"A list that came here with a thread cannot be read, so something can be missing: {one}" for one in found["unread"]]
     if not matters and not bare:
         return away or ["Nothing that the owner has said is noted as open here."]
     texts, names, now, at = found["texts"], found["names"], found["now"], zone()
@@ -1466,10 +1382,10 @@ def render(found: Row, full: bool = False) -> list[str]:
     of = f" in {found['project']}" if found["project"] else ""
     out = [f"What the owner has said{of}: {len(still)} open"]
     for state, title in STATES.items():
-        some = [one for one in matters if one.state == state or (one.state, state) == (UNSEEN, WORKING)]  # fmt: skip
+        some = [one for one in matters if one.state == state or (one.state, state) == (UNSEEN, WORKING)]
         if not some:
             continue
-        out += ["", f"{title}{' since yesterday' if state in OVER else ''} ({len(some)})"]  # fmt: skip
+        out += ["", f"{title}{' since yesterday' if state in OVER else ''} ({len(some)})"]
         for one in some:
             line = f"  {one.id:>3}  {_end(one.title)}"
             line += f" {_CALLED[UNSEEN]}." if one.state == UNSEEN else ""
@@ -1478,9 +1394,7 @@ def render(found: Row, full: bool = False) -> list[str]:
             if one.seen:
                 lies = not full and _PICTURE.fullmatch(one.seen)
                 line += f" Seen: {'[picture].' if lies else _end(one.seen)}"
-            due = promised.behind(
-                found["promises"].get(one.id), now, lambda t: _clock(t, now, at)
-            )
+            due = promised.behind(found["promises"].get(one.id), now, lambda t: _clock(t, now, at))
             out.append(f"{line} ({_clock(one.at, now, at)}){due}")
             if full:
                 out += map(said, one.words)
@@ -1508,11 +1422,7 @@ def earlier(state: Path, me: str, many: int) -> list[tuple[str, str, str]]:
     with _t3() as t3:
         _take_in(state, t3, me, time.time())
         with closing(t3.execute(_EARLIER, (me,))) as messages:
-            requests = (
-                (me, str(at))
-                for at, text in messages
-                if not _COMMAND.match(str(text or ""))
-            )
+            requests = ((me, str(at)) for at, text in messages if not _COMMAND.match(str(text or "")))
             rows = list(islice(requests, many if many >= 0 else None))
         with _writing(state) as db:
             now = time.time()
@@ -1528,10 +1438,7 @@ def earlier(state: Path, me: str, many: int) -> list[tuple[str, str, str]]:
                      UNION SELECT thread, at FROM about WHERE thread = ?1"""
             all_ = [(t, a) for t, a in db.execute(ask, (me,))]
     names, at = handles(all_), zone()
-    return [
-        (names[one], _clock(_seconds(one[1]), now, at), texts(one).begins)
-        for one in reversed(rows)
-    ]
+    return [(names[one], _clock(_seconds(one[1]), now, at), texts(one).begins) for one in reversed(rows)]
 
 
 def whole(state: Path, me: str, name: str) -> str:
@@ -1553,11 +1460,9 @@ def _goes(db: sqlite3.Connection, thread: str, now: float) -> _Goes:
     ask = "SELECT 1 FROM threads WHERE thread = ? AND leads = 1 AND thread NOT IN (SELECT thread FROM went)"
     if not db.execute(ask, (thread,)).fetchone():
         return _Goes([], [], set())
-    matters = [
-        one for one in _matters(db) if one.thread == thread and _listed(one, now)
-    ]
+    matters = [one for one in _matters(db) if one.thread == thread and _listed(one, now)]
     bare = _without(db, [thread])
-    return _Goes(matters, bare, {word for one in matters for word in one.words} | {*bare})  # fmt: skip
+    return _Goes(matters, bare, {word for one in matters for word in one.words} | {*bare})
 
 
 def pack(state: Path, thread: str, on: str, now: float) -> None:
@@ -1577,7 +1482,7 @@ def pack(state: Path, thread: str, on: str, now: float) -> None:
             if said != before:
                 db.execute("DELETE FROM packed WHERE of = ?", (thread,))
                 _put(db, thread, said)
-            db.execute("INSERT OR REPLACE INTO going(thread, called, at) VALUES(?, ?, ?)", (thread, on, now))  # fmt: skip
+            db.execute("INSERT OR REPLACE INTO going(thread, called, at) VALUES(?, ?, ?)", (thread, on, now))
         with _opened(state) as db:
             if db is None or _packed(db, thread) != said:
                 raise HarnessError("words_not_set_aside")
@@ -1617,15 +1522,13 @@ def unseen(state: Path, thread: str, until: float) -> str:
     )
 
 
-def _whole(
-    db: sqlite3.Connection, t3: Any, words: Collection[Word], on: str
-) -> dict[Word, str]:
+def _whole(db: sqlite3.Connection, t3: Any, words: Collection[Word], on: str) -> dict[Word, str]:
     texts = _texts(db, t3, words, on)
     return {word: text.whole for word in words if (text := texts(word)) is not _GONE}
 
 
 def _put(db: sqlite3.Connection, of: str, said: Mapping[Word, str]) -> None:
-    db.executemany("INSERT OR REPLACE INTO packed(thread, at, of, said) VALUES(?, ?, ?, ?)", [(*word, of, text) for word, text in said.items()])  # fmt: skip
+    db.executemany("INSERT OR REPLACE INTO packed(thread, at, of, said) VALUES(?, ?, ?, ?)", [(*word, of, text) for word, text in said.items()])
 
 
 def _packed(db: sqlite3.Connection, of: str) -> dict[Word, str]:
@@ -1691,9 +1594,7 @@ def went(state: Path, thread: str, machine: str, there: str, now: float) -> None
         _settled(db, thread)
 
 
-def _went(
-    db: sqlite3.Connection | None, t3: Any, me: str, folder: Path, now: float
-) -> list[Row]:
+def _went(db: sqlite3.Connection | None, t3: Any, me: str, folder: Path, now: float) -> list[Row]:
     ask = "SELECT thread, machine, there FROM went WHERE machine <> '' AND at > ?"
     if not db or not (rows := db.execute(ask, (now - MONTH_S,)).fetchall()):
         return []
@@ -1736,11 +1637,7 @@ def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
             thread, at = map(str, word)
             return (new if thread == old else thread), at
 
-        texts = [
-            (*here(word), json.dumps({"text": str(text), "attachments": []}))
-            for *word, text in gives["texts"]
-            if text != _NO_TEXT
-        ]
+        texts = [(*here(word), json.dumps({"text": str(text), "attachments": []})) for *word, text in gives["texts"] if text != _NO_TEXT]
         bare = [(new, str(at), now) for at in gives["bare"]]
         matters = [
             (
@@ -1778,7 +1675,7 @@ def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
                      FROM json_each(?) WHERE json_array_length(value) > 0""",
                 (first, new, json.dumps(gave)),
             )
-            db.execute("UPDATE went SET machine = '', there = ? WHERE there = ?", (new, old))  # fmt: skip
+            db.execute("UPDATE went SET machine = '', there = ? WHERE there = ?", (new, old))
             db.execute(
                 "INSERT INTO arrived(move, thread, at) VALUES(?, ?, ?)",
                 (file.stem, new, now),
@@ -1801,21 +1698,17 @@ def _lay(
 ) -> int:
     if gone := db.execute("SELECT at FROM went WHERE thread = ?", (thread,)).fetchone():
         db.execute("DELETE FROM went WHERE thread = ?", (thread,))
-        old = {
-            one.id
-            for one in _matters(db)
-            if one.thread == thread and _listed(one, gone[0])
-        }
-        for table, key in (("about", "matter"), ("notes", "matter"), ("given", "matter"), ("matters", "id")):  # fmt: skip
-            db.execute(f"DELETE FROM {table} WHERE {key} IN (SELECT value FROM json_each(?))", (json.dumps([*old]),))  # fmt: skip
+        old = {one.id for one in _matters(db) if one.thread == thread and _listed(one, gone[0])}
+        for table, key in (("about", "matter"), ("notes", "matter"), ("given", "matter"), ("matters", "id")):
+            db.execute(f"DELETE FROM {table} WHERE {key} IN (SELECT value FROM json_each(?))", (json.dumps([*old]),))
         db.execute("UPDATE words SET closed = 1 WHERE thread = ?", (thread,))
-    db.executemany(
-        "INSERT OR REPLACE INTO brought(thread, at, said) VALUES(?, ?, ?)", texts
-    )
-    db.executemany("INSERT INTO words(thread, at, came, closed) VALUES(?, ?, ?, 0) ON CONFLICT(thread, at) DO UPDATE SET closed = 0", bare)  # fmt: skip
-    first = int(db.execute("SELECT coalesce(max(id), 0) FROM matters").fetchone()[0]) + 1  # fmt: skip
+    db.executemany("INSERT OR REPLACE INTO brought(thread, at, said) VALUES(?, ?, ?)", texts)
+    db.executemany("INSERT INTO words(thread, at, came, closed) VALUES(?, ?, ?, 0) ON CONFLICT(thread, at) DO UPDATE SET closed = 0", bare)
+    first = int(db.execute("SELECT coalesce(max(id), 0) FROM matters").fetchone()[0]) + 1
     of = [*enumerate(matters, first)]
-    db.executemany("INSERT INTO matters(id, title, thread, project) VALUES(?, ?, ?, ?)", [(id_, title, thread, project) for id_, (title, _, _) in of])  # fmt: skip
-    db.executemany("INSERT OR IGNORE INTO about(matter, thread, at) VALUES(?, ?, ?)", [(id_, *word) for id_, (_, words, _) in of for word in words])  # fmt: skip
-    db.executemany("INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", [(id_, *note_) for id_, (_, _, notes) in of for note_ in notes])  # fmt: skip
+    db.executemany("INSERT INTO matters(id, title, thread, project) VALUES(?, ?, ?, ?)", [(id_, title, thread, project) for id_, (title, _, _) in of])
+    db.executemany("INSERT OR IGNORE INTO about(matter, thread, at) VALUES(?, ?, ?)", [(id_, *word) for id_, (_, words, _) in of for word in words])
+    db.executemany(
+        "INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", [(id_, *note_) for id_, (_, _, notes) in of for note_ in notes]
+    )
     return first

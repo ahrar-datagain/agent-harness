@@ -20,20 +20,14 @@ _BEFORE: Final = 20 * 60
 _SHORT: Final = 25 * 60
 _SKEW: Final = 5 * 60
 _TOGETHER: Final = 10 * 60
-_MONTHS: Final[tuple[str, ...]] = tuple(
-    "jan feb mar apr may jun jul aug sep oct nov dec".split()
-)
-_WEEK: Final[tuple[str, ...]] = tuple(
-    "monday tuesday wednesday thursday friday saturday sunday".split()
-)
+_MONTHS: Final[tuple[str, ...]] = tuple("jan feb mar apr may jun jul aug sep oct nov dec".split())
+_WEEK: Final[tuple[str, ...]] = tuple("monday tuesday wednesday thursday friday saturday sunday".split())
 _MONTH: Final = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
     r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 )
 _DATE: Final = rf"tomorrow|today|{'|'.join(_WEEK)}|\d{{1,2}}/\d{{1,2}}|\d{{1,2}} {_MONTH}|{_MONTH} \d{{1,2}}"
-_LEFT: Final = re.compile(
-    rf"\b({_DATE})(?: morning| afternoon| evening)?,? (?:at |by |before )?(?:about )?$"
-)
+_LEFT: Final = re.compile(rf"\b({_DATE})(?: morning| afternoon| evening)?,? (?:at |by |before )?(?:about )?$")
 _RIGHT: Final = re.compile(rf",? (?:on )?({_DATE})\b")
 _TIME: Final = re.compile(r"(?<![\w:])(\d{1,2}):([0-5]\d)(?: ?([ap]m))?(?!\w|:\d)")
 _NOT_DUE: Final = re.compile(
@@ -43,9 +37,7 @@ _NOT_DUE: Final = re.compile(
 )
 
 
-_CLOCK: Final = re.compile(
-    r"[\w:./]*\d:\d[\w:./]*(?: ?[ap]\.?m\b| [A-Z]{2,5}\b)?", re.ASCII
-)
+_CLOCK: Final = re.compile(r"[\w:./]*\d:\d[\w:./]*(?: ?[ap]\.?m\b| [A-Z]{2,5}\b)?", re.ASCII)
 _PLAIN: Final = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)[.:]?", re.ASCII)
 
 
@@ -57,7 +49,7 @@ def seen_at(said: str, now: float, zone: tzinfo | None) -> float | None:
         dated = _LEFT.search(before) or _RIGHT.match(after) or before[-2:-1].isdigit()
         if dated or not (plain := _PLAIN.fullmatch(match[0])):
             return None
-        then = here.replace(hour=int(plain[1]), minute=int(plain[2]), second=0).timestamp()  # fmt: skip
+        then = here.replace(hour=int(plain[1]), minute=int(plain[2]), second=0).timestamp()
         times.append(then - 86_400 * (then - now > _SKEW))
     return max(times, default=None)
 
@@ -100,15 +92,9 @@ def when(said: str, at: float, zone: tzinfo | None) -> float | None:
                     day = day.replace(year, month, number)
                 except ValueError:
                     continue
-        elif (
-            wrote.hour >= 20
-            and hour < 6
-            and before.endswith(("by ", "before ", "about "))
-        ):
+        elif wrote.hour >= 20 and hour < 6 and before.endswith(("by ", "before ", "about ")):
             day += timedelta(days=1)
-        due = datetime(
-            day.year, day.month, day.day, hour, minute, tzinfo=zone
-        ).timestamp()
+        due = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone).timestamp()
         if due - at >= _SKEW:
             times.append(due)
     return min(times, default=None)
@@ -136,11 +122,7 @@ def read(
     of: Collection[str] | None = None,
     project: str = "",
 ) -> dict[int, Promise]:
-    only = (
-        ""
-        if of is None
-        else "AND (m.thread IN (SELECT value FROM json_each(?2)) OR (?3 <> '' AND m.project = ?3))"
-    )
+    only = "" if of is None else "AND (m.thread IN (SELECT value FROM json_each(?2)) OR (?3 <> '' AND m.project = ?3))"
     args = (json.dumps([*ends]),) + (() if of is None else (json.dumps([*of]), project))
     rows = db.execute(
         f"""
@@ -178,34 +160,28 @@ def behind(one: Promise | None, now: float, clock: Callable[[float], str]) -> st
 def _question(one: Promise, now: float, clock: Callable[[float], str]) -> str:
     due = clock(one.due)
     ask = f"{due} has passed. Is it done?" if now >= one.due else f"Does {due} hold?"
-    return f'Matter {one.matter}: {ask} If not, tell the owner the new time now and note it (`harness desk open`). At {clock(one.at)} they were told: "{one.said}"'
+    return (
+        f'Matter {one.matter}: {ask} If not, tell the owner the new time now and note it (`harness desk open`). At {clock(one.at)} they were told: "{one.said}"'
+    )
 
 
 def _batch(pending: Collection[Promise], now: float) -> list[Promise]:
     if not any(one.ask <= now for one in pending):
         return []
     return sorted(
-        (
-            one
-            for one in pending
-            if one.ask <= now or one.ask <= now + _TOGETHER and one.ask < one.due
-        ),
+        (one for one in pending if one.ask <= now or one.ask <= now + _TOGETHER and one.ask < one.due),
         key=lambda one: (one.due, one.matter),
     )
 
 
-def _pending(
-    state: Path, world: desk.World, all_: Iterable[Promise], now: float
-) -> list[Promise]:
+def _pending(state: Path, world: desk.World, all_: Iterable[Promise], now: float) -> list[Promise]:
     start = desk.key("first promises", world.here)
     since = world.mark(start).first
     if not since:
         desk.note(state, [start], now, wait=desk.HOOK_S)
         since = now
         world.marks[start] = desk.Mark(now, 0, "", now)
-    return [
-        one for one in all_ if one.due >= since - 3600 and not world.mark(one.key).seen
-    ]
+    return [one for one in all_ if one.due >= since - 3600 and not world.mark(one.key).seen]
 
 
 def _lines(
@@ -279,15 +255,9 @@ def addressed(
     ask = "SELECT old, thread FROM heirs WHERE old IN (SELECT value FROM json_each(?)) ORDER BY thread"
     for old, lead in db.execute(ask, (json.dumps([*owners]),)):
         heirs[old].append(lead)
-    names = (
-        owners
-        | {one.who for one in promises}
-        | {lead for group in heirs.values() for lead in group}
-    )
+    names = owners | {one.who for one in promises} | {lead for group in heirs.values() for lead in group}
     now = {name: world.now((world.here, name)) for name in names}
-    where = places(
-        names | {name for machine, name in now.values() if machine == world.here}
-    )
+    where = places(names | {name for machine, name in now.values() if machine == world.here})
     found: dict[str, list[Promise]] = defaultdict(list)
     for one in promises:
         owner = where.get(one.thread)
@@ -329,9 +299,7 @@ def wake(
         if not (batch := _batch(pending, now)):
             continue
         to = world.here, lead
-        if time.monotonic() - began > stopped.LONG_S or (
-            not world.fresh and not who_hears.fresh(world)
-        ):
+        if time.monotonic() - began > stopped.LONG_S or (not world.fresh and not who_hears.fresh(world)):
             waits.append(now + stopped.EACH_S)
             continue
         how = who_hears.reach(world, to).how

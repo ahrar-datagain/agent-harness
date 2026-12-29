@@ -67,11 +67,7 @@ class SafeDir:
             info = os.stat(_name(name), dir_fd=self.fd, follow_symlinks=False)
         except FileNotFoundError:
             return None
-        kind = (
-            stat.S_ISDIR(info.st_mode)
-            if directory
-            else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-        )
+        kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
         _check(kind and info.st_uid == os.geteuid(), self.path / name)
         return info
 
@@ -82,11 +78,7 @@ class SafeDir:
         fd = os.open(_name(name), _directories.DIR, dir_fd=self.fd)
         try:
             _check(os.path.samestat(expected, os.fstat(fd)), self.path / name)
-            mirrors = {
-                child: info
-                for child, info in _directories.children(fd)
-                if stat.S_ISLNK(info.st_mode)
-            }
+            mirrors = {child: info for child, info in _directories.children(fd) if stat.S_ISLNK(info.st_mode)}
             self.check_folder(name, expected)
             return LinkFolder(os.fstat(self.fd), expected, mirrors)
         finally:
@@ -101,9 +93,7 @@ class SafeDir:
             _check(os.path.samestat(expected.directory, os.fstat(fd)), path)
             current = dict(_directories.children(fd))
             if current.keys() != expected.mirrors.keys() or any(
-                not stat.S_ISLNK(info.st_mode)
-                or _directories.key(info) != _directories.key(expected.mirrors[child])
-                for child, info in current.items()
+                not stat.S_ISLNK(info.st_mode) or _directories.key(info) != _directories.key(expected.mirrors[child]) for child, info in current.items()
             ):
                 return False
             folder = SafeDir(path, fd)
@@ -141,12 +131,8 @@ class SafeDir:
             except FileNotFoundError:
                 return
             if not stat.S_ISDIR(found.st_mode):
-                raise NotADirectoryError(
-                    errno.ENOTDIR, "stage is not a directory", name
-                )
-        stack: list[
-            tuple[SafeDir, os.stat_result, Generator[tuple[str, os.stat_result]]]
-        ] = []
+                raise NotADirectoryError(errno.ENOTDIR, "stage is not a directory", name)
+        stack: list[tuple[SafeDir, os.stat_result, Generator[tuple[str, os.stat_result]]]] = []
 
         def descend(parent: SafeDir, child: str, original: os.stat_result) -> None:
             parent.check_folder(child, original)
@@ -162,9 +148,7 @@ class SafeDir:
             try:
                 info = os.fstat(fd)
                 _check(
-                    os.path.samestat(original, info)
-                    and info.st_dev == expected.st_dev
-                    and info.st_uid == os.geteuid(),
+                    os.path.samestat(original, info) and info.st_dev == expected.st_dev and info.st_uid == os.geteuid(),
                     path,
                 )
                 if stage and info.st_mode & 0o700 != 0o700:
@@ -208,9 +192,7 @@ class SafeDir:
         current = os.stat(_name(name), dir_fd=self.fd, follow_symlinks=False)
         path = self.path / name
         _check(
-            stat.S_ISREG(current.st_mode)
-            and current.st_uid == os.geteuid()
-            and os.path.samestat(current, expected),
+            stat.S_ISREG(current.st_mode) and current.st_uid == os.geteuid() and os.path.samestat(current, expected),
             path,
         )
         if current.st_nlink != 1:
@@ -242,16 +224,11 @@ class SafeDir:
     def overwrite(self, name: str, expected: os.stat_result, data: bytes) -> None:
         from harness_core import files
 
-        fd = os.open(
-            _name(name), os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd
-        )
+        fd = os.open(_name(name), os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
         try:
             info = os.fstat(fd)
             _check(
-                stat.S_ISREG(info.st_mode)
-                and info.st_nlink == 1
-                and info.st_uid == os.geteuid()
-                and _directories.key(info) == _directories.key(expected),
+                stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid() and _directories.key(info) == _directories.key(expected),
                 self.path / name,
             )
             files.write_all(fd, data)
@@ -275,9 +252,7 @@ def _let_in(parent: SafeDir, child: str, original: os.stat_result) -> None:
         os.close(held)
 
 
-def owned_tree(
-    path: Path, *, root: Path, expected: os.stat_result | None = None
-) -> None:
+def owned_tree(path: Path, *, root: Path, expected: os.stat_result | None = None) -> None:
     if not os.path.lexists(path):
         return
     with SafeDir.open(path.parent, root=root) as parent:
@@ -287,9 +262,7 @@ def owned_tree(
 
 
 @contextmanager
-def temporary_area(
-    prefix: str, *, parent: Path | None = None, recursive: bool = False
-) -> Generator[SafeDir]:
+def temporary_area(prefix: str, *, parent: Path | None = None, recursive: bool = False) -> Generator[SafeDir]:
     base = parent or Path(tempfile.gettempdir())
     with SafeDir.open(base, root=base) as owner:
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=owner.path))
@@ -318,13 +291,10 @@ class FileRemoval:
     file: os.stat_result
 
     def apply(self) -> None:
-        with SafeDir.open(
-            self.path.parent, root=self.root, expected=self.parent
-        ) as area:
+        with SafeDir.open(self.path.parent, root=self.root, expected=self.parent) as area:
             current = area.info(self.path.name)
             _check(
-                current is not None
-                and _directories.key(current) == _directories.key(self.file),
+                current is not None and _directories.key(current) == _directories.key(self.file),
                 self.path,
             )
             area.remove_file(self.path.name, self.file)

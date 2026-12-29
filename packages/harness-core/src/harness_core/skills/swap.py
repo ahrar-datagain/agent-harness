@@ -38,9 +38,7 @@ def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> N
         raise OSError(ctypes.get_errno(), "rename")
 
 
-def move_at(
-    src: int, name: str, dst: int, target: str, *, exchange: bool = False
-) -> None:
+def move_at(src: int, name: str, dst: int, target: str, *, exchange: bool = False) -> None:
     _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
     os.fsync(dst)
     os.fsync(src)

@@ -53,11 +53,11 @@ def lay(root: Path, range_: str, who: str, stop: Stop) -> str:
     (at / "bin").mkdir()
     (at / "bin/ssh").write_text(_SSH)
     its = {name: _own(at, name, gone, env) for name in commits}
-    its["after"] = its["old"] | {"PATH": its["old"]["PATH"].replace(f"{at}/old/", f"{at}/new/")}  # fmt: skip
-    of = {name: {"at": str(at / name.replace("after", "new")), "env": env} for name, env in its.items()}  # fmt: skip
+    its["after"] = its["old"] | {"PATH": its["old"]["PATH"].replace(f"{at}/old/", f"{at}/new/")}
+    of = {name: {"at": str(at / name.replace("after", "new")), "env": env} for name, env in its.items()}
     files.atomic_write(at / "use.json", json.dumps(of).encode())
     use = at / "use"
-    use.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, "-I", _ways_use.__file__, str(at)])} "$@"\n')  # fmt: skip
+    use.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, "-I", _ways_use.__file__, str(at)])} "$@"\n')
     for one in (use, at / "bin/ssh"):
         one.chmod(0o700)
     kept = {its[name]["HOME"] for name in commits}
@@ -83,7 +83,7 @@ def clear(config: paths.HarnessPaths) -> None:
 def _end(room: Path) -> None:
     for one in Path("/proc").glob("[0-9]*"):
         with suppress(OSError):
-            if os.fsencode(room) in (one / "environ").read_bytes() or (one / "cwd").readlink().is_relative_to(room):  # fmt: skip
+            if os.fsencode(room) in (one / "environ").read_bytes() or (one / "cwd").readlink().is_relative_to(room):
                 os.kill(int(one.name), signal.SIGKILL)
 
 
@@ -101,31 +101,31 @@ def _both(config: paths.HarnessPaths, root: Path, *names: str) -> list[str]:
 
 def _git(root: Path, commit: str, line: str, to: Path) -> None:
     env, clone = calm_git.environment(root), to.with_suffix(".git")
-    repository.git(root, "clone", "-q", "--shared", "--no-checkout", str(root), str(clone), env=env)  # fmt: skip
+    repository.git(root, "clone", "-q", "--shared", "--no-checkout", str(root), str(clone), env=env)
     if (to / ".git").exists():
         ways.remove(to / ".git")
     (clone / ".git").rename(to / ".git")
     clone.rmdir()
-    for words in (("symbolic-ref", "HEAD", "refs/heads/main"), ("reset", "-q", commit), ("update-ref", "refs/remotes/origin/main", line)):  # fmt: skip
+    for words in (("symbolic-ref", "HEAD", "refs/heads/main"), ("reset", "-q", commit), ("update-ref", "refs/remotes/origin/main", line)):
         repository.git(to, *words, env=env)
 
 
-def _own(at: Path, name: str, gone: ways_go.Gone, env: dict[str, str]) -> dict[str, str]:  # fmt: skip
+def _own(at: Path, name: str, gone: ways_go.Gone, env: dict[str, str]) -> dict[str, str]:
     first = gone.trips[name == "new"][0] if gone.trips else None
     home = at / f"{name}-home"
     if first and first.port:
-        env = env | {"PORT": str(first.port), "AT": f"http://127.0.0.1:{first.port}"}  # fmt: skip
+        env = env | {"PORT": str(first.port), "AT": f"http://127.0.0.1:{first.port}"}
     elif first and first.ways:
         home = first.folder / "own" / next(iter(first.ways))
     places = {one: home / one.lower() for one in ("HOME", "DATA", "TMPDIR")}
     for one in places.values():
         one.mkdir(parents=True, exist_ok=True)
-    programs = (places["HOME"] / ".local/bin", at / "bin", at / name / ".venv/bin", at / name / "node_modules/.bin")  # fmt: skip
+    programs = (places["HOME"] / ".local/bin", at / "bin", at / name / ".venv/bin", at / name / "node_modules/.bin")
     path = ":".join([*map(str, programs), env["PATH"]])
     return env | {name: str(one) for name, one in places.items()} | {"PATH": path}
 
 
-def _text(at: Path, plans: dict[str, ways_go.Plan], commits: dict[str, str], gone: ways_go.Gone, took: float) -> str:  # fmt: skip
+def _text(at: Path, plans: dict[str, ways_go.Plan], commits: dict[str, str], gone: ways_go.Gone, took: float) -> str:
     plan, has = plans["new"], [name for name in plans if REAL in plans[name].ways]
     rows = [
         f"Both versions are ready ({took:.0f} s), and stay until nobody has used them for an hour:",
@@ -134,17 +134,19 @@ def _text(at: Path, plans: dict[str, ways_go.Plan], commits: dict[str, str], gon
         f"  {at}/use after COMMAND ...  the new one, on what the old one has left",
         'COMMAND is anything, also `sh -c "..."`. It begins in the code of its version. `~` is a home of its own'
         + (", with a copy of what is really there" if has else "")
-        + (f" (only for `{has[0]}`, the other one has no way `{REAL}`)." if len(has) == 1 else "."),  # fmt: skip
+        + (f" (only for `{has[0]}`, the other one has no way `{REAL}`)." if len(has) == 1 else "."),
         "Nothing that you start with it can change anything outside of this folder. It has no sign-in and no way to another machine, only the open web, so you can also use what deletes, lands or sends."
         if _ways_use.can()
         else "This system can't keep a program inside of a folder, so use nothing there that deletes, lands or sends elsewhere.",
-    ]  # fmt: skip
+    ]
     if plan.start and gone.trips:
-        rows.append(f"The program itself doesn't run now. To start it: use new sh -c {shlex.quote(plan.start)}. It then answers at $AT. End it when you are done.")  # fmt: skip
+        rows.append(
+            f"The program itself doesn't run now. To start it: use new sh -c {shlex.quote(plan.start)}. It then answers at $AT. End it when you are done."
+        )
     if not gone.ways:
-        rows += ["", "This project names no main ways, so nothing was compared for you."]  # fmt: skip
+        rows += ["", "This project names no main ways, so nothing was compared for you."]
     elif not gone.trips:
-        rows += ["", f"The program can't run on this machine, so nothing was compared for you: {gone.ways[0].said}"]  # fmt: skip
+        rows += ["", f"The program can't run on this machine, so nothing was compared for you: {gone.ways[0].said}"]
     for way in gone.ways if gone.trips else ():
         its = [one.line() for one in way.differences]
         what = f"gets {len(its)} other answers from the new one" if its else way.state

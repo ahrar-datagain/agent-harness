@@ -13,27 +13,14 @@ from harness_core.errors import HarnessError
 from .model import LeakError
 
 BUSY_TIMEOUT_S: Final = 5.0
-_SCHEMA: Final = (
-    "CREATE TABLE IF NOT EXISTS seen ("
-    " blob_sha TEXT NOT NULL,"
-    " ruleset_hash TEXT NOT NULL,"
-    " PRIMARY KEY (ruleset_hash, blob_sha)"
-    ") WITHOUT ROWID"
-)
-LOOKUP: Final = (
-    "SELECT DISTINCT value FROM json_each(?1)"
-    " WHERE NOT EXISTS (SELECT 1 FROM seen WHERE ruleset_hash = ?2 AND blob_sha = value)"
-)
+_SCHEMA: Final = "CREATE TABLE IF NOT EXISTS seen ( blob_sha TEXT NOT NULL, ruleset_hash TEXT NOT NULL, PRIMARY KEY (ruleset_hash, blob_sha)) WITHOUT ROWID"
+LOOKUP: Final = "SELECT DISTINCT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM seen WHERE ruleset_hash = ?2 AND blob_sha = value)"
 RECORD: Final = "INSERT OR IGNORE INTO seen(blob_sha, ruleset_hash) SELECT value, ?1 FROM json_each(?2)"
 
 
 def _private_parent(path: Path) -> os.stat_result:
     info = path.parent.lstat()
-    if (
-        not stat.S_ISDIR(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or stat.S_IMODE(info.st_mode) != files.DIR_MODE
-    ):
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != files.DIR_MODE:
         raise OSError("unsafe_parent")
     return info
 
@@ -86,9 +73,7 @@ class ScanCache:
         if not shas:
             return []
         try:
-            rows = self._conn.execute(
-                LOOKUP, (json.dumps(list(shas)), ruleset_hash)
-            ).fetchall()
+            rows = self._conn.execute(LOOKUP, (json.dumps(list(shas)), ruleset_hash)).fetchall()
         except sqlite3.Error:
             raise LeakError("leak_cache_unavailable", rule="G.2") from None
         new = {str(row[0]) for row in rows}

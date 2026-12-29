@@ -131,9 +131,7 @@ def _today(root: Path, project: str) -> Path:
 
 def _stores(root: Path, project: str) -> list[Path]:
     with suppress(FileNotFoundError):
-        found = [
-            one for one in (root / "stores" / project).iterdir() if one.suffix == ".git"
-        ]
+        found = [one for one in (root / "stores" / project).iterdir() if one.suffix == ".git"]
         return sorted(found, reverse=True)
     return []
 
@@ -147,11 +145,7 @@ def known(root: Path, project: str) -> list[str]:
     try:
         with log.open("rb") as stream:
             stream.seek(max(0, os.fstat(stream.fileno()).st_size - _TOLD * 65))
-            return [
-                row.decode()
-                for row in stream.read().splitlines()
-                if len(row) in (40, 64)
-            ][-_TOLD:]
+            return [row.decode() for row in stream.read().splitlines() if len(row) in (40, 64)][-_TOLD:]
     except FileNotFoundError:
         return []
 
@@ -162,9 +156,7 @@ def _back_to_the_start(file: IO[bytes]) -> None:
 
 def packed(repo: Path, tree: str, there: Iterable[str]) -> Generator[bytes]:
     asked = "".join(f"{one}\n" for one in there).encode()
-    said = content.git(
-        repo, "cat-file", "--batch-check=%(objecttype) %(objectname)", data=asked
-    )
+    said = content.git(repo, "cat-file", "--batch-check=%(objecttype) %(objectname)", data=asked)
     here = [row.split()[1] for row in said.splitlines() if row.startswith(b"tree ")]
     want = tree.encode() + b"\n" + b"".join(b"^%s\n" % one for one in here)
     new = content.git(repo, "rev-list", "--objects", "--stdin", data=want)
@@ -280,17 +272,10 @@ def _swept(top: Path, files: Files) -> None:
                 name = os.path.join(base, entry.name)
                 if entry.is_dir(follow_symlinks=False):
                     if name in folders:
-                        if (
-                            stat.S_IMODE(entry.stat(follow_symlinks=False).st_mode)
-                            != 0o755
-                        ):
+                        if stat.S_IMODE(entry.stat(follow_symlinks=False).st_mode) != 0o755:
                             os.chmod(entry.path, 0o755)
                         left.append(name)
-                    elif not (
-                        node
-                        and entry.name == b"node_modules"
-                        and os.path.join(base, b"package.json") in files
-                    ):
+                    elif not (node and entry.name == b"node_modules" and os.path.join(base, b"package.json") in files):
                         _remove(Path(os.fsdecode(entry.path)))
                 elif name not in files:
                     os.unlink(entry.path)
@@ -356,9 +341,7 @@ def _all_away(root: Path, place: Path) -> None:
 
 
 @contextmanager
-def downloads(
-    root: Path, packages: Path, uv: Path, most: int = 3 * GIB
-) -> Generator[None]:
+def downloads(root: Path, packages: Path, uv: Path, most: int = 3 * GIB) -> Generator[None]:
     lock = root / "downloads.lock"
     with ExitStack() as held:
         try:
@@ -375,7 +358,7 @@ def downloads(
                 with _lock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB) as alone:
                     if alone:
                         _trim(root / "downloads", packages, uv, most)
-            except (HarnessError, OSError, ValueError, subprocess.SubprocessError) as error:  # fmt: skip
+            except (HarnessError, OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f"workplace: cannot trim downloads ({error})", file=sys.stderr)
 
 
@@ -402,9 +385,7 @@ def _trim(node: Path, packages: Path, uv: Path, most: int) -> None:
             total += int(size)
             continue
         if path.parent in roots:
-            if path.name in (".lock", "CACHEDIR.TAG") or (
-                group(path) and path.is_dir(follow_symlinks=False)
-            ):
+            if path.name in (".lock", "CACHEDIR.TAG") or (group(path) and path.is_dir(follow_symlinks=False)):
                 continue
         elif not group(path.parent):
             continue
@@ -435,9 +416,7 @@ def _key(files: Files, names: Sequence[str], *more: str) -> str:
     for name in sorted(files):
         base = os.path.basename(name).decode(errors="replace")
         first = name.split(b"/", 1)[0]
-        wanted = base in names or (
-            base.startswith("requirements") and base.endswith(".txt")
-        )
+        wanted = base in names or (base.startswith("requirements") and base.endswith(".txt"))
         if wanted or first in (b"patches", b"constraints"):
             told.update(b"\n%s %s" % (name, files[name][1]))
     return told.hexdigest()[:16]
@@ -473,22 +452,13 @@ def _uv() -> str:
     return shutil.which("uv") or str(Path.home() / ".local/bin/uv")
 
 
-def _python(
-    root: Path, top: Path, files: Files, version: str, said: dict[str, Any], own: Path
-) -> dict[str, str]:
+def _python(root: Path, top: Path, files: Files, version: str, said: dict[str, Any], own: Path) -> dict[str, str]:
     env = {**os.environ, "UV_LINK_MODE": "copy"}
     uv = _uv()
     key = _key(files, _PYTHON, version, uv)
-    if (
-        said.get("python") != key
-        or own.is_symlink()
-        or not own.is_dir()
-        or _seen([own], python=True) != said.get("installed")
-    ):
+    if said.get("python") != key or own.is_symlink() or not own.is_dir() or _seen([own], python=True) != said.get("installed"):
         _away(root, own)
-        choose = (
-            ["--python", version] if version and b".python-version" not in files else []
-        )
+        choose = ["--python", version] if version and b".python-version" not in files else []
         if b"uv.lock" in files:
             _call(
                 [uv, "sync", "--locked", "--quiet", *choose],
@@ -496,17 +466,9 @@ def _python(
                 env | {"UV_PROJECT_ENVIRONMENT": str(own)},
             )
         else:
-            wanted = (
-                "requirements-test.txt"
-                if b"requirements-test.txt" in files
-                else "requirements.txt"
-            )
+            wanted = "requirements-test.txt" if b"requirements-test.txt" in files else "requirements.txt"
             bound = "constraints/api.txt"
-            more = (
-                ["-c", bound]
-                if wanted == "requirements.txt" and bound.encode() in files
-                else []
-            )
+            more = ["-c", bound] if wanted == "requirements.txt" and bound.encode() in files else []
             _call([uv, "venv", "-q", "--seed", *choose, own], top, env)
             _call(
                 [
@@ -534,18 +496,12 @@ def _python(
 
 
 def _modules(top: Path, files: Files) -> list[Path]:
-    rows = [
-        Path(os.fsdecode(name)).parent
-        for name in files
-        if os.path.basename(name) == b"package.json"
-    ]
+    rows = [Path(os.fsdecode(name)).parent for name in files if os.path.basename(name) == b"package.json"]
     folders = (top / row / _MODULES for row in rows)
     return [folder for folder in folders if not folder.is_symlink() and folder.is_dir()]
 
 
-def _seen(
-    folders: Iterable[Path], *, python: bool = False, guarded: bool = False
-) -> str:
+def _seen(folders: Iterable[Path], *, python: bool = False, guarded: bool = False) -> str:
     told = hashlib.sha256()
     for folder in folders:
         if guarded:
@@ -572,38 +528,24 @@ def _seen(
                         info = entry.stat(follow_symlinks=False)
                         stamp = str(info.st_ctime_ns)
                         if guarded:
-                            if info.st_nlink != 1 or not (
-                                stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
-                            ):
+                            if info.st_nlink != 1 or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                                 raise HarnessError("workplace_not_clean")
-                            if (
-                                stat.S_ISREG(info.st_mode)
-                                and os.path.basename(os.path.dirname(entry.path))
-                                == ".bin"
-                            ):
+                            if stat.S_ISREG(info.st_mode) and os.path.basename(os.path.dirname(entry.path)) == ".bin":
                                 with open(entry.path, "rb") as stream:
-                                    stamp = hashlib.file_digest(
-                                        stream, "sha256"
-                                    ).hexdigest()
+                                    stamp = hashlib.file_digest(stream, "sha256").hexdigest()
                             else:
                                 stamp += f" {info.st_ino}"
-                        rows.append(
-                            f"{entry.path} {info.st_mode} {info.st_size} {stamp}"
-                        )
+                        rows.append(f"{entry.path} {info.st_mode} {info.st_size} {stamp}")
         told.update("\n".join(sorted(rows)).encode(errors="surrogateescape"))
     return told.hexdigest()
 
 
-def _node(
-    root: Path, top: Path, files: Files, said: dict[str, Any], own: Path
-) -> dict[str, str]:
+def _node(root: Path, top: Path, files: Files, said: dict[str, Any], own: Path) -> dict[str, str]:
     cache = root / "downloads"
     more = {
         "COREPACK_HOME": os.environ.get("COREPACK_HOME", str(cache / "corepack")),
         "npm_config_cache": os.environ.get("npm_config_cache", str(cache / "npm")),
-        "npm_config_store_dir": os.environ.get(
-            "npm_config_store_dir", str(cache / "pnpm")
-        ),
+        "npm_config_store_dir": os.environ.get("npm_config_store_dir", str(cache / "pnpm")),
         "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
     }
     env = {**os.environ, **more, "HUSKY": "0", "CI": "true"}
@@ -667,17 +609,13 @@ def _pinned(top: Path, files: Files, pin: Path) -> str:
             b".pnpmfile.mjs",
         ) or b"node_modules" in name.split(b"/"):
             return ""
-        if mode == b"120000" and (
-            os.fsdecode(base) in _NODE or name.startswith(b"patches/")
-        ):
+        if mode == b"120000" and (os.fsdecode(base) in _NODE or name.startswith(b"patches/")):
             return ""
         if base != b"package.json":
             continue
         manifest = json.loads((top / os.fsdecode(name)).read_bytes())
         scripts = manifest.get("scripts", {})
-        if any(
-            k != "prepare" or scripts[k] != "husky" for k in hooks.intersection(scripts)
-        ):
+        if any(k != "prepare" or scripts[k] != "husky" for k in hooks.intersection(scripts)):
             return ""
         if name == b"package.json":
             manager = manifest["packageManager"]
@@ -698,14 +636,10 @@ def _pinned(top: Path, files: Files, pin: Path) -> str:
     return _key(files, _NODE, *identity)
 
 
-def _report_packages(
-    top: Path, status: str, start: float, key: str = "", seen: str = ""
-) -> None:
+def _report_packages(top: Path, status: str, start: float, key: str = "", seen: str = "") -> None:
     seconds = round(time.monotonic() - start, 3)
     row = {"status": status, "seconds": seconds}
-    (top.with_suffix(".tmp") / "state").write_text(
-        json.dumps(dict(row, start=start, key=key, seen=seen))
-    )
+    (top.with_suffix(".tmp") / "state").write_text(json.dumps(dict(row, start=start, key=key, seen=seen)))
     (Path(os.environ["TMPDIR"]) / "harness-pnpm.json").write_text(json.dumps(row))
     print(status)
 
@@ -758,9 +692,7 @@ def pnpm() -> None:
 def package_result(place: Place) -> tuple[str, int]:
     try:
         row = _package_state(place.path.with_suffix(".tmp") / "state")
-        if row["status"] in ("ready", "installed", "fallback") and math.isfinite(
-            row["seconds"]
-        ):
+        if row["status"] in ("ready", "installed", "fallback") and math.isfinite(row["seconds"]):
             return row["status"], round(row["seconds"] * 1000)
     except (
         OSError,
@@ -788,9 +720,7 @@ def _keep_packages(root: Path, top: Path, files: Files, said: dict[str, Any]) ->
         target = held / folder.relative_to(top)
         target.parent.mkdir(parents=True, exist_ok=True)
         folder.rename(target)
-    sizes = subprocess.check_output(
-        ["du", "-s", "-B1", "--", top, held, top.with_suffix(".index")], timeout=60
-    )
+    sizes = subprocess.check_output(["du", "-s", "-B1", "--", top, held, top.with_suffix(".index")], timeout=60)
     size = sum(int(line.split(b"\t", 1)[0]) for line in sizes.splitlines())
     if size > _PNPM_BYTES:
         return False
@@ -810,9 +740,7 @@ def _keep_packages(root: Path, top: Path, files: Files, said: dict[str, Any]) ->
         for _, note, used in sorted(oldest):
             if total <= _PNPM_BYTES:
                 break
-            with _lock(
-                note.with_suffix(".lock"), fcntl.LOCK_EX | fcntl.LOCK_NB
-            ) as free:
+            with _lock(note.with_suffix(".lock"), fcntl.LOCK_EX | fcntl.LOCK_NB) as free:
                 if free:
                     _all_away(root, note.with_suffix(""))
                     total -= used
@@ -854,9 +782,7 @@ def fresh(root: Path, project: str, commit: str, tree: str, into: Path) -> None:
 def _free(pool: Path) -> tuple[int, Path] | None:
     pool.mkdir(parents=True, exist_ok=True)
     for number in range(1, max(2, (os.cpu_count() or 1) // 4) + 1):
-        lock = os.open(
-            pool / f"{number}.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600
-        )
+        lock = os.open(pool / f"{number}.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -911,12 +837,7 @@ def take(
     try:
         with suppress(HarnessError):
             previous = read_state(own.with_name(f"{own.name}.json"))
-            if (
-                isinstance(previous, dict)
-                and previous.get("busy") is False
-                and own.is_dir()
-                and not own.is_symlink()
-            ):
+            if isinstance(previous, dict) and previous.get("busy") is False and own.is_dir() and not own.is_symlink():
                 said = previous
         if not said:
             _all_away(root, own)
@@ -944,15 +865,10 @@ def take(
                 }
                 & files.keys()
             ):
-                more = _python(
-                    root, own, files, python, said, own.with_name(f"{own.name}.env")
-                )
+                more = _python(root, own, files, python, said, own.with_name(f"{own.name}.env"))
                 paths.append(more.pop("PATH"))
                 env |= more
-            if (
-                not receiver
-                and {b"pnpm-lock.yaml", b"package-lock.json"} & files.keys()
-            ):
+            if not receiver and {b"pnpm-lock.yaml", b"package-lock.json"} & files.keys():
                 more = _node(root, own, files, said, own.with_name(f"{own.name}.bin"))
                 if path := more.pop("PATH", ""):
                     paths.append(path)
@@ -994,9 +910,7 @@ def take(
                     subprocess.SubprocessError,
                 ) as error:
                     good = False
-                    print(
-                        f"harness run: discarding packages ({error})", file=sys.stderr
-                    )
+                    print(f"harness run: discarding packages ({error})", file=sys.stderr)
             _away(root, temp)
             if had is None:
                 _away(root, own.parent)

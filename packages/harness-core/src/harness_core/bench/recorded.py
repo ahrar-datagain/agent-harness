@@ -141,16 +141,10 @@ class _Reader:
             self.shown.append(Shown(name, at, said, ended, whose))
 
     def claude(self, raw: bytes) -> None:
-        if b'"type":"assistant"' not in raw or not (
-            b'"type":"tool_use"' in raw or b'"type":"text"' in raw
-        ):
+        if b'"type":"assistant"' not in raw or not (b'"type":"tool_use"' in raw or b'"type":"text"' in raw):
             return
         line = json.loads(raw)
-        if (
-            line.get("type") != "assistant"
-            or line.get("isSidechain")
-            or line.get("isApiErrorMessage")
-        ):
+        if line.get("type") != "assistant" or line.get("isSidechain") or line.get("isApiErrorMessage"):
             return
         at, message = when(line["timestamp"]), line["message"]
         whose = str(table_of(line.get("forkedFrom")).get("sessionId") or "")
@@ -187,18 +181,14 @@ class _Reader:
                 did = _called("Bash", {"command": " ".join(words)}, self.clean)
                 self.step(name, at, did, folder, "")
             case "McpToolCall":
-                did = _called(
-                    str(item.get("tool")), table_of(item.get("arguments")), self.clean
-                )
+                did = _called(str(item.get("tool")), table_of(item.get("arguments")), self.clean)
                 self.step(name, at, did, folder, "")
             case "FileChange":
                 changed = ", ".join(item.get("changes") or {})
                 self.step(name, at, f"Edit: {cut(changed, 300)}", folder, "")
             case "Extension":
                 asked = item.get("query") or item.get("kind")
-                self.step(
-                    name, at, f"web: {cut(self.clean(str(asked)), 160)}", folder, ""
-                )
+                self.step(name, at, f"web: {cut(self.clean(str(asked)), 160)}", folder, "")
             case "SubAgentActivity":
                 did = f"helper: {cut(item.get('kind'), 60)}"
                 self.step(name, at, did, folder, "")
@@ -222,7 +212,7 @@ class _Reader:
         asked = {key.lower(): value for key, value in table_of(given).items()}
         match kind:
             case "command_execution":
-                did = _called("Bash", {"command": given, "description": title}, self.clean)  # fmt: skip
+                did = _called("Bash", {"command": given, "description": title}, self.clean)
             case "file_change":
                 did = _called("Edit", {"file_path": file}, self.clean)
             case "file_search":
@@ -241,7 +231,7 @@ def of_t3(thread: str, rows: Sequence[others.Row], since: float) -> Read:
     if _clean is None:
         start()
     assert _clean is not None
-    last = {row[4]: row[0] for row in rows if row[1] == others.MESSAGE and row[5] == "completed"}  # fmt: skip
+    last = {row[4]: row[0] for row in rows if row[1] == others.MESSAGE and row[5] == "completed"}
     reader = _Reader(Task("", thread, False, 0, 0, since), _clean)
     for row in rows:
         with suppress(ValueError, LookupError, TypeError, AttributeError):
@@ -249,9 +239,7 @@ def of_t3(thread: str, rows: Sequence[others.Row], since: float) -> Read:
     return Read(reader.task, 0, reader.steps, reader.shown)
 
 
-def _lines(
-    stream: IO[bytes] | zstd.ZstdFile, task: Task
-) -> Iterator[tuple[int, bytes]]:
+def _lines(stream: IO[bytes] | zstd.ZstdFile, task: Task) -> Iterator[tuple[int, bytes]]:
     if task.begin:
         stream.seek(task.begin - 1)
         stream.readline()
@@ -272,22 +260,22 @@ def _said(raw: bytes, codex: bool) -> tuple[float, list[str]]:
         return when(line["timestamp"]), [_text(line["payload"]["item"].get("content"))]
     told = table_of(line.get("message")).get("content") or line.get("content")
     told = told or table_of(line.get("attachment")).get("prompt")
-    said = [told] if isinstance(told, str) else [str(x.get("text") or "") for x in items_of(told)]  # fmt: skip
+    said = [told] if isinstance(told, str) else [str(x.get("text") or "") for x in items_of(told)]
     return when(line["timestamp"]), said
 
 
 def find(sought: Sought) -> str:
-    marks = (b'"UserMessage"',) if sought.codex else (b'"type":"user"', b'"queue-operation"', b'"queued_command"')  # fmt: skip
+    marks = (b'"UserMessage"',) if sought.codex else (b'"type":"user"', b'"queue-operation"', b'"queued_command"')
     path = Path(sought.path)
     with suppress(FileNotFoundError, zstd.ZstdError, EOFError):
         with zstd.open(path) if path.suffix == ".zst" else path.open("rb") as stream:
             stream.seek(sought.begin)
             for raw in stream:
-                if len(raw) > _HUGE or b'"tool_use_id"' in raw or not any(one in raw for one in marks):  # fmt: skip
+                if len(raw) > _HUGE or b'"tool_use_id"' in raw or not any(one in raw for one in marks):
                     continue
                 with suppress(ValueError, LookupError, TypeError, AttributeError):
                     at, said = _said(raw, sought.codex)
-                    for typed, thread in (x for text in said for x in _typed.get(start_of(text), ())):  # fmt: skip
+                    for typed, thread in (x for text in said for x in _typed.get(start_of(text), ())):
                         if abs(typed - at) < _NEAR_S:
                             return thread
     return ""

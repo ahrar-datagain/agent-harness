@@ -24,7 +24,16 @@ SCREEN: Final = "dashboard"
 WAITS_S: Final = 600
 OVER_S: Final = 14 * 86_400
 APP: Final = "https://app.colophon.here"
-_FIELDS: Final = {"summary": "the title", "description": "the text", "due": "the day by which it is due", "due_at": "the day by which it is due", "priority": "how urgent it is", "assignee": "who is responsible", "context": "how it stands", "work": "the list of steps and outcomes"}  # fmt: skip
+_FIELDS: Final = {
+    "summary": "the title",
+    "description": "the text",
+    "due": "the day by which it is due",
+    "due_at": "the day by which it is due",
+    "priority": "how urgent it is",
+    "assignee": "who is responsible",
+    "context": "how it stands",
+    "work": "the list of steps and outcomes",
+}
 _LETTERS: Final = 6000
 
 
@@ -37,7 +46,14 @@ def follow(cursor: str) -> subprocess.Popen[str]:
     if not exe:
         raise HarnessError("colophon_not_installed")
     after = ["--after", cursor] if cursor else []
-    return subprocess.Popen([exe, "changes", *after, "--follow", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)  # fmt: skip
+    return subprocess.Popen(
+        [exe, "changes", *after, "--follow", "--json"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
 
 
 def by_a_person(page: Row) -> bool:
@@ -50,33 +66,33 @@ def _row(said: object) -> Row:
 
 def _quoted(text: str) -> str:
     text = text.strip()
-    return text if len(text) <= _LETTERS else f"{text[:_LETTERS]}… (the rest stands in the ticket)"  # fmt: skip
+    return text if len(text) <= _LETTERS else f"{text[:_LETTERS]}… (the rest stands in the ticket)"
 
 
 def _comment(change: Row) -> str:
-    row: Row = colophon_tickets.call(["issue", "view", change["issue"]["key"], "--json"])  # fmt: skip
+    row: Row = colophon_tickets.call(["issue", "view", change["issue"]["key"], "--json"])
     at = colophon_tickets.ticket_time(change["at"])
     rows: list[Row] = row.get("comments", {}).get("items", [])
-    near = [(abs(colophon_tickets.ticket_time(str(one.get(name) or "")) - at), one) for one in rows for name in ("edited_at", "created_at") if one.get(name)]  # fmt: skip
+    near = [(abs(colophon_tickets.ticket_time(str(one.get(name) or "")) - at), one) for one in rows for name in ("edited_at", "created_at") if one.get(name)]
     best = min(near, key=lambda one: one[0], default=None)
     return _quoted(str(best[1].get("body") or "")) if best and best[0] <= 5 else ""
 
 
 def _answer(change: Row) -> str:
     key = change["issue"]["key"]
-    found: Any = colophon_tickets.call(["decision", "list", "--issue", key, "--state", "answered", "--json"])  # fmt: skip
+    found: Any = colophon_tickets.call(["decision", "list", "--issue", key, "--state", "answered", "--json"])
     rows = cast(
         list[Row],
         found if isinstance(found, list) else _row(found).get("decisions", []),
     )
     at = colophon_tickets.ticket_time(change["at"])
-    rows = [one for one in rows if one.get("answered_at") and abs(colophon_tickets.ticket_time(one["answered_at"]) - at) <= 5] or rows[:1]  # fmt: skip
-    return "\n".join(_quoted(f"Question: {one.get('question', '')}\nAnswer: {_said(one.get('answer'))}") for one in rows[:1])  # fmt: skip
+    rows = [one for one in rows if one.get("answered_at") and abs(colophon_tickets.ticket_time(one["answered_at"]) - at) <= 5] or rows[:1]
+    return "\n".join(_quoted(f"Question: {one.get('question', '')}\nAnswer: {_said(one.get('answer'))}") for one in rows[:1])
 
 
 def _said(answer: object) -> str:
     if isinstance(answer, Mapping):
-        parts = [str(value) for value in answer.values() if value and not isinstance(value, (dict, list))]  # fmt: skip # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        parts = [str(value) for value in answer.values() if value and not isinstance(value, (dict, list))]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         return " · ".join(parts)
     return str(answer or "")
 
@@ -95,7 +111,7 @@ def _fields(change: Row) -> str:
                 elif not was:
                     out.append(f'added "{title}" to the list')
                 elif was.get("state") != is_.get("state"):
-                    out.append(f'set "{title}" to {str(is_["state"]).replace("_", " ")}')  # fmt: skip
+                    out.append(f'set "{title}" to {str(is_["state"]).replace("_", " ")}')
                 elif was.get("title") != is_.get("title"):
                     out.append(f'renamed "{was.get("title")}" to "{title}"')
         elif name in _FIELDS:
@@ -107,19 +123,19 @@ def _fields(change: Row) -> str:
 
 
 def _written(change: Row) -> list[str]:
-    page: Row = colophon_tickets.call(["context", "view", change["issue"]["key"], "--json"])  # fmt: skip
+    page: Row = colophon_tickets.call(["context", "view", change["issue"]["key"], "--json"])
     past: list[Row] = page.get("history") or []
     rows = {int(one["issue_version"]): _row(one.get("context")) for one in past}
     here: Row = rows.get(change["version"], {})
-    before: Row = rows.get(max((v for v in rows if v < change["version"]), default=-1), {})  # fmt: skip
+    before: Row = rows.get(max((v for v in rows if v < change["version"]), default=-1), {})
     found: list[str] = []
     for name, text in here.items():
-        if not isinstance(text, str) or name in ("updated_at", "contributor") or text == before.get(name):  # fmt: skip
+        if not isinstance(text, str) or name in ("updated_at", "contributor") or text == before.get(name):
             continue
         old = {*str(before.get(name) or "").splitlines()}
         new = [line for line in text.splitlines() if line.strip() and line not in old]
         if new and not all(ticket_shows.SIGN in line for line in new):
-            found.append(f"wrote under {name.replace('_', ' ')}: {_quoted(' '.join(new))}")  # fmt: skip
+            found.append(f"wrote under {name.replace('_', ' ')}: {_quoted(' '.join(new))}")
     return found
 
 
@@ -146,16 +162,12 @@ def _name(status: object) -> str:
 def starts(change: Row) -> bool:
     issue = _row(change.get("issue"))
     before = str(_row(_row(change.get("changes")).get("status")).get("from") or "")
-    return change["kind"] == "transitioned" and issue.get("status_category") == "in_progress" and ("todo" in before or "to_do" in before or "backlog" in before)  # fmt: skip
+    return change["kind"] == "transitioned" and issue.get("status_category") == "in_progress" and ("todo" in before or "to_do" in before or "backlog" in before)
 
 
-def heard(change: Row, projects: Collection[str], user: str = "", *, late: bool = False) -> Row | None:  # fmt: skip
+def heard(change: Row, projects: Collection[str], user: str = "", *, late: bool = False) -> Row | None:
     issue = _row(change.get("issue"))
-    if (
-        change.get("via") != SCREEN
-        or not issue
-        or change.get("project") not in projects
-    ):
+    if change.get("via") != SCREEN or not issue or change.get("project") not in projects:
         return None
     try:
         text = words(change)
@@ -179,7 +191,7 @@ def heard(change: Row, projects: Collection[str], user: str = "", *, late: bool 
 
 def _message(one: Row) -> str:
     said = one["text"]
-    verb = {"commented": "wrote in", "comment_edited": "changed a comment in", "decision_answered": "answered in"}.get(one["kind"], "changed")  # fmt: skip
+    verb = {"commented": "wrote in", "comment_edited": "changed a comment in", "decision_answered": "answered in"}.get(one["kind"], "changed")
     whose = (
         "They are your user, so it counts like a word in this conversation"
         if one.get("user")
@@ -192,20 +204,22 @@ def _message(one: Row) -> str:
     )
 
 
-def to(state: Path, world: desk.World, who: Sequence[Address], one: Row, now: float) -> list[str]:  # fmt: skip
+def to(state: Path, world: desk.World, who: Sequence[Address], one: Row, now: float) -> list[str]:
     return hands(state, world, who, f"{part(one)} {one['text']}", _message(one), now)
 
 
-def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float) -> list[str]:  # fmt: skip
+def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float) -> list[str]:
     ids: list[str] = []
     rows: list[kept_messages.Kept] = []
     for address_ in who:
         ids.append(neighbours_list.digest([what, *address_])[:6])
         machine, thread = threads.follow(world.moves, address_)
-        rows.append(kept_messages.Kept(ids[-1], "", machine, thread, kept_messages._digest(text), text, now, now, 0, kept_messages.OPEN, "", kept_messages.LATE))  # fmt: skip # pyright: ignore[reportPrivateUsage]
+        rows.append(
+            kept_messages.Kept(ids[-1], "", machine, thread, kept_messages._digest(text), text, now, now, 0, kept_messages.OPEN, "", kept_messages.LATE)  # pyright: ignore[reportPrivateUsage]
+        )
     if rows:
         with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
-            known = {row[0] for row in db.execute("SELECT id FROM kept_out WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}  # fmt: skip
+            known = {row[0] for row in db.execute("SELECT id FROM kept_out WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}
             for row in rows:
                 if row.id not in known:
                     kept_messages._insert(db, row)  # pyright: ignore[reportPrivateUsage]
@@ -216,12 +230,10 @@ def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, tex
 def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
     said = " ".join(one["text"].split())
     person = "Your user" if one.get("user") else one["person"]
-    head = f"{person} wants {one['key']} to start now ({address(one['key'])})" if one["wanted"] else f"{person} said in {one['key']} ({address(one['key'])})"  # fmt: skip
+    head = f"{person} wants {one['key']} to start now ({address(one['key'])})" if one["wanted"] else f"{person} said in {one['key']} ({address(one['key'])})"
     forward = "With captains, forward to the responsible captain now."
     if one["wanted"]:
-        actions = (
-            f"{forward} Without captains, who takes it? Your answer goes in the ticket."
-        )
+        actions = f"{forward} Without captains, who takes it? Your answer goes in the ticket."
         head = older.cut(head, desk.LETTERS - len(actions) - 2)
         text = f"{head}. {actions} {why}"
     else:
@@ -233,7 +245,7 @@ def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
                 why = summary
         room = max(0, available - len(why))
         text = f'{head}: "{said[:room]}{"…" * (len(said) > room)}" {why}'
-    return who_hears.matter(state, part(one), one["key"], text[: desk.LETTERS], kind=desk.WORD, folder=folder)  # fmt: skip
+    return who_hears.matter(state, part(one), one["key"], text[: desk.LETTERS], kind=desk.WORD, folder=folder)
 
 
 def part(one: Row) -> str:
@@ -246,28 +258,28 @@ def answered(world: desk.World, one: Row) -> str:
     return next((said for ask in asks if (said := world.mark(ask.id).said)), "")
 
 
-def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str, Sequence[Address]], places: Mapping[str, Collection[str]], now: float) -> bool:  # fmt: skip
+def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str, Sequence[Address]], places: Mapping[str, Collection[str]], now: float) -> bool:
     before = neighbours_list.digest([all_])
     folders = older.repositories(state)
     sent = [id_ for one in all_.values() for id_ in one.get("sent", ())]
     ways = _how(state, sent)
     for name in list(all_):
         one = all_[name]
-        folder = next((folders[repo] for repo in places.get(one["key"], ()) if repo in folders), None)  # fmt: skip
+        folder = next((folders[repo] for repo in places.get(one["key"], ()) if repo in folders), None)
         if "sent" not in one and not one.get("lead"):
-            if there := [] if one["wanted"] and not one["text"] else [*who.get(one["key"], ())][-3:]:  # fmt: skip
+            if there := [] if one["wanted"] and not one["text"] else [*who.get(one["key"], ())][-3:]:
                 one["sent"] = to(state, world, there, one, now)
             else:
                 one["lead"] = to_lead(state, one, "Nobody works on it.", folder)
                 one["tried"] = now
         elif not one.get("lead") and one.get("sent"):
             stands = [ways.get(id_, (kept_messages.BACK, "")) for id_ in one["sent"]]
-            if any(how in (kept_messages.GIVEN, kept_messages.ARRIVED) for how, _ in stands):  # fmt: skip
+            if any(how in (kept_messages.GIVEN, kept_messages.ARRIVED) for how, _ in stands):
                 one.setdefault("came", now)
                 one["over"] = True
-            elif all(how in (kept_messages.BACK, kept_messages.CANNOT) for how, _ in stands) or now - one["at"] >= WAITS_S:  # fmt: skip
+            elif all(how in (kept_messages.BACK, kept_messages.CANNOT) for how, _ in stands) or now - one["at"] >= WAITS_S:
                 why = next((why for _, why in stands if why), "")
-                one["lead"] = to_lead(state, one, f"Whoever works on it hasn't got it{f': {why}' * bool(why)}.", folder)  # fmt: skip
+                one["lead"] = to_lead(state, one, f"Whoever works on it hasn't got it{f': {why}' * bool(why)}.", folder)
         elif "lead" in one and not one["lead"] and now - one.get("tried", 0) >= WAITS_S:
             one["lead"] = to_lead(state, one, "Nobody works on it.", folder)
             one["tried"] = now
@@ -281,5 +293,5 @@ def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str,
 def _how(state: Path, ids: Collection[str]) -> dict[str, tuple[str, str]]:
     if not ids:
         return {}
-    rows = kept_messages._rows(state, "id IN (SELECT value FROM json_each(?))", json.dumps(sorted(ids)))  # fmt: skip # pyright: ignore[reportPrivateUsage]
+    rows = kept_messages._rows(state, "id IN (SELECT value FROM json_each(?))", json.dumps(sorted(ids)))  # pyright: ignore[reportPrivateUsage]
     return {row.id: (row.how, row.why) for row in rows}

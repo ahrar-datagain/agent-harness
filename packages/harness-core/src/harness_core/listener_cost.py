@@ -36,9 +36,7 @@ def _thread() -> tuple[str, float]:
     if Path(os.fsdecode(cmd[0])).name != "t3" or b"serve" not in cmd:
         raise ValueError("not the T3 server")
     row = (proc / "task" / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()
-    return f"{pid}:{int(row[19])}", (int(row[11]) + int(row[12])) / os.sysconf(
-        "SC_CLK_TCK"
-    )
+    return f"{pid}:{int(row[19])}", (int(row[11]) + int(row[12])) / os.sysconf("SC_CLK_TCK")
 
 
 def used_ms(pid: int) -> float:
@@ -66,11 +64,7 @@ def measured(old: Row) -> Row:
     points: list[list[float]] = []
     with suppress(TypeError, ValueError, LookupError):
         if old.get("id") == identity and 0 < now - old["ticks"][-1][0] <= 120:
-            points = [
-                [at, used]
-                for at, used in old["ticks"]
-                if 0 < now - at <= T3_WINDOW and 0 <= used <= seconds
-            ]
+            points = [[at, used] for at, used in old["ticks"] if 0 < now - at <= T3_WINDOW and 0 <= used <= seconds]
     points.append([now, seconds])
     result: Row = {"id": identity, "ticks": points, "at": time.time()}
     elapsed = now - points[0][0]
@@ -86,7 +80,7 @@ def locked(proc: Path, shared: int) -> set[int]:
         words = line.split()
         if len(words) != 8 or words[3] != "READ" or not words[5].endswith(f":{shared}"):
             continue
-        if int(words[6]) <= _READS[1] and int(words[7].replace("EOF", "999")) >= _READS[0]:  # fmt: skip
+        if int(words[6]) <= _READS[1] and int(words[7].replace("EOF", "999")) >= _READS[0]:
             found.add(int(words[4]))
     return found
 
@@ -111,9 +105,7 @@ def pressure(state: Path, *, readers: bool = False) -> Row:
     reply: Row = {}
     current = False
     with suppress(OSError, ValueError, TypeError, LookupError):
-        current = (
-            0 <= time.time() - sample["at"] <= 120 and sample["id"] == _thread()[0]
-        )
+        current = 0 <= time.time() - sample["at"] <= 120 and sample["id"] == _thread()[0]
         if current and 0 <= sample["main"] <= 100:
             reply.update(t3_main=sample["main"], t3_at=sample["at"])
     with suppress(OSError, ValueError, TypeError, LookupError, AttributeError):
@@ -123,11 +115,7 @@ def pressure(state: Path, *, readers: bool = False) -> Row:
             seen = _still_reading(sample["readers"]) if sample.get("readers") else []
             if seen:
                 first = min(row[0] for row in seen)
-                reply["longest"] = [
-                    {"name": name, "pid": pid, "since": since}
-                    for since, name, pid in seen
-                    if since == first
-                ]
+                reply["longest"] = [{"name": name, "pid": pid, "since": since} for since, name, pid in seen if since == first]
                 reply["observed"] = sample["at"]
     return reply
 
@@ -185,11 +173,11 @@ def looks(row: Row) -> tuple[int, dict[str, int]]:
 def per_step(rows: list[Row]) -> tuple[float, float, int]:
     steps = sum(row["steps"] for row in rows)
     each = max(steps, 1)
-    return sum(row["ms"] for row in rows) / each, sum(row["waited"] for row in rows) / each, steps  # fmt: skip
+    return sum(row["ms"] for row in rows) / each, sum(row["waited"] for row in rows) / each, steps
 
 
 def said(state: Path, last: int = 24) -> str:
     ms, waited, steps = per_step([*cost(state).values()][-last:])
     if not steps:
         return ""
-    return f"Our own checks: {ms:.1f} ms of processor and {waited:.1f} ms of waiting for each step of an agent ({steps:,} steps)"  # fmt: skip
+    return f"Our own checks: {ms:.1f} ms of processor and {waited:.1f} ms of waiting for each step of an agent ({steps:,} steps)"

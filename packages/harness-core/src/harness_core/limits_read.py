@@ -27,23 +27,14 @@ def _asked(file: Path) -> dict[str, float]:
     with suppress(HarnessError):
         last: object = files.read_state(file, default={})
         if isinstance(last, dict):
-            return {
-                k: float(v)
-                for k, v in cast(dict[str, object], last).items()
-                if isinstance(v, (int, float))
-            }
+            return {k: float(v) for k, v in cast(dict[str, object], last).items() if isinstance(v, (int, float))}
     return {}
 
 
-def _readings(
-    catalog: Catalog, instances: Collection[str], state: Path
-) -> dict[str, float]:
+def _readings(catalog: Catalog, instances: Collection[str], state: Path) -> dict[str, float]:
     asked = _asked(state / _FILE)
     found = {one: read_at(catalog, one) for one in instances}
-    return {
-        one: 0.0 if at == asked.get("failed:" + one) else at
-        for one, at in found.items()
-    }
+    return {one: 0.0 if at == asked.get("failed:" + one) else at for one, at in found.items()}
 
 
 def _failed(state: Path, old: Mapping[str, float]) -> None:
@@ -54,9 +45,7 @@ def _failed(state: Path, old: Mapping[str, float]) -> None:
         files.atomic_write(file, json.dumps(kept).encode())
 
 
-def said(
-    catalog: Catalog, instances: Collection[str], *, state: Path | None = None
-) -> dict[str, Any]:
+def said(catalog: Catalog, instances: Collection[str], *, state: Path | None = None) -> dict[str, Any]:
     from harness_core import roster_advice
 
     capacity = {i: roster_advice.measured(catalog, i) for i in instances}
@@ -80,7 +69,7 @@ def said(
     }
 
 
-def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, float] | None = None, below: float = 100, *, age: float = OLD_S) -> Catalog:  # fmt: skip
+def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, float] | None = None, below: float = 100, *, age: float = OLD_S) -> Catalog:
     now, old = catalog.now.timestamp(), dict[str, float]()
     resets: dict[str, float] = {}
     for one in catalog.ready():
@@ -89,14 +78,9 @@ def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, floa
         usage = catalog.usage_limits(one) or {}
         at, windows = read_at(catalog, one), usage.get("windows", ())
         retry = not windows or usage.get("unavailable") or usage.get("needs_access")
-        full = empty is not None and (at <= empty.get(one, 0.0) or any(its["usedPercent"] >= below for its in windows))  # fmt: skip
+        full = empty is not None and (at <= empty.get(one, 0.0) or any(its["usedPercent"] >= below for its in windows))
         reset = max(
-            (
-                when
-                for row in windows
-                if row.get("resetsAt")
-                and (when := datetime.fromisoformat(row["resetsAt"]).timestamp()) <= now
-            ),
+            (when for row in windows if row.get("resetsAt") and (when := datetime.fromisoformat(row["resetsAt"]).timestamp()) <= now),
             default=0.0,
         )
         if reset:
@@ -131,19 +115,13 @@ def grant(state: Path, ask: dict[str, Any]) -> dict[str, Any]:
     with neighbours.writing(state, 1) as db:
         now = time.time()
         last = migration_view.kept(db, "limits_minute").get("limits_minute", {})
-        granted = [
-            one
-            for one in PROVIDERS
-            if one in ask["providers"] and now - last.get(one, 0.0) >= 60
-        ]
+        granted = [one for one in PROVIDERS if one in ask["providers"] and now - last.get(one, 0.0) >= 60]
         if granted:
-            neighbours_list.keep(
-                db, now, limits_minute=last | dict.fromkeys(granted, now)
-            )
+            neighbours_list.keep(db, now, limits_minute=last | dict.fromkeys(granted, now))
     return {"ok": True, "providers": granted}
 
 
-def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, resets: Mapping[str, float]) -> list[str]:  # fmt: skip
+def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, resets: Mapping[str, float]) -> list[str]:
     from harness_core import handed, machines, neighbours
 
     file = config.ensure_state_dir(config.state) / _FILE
@@ -168,11 +146,9 @@ def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, reset
         files.exclusive_lock(file.with_suffix(".lock"), timeout_s=0),
     ):
         asked = _asked(file)
-        due = [
-            one for one in names if one in result["providers"] and eligible(asked, one)
-        ]
+        due = [one for one in names if one in result["providers"] and eligible(asked, one)]
         if due:
-            files.atomic_write(file, json.dumps(asked | dict.fromkeys(due, now)).encode())  # fmt: skip
+            files.atomic_write(file, json.dumps(asked | dict.fromkeys(due, now)).encode())
         return due
     return []
 
@@ -200,11 +176,7 @@ def tend(config: paths.HarnessPaths) -> None:
         with suppress(OSError, ValueError, HarnessError):
             write_log.sample(state)
         with neighbours.opened(state) as db:
-            kept = (
-                migration_view.kept(db, "here", "offer", "last_agent", "counts")
-                if db
-                else {}
-            )
+            kept = migration_view.kept(db, "here", "offer", "last_agent", "counts") if db else {}
         if kept.get("here", {}).get("id", here) != here:
             return
         machine_fit.observe(config, time.time())
@@ -212,11 +184,7 @@ def tend(config: paths.HarnessPaths) -> None:
         peers = machines.load(config)
         receives = rules.reader_slots or (rules.take and peers)
         last = kept.get("last_agent")
-        recent = (
-            (peers and kept.get("counts", {}).get(here))
-            if last is None
-            else 0 <= time.time() - last <= 86400
-        )
+        recent = (peers and kept.get("counts", {}).get(here)) if last is None else 0 <= time.time() - last <= 86400
         if not receives and not recent:
             return
         snapshot = fresh(config, Catalog(), age=_RENEW_S)
@@ -224,13 +192,8 @@ def tend(config: paths.HarnessPaths) -> None:
         health = listener_cost.pressure(state)
         old_busy = offer.get("t3_main", 0) > listener_cost.T3_BUSY
         busy = health.get("t3_main", 0) > listener_cost.T3_BUSY
-        changed = old_busy != busy or (
-            busy
-            and health["t3_at"] - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S
-        )
-        if not changed and offer.get("read", {}) == _readings(
-            snapshot, snapshot.ready(), state
-        ):
+        changed = old_busy != busy or (busy and health["t3_at"] - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S)
+        if not changed and offer.get("read", {}) == _readings(snapshot, snapshot.ready(), state):
             return
         if not neighbours.switched_on():
             return

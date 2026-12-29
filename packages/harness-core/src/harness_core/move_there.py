@@ -97,12 +97,8 @@ def run_git(
         )
     except subprocess.TimeoutExpired:
         raise No(f"{repo.name}: git {verb} took too long.") from None
-    if scan and (
-        done.returncode or any(map(scan_problem, os.fsdecode(done.stderr).split("\n")))
-    ):
-        raise No(
-            f"{repo.name}: Git could not check all open files. Check folder access and required filters before moving."
-        )
+    if scan and (done.returncode or any(map(scan_problem, os.fsdecode(done.stderr).split("\n")))):
+        raise No(f"{repo.name}: Git could not check all open files. Check folder access and required filters before moving.")
     if check and done.returncode:
         error = done.stderr.decode(errors="surrogateescape").strip()
         why = (error.splitlines() or ["no reason given"])[-1]
@@ -142,8 +138,8 @@ def t3_home(given: str, home: Path) -> Path:
     own = mine = home.resolve()
     with contextlib.suppress(KeyError):
         own = Path(pwd.getpwuid(os.geteuid()).pw_dir).resolve()
-    if mine != own and not (place.is_absolute() and place.resolve().is_relative_to(mine)):  # fmt: skip
-        raise No("This HOME is a trial, and T3CODE_HOME leads to a T3 outside of it. Unset T3CODE_HOME.")  # fmt: skip
+    if mine != own and not (place.is_absolute() and place.resolve().is_relative_to(mine)):
+        raise No("This HOME is a trial, and T3CODE_HOME leads to a T3 outside of it. Unset T3CODE_HOME.")
     return place
 
 
@@ -217,9 +213,7 @@ def _key(place: Path) -> str:
 def _asked(sql: str, *values: object) -> list[tuple[Any, ...]] | None:
     store = _t3() / "userdata/statev2.sqlite"
     try:
-        with contextlib.closing(
-            sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True, timeout=5)
-        ) as db:
+        with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
             return db.execute(sql, values).fetchall()
     except sqlite3.Error:
         return None
@@ -268,9 +262,7 @@ def _away(path: Path) -> None:
 
 
 def _projects() -> list[tuple[str, str, str]]:
-    rows = _asked(
-        "SELECT project_id, workspace_root, title FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL"
-    )
+    rows = _asked("SELECT project_id, workspace_root, title FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL")
     if rows is None:
         raise No(f"T3's list of projects on {here()} can't be read.")
     return [(str(a), str(b), str(c)) for a, b, c in rows]
@@ -359,7 +351,7 @@ def running_t3() -> str:
             name = os.readlink(f"/proc/{pid}/exe")
         else:
             ask = ["ps", "-o", "comm=", "-p", str(pid)]
-            done = subprocess.run(ask, stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True)  # fmt: skip
+            done = subprocess.run(ask, stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True)
             name = done.stdout.decode(errors="replace").strip()
         if not name or name.endswith(" (deleted)"):
             return ""
@@ -389,18 +381,14 @@ def _reaches(environment: str) -> bool:
             timeout=20,
         )
         linked = json.loads(done.stdout)
-        return any(
-            one["environmentId"] == environment and one["access"] == "full-access"
-            for one in linked
-        )
+        return any(one["environmentId"] == environment and one["access"] == "full-access" for one in linked)
     except OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError:
         return False
 
 
 def asks(thread: str) -> bool:
     rows = _asked(
-        "SELECT 1 FROM orchestration_v2_projection_runtime_requests"
-        " WHERE thread_id = ? AND kind = 'user_input' AND status = 'pending'",
+        "SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id = ? AND kind = 'user_input' AND status = 'pending'",
         thread,
     )
     if rows is None:
@@ -457,11 +445,7 @@ def _about_repo(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _names(repo: Path) -> list[str]:
     rows = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
-    return [
-        one
-        for one in rows.splitlines()
-        if not one.split(" ", 1)[1].startswith(("refs/t3", f"{AREA}/"))
-    ]
+    return [one for one in rows.splitlines() if not one.split(" ", 1)[1].startswith(("refs/t3", f"{AREA}/"))]
 
 
 def _tip(repo: Path, ref: str) -> str:
@@ -589,9 +573,7 @@ def private_index(folder: Path) -> Generator[dict[str, str]]:
     index = Path(run_git(folder, "rev-parse", "--absolute-git-dir")) / "index"
     if not index.is_file(follow_symlinks=False):
         raise No(f"{folder.name}: Git's index could not be checked.")
-    with tempfile.TemporaryDirectory(
-        dir=index.parent, prefix="harness-move-"
-    ) as directory:
+    with tempfile.TemporaryDirectory(dir=index.parent, prefix="harness-move-") as directory:
         # With its time, or Git takes a file for unchanged that was written in the same second: https://git-scm.com/docs/racy-git
         own = Path(directory) / "index"
         shutil.copy2(index, own, follow_symlinks=False)
@@ -615,24 +597,15 @@ def may_have(repo: Path, row: Mapping[str, Any]) -> None:
         return
     base = run_git(repo, "merge-base", old, row["commit"], check=False)
     if base != old:
-        raise No(
-            f"{row['name']}: the branch {branch} on {here()} holds other work ({old[:10]})."
-        )
+        raise No(f"{row['name']}: the branch {branch} on {here()} holds other work ({old[:10]}).")
 
 
 def _threads_folder(project: Path) -> None:
     folder = moved(project)
     with _alone(_key(folder)):
         stands = os.path.lexists(folder)
-        if (
-            run_git(folder, "ls-files")
-            if is_repo(folder)
-            else stands and (not folder.is_dir() or any(folder.iterdir()))
-        ):
-            raise No(
-                f"{folder} on {here()} is something else than the empty folder for moved threads that "
-                "belongs there. Give it another name first."
-            )
+        if run_git(folder, "ls-files") if is_repo(folder) else stands and (not folder.is_dir() or any(folder.iterdir())):
+            raise No(f"{folder} on {here()} is something else than the empty folder for moved threads that belongs there. Give it another name first.")
         if not is_repo(folder):
             fresh = folder.with_name(f".{folder.name}.{secrets.token_hex(4)}")
             try:
@@ -660,20 +633,14 @@ def _title(project: Path) -> str:
 def _enter(folder: Path, title: str) -> None:
     argv = [t3_program(), "project", "add", str(folder), f"--title={title}"]
     try:
-        done = subprocess.run(
-            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60
-        )
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as error:
-        raise No(
-            f"T3 on {here()} did not take the project ({type(error).__name__})."
-        ) from None
+        raise No(f"T3 on {here()} did not take the project ({type(error).__name__}).") from None
     if done.returncode and not _project_id(folder, _projects()):
         raise No(f"T3 on {here()} did not take the project {title}.")
 
 
-def _note_place(
-    one: str, home: str, old: Iterable[Mapping[str, str]] = (), folder: Path = Path()
-) -> Path:
+def _note_place(one: str, home: str, old: Iterable[Mapping[str, str]] = (), folder: Path = Path()) -> Path:
     path = Path(one)
     for up in (way for row in old for way in (row["path"], row.get("real"))):
         if up and path.is_relative_to(up):
@@ -693,9 +660,7 @@ def _unpack_notes(stage: Path) -> None:
         packed.unlink()
 
 
-def _lay_notes(
-    note: Mapping[str, Any], stage: Path, folder: Path
-) -> list[dict[str, Any]]:
+def _lay_notes(note: Mapping[str, Any], stage: Path, folder: Path) -> list[dict[str, Any]]:
     move, told = note["move"], list[dict[str, Any]]()
     with _alone("notes"):
         for number, one in enumerate(note["notes"]):
@@ -765,9 +730,7 @@ def _drop(repo: Path, move: str, number: int, folder: Path | None) -> None:
         return
     if folder is not None and folder.exists():
         run_git(repo, "worktree", "remove", "--force", "--force", str(folder))
-    names = run_git(
-        repo, "for-each-ref", "--format=delete %(refname)", f"{AREA}/{move}/{number}/"
-    )
+    names = run_git(repo, "for-each-ref", "--format=delete %(refname)", f"{AREA}/{move}/{number}/")
     if names:
         run_git(repo, "update-ref", "--stdin", data=names + "\n")
 
@@ -891,9 +854,7 @@ def _link(thread: str) -> str:
     return f"https://app.t3.codes/threads/{_environment()}/{quote(thread, safe='')}"
 
 
-def _settle(
-    note: Mapping[str, Any], stage: Path, folder: Path, number: int
-) -> dict[str, Any]:
+def _settle(note: Mapping[str, Any], stage: Path, folder: Path, number: int) -> dict[str, Any]:
     row = note["repos"][number]
     repo, move = Path(row["home"]), note["move"]
     said = ""
@@ -919,9 +880,7 @@ def _settle(
     files = run_git(target, "status", "--porcelain", check=False).splitlines()
     return {
         "name": row["name"],
-        "branch": run_git(
-            target, "symbolic-ref", "--quiet", "--short", "HEAD", check=False
-        ),
+        "branch": run_git(target, "symbolic-ref", "--quiet", "--short", "HEAD", check=False),
         "commit": head,
         "open": len([one for one in files if not one.endswith(NOTE)]),
         "right": head == row["commit"],
@@ -947,9 +906,7 @@ def _give_branch(repo: Path, row: Mapping[str, Any], target: Path) -> str:
 
 def _share(project: Path, folder: Path, only_read: Sequence[str]) -> None:
     for entry in project.iterdir():
-        if entry.name in only_read or not (
-            entry.name == ".git" or (entry / ".git").exists()
-        ):
+        if entry.name in only_read or not (entry.name == ".git" or (entry / ".git").exists()):
             with contextlib.suppress(FileExistsError):
                 (folder / entry.name).symlink_to(entry)
 
@@ -992,10 +949,7 @@ def _ours(link: Path) -> bool:
     if not made:
         return False
     left = [read(one) for one in (state() / "moves").glob("*.json")]
-    return not goal.exists() or any(
-        one.get("stage") in ("gone", "done") and _is_at(one["folder"], goal)
-        for one in left
-    )
+    return not goal.exists() or any(one.get("stage") in ("gone", "done") and _is_at(one["folder"], goal) for one in left)
 
 
 def welcome(folder: Path) -> str:
@@ -1046,18 +1000,12 @@ def _finish(note: Mapping[str, Any]) -> str:
 
 def unfinished(folder: Path) -> dict[str, Any]:
     notes = (read(one / "note.json") for one in _waiting())
-    return next(
-        (one for one in notes if one and _is_for(one, folder)), dict[str, Any]()
-    )
+    return next((one for one in notes if one and _is_for(one, folder)), dict[str, Any]())
 
 
 def _waiting() -> list[Path]:
     try:
-        return [
-            one
-            for one in (state() / "arriving").iterdir()
-            if one.is_dir() and not _done(one.name).exists()
-        ]
+        return [one for one in (state() / "arriving").iterdir() if one.is_dir() and not _done(one.name).exists()]
     except OSError:
         return []
 
@@ -1076,22 +1024,12 @@ def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
     if not thread or thread in note.get("before", ()):
         return False
     branch = run_git(folder, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-    return (bool(branch) and branch == row["branch"]) or row["commit"] == run_git(
-        folder, "rev-parse", "HEAD", check=False
-    )
+    return (bool(branch) and branch == row["branch"]) or row["commit"] == run_git(folder, "rev-parse", "HEAD", check=False)
 
 
 def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
-    said = [
-        f"The old path {one['path']} does not lead to the new folder: {one['why']}"
-        for one in rows
-        if one.get("why")
-    ]
-    return said + [
-        f"The old path {one['path']} leads to the new folder as {one['at']}"
-        for one in rows
-        if one.get("at")
-    ]
+    said = [f"The old path {one['path']} does not lead to the new folder: {one['why']}" for one in rows if one.get("why")]
+    return said + [f"The old path {one['path']} leads to the new folder as {one['at']}" for one in rows if one.get("at")]
 
 
 def time_of(at: object) -> datetime | None:
@@ -1105,9 +1043,7 @@ def time_of(at: object) -> datetime | None:
 def _number(at: object, role: str, text: str) -> str:
     when = time_of(at)
     about = f"{when.timestamp():.3f}" if when else str(at)
-    return hashlib.sha256(
-        f"{about}\0{role}\0{text}".encode(errors="replace")
-    ).hexdigest()[:16]
+    return hashlib.sha256(f"{about}\0{role}\0{text}".encode(errors="replace")).hexdigest()[:16]
 
 
 def spoken(thread: str, until: float) -> dict[str, Any]:
@@ -1119,15 +1055,11 @@ def spoken(thread: str, until: float) -> dict[str, Any]:
         " FROM orchestration_v2_projection_threads WHERE thread_id = ? AND json_valid(payload_json)"
     )
     try:
-        with contextlib.closing(
-            sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True, timeout=5)
-        ) as db:
+        with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
             db.set_progress_handler(lambda: time.monotonic() > until, 10_000)
             db.execute("BEGIN")
             deleted, state = db.execute(entry, (thread,)).fetchone() or (True, "")
-            found["gone"] = (
-                "deleted" if deleted else "departed" if state == "departed" else ""
-            )
+            found["gone"] = "deleted" if deleted else "departed" if state == "departed" else ""
             for at, role, raw in db.execute(messages, (thread,)):
                 one = json.loads(raw)
                 if time.monotonic() > until:
@@ -1162,9 +1094,7 @@ def answers(rows: Iterable[tuple[str, object, str]]) -> list[tuple[datetime, int
         entries = [(place, text) for place, (_, _, text) in group]
         if role != "assistant" or any(text.startswith(_REPORTS) for _, text in entries):
             continue
-        found += [
-            (when, place, text) for place, text in entries if when and text.strip()
-        ]
+        found += [(when, place, text) for place, text in entries if when and text.strip()]
     return found
 
 
@@ -1184,10 +1114,7 @@ def _stood(told: Mapping[str, Any]) -> _Stood:
         thread,
     )
     if rows is None:
-        return _Stood(
-            "Go by the times in your conversation: T3 can put old messages behind your last answer, and which one that "
-            "is can't be read here."
-        )
+        return _Stood("Go by the times in your conversation: T3 can put old messages behind your last answer, and which one that is can't be read here.")
     said = [(str(role), at, str(text or "")) for role, at, text in rows]
     last = max(answers(said), default=None)
     known = time_of(told.get("last"))
@@ -1225,11 +1152,7 @@ def _unanswered(
     behind: int = 0,
 ) -> list[tuple[datetime, int, str]]:
     late = [
-        (when, place, text)
-        for place, (role, at, text) in enumerate(said, 1)
-        if role == "user"
-        and (when := time_of(at))
-        and (not last or (when, place) > last)
+        (when, place, text) for place, (role, at, text) in enumerate(said, 1) if role == "user" and (when := time_of(at)) and (not last or (when, place) > last)
     ]
     gone = [time_of(one) for one in told.get("withdrawn", ())]
     left: list[tuple[datetime, int, str]] = []
@@ -1249,19 +1172,11 @@ def _still_open(
     asked = _unanswered(told, said, last)
     if not asked:
         return ""
-    shown = "; ".join(
-        f"entry {place} of {_when(at)}: “{_cut(text, _ASKED)}”"
-        for at, place, text in asked[-_UNANSWERED:]
-    )
+    shown = "; ".join(f"entry {place} of {_when(at)}: “{_cut(text, _ASKED)}”" for at, place, text in asked[-_UNANSWERED:])
     some = f", the last {_UNANSWERED}" if len(asked) > _UNANSWERED else ""
     after = "after your last answer " if last else ""
-    return (
-        f"OPEN: {after}you were written to {len(asked)} time(s), and nobody has answered yet{some}: {shown}."
-        + (
-            ""
-            if told.get("last")
-            else " One that was taken back from the queue looks the same."
-        )
+    return f"OPEN: {after}you were written to {len(asked)} time(s), and nobody has answered yet{some}: {shown}." + (
+        "" if told.get("last") else " One that was taken back from the queue looks the same."
     )
 
 
@@ -1269,9 +1184,7 @@ def _cut(text: str, most: int) -> str:
     text = text.strip()
     if len(text) <= most:
         return text
-    return (
-        f"{text[:most]} […{len(text) - most} more characters stand in the conversation]"
-    )
+    return f"{text[:most]} […{len(text) - most} more characters stand in the conversation]"
 
 
 def _about_lead(lead: Mapping[str, Any]) -> str:
@@ -1282,21 +1195,12 @@ def _about_lead(lead: Mapping[str, Any]) -> str:
     if lead["why"]:
         return f"{said} Nobody can write to it: {lead['why']}. Report to whoever writes to you."
     if not lead.get("reached"):
-        return (
-            f"{said} You can't write to it either, as T3 here is not linked with its machine. Say in your last answer "
-            "what it has to know."
-        )
-    return (
-        f"{said} So write to it yourself with `t3_thread_send`, once you are finished or if you need something. It "
-        "hears your new address without you."
-    )
+        return f"{said} You can't write to it either, as T3 here is not linked with its machine. Say in your last answer what it has to know."
+    return f"{said} So write to it yourself with `t3_thread_send`, once you are finished or if you need something. It hears your new address without you."
 
 
 def hello(told: Mapping[str, Any]) -> str:
-    where = "; ".join(
-        f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
-        for one in told["repos"]
-    )
+    where = "; ".join(f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)" for one in told["repos"])
     where = printable(where)
     lead: Mapping[str, Any] = told.get("lead") or {}
     more = [one["said"] for one in told["repos"] if one["said"]]
@@ -1304,9 +1208,7 @@ def hello(told: Mapping[str, Any]) -> str:
     for one in told.get("laid", []):
         more.append(f"Your notes {one['from']} lie at {one['to']}.")
         if one["other"]:
-            more.append(
-                f"{one['other']} of these files were here already and are different. Yours lie in {one['beside']}."
-            )
+            more.append(f"{one['other']} of these files were here already and are different. Yours lie in {one['beside']}.")
     if kept := told.get("kept"):
         named = [f"{path} ({why})" for path, why in kept.items()]
         rest = len(named) - NAMED
@@ -1320,15 +1222,9 @@ def hello(told: Mapping[str, Any]) -> str:
     more += [f"{one}." for one in old_paths(told["paths"])]
     lists = " ".join(map(printable, more))
     if len(lists) > _LISTS:
-        lists = (
-            f"{lists[:_LISTS]} […this list was cut. All of it: {_done(told['move'])}]"
-        )
+        lists = f"{lists[:_LISTS]} […this list was cut. All of it: {_done(told['move'])}]"
     stood = _stood(told)
-    settle = (
-        ", call `t3_thread_organize` with `action: settle` (this thread was settled before it moved)"
-        if told.get("settled") and stood.same
-        else ""
-    )
+    settle = ", call `t3_thread_organize` with `action: settle` (this thread was settled before it moved)" if told.get("settled") and stood.same else ""
     about = " ".join(
         [
             f"You were moved from {told['from']} to {told.get('to') or here()}. Your code is here, complete: {where}.",
@@ -1429,18 +1325,14 @@ def _receive(job: Mapping[str, Any], folder: Path, source: IO[bytes]) -> None:
 
 def _whole(repo: Path, digest: str) -> None:
     if refs(repo) != digest:
-        raise No(
-            f"{repo.name}: the branches changed while they were copied. Try again."
-        )
+        raise No(f"{repo.name}: the branches changed while they were copied. Try again.")
     run_git(repo, "fsck", "--connectivity-only", "--no-dangling", "--no-progress")
 
 
 def _way_back(folder: Path, name: str, origin: str, many: bool) -> str:
     try:
         argv = ["ssh", "-oBatchMode=yes", "-oConnectTimeout=8", "--", name, "true"]
-        reached = subprocess.run(
-            argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=20
-        )
+        reached = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
     except OSError, subprocess.SubprocessError:
         return "no_ssh"
     if reached.returncode:

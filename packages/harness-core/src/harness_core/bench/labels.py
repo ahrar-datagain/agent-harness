@@ -42,18 +42,14 @@ def text(moment: dict[str, Any]) -> str:
     return f"EARLIER WORDS OF THE PERSON\n{before}\n\nLAST MESSAGE OF THE AGENT\n{shown or '(none)'}\n\nNEXT MESSAGE OF THE PERSON\n{moment['next'][:3000]}"
 
 
-def sort(moments: Sequence[dict[str, Any]]) -> tuple[dict[str, dict[str, str]], int, str]:  # fmt: skip
+def sort(moments: Sequence[dict[str, Any]]) -> tuple[dict[str, dict[str, str]], int, str]:
     got = asking.sort(SYSTEM, [(one["id"], text(one)) for one in moments], PACK)
-    labels = {
-        one: {key: str(said.get(key) or "")[:300] for key in ("kind", "quote", "why")}
-        for one, said in got.said.items()
-        if said.get("kind") in KINDS
-    }
+    labels = {one: {key: str(said.get(key) or "")[:300] for key in ("kind", "quote", "why")} for one, said in got.said.items() if said.get("kind") in KINDS}
     wrong = [
         (
             one["id"],
             f"Objection: {label['quote']}\nWhat it is about: {label['why']}\nThe whole message: {one['next'][:700]}",
-        )  # fmt: skip
+        )
         for one in moments
         if (label := labels.get(one["id"])) and label["kind"] == "A"
     ]
@@ -84,7 +80,7 @@ def label(state: Path) -> Labelled:
                 "UPDATE moments SET kind = :kind, about = :about, quote = :quote, why = :why WHERE id = :id",
                 [{"about": "", **row, "id": one} for one, row in labels.items()],
             )
-        done.update((one["project"], labels[one["id"]]["kind"]) for one in some if one["id"] in labels)  # fmt: skip
+        done.update((one["project"], labels[one["id"]]["kind"]) for one in some if one["id"] in labels)
         left -= len(labels)
         if not labels:
             break

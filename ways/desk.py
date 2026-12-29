@@ -30,9 +30,26 @@ t3(
 lead, helper, dispatch = "mcp:lead", "mcp:helper", "mcp:dispatch"
 neighbours_look.look(paths.resolve(), asked=())
 harness("1-empty", "desk", me=lead)
-harness("2-word", "desk", "say", "Which list comes first?", "--word", "Orders or prices?", "--until-then", "I do the orders", me=helper)  # fmt: skip
+harness("2-word", "desk", "say", "Which list comes first?", "--word", "Orders or prices?", "--until-then", "I do the orders", me=helper)
 asked = harness("3-asked", "desk", me=lead)
-harness("4-ready", "desk", "say", "The list of orders opens at once.", "--ready", "--asked", "Open the list within one second.", "--seen", "The list opened in 0.2 s at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "The list of orders is there at once.", me=helper)  # fmt: skip
+harness(
+    "4-ready",
+    "desk",
+    "say",
+    "The list of orders opens at once.",
+    "--ready",
+    "--asked",
+    "Open the list within one second.",
+    "--seen",
+    "The list opened in 0.2 s at 10:30.",
+    "--not-done",
+    "nothing",
+    "--different",
+    "nothing",
+    "--people",
+    "The list of orders is there at once.",
+    me=helper,
+)
 harness(
     "4-why",
     "desk",
@@ -47,11 +64,11 @@ harness("6-graph", "desk", "graph", me=lead)
 harness("6-graph", "desk", "graph", "ORDERS", me=lead)
 harness("6-graph", "desk", "graph", "--waits", me=lead)
 number = re.search(r"harness desk answer (\w+)", asked)
-harness("7-answer", "desk", "answer", number[1] if number else "none", "Orders first", me=lead)  # fmt: skip
+harness("7-answer", "desk", "answer", number[1] if number else "none", "Orders first", me=lead)
 harness("7-answer", "desk", me=helper)
 listed = harness("7-word", "desk", "open", "--words", "1", me=lead)
 word = re.search(r"^([0-9a-f]{4,64})\s", listed, re.MULTILINE)
-harness("7-word", "desk", "note", word[1] if word else "none", "--matter", "Show every delivery", "--to", helper, me=lead)  # fmt: skip
+harness("7-word", "desk", "note", word[1] if word else "none", "--matter", "Show every delivery", "--to", helper, me=lead)
 harness("8-take", "desk", "take", "ORDERS", me=lead)
 harness("8-take", "desk", me=lead)
 harness("8-take", "desk", "open", me=lead)
@@ -80,8 +97,27 @@ git("switch", "-qc", "prices")
 git("commit", "-qam", "Show the right prices")
 git("switch", "-q", "mine")
 git("merge", "--no-ff", "-qm", "Join prices", "prices")
-harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", "--people", "Each price in the list is the right one.", me=helper)  # fmt: skip
-harness("9-reader", "desk", "say", "--unit", "PRICES", "--people", "The price on the list now matches the price you pay.", me=helper)  # fmt: skip
+harness(
+    "9-reader",
+    "desk",
+    "say",
+    "The prices are right.",
+    "--ready",
+    "--unit",
+    "PRICES",
+    "--asked",
+    "Show the right prices.",
+    "--seen",
+    "All twenty prices in the list.",
+    "--not-done",
+    "nothing",
+    "--different",
+    "nothing",
+    "--people",
+    "Each price in the list is the right one.",
+    me=helper,
+)
+harness("9-reader", "desk", "say", "--unit", "PRICES", "--people", "The price on the list now matches the price you pay.", me=helper)
 harness("9-reader", "desk", me=lead)
 home = HOME / ".t3"
 (home / "userdata/settings.json").write_text("{}")
@@ -151,9 +187,9 @@ harness("9-reader", "readings", "--days", "1", me=lead)
 harness("9-mine", "desk", "mine", helper, me=dispatch)
 harness("9-mine", "desk", "mine", helper, "--yes", me=dispatch)
 harness("9-mine", "desk", me=lead)
-harness("9-orders", "desk", "say", "The order list shows the shop for each delivery.", me=helper)  # fmt: skip
+harness("9-orders", "desk", "say", "The order list shows the shop for each delivery.", me=helper)
 harness("9-orders", "desk", me=dispatch)
-harness("9-return", "desk", "say", "Deliveries are ready. I am back on shop orders.", "--to", lead, me=helper)  # fmt: skip
+harness("9-return", "desk", "say", "Deliveries are ready. I am back on shop orders.", "--to", lead, me=helper)
 harness("9-return", "desk", me=lead)
 
 
@@ -161,15 +197,15 @@ def out(*words: str) -> str:
     return subprocess.check_output(["git", *words], cwd=SHOP, text=True).strip()
 
 
-place = HOME / ".local/state/agent-harness/live" / out("rev-list", "--max-parents=0", "HEAD")[:16]  # fmt: skip
+place = HOME / ".local/state/agent-harness/live" / out("rev-list", "--max-parents=0", "HEAD")[:16]
 place.mkdir(parents=True, exist_ok=True, mode=0o700)
 runs: list[dict[str, object]] = []
 old = out("rev-parse", "HEAD")
-for n, title in enumerate(("SHOP-7 Open the list at once", "SHOP-7 Show the shop for each delivery", "Round the prices")):  # fmt: skip
+for n, title in enumerate(("SHOP-7 Open the list at once", "SHOP-7 Show the shop for each delivery", "Round the prices")):
     (SHOP / f"src/part{n}.py").write_text(f"PART = {n}\n")
     git("add", "--", f"src/part{n}.py")
     git("commit", "-qm", f"{title}\n\nOnly-with: SHOP-7")
-    runs.append({"id": f"{n}", "old": old, "new": (old := out("rev-parse", "HEAD")), "at": 1.8e9 + n * 9000, "state": "live", "seen_at": 1.8e9 + n * 9000})  # fmt: skip
+    runs.append({"id": f"{n}", "old": old, "new": (old := out("rev-parse", "HEAD")), "at": 1.8e9 + n * 9000, "state": "live", "seen_at": 1.8e9 + n * 9000})
 (place / "runs.json").write_text(json.dumps({"runs": runs}))
 (place / "runs.json").chmod(0o600)
 neighbours_look.look(paths.resolve(), asked=())
@@ -178,32 +214,77 @@ harness("9-wish", "desk", "graph", "SHOP-7", "--json", me=lead)
 
 
 def ago(minutes: int) -> str:
-    return (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")[:23] + "Z"  # fmt: skip
+    return (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")[:23] + "Z"
 
 
 table = "orchestration_v2_projection_"
 with sqlite3.connect(HOME / ".t3/userdata/statev2.sqlite") as db:
-    for name, title in (("quiet", "INVOICES · one page each"), ("busy", "STOCK · counted every night"), ("told", "RETURNS · with a reason")):  # fmt: skip
+    for name, title in (("quiet", "INVOICES · one page each"), ("busy", "STOCK · counted every night"), ("told", "RETURNS · with a reason")):
         id_ = f"mcp:{name}"
         about = {"id": id_, "projectId": "p", "title": title, "worktreePath": str(SHOP)}
-        put(db, f"{table}threads", thread_id=id_, project_id="p", title=title, payload_json=json.dumps(about))  # fmt: skip
-        put(db, f"{table}runs", run_id=f"run-{name}", thread_id=id_, ordinal=1, status="completed", requested_at=ago(30), completed_at=ago(20), payload_json=json.dumps({"startedAt": ago(30)}))  # fmt: skip
-        put(db, f"{table}messages", message_id=f"order-{name}", thread_id=id_, role="user", created_at=ago(30), updated_at=ago(30), payload_json=json.dumps({"text": "Look into it", "createdBy": "agent", "senderThreadId": lead}))  # fmt: skip
-        put(db, f"{table}messages", message_id=f"end-{name}", thread_id=id_, role="assistant", created_at=ago(20), updated_at=ago(20), payload_json=json.dumps({"text": "I will look **once more** tomorrow."}))  # fmt: skip
-    put(db, f"{table}provider_threads", provider_thread_id="talk", thread_id="mcp:busy", updated_at=ago(20), payload_json=json.dumps({"pendingBackgroundTasks": [{"taskId": "1"}]}))  # fmt: skip
-    put(db, f"{table}subagents", subagent_id="child", thread_id=lead, child_thread_id="mcp:told", status="completed", started_at=ago(30), completed_at=ago(20), updated_at=ago(20), completion_delivery_state="delivered", payload_json="{}")  # fmt: skip
+        put(db, f"{table}threads", thread_id=id_, project_id="p", title=title, payload_json=json.dumps(about))
+        put(
+            db,
+            f"{table}runs",
+            run_id=f"run-{name}",
+            thread_id=id_,
+            ordinal=1,
+            status="completed",
+            requested_at=ago(30),
+            completed_at=ago(20),
+            payload_json=json.dumps({"startedAt": ago(30)}),
+        )
+        put(
+            db,
+            f"{table}messages",
+            message_id=f"order-{name}",
+            thread_id=id_,
+            role="user",
+            created_at=ago(30),
+            updated_at=ago(30),
+            payload_json=json.dumps({"text": "Look into it", "createdBy": "agent", "senderThreadId": lead}),
+        )
+        put(
+            db,
+            f"{table}messages",
+            message_id=f"end-{name}",
+            thread_id=id_,
+            role="assistant",
+            created_at=ago(20),
+            updated_at=ago(20),
+            payload_json=json.dumps({"text": "I will look **once more** tomorrow."}),
+        )
+    put(
+        db,
+        f"{table}provider_threads",
+        provider_thread_id="talk",
+        thread_id="mcp:busy",
+        updated_at=ago(20),
+        payload_json=json.dumps({"pendingBackgroundTasks": [{"taskId": "1"}]}),
+    )
+    put(
+        db,
+        f"{table}subagents",
+        subagent_id="child",
+        thread_id=lead,
+        child_thread_id="mcp:told",
+        status="completed",
+        started_at=ago(30),
+        completed_at=ago(20),
+        updated_at=ago(20),
+        completion_delivery_state="delivered",
+        payload_json="{}",
+    )
 neighbours_look.look(paths.resolve(), asked=())
 harness("9-rests", "desk", me=lead)
 harness("9-rests", "desk", "graph", "--waits", me=lead)
 with sqlite3.connect(HOME / ".t3/userdata/statev2.sqlite") as db:
-    db.execute(
-        f"UPDATE {table}runs SET status = 'failed' WHERE thread_id = 'mcp:stock'"
-    )
+    db.execute(f"UPDATE {table}runs SET status = 'failed' WHERE thread_id = 'mcp:stock'")
 harness("subject", "desk", "take-over", "project", me=lead)
-harness("subject", "desk", "say", "--word", "Who chooses the boxes?", "--until-then", "I count them", me="mcp:boxes")  # fmt: skip
-harness("subject", "desk", "say", "I have the order list.", "--word", "Print the shop name?", "--until-then", "I lay out the labels", me="mcp:labels")  # fmt: skip
+harness("subject", "desk", "say", "--word", "Who chooses the boxes?", "--until-then", "I count them", me="mcp:boxes")
+harness("subject", "desk", "say", "I have the order list.", "--word", "Print the shop name?", "--until-then", "I lay out the labels", me="mcp:labels")
 question = harness("subject", "desk", me=dispatch)
 harness("subject", "desk", me=lead)
 number = re.search(r"harness desk answer (\w+)", question)
-harness("subject", "desk", "answer", number[1] if number else "none", "Yes, on every label.", me=dispatch)  # fmt: skip
+harness("subject", "desk", "answer", number[1] if number else "none", "Yes, on every label.", me=dispatch)
 harness("subject", "desk", me="mcp:labels")

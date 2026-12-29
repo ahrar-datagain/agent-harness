@@ -12,14 +12,10 @@ from harness_core.leak.repository import lines
 
 type At = tuple[str, str]
 COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
-_MENDS: Final = re.compile(
-    r"^Mends:[ \t]+([0-9a-f]{8}\b(?:[ \t,]+[0-9a-f]{8}\b)*)", re.M
-)
-_BACK: Final = re.compile(r"^This reverts commits? ((?:[0-9a-f]{7,64}\b(?:,? and |, )?)+)", re.M)  # fmt: skip
+_MENDS: Final = re.compile(r"^Mends:[ \t]+([0-9a-f]{8}\b(?:[ \t,]+[0-9a-f]{8}\b)*)", re.M)
+_BACK: Final = re.compile(r"^This reverts commits? ((?:[0-9a-f]{7,64}\b(?:,? and |, )?)+)", re.M)
 _DAYS_S: Final = 60 * 86_400
-_HEAD: Final = re.compile(
-    r"^\s*(?:export (?:default )?)?(?:pub )?(?:async )?(?:class|def|func|fn|function|interface|struct|trait|module|enum)\b"
-)
+_HEAD: Final = re.compile(r"^\s*(?:export (?:default )?)?(?:pub )?(?:async )?(?:class|def|func|fn|function|interface|struct|trait|module|enum)\b")
 _MOST: Final = 0.9
 _ENOUGH, _SHORT = 5, 11
 
@@ -41,9 +37,7 @@ def version(repo: Path) -> Version:
 class File:
     path: str
     text: list[str]
-    places: dict[str, list[tuple[int, int]]] = field(
-        default_factory=lambda: defaultdict(list)
-    )
+    places: dict[str, list[tuple[int, int]]] = field(default_factory=lambda: defaultdict(list))
 
     @classmethod
     def read(cls, path: str, text: str) -> File:
@@ -52,24 +46,14 @@ class File:
             for _, spans in reach.read(path, text).places:
                 for a, b in spans:
                     head = next(
-                        (
-                            line
-                            for line in one.text[a - 1 : b]
-                            if not line.lstrip().startswith("@")
-                        ),
+                        (line for line in one.text[a - 1 : b] if not line.lstrip().startswith("@")),
                         "",
                     )
                     if name := own_changes.place_in(path, head):
                         one.places[name].append((a, b))
         else:
-            heads = [
-                (i, own_changes.place_in(path, s))
-                for i, s in enumerate(one.text, 1)
-                if _HEAD.match(s)
-            ]
-            for (i, name), end in zip(
-                heads, [n - 1 for n, _ in heads[1:]] + [len(one.text)]
-            ):
+            heads = [(i, own_changes.place_in(path, s)) for i, s in enumerate(one.text, 1) if _HEAD.match(s)]
+            for (i, name), end in zip(heads, [n - 1 for n, _ in heads[1:]] + [len(one.text)]):
                 if name:
                     one.places[name].append((i, end))
         return one
@@ -98,7 +82,7 @@ def blobs(repo: Path, wanted: Iterable[At]) -> Generator[tuple[At, bytes]]:
 
 
 def contents(repo: Path, wanted: Iterable[At]) -> dict[At, File]:
-    return {at: File.read(at[1], body.decode(errors="replace")) for at, body in blobs(repo, wanted)}  # fmt: skip
+    return {at: File.read(at[1], body.decode(errors="replace")) for at, body in blobs(repo, wanted)}
 
 
 def names(repo: Path, rev: str) -> list[str]:
@@ -111,16 +95,26 @@ def named(path: str, there: Collection[str]) -> str:
         return path
     tail = "/" + path.rpartition("/")[2]
     its = [one for one in there if f"/{one}".endswith(tail)]
-    found = [one for one in its if f"/{one}".endswith("/" + path) or f"/{path}".endswith("/" + one)]  # fmt: skip
+    found = [one for one in its if f"/{one}".endswith("/" + path) or f"/{path}".endswith("/" + one)]
     return found[0] if len(found) == 1 else ""
 
 
-def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tuple[dict[str, str], set[str], set[str]]:  # fmt: skip
+def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tuple[dict[str, str], set[str], set[str]]:
     heads = sorted(set(tips) - {""})
     if not heads:
         return {}, set(), set()
     revisions = [*heads, *(["^" + skip] if skip else [])]
-    raw = parity.read(repo, "log", "--no-show-signature", "--stdin", "--grep=^Mends:", "--grep=^This reverts commits\\? ", f"--since=@{int(since)}", "--format=%H%n%B%x00", data=lines(revisions))  # fmt: skip
+    raw = parity.read(
+        repo,
+        "log",
+        "--no-show-signature",
+        "--stdin",
+        "--grep=^Mends:",
+        "--grep=^This reverts commits\\? ",
+        f"--since=@{int(since)}",
+        "--format=%H%n%B%x00",
+        data=lines(revisions),
+    )
     result: dict[str, str] = {}
     back, by = set[str](), set[str]()
     for block in raw.decode(errors="replace").split("\0"):
@@ -135,16 +129,16 @@ def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tup
 
 
 def mended(text: str) -> list[str]:
-    return [key for row in _MENDS.findall(text) for key in re.findall("[0-9a-f]{8}", row)]  # fmt: skip
+    return [key for row in _MENDS.findall(text) for key in re.findall("[0-9a-f]{8}", row)]
 
 
 def reverts(text: str) -> set[str]:
-    return {one for its in _BACK.findall(text) for one in re.findall("[0-9a-f]{7,64}", its)}  # fmt: skip
+    return {one for its in _BACK.findall(text) for one in re.findall("[0-9a-f]{7,64}", its)}
 
 
 def _brought(repo: Path, names: Collection[str]) -> set[str]:
     full = {*who_has.commits_of(repo, sorted(names))} - {""} if names else set[str]()
-    return full.union(*(parity.read(repo, "rev-list", one, f"^{one}^1", "--", missing=True).decode().split() for one in full))  # fmt: skip
+    return full.union(*(parity.read(repo, "rev-list", one, f"^{one}^1", "--", missing=True).decode().split() for one in full))
 
 
 def repairs(repo: Path, live: str, now: float) -> dict[str, str]:
@@ -173,12 +167,15 @@ def undone(repo: Path, base: str, commit: str, by: Collection[str]) -> bool:
 
     def lines_(a: str, b: str) -> dict[bytes, set[bytes]]:
         rows = parity.read(repo, *how, a, b, missing=True).splitlines()
-        return {sign: {row[1:].strip() for row in rows if row[:1] == sign and row[:4] not in (b"+++ ", b"--- ") and len(row[1:].strip()) > _SHORT} for sign in (b"+", b"-")}  # fmt: skip
+        return {
+            sign: {row[1:].strip() for row in rows if row[:1] == sign and row[:4] not in (b"+++ ", b"--- ") and len(row[1:].strip()) > _SHORT}
+            for sign in (b"+", b"-")
+        }
 
     came = lines_(base, commit)[b"+"]
     if len(came) < _ENOUGH:
         return False
-    return any(len(came & (went[b"-"] - went[b"+"])) >= _MOST * len(came) for went in (lines_(f"{one}^1", one) for one in by))  # fmt: skip
+    return any(len(came & (went[b"-"] - went[b"+"])) >= _MOST * len(came) for went in (lines_(f"{one}^1", one) for one in by))
 
 
 def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
@@ -193,13 +190,7 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
     here = {c: c for c in commits if c not in outside}
     pending = set(commits) & outside.keys()
     if pending:
-        start = (
-            parity.read(
-                repo, "merge-base", "--octopus", live, *sorted(pending), missing=True
-            )
-            .decode()
-            .strip()
-        )
+        start = parity.read(repo, "merge-base", "--octopus", live, *sorted(pending), missing=True).decode().strip()
         if start and start != live:
             past = parity.outside(repo, [live], [start])
             changes = [c for c, parents in past.items() if len(parents) == 1]
@@ -220,36 +211,50 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
 
 def carried(repo: Path, live: str, commits: Collection[str]) -> set[str]:
     stands = stands_there(repo, [(one, live) for one in commits])
-    return {oid for (oid, _), (has, many) in stands.items() if many >= _ENOUGH and has >= _MOST * many}  # fmt: skip
+    return {oid for (oid, _), (has, many) in stands.items() if many >= _ENOUGH and has >= _MOST * many}
 
 
 COUNTS: Final = 2
 
 
-def stands_there(repo: Path, pairs: Collection[tuple[str, str]], *, without: Collection[str] = ()) -> dict[tuple[str, str], tuple[int, int]]:  # fmt: skip
+def stands_there(repo: Path, pairs: Collection[tuple[str, str]], *, without: Collection[str] = ()) -> dict[tuple[str, str], tuple[int, int]]:
     if not pairs:
         return {}
     added = defaultdict[str, dict[str, list[bytes]]](lambda: defaultdict(list))
-    raw = parity.read(repo, "log", "--no-walk", "--stdin", "--no-show-signature", "-m", "--first-parent", "-U0", "--no-renames", "--no-ext-diff", "--no-color", "--format=%x00%H", data=lines(sorted({one for one, _ in pairs})))  # fmt: skip
+    raw = parity.read(
+        repo,
+        "log",
+        "--no-walk",
+        "--stdin",
+        "--no-show-signature",
+        "-m",
+        "--first-parent",
+        "-U0",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-color",
+        "--format=%x00%H",
+        data=lines(sorted({one for one, _ in pairs})),
+    )
     for block in raw.split(b"\0")[1:]:
         oid, path = block[: block.index(b"\n")].decode(), ""
         for row in block.splitlines()[1:]:
             if row[:4] == b"+++ ":
                 path = os.fsdecode(row[6:]) if row[4:6] == b"b/" else ""
-            elif row[:1] == b"+" and path and path not in without and len(line := row[1:].strip()) > _SHORT:  # fmt: skip
+            elif row[:1] == b"+" and path and path not in without and len(line := row[1:].strip()) > _SHORT:
                 added[oid][path].append(line)
-    wanted = {at for oid, live in pairs for path in added.get(oid, ()) for at in ((live, path), (f"{oid}^", path))}  # fmt: skip
-    there = {at: {*map(bytes.strip, body.splitlines())} for at, body in blobs(repo, wanted)}  # fmt: skip
+    wanted = {at for oid, live in pairs for path in added.get(oid, ()) for at in ((live, path), (f"{oid}^", path))}
+    there = {at: {*map(bytes.strip, body.splitlines())} for at, body in blobs(repo, wanted)}
     found: dict[tuple[str, str], tuple[int, int]] = {}
     for oid, live in pairs:
-        new = {(path, row) for path, rows in added.get(oid, {}).items() for row in rows if row not in there.get((f"{oid}^", path), ())}  # fmt: skip
+        new = {(path, row) for path, rows in added.get(oid, {}).items() for row in rows if row not in there.get((f"{oid}^", path), ())}
         if new:
-            found[oid, live] = sum(row in there.get((live, path), ()) for path, row in new), len(new)  # fmt: skip
+            found[oid, live] = sum(row in there.get((live, path), ()) for path, row in new), len(new)
     return found
 
 
 def deleted(repo: Path, live: str, days: int) -> set[str]:
-    raw = parity.read(repo, "log", "--first-parent", "-m", f"--since={days}.days", "--diff-filter=D", "--name-only", "--no-renames", "-z", "--format=", live)  # fmt: skip
+    raw = parity.read(repo, "log", "--first-parent", "-m", f"--since={days}.days", "--diff-filter=D", "--name-only", "--no-renames", "-z", "--format=", live)
     names = {os.fsdecode(one.strip(b"\n")) for one in raw.split(b"\0")} - {""}
     if not names:
         return names
@@ -260,26 +265,24 @@ def deleted(repo: Path, live: str, days: int) -> set[str]:
 def files_of(repo: Path, commits: Collection[str]) -> dict[str, list[str]]:
     if not commits:
         return {}
-    raw = parity.read(repo, "log", "--no-walk=unsorted", "--name-only", "--no-renames", "-z", "--format=%x01%H", *commits)  # fmt: skip
+    raw = parity.read(repo, "log", "--no-walk=unsorted", "--name-only", "--no-renames", "-z", "--format=%x01%H", *commits)
     found: dict[str, list[str]] = {}
     for block in raw.split(b"\x01")[1:]:
         commit, *names = block.split(b"\0")
-        found[commit.decode("ascii").strip()] = [os.fsdecode(name) for one in names if (name := one.strip(b"\n"))]  # fmt: skip
+        found[commit.decode("ascii").strip()] = [os.fsdecode(name) for one in names if (name := one.strip(b"\n"))]
     return found
 
 
 def line_of(repo: Path, live: str, most: int) -> list[tuple[str, float, set[str]]]:
-    raw = parity.read(repo, "log", "--first-parent", "-m", "-n", str(most), "--name-only", "--no-renames", "-z", "--format=%x01%H%x00%ct%x00", live)  # fmt: skip
+    raw = parity.read(repo, "log", "--first-parent", "-m", "-n", str(most), "--name-only", "--no-renames", "-z", "--format=%x01%H%x00%ct%x00", live)
     found: list[tuple[str, float, set[str]]] = []
     for block in raw.split(b"\x01")[1:]:
         commit, when, *names = block.split(b"\0")
-        found.append((commit.decode("ascii"), float(when), {os.fsdecode(name) for one in names if (name := one.strip(b"\n"))}))  # fmt: skip
+        found.append((commit.decode("ascii"), float(when), {os.fsdecode(name) for one in names if (name := one.strip(b"\n"))}))
     return found
 
 
-def _included(
-    history: Mapping[str, list[str]], pairs: Collection[tuple[str, str]]
-) -> set[tuple[str, str]]:
+def _included(history: Mapping[str, list[str]], pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
     tips = sorted({a for a, _ in pairs})
     bits = {oid: 1 << i for i, oid in enumerate(tips)}
     has = dict(bits)

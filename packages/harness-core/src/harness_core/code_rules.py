@@ -36,9 +36,7 @@ class Change(NamedTuple):
     gone: Mapping[int, int]
 
 
-def _ask(
-    repo: Path, rules: Sequence[Path], files: Sequence[str]
-) -> subprocess.CompletedProcess[str]:
+def _ask(repo: Path, rules: Sequence[Path], files: Sequence[str]) -> subprocess.CompletedProcess[str]:
     said = (one.read_text("utf-8").strip().removeprefix("---") for one in rules)
     program = Path(sys.executable).with_name("ast-grep")
     ask = (program, "scan", "--json=stream", "--inline-rules", "\n---\n".join(said))
@@ -56,9 +54,7 @@ def rules(repo: Path) -> list[Path]:
     return [*sorted(RULES.glob("*.y*ml")), *sorted((repo / OWN).glob("*.y*ml"))]
 
 
-def scan(
-    repo: Path, files: Sequence[str], only: Sequence[Path] | None = None
-) -> dict[str, list[Hit]]:
+def scan(repo: Path, files: Sequence[str], only: Sequence[Path] | None = None) -> dict[str, list[Hit]]:
     asked = rules(repo) if only is None else only
     found: dict[str, list[Hit]] = {}
     if not files:
@@ -88,7 +84,7 @@ def _around(now: Sequence[str], first: int, gone: Sequence[str]) -> tuple[int, i
 
     its = next((deep(line) for line in gone if line.strip()), 0)
     above = next((n for n in range(first, 0, -1) if now[n - 1].strip()), 0)
-    return above, next((n for n in range(above, 0, -1) if now[n - 1].strip() and deep(now[n - 1]) < its), 0)  # fmt: skip
+    return above, next((n for n in range(above, 0, -1) if now[n - 1].strip() and deep(now[n - 1]) < its), 0)
 
 
 def change(before: str | None, after: str) -> Change:
@@ -107,7 +103,7 @@ def change(before: str | None, after: str) -> Change:
             gone[above] = max(opens, gone.get(above, 0))
             if all(_ONLY_SAID.match(line) for line in was[old:old_end]):
                 continue
-            beside.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))  # fmt: skip
+            beside.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))
         elif tag != "equal":
             lines.update(range(first + 1, end + 1))
     return Change(frozenset(lines), frozenset(lines | beside), gone)
@@ -128,8 +124,7 @@ def places(found: Iterable[tuple[str, int]], files: int = 3, lines: int = 3) -> 
         of.setdefault(path, []).append(line)
     most = sorted(of, key=lambda path: -len(of[path]))
     said = [
-        f"{' '.join(path.split())}:{', '.join(map(str, of[path][:lines]))}"
-        + (f" (+{more})" if (more := len(of[path]) - lines) > 0 else "")
+        f"{' '.join(path.split())}:{', '.join(map(str, of[path][:lines]))}" + (f" (+{more})" if (more := len(of[path]) - lines) > 0 else "")
         for path in most[:files]
     ]
     if rest := most[files:]:

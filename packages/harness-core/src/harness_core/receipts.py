@@ -270,12 +270,7 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
                 else:
                     removals.append(p)
             if removals:
-                rem_payload = (
-                    b"\0".join(
-                        p.encode("utf-8", errors="surrogateescape") for p in removals
-                    )
-                    + b"\0"
-                )
+                rem_payload = b"\0".join(p.encode("utf-8", errors="surrogateescape") for p in removals) + b"\0"
                 upd_rem = subprocess.run(
                     [
                         "git",
@@ -295,12 +290,7 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
                 if upd_rem.returncode != 0:
                     return None
             if additions:
-                add_payload = (
-                    b"\0".join(
-                        p.encode("utf-8", errors="surrogateescape") for p in additions
-                    )
-                    + b"\0"
-                )
+                add_payload = b"\0".join(p.encode("utf-8", errors="surrogateescape") for p in additions) + b"\0"
                 upd_add = subprocess.run(
                     [
                         "git",
@@ -368,9 +358,7 @@ def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:
 
 def targets_hash_for(targets: Sequence[str]) -> str:
     sorted_targets = sorted(set(targets))
-    return _sha256_bytes(
-        json.dumps(sorted_targets, separators=(",", ":")).encode("utf-8")
-    )[:32]
+    return _sha256_bytes(json.dumps(sorted_targets, separators=(",", ":")).encode("utf-8"))[:32]
 
 
 def canonical_repo_key(repo: Path, workspace: Path) -> str:
@@ -387,8 +375,7 @@ def _tracked_under(repo: Path, folders: Collection[str]) -> list[str]:
     asked = sorted(folders) if fits else ["."]
     try:
         listed = subprocess.run(
-            ["git", "-C", str(repo), "--literal-pathspecs", "ls-files", "-z", "--"]
-            + asked,
+            ["git", "-C", str(repo), "--literal-pathspecs", "ls-files", "-z", "--"] + asked,
             capture_output=True,
             timeout=10,
             env=offline(),
@@ -424,17 +411,9 @@ def _expand_target_paths(
             continue
         full = (ws / clean).resolve(strict=False)
         if full.is_dir() and not full.is_symlink():
-            expanded.update(
-                link.relative_to(ws).as_posix()
-                for link in _places(ws, clean)[:-1]
-                if link.is_relative_to(ws)
-            )
+            expanded.update(link.relative_to(ws).as_posix() for link in _places(ws, clean)[:-1] if link.is_relative_to(ws))
             for root_dir, dirnames, filenames in os.walk(full):
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d != ".git" and not (Path(root_dir) / d).is_symlink()
-                ]
+                dirnames[:] = [d for d in dirnames if d != ".git" and not (Path(root_dir) / d).is_symlink()]
                 for fname in filenames:
                     fp = Path(root_dir) / fname
                     if fp.is_symlink():
@@ -445,9 +424,7 @@ def _expand_target_paths(
                         continue
             for repo in repos:
                 if full.is_relative_to(repo):
-                    folders.setdefault(repo, set()).add(
-                        full.relative_to(repo).as_posix()
-                    )
+                    folders.setdefault(repo, set()).add(full.relative_to(repo).as_posix())
         else:
             expanded.add(clean)
     for repo, under in folders.items():
@@ -459,9 +436,7 @@ def _expand_target_paths(
 def tree_subject(repo_trees: dict[str, str]) -> tuple[str, str]:
     if len(repo_trees) == 1:
         return next(iter(repo_trees.items()))
-    return ",".join(sorted(repo_trees)), _sha256_bytes(
-        json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode()
-    )[:40]
+    return ",".join(sorted(repo_trees)), _sha256_bytes(json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode())[:40]
 
 
 def compute_tree_fingerprint(
@@ -543,9 +518,7 @@ def paths_given(workspace: Path, raw: str) -> set[str]:
 def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list[str]]:
     ws = workspace.resolve()
     root = str(ws)
-    keys = {
-        str(repo): canonical_repo_key(repo, ws) for repo in radar.discover_repos(ws)
-    }
+    keys = {str(repo): canonical_repo_key(repo, ws) for repo in radar.discover_repos(ws)}
     above_a_repository = {str(up) for repo in keys for up in Path(repo).parents}
 
     @functools.cache
@@ -591,15 +564,13 @@ def _prune_conn(conn: sqlite3.Connection, *, now: int) -> None:
     r_cnt = int(conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0])
     if r_cnt > MAX_RECEIPTS:
         conn.execute(
-            "DELETE FROM receipts WHERE rowid IN "
-            "(SELECT rowid FROM receipts ORDER BY rowid LIMIT ?)",
+            "DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts ORDER BY rowid LIMIT ?)",
             (r_cnt - MAX_RECEIPTS,),
         )
     s_cnt = int(conn.execute("SELECT COUNT(*) FROM step_history").fetchone()[0])
     if s_cnt > MAX_STEP_HISTORY:
         conn.execute(
-            "DELETE FROM step_history WHERE id IN "
-            "(SELECT id FROM step_history ORDER BY id ASC LIMIT ?)",
+            "DELETE FROM step_history WHERE id IN (SELECT id FROM step_history ORDER BY id ASC LIMIT ?)",
             (s_cnt - MAX_STEP_HISTORY,),
         )
 
@@ -651,9 +622,7 @@ def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
         "files_digest": str(row["files_digest"]),
         "policy_hash": str(row["policy_hash"]),
         "run_tests": bool(row["run_tests"]),
-        "unselected_importers": row["unselected_importers"]
-        if "unselected_importers" in row.keys()
-        else None,
+        "unselected_importers": row["unselected_importers"] if "unselected_importers" in row.keys() else None,
         "ok": bool(row["ok"]),
         "targets": _loads_list(row["targets_json"]),
         "sensor_findings": _loads_list(row["sensor_findings_json"]),
@@ -689,11 +658,7 @@ def save_receipt(
     sensors_json = json.dumps(list(sensor_findings), separators=(",", ":"))
     steps_json = json.dumps(list(steps), separators=(",", ":"))
     if not proof_plan or proof_plan.get("version") != 1:
-        proof_plan = (
-            {"version": 1, "scope": "untested"}
-            if ok and not run_tests
-            else {"version": 1, "reason": "unknown"}
-        )
+        proof_plan = {"version": 1, "scope": "untested"} if ok and not run_tests else {"version": 1, "reason": "unknown"}
     if failed_in:
         proof_plan = proof_plan | {"failed_in": sorted(failed_in)}
     plan_json = json.dumps(_stored_plan(proof_plan), separators=(",", ":"))
@@ -739,9 +704,7 @@ def save_receipt(
                     ts,
                     unselected_importers,
                     plan_json,
-                    json.dumps(fingerprint.repo_trees)
-                    if len(fingerprint.repo_trees) > 1
-                    else None,
+                    json.dumps(fingerprint.repo_trees) if len(fingerprint.repo_trees) > 1 else None,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -767,9 +730,7 @@ def save_receipt(
             rc_id = int(rc_row[0]) if (rc_row and rc_row[0] is not None) else 0
             if rc_id > 0 and (rc_id % _PRUNE_STRIDE == 0):
                 _prune_conn(conn, now=ts)
-        row = conn.execute(
-            "SELECT * FROM receipts WHERE receipt_id = ?", (receipt_id,)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM receipts WHERE receipt_id = ?", (receipt_id,)).fetchone()
         assert row is not None
         return _row_to_receipt(row)
 
@@ -793,9 +754,7 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
             continue
         if step.get("ok") is not True:
             return False
-        if name in _TESTERS and (
-            step.get("status") != "passed" or not step.get("plan_hash")
-        ):
+        if name in _TESTERS and (step.get("status") != "passed" or not step.get("plan_hash")):
             return False
         tested = True
     return tested
@@ -828,17 +787,11 @@ def receipt_refusal(
     if not verify_plan.matches(rec["steps"], expected):
         return "test_plan_changed"
     if plan.get("scope") == "unbound":
-        if (
-            expected
-            and local_steps
-            and proof_plan.local_steps_match(workspace, rec, expected, local_steps)
-        ):
+        if expected and local_steps and proof_plan.local_steps_match(workspace, rec, expected, local_steps):
             return ""
         return proof_plan.UNBOUND
     if plan.get("members"):
-        answer = verify.proof_refusals(workspace, [(rec, True)])[
-            rec["receipt_id"], True
-        ]
+        answer = verify.proof_refusals(workspace, [(rec, True)])[rec["receipt_id"], True]
         return "" if answer == proof_plan.LOCAL else answer
 
     return ""
@@ -915,26 +868,17 @@ def _trees_of(row: sqlite3.Row) -> dict[str, str]:
         members: Any = plan.get("members")
         read = cast("list[Any]", members if isinstance(members, list) else [])
         kept = [cast("dict[str, Any]", one) for one in read if isinstance(one, dict)]
-        trees = {
-            str(one["repo"]): str(one["tree"])
-            for one in kept
-            if {"repo", "tree"} <= one.keys()
-        }
+        trees = {str(one["repo"]): str(one["tree"]) for one in kept if {"repo", "tree"} <= one.keys()}
     return {row["repo"]: row["tree_sha"], **trees}
 
 
-def _failed_later(
-    conn: sqlite3.Connection, workspace: Path, rows: Sequence[sqlite3.Row]
-) -> dict[str, str]:
+def _failed_later(conn: sqlite3.Connection, workspace: Path, rows: Sequence[sqlite3.Row]) -> dict[str, str]:
     if not rows:
         return {}
     trees = "f.trees_json" if "trees_json" in rows[0].keys() else "NULL"
     plans = "f.proof_plan_json" if "proof_plan_json" in rows[0].keys() else "NULL"
     older = f"({trees} IS NULL AND instr(f.repo, ',') > 0)"
-    ours: list[tuple[int, str, dict[str, str], list[str]]] = [
-        (r["n"], r["receipt_id"], _trees_of(r), _stored(r, "targets_json", list) or [])
-        for r in rows
-    ]
+    ours: list[tuple[int, str, dict[str, str], list[str]]] = [(r["n"], r["receipt_id"], _trees_of(r), _stored(r, "targets_json", list) or []) for r in rows]
     asked = {pair for _, _, held, _ in ours for pair in held.items()}
     failures = conn.execute(
         f"""SELECT f.rowid AS n, f.receipt_id, f.repo, f.tree_sha, f.targets_json,
@@ -973,19 +917,11 @@ def _failed_later(
         if not pairs:
             continue
         paths_given = _stored(failed, "targets_json", list)
-        for mine in (
-            named
-            if paths_given is None
-            else {mine for path in paths_given for mine in shared(path)}
-        ):
+        for mine in named if paths_given is None else {mine for path in paths_given for mine in shared(path)}:
             newest.update(((repo, tree, mine), said) for repo, tree in pairs)
     if not newest:
         return {}
-    lies_in = (
-        files_by_repository(workspace, sorted(named))
-        if any(len(held) > 1 for _, _, held, _ in ours)
-        else {}
-    )
+    lies_in = files_by_repository(workspace, sorted(named)) if any(len(held) > 1 for _, _, held, _ in ours) else {}
     cancelled: dict[str, str] = {}
     for n, receipt_id, held, given in ours:
         whole = next(iter(held))
@@ -993,11 +929,7 @@ def _failed_later(
             (
                 newest.get((repo, tree, path), (0, ""))
                 for repo, tree in held.items()
-                for path in (
-                    given
-                    if repo == whole
-                    else set(given).intersection(lies_in.get(repo, ()))
-                )
+                for path in (given if repo == whole else set(given).intersection(lies_in.get(repo, ())))
             ),
             default=(0, ""),
         )
@@ -1011,11 +943,7 @@ def latest_passing_ts(
     workspace: Path,
     thread_id: str | radar.Actor,
 ) -> int:
-    owners = (
-        radar.actor_ids(thread_id)
-        if isinstance(thread_id, radar.Actor)
-        else radar.owner_ids(thread_id)
-    )
+    owners = radar.actor_ids(thread_id) if isinstance(thread_id, radar.Actor) else radar.owner_ids(thread_id)
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return 0
@@ -1180,10 +1108,7 @@ def known_flaky_steps(
     now: int | None = None,
 ) -> set[tuple[str, str, str]]:
     summary = flaky_summary(config, workspace, days=days, now=now)
-    return {
-        (str(item["repo"]), str(item["step"]), str(item.get("targets_hash", "")))
-        for item in cast(list[dict[str, Any]], summary.get("flaky_steps", []))
-    }
+    return {(str(item["repo"]), str(item["step"]), str(item.get("targets_hash", ""))) for item in cast(list[dict[str, Any]], summary.get("flaky_steps", []))}
 
 
 # harness: commands-about run
@@ -1198,11 +1123,7 @@ def format_actionable_failures(
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for col in collisions:
-        peers = [
-            str(p.get("thread_id", ""))
-            for p in cast(list[dict[str, Any]], col.get("peers", []))
-            if p.get("thread_id")
-        ]
+        peers = [str(p.get("thread_id", "")) for p in cast(list[dict[str, Any]], col.get("peers", [])) if p.get("thread_id")]
         items.append(
             {
                 "category": "collision",
@@ -1341,11 +1262,7 @@ def fold_dims_match_viewport(width: int, height: int, viewport: str) -> bool:
 
 def pictures_gone(captures: Sequence[Mapping[str, Any]]) -> list[str]:
     shots = [(c["route"], str(s["path"])) for c in captures for s in c["screenshots"]]
-    return [
-        f"The picture of {route} isn't there any more: {path}."
-        for route, path in shots
-        if not Path(path).is_file()
-    ]
+    return [f"The picture of {route} isn't there any more: {path}." for route, path in shots if not Path(path).is_file()]
 
 
 def _prune_visual_receipts(
@@ -1366,9 +1283,7 @@ def _prune_visual_receipts(
         )
     }
     if stale_ids:
-        _remove_artifacts(
-            config, visual_proof_dir(config, workspace), stale_ids, "vis-"
-        )
+        _remove_artifacts(config, visual_proof_dir(config, workspace), stale_ids, "vis-")
         conn.execute(
             "DELETE FROM visual_receipts WHERE visual_id IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(stale_ids)),),
@@ -1518,9 +1433,7 @@ def lookup_fresh_visual_receipt(
     ts = int(time.time()) if now is None else now
     rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
     if rec is None:
-        return None, [
-            f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."
-        ]
+        return None, [f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."]
     receipt = f"Visual receipt {rec['visual_id']}"
     reasons: list[str] = []
     if ts - rec["created_at"] > max_age_s:
@@ -1544,26 +1457,13 @@ def lookup_fresh_visual_receipt(
             continue
         missing["sizes"] += [f"{route}@{size}" for size in sizes if size not in at]
         if route in specs:
-            missing["specs"] += [
-                f"{route}@{size}"
-                for size in sizes or sorted(at)
-                if size in at and "spec" not in at[size]
-            ]
-    for template in sorted(
-        {_normalize_visual_route(r) for r in required_dynamic_routes}
-    ):
-        there = {
-            size
-            for route, at in shown.items()
-            if dynamic_template_matches(template, route)
-            for size in at
-        }
+            missing["specs"] += [f"{route}@{size}" for size in sizes or sorted(at) if size in at and "spec" not in at[size]]
+    for template in sorted({_normalize_visual_route(r) for r in required_dynamic_routes}):
+        there = {size for route, at in shown.items() if dynamic_template_matches(template, route) for size in at}
         if not there:
             missing["routes"].append(template)
             continue
-        missing["sizes"] += [
-            f"{template}@{size}" for size in sizes if size not in there
-        ]
+        missing["sizes"] += [f"{template}@{size}" for size in sizes if size not in there]
     for what, said in (
         ("routes", "does not cover required route(s)"),
         ("sizes", "is missing required viewport capture(s)"),
@@ -1583,15 +1483,11 @@ def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result |
     try:
         return area.info(name, directory=True)
     except HarnessError as exc:
-        warnings.warn(
-            f"Protected receipt directory {name!r} ({exc.code})", stacklevel=2
-        )
+        warnings.warn(f"Protected receipt directory {name!r} ({exc.code})", stacklevel=2)
         return None
 
 
-def _remove_artifacts(
-    config: paths.HarnessPaths, root: Path, stale_ids: set[str], prefix: str
-) -> None:
+def _remove_artifacts(config: paths.HarnessPaths, root: Path, stale_ids: set[str], prefix: str) -> None:
     if not os.path.lexists(root):
         return
     with fs.SafeDir.open(root, root=config.state) as area:
@@ -1622,9 +1518,7 @@ def forget_walk(config: paths.HarnessPaths, workspace: Path, row: int) -> None:
         conn.execute("DELETE FROM walks WHERE id = ?", (row,))
 
 
-def latest_walk(
-    config: paths.HarnessPaths, workspace: Path, subject: str
-) -> dict[str, Any] | None:
+def latest_walk(config: paths.HarnessPaths, workspace: Path, subject: str) -> dict[str, Any] | None:
     with open_db(config, workspace) as conn:
         if conn is None:
             return None
@@ -1685,9 +1579,7 @@ def walk_pins(
     return found
 
 
-def share_walk_builds(
-    pages: Collection[dict[str, Any]], reported: Iterable[tuple[str, str]] = ()
-) -> None:
+def share_walk_builds(pages: Collection[dict[str, Any]], reported: Iterable[tuple[str, str]] = ()) -> None:
     builds = {(repo, oid) for repo, oid in reported}
     for page in pages:
         builds.update((repo, oid) for repo, oid in page.get("ran", ()))
@@ -1697,29 +1589,20 @@ def share_walk_builds(
             page["ran"] = ran
 
 
-def walks(
-    config: paths.HarnessPaths, workspace: Path
-) -> dict[str, list[dict[str, Any]]]:
+def walks(config: paths.HarnessPaths, workspace: Path) -> dict[str, list[dict[str, Any]]]:
     found: dict[str, list[dict[str, Any]]] = {}
     with open_db(config, workspace) as conn:
         if conn is None:
             return found
         try:
-            rows = conn.execute(
-                "SELECT subject, walk_json FROM walks ORDER BY id"
-            ).fetchall()
+            rows = conn.execute("SELECT subject, walk_json FROM walks ORDER BY id").fetchall()
         except sqlite3.OperationalError:
             return found
         versions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for row in rows:
             walk = json.loads(row["walk_json"])
             found.setdefault(row["subject"], []).append(walk)
-            if (
-                walk.get("state") == "proven"
-                and walk.get("workspace")
-                and walk.get("site_id")
-                and walk.get("version_id")
-            ):
+            if walk.get("state") == "proven" and walk.get("workspace") and walk.get("site_id") and walk.get("version_id"):
                 key = walk["workspace"], walk["site_id"], walk["version_id"]
                 versions.setdefault(key, []).append(walk)
         for same in versions.values():

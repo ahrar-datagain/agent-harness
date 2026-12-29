@@ -140,9 +140,7 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
     return True
 
 
-def inside(
-    config: paths.HarnessPaths, store: stores.Store, given: str
-) -> tuple[str, folders.File]:
+def inside(config: paths.HarnessPaths, store: stores.Store, given: str) -> tuple[str, folders.File]:
 
     def refuse(reason: str) -> HarnessError:
         return HarnessError("memory_note_not_found", detail={"reason": reason})
@@ -155,11 +153,7 @@ def inside(
     rel = path.as_posix()
     if path.parts[0] == "..":
         raise refuse("outside_store")
-    if (
-        path.name == notes.INDEX_NAME
-        or any(part.startswith(".") for part in path.parts)
-        or notes.credential_named(rel)
-    ):
+    if path.name == notes.INDEX_NAME or any(part.startswith(".") for part in path.parts) or notes.credential_named(rel):
         raise refuse("not_a_plain_note")
     with folders.opened(store) as top:
         most = store.rules.max_note_bytes
@@ -196,6 +190,4 @@ def pointing(store: stores.Store, rels: Sequence[str]) -> tuple[int, ...]:
     if file is None or not wanted:
         return ()
     lines, _ = notes.visible(file.data.decode("utf-8", errors="replace"))
-    return tuple(
-        number for number, line in enumerate(lines, 1) if wanted & notes.links_in(line)
-    )
+    return tuple(number for number, line in enumerate(lines, 1) if wanted & notes.links_in(line))

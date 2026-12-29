@@ -23,7 +23,7 @@ harness("0-machines", "machines", "--json")
 harness("0-machines", "machines", "--sample")
 one, two = "mcp:first", "mcp:second"
 A_LATER_SECOND = 1.1
-harness("1-claim", "radar", "claim", "src/prices.py", "--goal", "Prices with tax", me=one)  # fmt: skip
+harness("1-claim", "radar", "claim", "src/prices.py", "--goal", "Prices with tax", me=one)
 time.sleep(A_LATER_SECOND)
 harness("2-claim", "radar", "claim", "src/prices.py", "--goal", "The list", me=two)
 harness("3-who", "radar", "who", "src/prices.py", me=two)
@@ -55,7 +55,7 @@ with neighbours.writing(config.state) as db:
     report = report | {"offer": report["offer"] | room_for_the_second}
     neighbours_list.say(db, here, {neighbours_list.THREADS: report}, now)
 harness("8-place", "work", "place", "The list", "--files", "src/prices.py", me=two)
-harness("8-place", "work", "place", "The list", "--files", "src/prices.py", "--json", me=two)  # fmt: skip
+harness("8-place", "work", "place", "The list", "--files", "src/prices.py", "--json", me=two)
 
 config.config.mkdir(parents=True, exist_ok=True)
 now_at = datetime.now(UTC)
@@ -65,11 +65,20 @@ t3_home = HOME / ".t3"
 (t3_home / "caches").mkdir(exist_ok=True)
 effort = {"id": "reasoningEffort", "type": "select", "options": [{"id": "xhigh"}]}
 model = {"slug": "gpt-6.3-astra", "capabilities": {"optionDescriptors": [effort]}}
-profile = {"instanceId": "codex", "driver": "codex", "enabled": True, "installed": True, "status": "ready", "checkedAt": stamp, "models": [model], "usageLimits": {"checkedAt": stamp, "windows": [{"kind": "weekly", "usedPercent": 15}]}}  # fmt: skip
+profile = {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": True,
+    "installed": True,
+    "status": "ready",
+    "checkedAt": stamp,
+    "models": [model],
+    "usageLimits": {"checkedAt": stamp, "windows": [{"kind": "weekly", "usedPercent": 15}]},
+}
 (t3_home / "caches/codex.json").write_text(json.dumps(profile))
 repo = own_changes.identity(SHOP)
 for until in (now_at + timedelta(days=1), now_at):
-    (config.config / "starts.toml").write_text(f'provider = "codex"\nuntil = {until.isoformat()}\n[repos]\n"{repo}" = "Shop"\n')  # fmt: skip
+    (config.config / "starts.toml").write_text(f'provider = "codex"\nuntil = {until.isoformat()}\n[repos]\n"{repo}" = "Shop"\n')
     harness("9-owner", "roster", "advise", "--kind", "writer")
     for tool, order in (
         (places.LAUNCH, {"title": "Prices"}),
@@ -84,7 +93,5 @@ for until in (now_at + timedelta(days=1), now_at):
             },
         ),
     ):
-        answer = places.decide(
-            config, {"tool_name": tool, "tool_input": order}, one, time.time()
-        )
+        answer = places.decide(config, {"tool_name": tool, "tool_input": order}, one, time.time())
         note("9-owner", f"{tool} {json.dumps(answer, sort_keys=True)}")

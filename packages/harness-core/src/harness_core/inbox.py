@@ -28,9 +28,7 @@ def context(event: str, acp: bool, message: str) -> Object:
         return {}
     if acp:
         return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
-    return {
-        "hookSpecificOutput": {"hookEventName": event, "additionalContext": message}
-    }
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
 
 
 def deny(acp: bool, message: str) -> Object:
@@ -53,9 +51,7 @@ def guard_input(data: Object, acp: bool, cwd: Path) -> Object:
         if name in ("run_command", "run_shell_command", "execute_command"):
             name = "Bash"
             fields = {
-                "command": fields.get("CommandLine")
-                or fields.get("command")
-                or fields.get("cmd"),
+                "command": fields.get("CommandLine") or fields.get("command") or fields.get("cmd"),
                 "cwd": fields.get("Cwd") or fields.get("cwd") or fields.get("workdir"),
             }
             if not fields["command"]:
@@ -68,12 +64,7 @@ def guard_input(data: Object, acp: bool, cwd: Path) -> Object:
             "multi_replace_file_content",
         ):
             name = "Write"
-            fields = {
-                "file_path": fields.get("Path")
-                or fields.get("TargetFile")
-                or fields.get("file_path")
-                or fields.get("path")
-            }
+            fields = {"file_path": fields.get("Path") or fields.get("TargetFile") or fields.get("file_path") or fields.get("path")}
             if not fields["file_path"]:
                 raise ValueError
     else:

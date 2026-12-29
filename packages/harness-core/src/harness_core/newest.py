@@ -25,15 +25,11 @@ class Mine:
 
 
 @contextmanager
-def only(
-    config: paths.HarnessPaths, name: str, commit: str, stop: Stop
-) -> Generator[Mine]:
+def only(config: paths.HarnessPaths, name: str, commit: str, stop: Stop) -> Generator[Mine]:
     if not name:
         yield Mine()
         return
-    folder = files.ensure_private_dir(
-        config.state / "room" / "newest", base=config.state
-    )
+    folder = files.ensure_private_dir(config.state / "room" / "newest", base=config.state)
     at, lock = folder / name, folder / "lock"
     with files.exclusive_lock(lock):
         held = files.lock_is_held(at, or_shared=True)
@@ -69,9 +65,7 @@ def only(
                 if not files.lock_is_held(at, or_shared=True):
                     at.unlink(missing_ok=True)
         except (HarnessError, OSError) as error:
-            why = (
-                error.code if isinstance(error, HarnessError) else type(error).__name__
-            )
+            why = error.code if isinstance(error, HarnessError) else type(error).__name__
             print(
                 f"harness run: could not remove the check record ({why})",
                 file=sys.stderr,

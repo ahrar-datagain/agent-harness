@@ -123,10 +123,7 @@ def settings(config: paths.HarnessPaths) -> Settings:
         said.pop("clean", None)
         if said:
             raise ValueError
-        if not all(
-            isinstance(name, str) and name.strip() and at.startswith(("/", "~/"))
-            for at, name in named.items()
-        ):
+        if not all(isinstance(name, str) and name.strip() and at.startswith(("/", "~/")) for at, name in named.items()):
             raise ValueError
     except ValueError, AttributeError:
         raise HarnessError("disk_settings_invalid", paths=[config.disk_toml]) from None
@@ -148,12 +145,10 @@ def rules(config: paths.HarnessPaths) -> list[Rule]:
 
 def _project(at: str, home: Path) -> Rule:
     inside = at.startswith(f"{home}/")
-    return Rule(f"Project ~{at[len(str(home)) :]}" if inside else f"Project {at}", "partly", (at,))  # fmt: skip
+    return Rule(f"Project ~{at[len(str(home)) :]}" if inside else f"Project {at}", "partly", (at,))
 
 
-def _matcher(
-    config: paths.HarnessPaths, some: Iterable[Rule]
-) -> Callable[[str], Rule | None]:
+def _matcher(config: paths.HarnessPaths, some: Iterable[Rule]) -> Callable[[str], Rule | None]:
     exact: dict[str, tuple[int, Rule]] = {}
     wild: list[tuple[int, re.Pattern[str], Rule]] = []
     for number, rule in enumerate(some):
@@ -376,11 +371,7 @@ def held(device: int, proc: Path = Path("/proc")) -> int:
             for one in os.scandir(fds):
                 with suppress(OSError):
                     info = os.stat(one.path)
-                    if (
-                        info.st_nlink == 0
-                        and info.st_dev == device
-                        and stat.S_ISREG(info.st_mode)
-                    ):
+                    if info.st_nlink == 0 and info.st_dev == device and stat.S_ISREG(info.st_mode):
                         seen[info.st_ino] = info.st_blocks * 512
     return sum(seen.values())
 
@@ -407,9 +398,7 @@ def docker_says(limit_s: float) -> int:
     return round(sum(float(n) * units[unit] for n, unit in found))
 
 
-def _sorted(
-    config: paths.HarnessPaths, walk: _Walk, some: Iterable[Rule]
-) -> list[dict[str, Any]]:
+def _sorted(config: paths.HarnessPaths, walk: _Walk, some: Iterable[Rule]) -> list[dict[str, Any]]:
     rule_for = _matcher(config, some)
     system, nobody = RULES[0], RULES[1]
     whose: list[Rule] = []
@@ -449,16 +438,10 @@ def _largest(rows: list[tuple[int, str, int]]) -> list[dict[str, Any]]:
         above = os.path.dirname(path)
         below[above] = max(below.get(above, 0), size)
     telling = [row for row in rows if below.get(row[1], 0) < 0.85 * row[0]]
-    return [
-        {"path": path, "size": size, "newest": newest}
-        for size, path, newest in telling[:SHOWN]
-        if size >= _LEAST
-    ]
+    return [{"path": path, "size": size, "newest": newest} for size, path, newest in telling[:SHOWN] if size >= _LEAST]
 
 
 def last(config: paths.HarnessPaths) -> Mapping[str, Any]:
     with suppress(FileNotFoundError):
-        return cast(
-            Mapping[str, Any], files.read_state(disk.folder(config) / "look.json")
-        )
+        return cast(Mapping[str, Any], files.read_state(disk.folder(config) / "look.json"))
     return {}

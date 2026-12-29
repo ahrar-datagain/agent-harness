@@ -8,7 +8,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import (  # fmt: skip
+from harness_core import (
     calm_git,
     files,
     installation,
@@ -51,12 +51,12 @@ class One(NamedTuple):
 
 
 def row(release: object, since: float, refused: Iterable[object]) -> Row:
-    has = cast(Row, release).get("installed_revision") if isinstance(release, dict) else ""  # fmt: skip
+    has = cast(Row, release).get("installed_revision") if isinstance(release, dict) else ""
     if not isinstance(has, str) or not installation.REVISION.fullmatch(has):
         return {}
     why = ""
     for one in refused:
-        if isinstance(one, dict) and (about := cast(Row, one)).get("hold") and about.get("old") == has != about.get("rev"):  # fmt: skip
+        if isinstance(one, dict) and (about := cast(Row, one)).get("hold") and about.get("old") == has != about.get("rev"):
             why = threads.one_line(about.get("reason", ""), 120)
     return {"has": has[:SHORT], "since": since, "why": why}
 
@@ -78,17 +78,17 @@ def leave_note(config: paths.HarnessPaths) -> None:
         return
     if one := _here(config):
         text = json.dumps({**one, "id": threads.machine()}).encode()
-        files.atomic_write(_NOTES / f"{_NOTE}{os.getuid()}", text, mode=0o644, durable=False)  # fmt: skip
+        files.atomic_write(_NOTES / f"{_NOTE}{os.getuid()}", text, mode=0o644, durable=False)
 
 
 def _notes() -> dict[str, Row]:
     found: dict[str, Row] = {}
     for file in _NOTES.glob(f"{_NOTE}*"):
         with suppress(OSError, ValueError, KeyError):
-            with open(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as opened:  # fmt: skip
+            with open(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as opened:
                 about = os.fstat(opened.fileno())
                 text = opened.read(2000)
-            if stat.S_ISREG(about.st_mode) and about.st_uid != os.getuid() and file.name == f"{_NOTE}{about.st_uid}":  # fmt: skip
+            if stat.S_ISREG(about.st_mode) and about.st_uid != os.getuid() and file.name == f"{_NOTE}{about.st_uid}":
                 found[pwd.getpwuid(about.st_uid).pw_name] = json.loads(text)
     return found
 
@@ -102,7 +102,7 @@ def seen(last: Row, one: Row, now: float) -> Row:
 
 def look(config: paths.HarnessPaths, last: Row, now: float) -> Row:
     before = last.get("of", {})
-    of = {"": seen(before.get("", {}), one, now)} if (one := _here(config)) else {"": before[""]} if "" in before else {}  # fmt: skip
+    of = {"": seen(before.get("", {}), one, now)} if (one := _here(config)) else {"": before[""]} if "" in before else {}
     for name, note in _notes().items():
         with suppress(KeyError, TypeError, AttributeError):
             one = seen(before.get(name, {}), note, now) | {"id": note["id"]}
@@ -114,11 +114,11 @@ def look(config: paths.HarnessPaths, last: Row, now: float) -> Row:
     }
 
 
-def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[list[Any]]:  # fmt: skip
+def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[list[Any]]:
     kept = cast(Row, files.read_state(config.state / "checkout.json", default={}))
     if not (at := kept.get("path")):
         return []
-    ask = "log", "-g", f"-n{_MOST}", "--date=unix", "--format=%H %gd", "refs/heads/main", "--"  # fmt: skip
+    ask = "log", "-g", f"-n{_MOST}", "--date=unix", "--format=%H %gd", "refs/heads/main", "--"
     try:
         text = calm_git.look(Path(at), *ask)
     except HarnessError:
@@ -139,10 +139,10 @@ def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[li
     return [[name, at, name in gone] for name, at in out]
 
 
-def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[Any]], str]:  # fmt: skip
+def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[Any]], str]:
     here, all_, awake = threads.machine(), said(config), dict[str, float]()
     with neighbours.opened(config.state) as db:
-        rows = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall() if db else []  # fmt: skip
+        rows = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall() if db else []
         awake |= migration_view.kept(db, "awake").get("awake", {}) if db else {}
     found, out = list[One](), list[list[Any]]()
     keeps = shared.place(config)
@@ -154,20 +154,31 @@ def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[
         of = cast(dict[str, Row], its["of"] if its else {"": {}})
         for who, one in of.items():
             if not who or one["id"] not in ids:
-                found.append(One(f"{id_}/{who}" if who else id_, f"{who} on {name}" if who else name, one.get("has", ""), one.get("since", 0.0), one.get("why", ""), when, since, one.get("back", 0.0)))  # fmt: skip
+                found.append(
+                    One(
+                        f"{id_}/{who}" if who else id_,
+                        f"{who} on {name}" if who else name,
+                        one.get("has", ""),
+                        one.get("since", 0.0),
+                        one.get("why", ""),
+                        when,
+                        since,
+                        one.get("back", 0.0),
+                    )
+                )
         if id_ == place:
             out = its.get("out", [])
     if not rows and (one := _here(config)):
-        found.append(One(here, neighbours.name_here(config.state) or "here", one["has"], one["since"], one["why"], now, 0.0, 0.0))  # fmt: skip
+        found.append(One(here, neighbours.name_here(config.state) or "here", one["has"], one["since"], one["why"], now, 0.0, 0.0))
     for name, one in helpers(config).items():
         if its := one.get("version"):
-            found.append(One(f"helper.{name}", name, its["has"], its["since"], its["why"], one["heard"], one["awake"], its["back"]))  # fmt: skip
+            found.append(One(f"helper.{name}", name, its["has"], its["since"], its["why"], one["heard"], one["awake"], its["back"]))
     return found, out, place
 
 
 def helpers(config: paths.HarnessPaths) -> dict[str, Row]:
     kept = files.read_state(config.state / "helpers.json", default={})
-    return {name: one if isinstance(one, dict) else {"silent": one} for name, one in cast(Row, kept).items()}  # fmt: skip
+    return {name: one if isinstance(one, dict) else {"silent": one} for name, one in cast(Row, kept).items()}
 
 
 class Lack(NamedTuple):
@@ -175,8 +186,8 @@ class Lack(NamedTuple):
     behind: bool
 
 
-def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float) -> dict[str, Lack]:  # fmt: skip
-    order, times = {one: at for at, (one, *_) in enumerate(out)}, [at for _, at, _ in out]  # fmt: skip
+def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float) -> dict[str, Lack]:
+    order, times = {one: at for at, (one, *_) in enumerate(out)}, [at for _, at, _ in out]
     awake = [one for one in all_ if now - one.heard <= neighbours.SILENT_S]
 
     def at(one: One) -> int:
@@ -186,7 +197,7 @@ def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float)
         return {}
     half = sorted(map(at, awake))[len(awake) // 2]
     top = max([half, *(at(one) for one in awake if one.key == place)])
-    count = [(where, when) for where, (_, when, gone) in enumerate(out) if where <= top and not gone and now - when > _LATE_S]  # fmt: skip
+    count = [(where, when) for where, (_, when, gone) in enumerate(out) if where <= top and not gone and now - when > _LATE_S]
     found: dict[str, Lack] = {}
     for one in awake:
         if later := [when for where, when in count if where > at(one)]:
@@ -200,7 +211,7 @@ def late(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         leave_note(config)
     all_, out, place = known(config, now)
     lack = lacks(all_, out, place, now)
-    kept = cast(dict[str, Row], files.read_state(config.state / "behind.json", default={}))  # fmt: skip
+    kept = cast(dict[str, Row], files.read_state(config.state / "behind.json", default={}))
     names = {one.key: one.name for one in all_}
     new: dict[str, Row] = {}
     for one in all_:
@@ -212,20 +223,24 @@ def late(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
             new[one.key] = {"has": one.has, "first": now}
         else:
             continue
-        if not asleep and "text" not in new[one.key] and (one.has or now - new[one.key]["first"] > _LOOK_S):  # fmt: skip
-            new[one.key] = {**new[one.key], "text": _text(one, lack[one.key].first, names.get(place, ""))}  # fmt: skip
+        if not asleep and "text" not in new[one.key] and (one.has or now - new[one.key]["first"] > _LOOK_S):
+            new[one.key] = {**new[one.key], "text": _text(one, lack[one.key].first, names.get(place, ""))}
     if new != kept:
-        files.atomic_write(config.ensure_state_dir(config.state) / "behind.json", json.dumps(new).encode())  # fmt: skip
+        files.atomic_write(config.ensure_state_dir(config.state) / "behind.json", json.dumps(new).encode())
     for key, one in new.items():
         if "text" in one:
-            yield Late(
-                f"{BEHIND}{key}", one["text"], "This goes once it has caught up."
-            )
+            yield Late(f"{BEHIND}{key}", one["text"], "This goes once it has caught up.")
 
 
 def _text(one: One, first: float, place: str) -> str:
-    has = f"version {one.has[:8]}, since {day(one.since)}, and a newer one is out since {day(first)}" if one.has else "a version so old that it doesn't say which"  # fmt: skip
-    why = f"It was refused there: {threads.one_line(one.why, 100).rstrip('.')}." if one.why else f"The versions go out from {place}, and how it ended is in the log of the installation there."  # fmt: skip
+    has = (
+        f"version {one.has[:8]}, since {day(one.since)}, and a newer one is out since {day(first)}" if one.has else "a version so old that it doesn't say which"
+    )
+    why = (
+        f"It was refused there: {threads.one_line(one.why, 100).rstrip('.')}."
+        if one.why
+        else f"The versions go out from {place}, and how it ended is in the log of the installation there."
+    )
     return f"{one.name} stays behind. It has {has}. {why}"
 
 
@@ -233,11 +248,18 @@ def view(config: paths.HarnessPaths, now: float) -> list[Row]:
     all_, out, place = known(config, now)
     lack = lacks(all_, out, place, now)
     keys = ("name", "has", "since", "why", "heard")
-    return [{**{key: getattr(one, key) for key in keys}, "asleep": now - one.heard > neighbours.SILENT_S, "newer_since": lack[one.key].first if one.key in lack and lack[one.key].behind else None} for one in all_]  # fmt: skip
+    return [
+        {
+            **{key: getattr(one, key) for key in keys},
+            "asleep": now - one.heard > neighbours.SILENT_S,
+            "newer_since": lack[one.key].first if one.key in lack and lack[one.key].behind else None,
+        }
+        for one in all_
+    ]
 
 
 def line(one: Row) -> str:
-    text = f"{one['name']}: {one['has'][:8]} since {day(one['since'])}" if one["has"] else f"{one['name']}: doesn't say which"  # fmt: skip
+    text = f"{one['name']}: {one['has'][:8]} since {day(one['since'])}" if one["has"] else f"{one['name']}: doesn't say which"
     text += f", last heard {day(one['heard'])}" if one["asleep"] else ""
-    text += f", behind: a newer one is out since {day(one['newer_since'])}" if one["newer_since"] else ""  # fmt: skip
+    text += f", behind: a newer one is out since {day(one['newer_since'])}" if one["newer_since"] else ""
     return text + (f", refused: {one['why']}" if one["why"] else "")

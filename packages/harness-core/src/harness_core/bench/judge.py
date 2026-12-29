@@ -48,12 +48,12 @@ def _of_a_trial(state: Path, name: str) -> tuple[str, list[tuple[str, str]], str
     with store.writing(state) as db:
         rows = db.execute(
             "SELECT id FROM trials WHERE ? IN ('', id) ORDER BY at DESC LIMIT 1",
-            (name,),  # fmt: skip
+            (name,),
         ).fetchall()
         if not rows:
             raise HarnessError("bench_no_trial")
         name = str(rows[0][0])
-        said = db.execute("SELECT side, moment, points FROM answers WHERE trial = ? ORDER BY side, moment", (name,)).fetchall()  # fmt: skip
+        said = db.execute("SELECT side, moment, points FROM answers WHERE trial = ? ORDER BY side, moment", (name,)).fetchall()
         moments = store.moments(db, [str(row[1]) for row in said])
     found: list[tuple[str, str]] = []
     words = trial.typed()
@@ -74,7 +74,7 @@ def _of_labels(state: Path) -> tuple[str, list[tuple[str, str]], str]:
             for row in db.execute(
                 "SELECT id FROM moments WHERE kind = ? ORDER BY random() LIMIT ?",
                 (kind, many),
-            )  # fmt: skip
+            )
         ]
         moments = store.moments(db, ids)
     cases = [(labels.text(one), str(one["label"]["kind"])) for one in moments]
@@ -82,19 +82,19 @@ def _of_labels(state: Path) -> tuple[str, list[tuple[str, str]], str]:
 
 
 def give(state: Path, name: str) -> Given:
-    name, found, question = _of_labels(state) if name == LABELS else _of_a_trial(state, name)  # fmt: skip
+    name, found, question = _of_labels(state) if name == LABELS else _of_a_trial(state, name)
     if not found:
         raise HarnessError("bench_no_answers")
     random.Random(name).shuffle(found)
     found = found[:MANY]
     config = history_state.settings()
     past = history_state.look(config)
-    clean = history_known.Redactor(history_known.Known(config.secrets, past.secrets if past else None))  # fmt: skip
+    clean = history_known.Redactor(history_known.Known(config.secrets, past.secrets if past else None))
     folder = files.ensure_private_dir(store.folder(state) / "judge", base=state)
     answers = folder / f"{name}.answers.json"
     words = labels.KINDS if name == LABELS else trial.CAME
-    head = _HOW.format(many=len(found), question=question, answers=answers, example=words[0], words=", ".join(words))  # fmt: skip
-    body = "\n\n".join(f"## {n}\n\n{clean(text)}" for n, (text, _) in enumerate(found, 1))  # fmt: skip
+    head = _HOW.format(many=len(found), question=question, answers=answers, example=words[0], words=", ".join(words))
+    body = "\n\n".join(f"## {n}\n\n{clean(text)}" for n, (text, _) in enumerate(found, 1))
     files.atomic_write(folder / f"{name}.md", f"{head}{body}\n".encode())
     key = {str(n): said for n, (_, said) in enumerate(found, 1)}
     files.atomic_write(folder / f"{name}.key.json", json.dumps(key).encode())
@@ -112,4 +112,4 @@ def compare(answers: Path) -> Checked:
         raise HarnessError("bench_answers_broken") from None
     pairs = [(str(said), str(other[n])) for n, said in first.items() if n in other]
     differ = Counter(pair for pair in pairs if pair[0] != pair[1])
-    return Checked(len(first), len(pairs) - differ.total(), differ, len(first) - len(pairs))  # fmt: skip
+    return Checked(len(first), len(pairs) - differ.total(), differ, len(first) - len(pairs))

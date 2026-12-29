@@ -34,15 +34,11 @@ class Stopping:
         self.look()
         return future.result()
 
-    def run(
-        self, args: Sequence[str], *, timeout: float, env: Mapping[str, str] | None
-    ) -> subprocess.CompletedProcess[str]:
+    def run(self, args: Sequence[str], *, timeout: float, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
         self.look()
         until = time.monotonic() + timeout
         pipe = subprocess.PIPE
-        with subprocess.Popen(
-            args, stdout=pipe, stderr=pipe, text=True, env=env
-        ) as program:
+        with subprocess.Popen(args, stdout=pipe, stderr=pipe, text=True, env=env) as program:
             try:
                 while True:
                     left = max(until - time.monotonic(), 0)
@@ -67,11 +63,7 @@ def listening() -> Generator[Stopping]:
     def note(number: int, frame: object) -> None:
         stopping.asked = True
 
-    before = {
-        one: handler
-        for one in SIGNALS
-        if (handler := signal.getsignal(one)) != signal.SIG_IGN
-    }
+    before = {one: handler for one in SIGNALS if (handler := signal.getsignal(one)) != signal.SIG_IGN}
     for one in before:
         signal.signal(one, note)
     try:

@@ -70,9 +70,7 @@ HALF: Final = 0.5
 IN_A_LINE: Final = 90
 
 
-_EVERYWHERE: Final = frozenset(
-    "__init__ index page route routes layout main types utils".split()
-)
+_EVERYWHERE: Final = frozenset("__init__ index page route routes layout main types utils".split())
 
 
 class NoAnswer(HarnessError):
@@ -225,7 +223,7 @@ def _forget(folder: Path, repo: Path) -> None:
                 shutil.rmtree(one)
 
 
-def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subprocess.Popen[bytes] | None:  # fmt: skip
+def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subprocess.Popen[bytes] | None:
     mark = folder / "begun"
     if files.lock_is_held(folder / "lock"):
         return None
@@ -238,16 +236,16 @@ def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subproc
                 return None
             mark.touch(0o600)
             (folder / "why").unlink(missing_ok=True)
-            return migration_view.away("from harness_core.where import make; make(*sys.argv[2:])", str(repo), str(folder), commit, idle=idle)  # fmt: skip
+            return migration_view.away("from harness_core.where import make; make(*sys.argv[2:])", str(repo), str(folder), commit, idle=idle)
     except OSError as exc:
         raise NoAnswer("where_not_made", why=str(exc.strerror)) from None
     except HarnessError as exc:
         if exc.code == "state_lock_busy":
             return None
-        raise NoAnswer("where_not_made", why=str(exc.detail.get("errno", exc.code))) from None  # fmt: skip
+        raise NoAnswer("where_not_made", why=str(exc.detail.get("errno", exc.code))) from None
 
 
-def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = False) -> Path:  # fmt: skip
+def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = False) -> Path:
     at = _file(folder, commit)
     mine: subprocess.Popen[bytes] | None = None
 
@@ -260,7 +258,7 @@ def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = Fals
         with suppress(OSError):
             raise NoAnswer("where_not_made", why=(folder / "why").read_text())
         if failed:
-            raise NoAnswer("where_not_made", why="the reason couldn't be written down either, so the disk may be full")  # fmt: skip
+            raise NoAnswer("where_not_made", why="the reason couldn't be written down either, so the disk may be full")
         return False
 
     if not waits.until(ready, until - time.monotonic()):
@@ -279,14 +277,14 @@ def _nearest(repo: Path, own: str, line: str) -> tuple[str, list[str]]:
     if len(changed) > FAR and own and own != line:
         left = calm_git.look(repo, "merge-base", own, line, missing=True)
         for one in dict.fromkeys((left.decode().strip(), own)):
-            if len(changed) > FAR and one and one != line and len(some := _changed(repo, one)) < len(changed):  # fmt: skip
+            if len(changed) > FAR and one and one != line and len(some := _changed(repo, one)) < len(changed):
                 commit, changed = one, some
     if len(changed) > TOO_MANY:
         raise NoAnswer("where_too_many_open", many=len(changed))
     return commit, changed
 
 
-def _nearby(repo: Path, folder: Path, base: str, line: str) -> tuple[Path, str, list[str]] | None:  # fmt: skip
+def _nearby(repo: Path, folder: Path, base: str, line: str) -> tuple[Path, str, list[str]] | None:
     changed_here = None
     if base == line and (at := _file(folder, line)).exists():
         changed_here = _changed(repo, base)
@@ -296,14 +294,14 @@ def _nearby(repo: Path, folder: Path, base: str, line: str) -> tuple[Path, str, 
     if not saved:
         return None
     local = set(changed_here if changed_here is not None else _changed(repo, base))
-    pairs = "".join(f"{one} {base}\n" for one in dict.fromkeys([line, *saved]) if OID.fullmatch(one))  # fmt: skip
-    question = "diff-tree", "--stdin", "--always", "--format=%x00%H", "-r", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"  # fmt: skip
+    pairs = "".join(f"{one} {base}\n" for one in dict.fromkeys([line, *saved]) if OID.fullmatch(one))
+    question = "diff-tree", "--stdin", "--always", "--format=%x00%H", "-r", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"
     raw = calm_git.look(repo, *question, data=pairs.encode())
     files_of: dict[str, set[str]] = {}
     for row in os.fsdecode(raw).strip("\0").split("\0\0"):
         one, _, paths_ = row.partition("\0")
         if one:
-            files_of[one] = set(filter(reach.is_code, paths_.removeprefix("\n").split("\0")))  # fmt: skip
+            files_of[one] = set(filter(reach.is_code, paths_.removeprefix("\n").split("\0")))
     least = {key: len(local ^ names) for key, names in files_of.items()}
     best, count, build = None, FAR + 1, False
     for one in sorted(least, key=lambda key: -1 if key == line else least[key]):
@@ -365,7 +363,7 @@ def _changed(repo: Path, commit: str) -> list[str]:
             "core.trustctime": "true",
             "core.checkStat": "default",
             "core.safecrlf": "false",
-        },  # fmt: skip
+        },
         warned=warned,
     )
     names = {os.fsdecode(name) for name in raw.split(b"\0") if name}
@@ -388,9 +386,7 @@ def _changed(repo: Path, commit: str) -> list[str]:
         elif row and row[:1] in (b"h", b"s", b"S"):
             # Small letters are assume-unchanged, and S is skip-worktree: https://git-scm.com/docs/git-ls-files
             path = os.fsdecode(row[2:])
-            if reach.is_code(path) and (
-                row[:1] == b"h" or os.path.lexists(repo / path)
-            ):
+            if reach.is_code(path) and (row[:1] == b"h" or os.path.lexists(repo / path)):
                 names.add(path)
     return sorted(filter(reach.is_code, names))
 
@@ -423,10 +419,10 @@ def _text(at: Path) -> str | None:
 def _program(repo: Path, line: bool, commit: str) -> Program:
     read, large = 0, list[str]()
     others: dict[str, int] = {}
-    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", commit or not line and _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
+    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", commit or not line and _own(repo) or tip(repo)).split(b"\0"):
         said, _, name = row.partition(b"\t")
         path = os.fsdecode(name)
-        if not said.startswith(b"100") or reach.is_beside(path) or line and COPIED.search(path):  # fmt: skip
+        if not said.startswith(b"100") or reach.is_beside(path) or line and COPIED.search(path):
             continue
         code = reach.is_code(path)
         if code and int(said.split()[-1]) > reach.LARGEST:
@@ -437,7 +433,7 @@ def _program(repo: Path, line: bool, commit: str) -> Program:
             read += 1
         elif language := OTHERS.get(os.path.splitext(path)[1][1:].lower()):
             others[language] = others.get(language, 0) + 1
-    return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)  # fmt: skip
+    return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)
 
 
 class _Last(threading.local):
@@ -448,7 +444,7 @@ class _Last(threading.local):
 _last = _Last()
 
 
-def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool = False, tips: dict[Path, str] | None = None) -> list[Program]:  # fmt: skip
+def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool = False, tips: dict[Path, str] | None = None) -> list[Program]:
     all_: list[Program] = []
     counts: dict[tuple[Path, Path, str], Program] = {}
     for repo, git in around:
@@ -491,11 +487,11 @@ def asks_git(repo: Path) -> Generator[None]:
     except NoAnswer:
         raise
     except HarnessError as exc:
-        raise NoAnswer("where_not_readable", repo=screen.name(repo.name), why=exc.code) from exc  # fmt: skip
+        raise NoAnswer("where_not_readable", repo=screen.name(repo.name), why=exc.code) from exc
 
 
 @contextmanager
-def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0, *, named: bool = False) -> Generator[list[Map]]:  # fmt: skip
+def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0, *, named: bool = False) -> Generator[list[Map]]:
     until = time.monotonic() + wait_s
     around = repositories(root)
     heads: dict[Path, str] = {}
@@ -536,7 +532,7 @@ def _own_layer(at: Path) -> sqlite3.Connection:
         with closing(_reader(at)) as db:
             db.backup(copy)
         return copy
-    db = sqlite3.connect(f"{at.as_uri()}?mode=rw&nolock=1", uri=True, isolation_level=None)  # fmt: skip
+    db = sqlite3.connect(f"{at.as_uri()}?mode=rw&nolock=1", uri=True, isolation_level=None)
     try:
         db.execute("PRAGMA journal_mode=MEMORY")
         db.execute("PRAGMA cache_spill=OFF")
@@ -549,11 +545,11 @@ def _own_layer(at: Path) -> sqlite3.Connection:
     return db
 
 
-def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool) -> Map:  # fmt: skip
+def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool) -> Map:
     at, commit, changed = _map(repo, git, own, until)
     try:
         db = _own_layer(at) if changed and not named else _reader(at)
-    except (sqlite3.OperationalError, FileNotFoundError):  # fmt: skip
+    except sqlite3.OperationalError, FileNotFoundError:
         at, commit, changed = _map(repo, git, own, until)
         db = _own_layer(at) if changed and not named else _reader(at)
     try:
@@ -572,15 +568,15 @@ def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool
                 ((path, "", text) for path, text in there.items()),
                 checkout=(repo, git, own, commit),
             )
-        large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]  # fmt: skip
-        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), tuple(changed) if named else ())  # fmt: skip
+        large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]
+        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), tuple(changed) if named else ())
     except BaseException:
         db.close()
         raise
 
 
 @contextmanager
-def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequence[tuple[Path, Path, str]] = (), share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
+def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequence[tuple[Path, Path, str]] = (), share: float = 0.0) -> Generator[list[Map]]:
     found: list[Map] = []
     until = time.monotonic() + wait_s
     around = [(repo, git) for repo, git, _ in pinned] if pinned else repositories(root)
@@ -594,7 +590,7 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequen
                     tips.get(repo) or tip(repo),
                 )
             _ready(folder)
-            found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of))  # fmt: skip
+            found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of))
         yield found
     finally:
         for one in found:
@@ -602,8 +598,8 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequen
 
 
 def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
-    blobs = dict(one.db.execute(f"SELECT path, blob FROM files WHERE path IN ({','.join('?' * len(wanted))})", [path for path, _, _ in wanted]))  # fmt: skip
-    texts = dict(reach.texts(one.repo, [(path, blob) for path, blob in blobs.items() if blob]))  # fmt: skip
+    blobs = dict(one.db.execute(f"SELECT path, blob FROM files WHERE path IN ({','.join('?' * len(wanted))})", [path for path, _, _ in wanted]))
+    texts = dict(reach.texts(one.repo, [(path, blob) for path, blob in blobs.items() if blob]))
     texts |= {path: one.changed[path] for path in blobs.keys() & one.changed.keys()}
     said: list[str] = []
     for path, a, b in wanted:
@@ -613,7 +609,7 @@ def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
     return said
 
 
-def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple[int, str], list[tuple[str, str, int]]]:  # fmt: skip
+def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple[int, str], list[tuple[str, str, int]]]:
     db.execute("CREATE TEMP TABLE IF NOT EXISTS shown(id INTEGER PRIMARY KEY)")
     db.execute("DELETE FROM shown")
     db.executemany("INSERT OR IGNORE INTO shown VALUES(?)", [(i,) for i in ids])
@@ -632,7 +628,7 @@ def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple
     return found
 
 
-def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, near: int) -> list[Place]:  # fmt: skip
+def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, near: int) -> list[Place]:
     found: dict[tuple[int, int], Place] = {}
     first = set(hits[:code])
     for n, one in enumerate(maps):
@@ -641,28 +637,30 @@ def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, nea
             continue
         repo = one.repo.name if len(maps) > 1 else ""
         around = _around(one.db, ids, near)
-        rows = one.db.execute(f"SELECT p.id, f.path, p.name, p.a, p.b, p.doc FROM places p JOIN files f ON f.id = p.file WHERE p.id IN ({','.join('?' * len(ids))})", ids).fetchall()  # fmt: skip
+        rows = one.db.execute(
+            f"SELECT p.id, f.path, p.name, p.a, p.b, p.doc FROM places p JOIN files f ON f.id = p.file WHERE p.id IN ({','.join('?' * len(ids))})", ids
+        ).fetchall()
         shown = [(path, a, b) for i, path, _, a, b, _ in rows if (n, i) in first]
         lines = dict(zip(shown, _code(one, shown), strict=True))
         for i, path, name, a, b, doc in rows:
             uses, used_by = (around.get((i, how), []) for how in ("uses", "used_by"))
-            found[n, i] = Place(repo, path, name, a, b, doc, uses, used_by, lines.get((path, a, b), ""))  # fmt: skip
+            found[n, i] = Place(repo, path, name, a, b, doc, uses, used_by, lines.get((path, a, b), ""))
     return [found[hit] for hit in hits]
 
 
 def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
     if not (wishes := tuple(filter(where_rank.words, wishes))):
         raise NoAnswer("where_no_words")
-    if not any(one.db.execute("SELECT 1 FROM places LIMIT 1").fetchone() for one in maps):  # fmt: skip
+    if not any(one.db.execute("SELECT 1 FROM places LIMIT 1").fetchone() for one in maps):
         raise NoAnswer("where_no_code", others=not_read([one.of for one in maps]))
     hits = where_rank.together([one.db for one in maps], wishes, SHOWN + 200)
     if not hits:
         raise NoAnswer("where_nothing")
     here = {(hit.map, hit.file) for hit in hits[:SHOWN]}
-    more = [at for at in dict.fromkeys((hit.map, hit.file) for hit in hits[SHOWN:]) if at not in here][:ALSO]  # fmt: skip
+    more = [at for at in dict.fromkeys((hit.map, hit.file) for hit in hits[SHOWN:]) if at not in here][:ALSO]
     # harness: allow-loop-io the few further files, `ALSO` at most
-    also = [(maps[n].repo.name if len(maps) > 1 else "", maps[n].db.execute("SELECT path FROM files WHERE id = ?", (f,)).fetchone()[0]) for n, f in more]  # fmt: skip
-    return _places(maps, [(hit.map, hit.place) for hit in hits[:SHOWN]], WHOLE, NEAR), ["/".join(filter(None, one)) for one in also]  # fmt: skip
+    also = [(maps[n].repo.name if len(maps) > 1 else "", maps[n].db.execute("SELECT path FROM files WHERE id = ?", (f,)).fetchone()[0]) for n, f in more]
+    return _places(maps, [(hit.map, hit.place) for hit in hits[:SHOWN]], WHOLE, NEAR), ["/".join(filter(None, one)) for one in also]
 
 
 def _unread(all_: Iterable[Program]) -> dict[str, int]:
@@ -675,7 +673,7 @@ def _unread(all_: Iterable[Program]) -> dict[str, int]:
 
 def not_read(all_: Sequence[Program]) -> str:
     read = sum(one.read for one in all_)
-    much = [f"{many:,} files in {name}" for name, many in _unread(all_).items() if many > 0.1 * read]  # fmt: skip
+    much = [f"{many:,} files in {name}" for name, many in _unread(all_).items() if many > 0.1 * read]
     return f" Not read: {', '.join(much)}." if much else ""
 
 
@@ -686,10 +684,10 @@ def _mostly_unread(maps: Sequence[Map]) -> str:
     return f"Careful, most of this program is in other languages.{not_read(all_)} So the right place may not be among these.\n"
 
 
-def callers(one: Map, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], list[tuple[str, str, int]]]:  # fmt: skip
+def callers(one: Map, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], list[tuple[str, str, int]]]:
     query = "SELECT f.path,p.name,p.id FROM places p JOIN files f ON f.id=p.file WHERE f.path IN (SELECT value FROM json_each(?))"
-    ids = {i: (path, name) for path, name, i in one.db.execute(query, (json.dumps([p for p, _ in wanted]),)) if (path, name) in wanted}  # fmt: skip
-    return {ids[i]: uses for (i, how), uses in _around(one.db, ids, 2).items() if how == "used_by"}  # fmt: skip
+    ids = {i: (path, name) for path, name, i in one.db.execute(query, (json.dumps([p for p, _ in wanted]),)) if (path, name) in wanted}
+    return {ids[i]: uses for (i, how), uses in _around(one.db, ids, 2).items() if how == "used_by"}
 
 
 def _path(one: Place) -> str:
@@ -698,11 +696,11 @@ def _path(one: Place) -> str:
 
 def _short(path: str) -> str:
     *_, folder, file = ("", *path.split("/"))
-    return screen.name(f"{folder}/{file}" if file.partition(".")[0] in _EVERYWHERE and folder else file)  # fmt: skip
+    return screen.name(f"{folder}/{file}" if file.partition(".")[0] in _EVERYWHERE and folder else file)
 
 
 def in_a_line(one: Place, letters: int = IN_A_LINE) -> str:
-    does = one.doc or ", ".join(f"{name} ({_short(path)})" for path, name, _ in one.used_by[:2])  # fmt: skip
+    does = one.doc or ", ".join(f"{name} ({_short(path)})" for path, name, _ in one.used_by[:2])
     says = f"{'' if one.doc else 'used by '}{does}" if does else ""
     return f"{_path(one)}:{one.a} {screen.name(one.name)}{f': {screen.line(says, letters)}' if says and letters else ''}"
 
@@ -711,7 +709,7 @@ def _near(one: Place, most: int) -> str:
     said = ""
     for how, rows in (("used by", one.used_by), ("uses", one.uses)):
         if rows:
-            some = (f"{screen.name(name)} ({'' if path == one.path else _short(path)}:{a})" for path, name, a in rows[:most])  # fmt: skip
+            some = (f"{screen.name(name)} ({'' if path == one.path else _short(path)}:{a})" for path, name, a in rows[:most])
             said += f"\n    {how}: {', '.join(some)}"
     return said
 
@@ -729,7 +727,7 @@ def _entry(n: int, one: Place) -> str:
     return said
 
 
-def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "", root: Path | None = None) -> str:  # fmt: skip
+def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "", root: Path | None = None) -> str:
     careful = _mostly_unread(maps)
     if careful:
         found = [one._replace(code="") for one in found]
@@ -748,7 +746,7 @@ def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above
         if left < 0:
             break
         rows.setdefault(path, []).append(row)
-    return "\n".join([first, *(line for path, some in rows.items() for line in (path, *some)), end])  # fmt: skip
+    return "\n".join([first, *(line for path, some in rows.items() for line in (path, *some)), end])
 
 
 def at(one: Place) -> str:
@@ -759,7 +757,7 @@ def _on_ways(root: Path, found: Sequence[Place]) -> list[str]:
     from harness_core import ways_found
 
     some = ways_found.lie_on(root, [at(one) for one in found], ranked=True)
-    return [f"{one.said} (place{'s' * (len(one.places) > 1)} {', '.join(str(n + 1) for n in one.places[:8])})" for one in some]  # fmt: skip
+    return [f"{one.said} (place{'s' * (len(one.places) > 1)} {', '.join(str(n + 1) for n in one.places[:8])})" for one in some]
 
 
 def _commits(maps: Sequence[Map]) -> list[str]:
@@ -767,7 +765,13 @@ def _commits(maps: Sequence[Map]) -> list[str]:
     for one in maps:
         of = f" of {screen.name(one.repo.name)}" if len(maps) > 1 else ""
         here = len(one.changed) + one.gone
-        more = f", and the {here} files that are otherwise in this checkout" if here > 1 else ", and the one file that is otherwise in this checkout" if here else ""  # fmt: skip
+        more = (
+            f", and the {here} files that are otherwise in this checkout"
+            if here > 1
+            else ", and the one file that is otherwise in this checkout"
+            if here
+            else ""
+        )
         said.append(f"commit {one.commit[:9]}{of}{more}")
     return said
 
@@ -779,12 +783,22 @@ def _notes(maps: Sequence[Map], commits: bool) -> list[str]:
     return [*said, *filter(None, [not_read([one.of for one in maps]).strip()])]
 
 
-def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) -> dict[str, Any]:  # fmt: skip
+def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) -> dict[str, Any]:
     def row(one: Place) -> dict[str, Any]:
-        near = {how: [{"path": path, "name": name, "line": a} for path, name, a in rows] for how, rows in (("uses", one.uses), ("used_by", one.used_by))}  # fmt: skip
-        return {"repo": one.repo, "path": one.path, "name": one.name, "lines": [one.a, one.b], "says": one.doc, **near, "code": one.code}  # fmt: skip
+        near = {how: [{"path": path, "name": name, "line": a} for path, name, a in rows] for how, rows in (("uses", one.uses), ("used_by", one.used_by))}
+        return {"repo": one.repo, "path": one.path, "name": one.name, "lines": [one.a, one.b], "says": one.doc, **near, "code": one.code}
 
-    of = [{"repo": one.repo.name, "commit": one.commit, "changed_here": sorted(one.changed), "gone_here": one.gone, "not_read": one.of.others, "too_large": one.of.large} for one in maps]  # fmt: skip
+    of = [
+        {
+            "repo": one.repo.name,
+            "commit": one.commit,
+            "changed_here": sorted(one.changed),
+            "gone_here": one.gone,
+            "not_read": one.of.others,
+            "too_large": one.of.large,
+        }
+        for one in maps
+    ]
     return {"maps": of, "places": [row(one) for one in found], "also": list(also)}
 
 
@@ -811,8 +825,8 @@ def shown(found: Sequence[Place]) -> str:
     for one in found:
         lines = one.code.split("\n")
         more = len(lines) - SHOW_LINES
-        rest = f"\n… {more} more lines, from line {one.a + SHOW_LINES} on" if more > 0 else ""  # fmt: skip
-        said.append(f"{_path(one)}:{one.a}-{one.b} {screen.name(one.name)}{_near(one, 60)}\n" + "\n".join(lines[:SHOW_LINES]) + rest)  # fmt: skip
+        rest = f"\n… {more} more lines, from line {one.a + SHOW_LINES} on" if more > 0 else ""
+        said.append(f"{_path(one)}:{one.a}-{one.b} {screen.name(one.name)}{_near(one, 60)}\n" + "\n".join(lines[:SHOW_LINES]) + rest)
     return "\n\n".join(said)
 
 
@@ -838,5 +852,5 @@ def places(root: Path, wishes: Sequence[str], above: str, wait_s: float = 5.0) -
     try:
         with opened(root, wait_s, HALF) as maps:
             return text(maps, *look(maps, *wishes), above, root)
-    except (HarnessError, OSError, sqlite3.Error, ValueError, LookupError, RecursionError, MemoryError):  # fmt: skip
+    except HarnessError, OSError, sqlite3.Error, ValueError, LookupError, RecursionError, MemoryError:
         return ""

@@ -32,10 +32,7 @@ def valid_path(rel: str) -> bool:
 def leftover(name: str, mode: int) -> bool:
     if stat.S_ISDIR(mode):
         return name == "__pycache__"
-    return stat.S_ISREG(mode) and (
-        name in {".DS_Store", "Thumbs.db", "desktop.ini"}
-        or name.endswith((".swp", "~", ".pyc", ".pyo", ".pyd"))
-    )
+    return stat.S_ISREG(mode) and (name in {".DS_Store", "Thumbs.db", "desktop.ini"} or name.endswith((".swp", "~", ".pyc", ".pyo", ".pyd")))
 
 
 def allowance(paths: Iterable[str]) -> int:
@@ -56,9 +53,7 @@ def _listed_type(entry: os.DirEntry[str]) -> int:
     return 0
 
 
-def children(
-    fd: int, *, checkout: bool, lazy: bool = False, spare: list[int] | None = None
-) -> Generator[tuple[str, os.stat_result]]:
+def children(fd: int, *, checkout: bool, lazy: bool = False, spare: list[int] | None = None) -> Generator[tuple[str, os.stat_result]]:
     if not lazy:
         for name, info in _directories.children(fd):
             if not checkout or not leftover(name, info.st_mode):
@@ -92,9 +87,7 @@ def inventory(
         nonlocal remaining
         before = os.fstat(fd)
         names: set[str] = set()
-        for name, info in children(
-            fd, checkout=checkout, lazy=limit is not None, spare=spare
-        ):
+        for name, info in children(fd, checkout=checkout, lazy=limit is not None, spare=spare):
             if remaining is not None:
                 remaining -= 1
                 if remaining < 0:
@@ -147,9 +140,7 @@ def read(
         raise refusal.plain() from None
 
 
-def _read(
-    parent: int, name: str, expected: os.stat_result | None, digest: bool
-) -> bytes:
+def _read(parent: int, name: str, expected: os.stat_result | None, digest: bool) -> bytes:
     fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(fd)
@@ -158,12 +149,7 @@ def _read(
         before = key(expected if expected is not None else info)
         if key(info) != before:
             raise HarnessError("skill_tree_changed")
-        data = (
-            hashlib.file_digest(source, "sha256").digest() if digest else source.read()
-        )
-        if (
-            key(os.fstat(fd)) != before
-            or key(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before
-        ):
+        data = hashlib.file_digest(source, "sha256").digest() if digest else source.read()
+        if key(os.fstat(fd)) != before or key(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before:
             raise HarnessError("skill_tree_changed")
         return data

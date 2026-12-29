@@ -35,9 +35,7 @@ _GO_WHOLE: Final = re.compile(
     re.I | re.M,
 )
 _SHELL: Final = re.compile(r"\.(?:sh|bash|zsh|ksh|bats|command)$")
-_NO_SHELL: Final = re.compile(
-    r"\.(?:pyi?|[cm]?[jt]sx?|go|css|j2|jinja2?|tmpl|tpl|erb|in)$"
-)
+_NO_SHELL: Final = re.compile(r"\.(?:pyi?|[cm]?[jt]sx?|go|css|j2|jinja2?|tmpl|tpl|erb|in)$")
 _SHELL_FIRST: Final = re.compile(rb"#![^\n]*\b(?:ba|da|k|z)?sh\b")
 _C: Final = re.compile(rb'[ \t]*\r?\n[ \t]*(?:import\s+)?"C"')
 _WHOLE: Final = re.compile(
@@ -56,9 +54,7 @@ def _shell(path: str, data: bytes) -> bool:
     return bool(known or _SHELL_FIRST.match(data) and not _NO_SHELL.search(path))
 
 
-def unhidden(
-    root: Path, files: Iterable[str], found: dict[str, list[Hit]]
-) -> dict[str, list[Hit]]:
+def unhidden(root: Path, files: Iterable[str], found: dict[str, list[Hit]]) -> dict[str, list[Hit]]:
     word, other = b"ast-grep-ignore", b"ast-grep-ign0re"
     some: dict[str, bytes] = {}
     names: dict[str, str] = {}
@@ -80,11 +76,7 @@ def unhidden(
         bare = scan(Path(folder), [*names.values()])
     for path in some:
         rules = [one for one in found.pop(path, []) if not one.rule.startswith(PART)]
-        parts = [
-            one._replace(text=one.text.replace(other.decode(), word.decode()))
-            for one in bare.get(names[path], [])
-            if one.rule.startswith(PART)
-        ]
+        parts = [one._replace(text=one.text.replace(other.decode(), word.decode())) for one in bare.get(names[path], []) if one.rule.startswith(PART)]
         if rules or parts or path.endswith((".py", ".pyi")):
             found[path] = rules + parts
     return found
@@ -98,19 +90,8 @@ def _groups(path: str, data: bytes, hits: Sequence[Hit]) -> Iterator[list[Hit]]:
     for hit in sorted(parts, key=lambda h: (h.start, -h.end)):
         if hit.end <= end:
             continue
-        tool = (
-            _TOOL.search(hit.text)
-            or go
-            and _GO.search(hit.text)
-            or "SPDX-License-Identifier:" in hit.text
-        )
-        if group and (
-            tool
-            or hit.first != group[-1].last + 1
-            or data[end : hit.start].strip()
-            or not go
-            and not hit.text.startswith(("#", "//"))
-        ):
+        tool = _TOOL.search(hit.text) or go and _GO.search(hit.text) or "SPDX-License-Identifier:" in hit.text
+        if group and (tool or hit.first != group[-1].last + 1 or data[end : hit.start].strip() or not go and not hit.text.startswith(("#", "//"))):
             yield group
             group = []
         if not tool:
@@ -171,9 +152,7 @@ def faults(path: str, data: bytes, hits: Sequence[Hit], ours: bool) -> Iterator[
         text = "\n".join(hit.text for hit in group)
         if _WHOLE.search(text):
             continue
-        if path.endswith(".go") and (
-            _GO_WHOLE.search(text) or _C.match(data, group[-1].end)
-        ):
+        if path.endswith(".go") and (_GO_WHOLE.search(text) or _C.match(data, group[-1].end)):
             continue
         for hit in group:
             if not _LINK.search(hit.text):

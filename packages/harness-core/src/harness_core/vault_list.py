@@ -99,10 +99,7 @@ def _host(name: str) -> str:
     if ":" in name and "%" not in name:
         return f"[{ipaddress.IPv6Address(name)}]"
     labels = unicodedata.normalize("NFKC", name.lower()).split(".")
-    plain = [
-        one if one.isascii() else "xn--" + one.encode("punycode").decode()
-        for one in labels
-    ]
+    plain = [one if one.isascii() else "xn--" + one.encode("punycode").decode() for one in labels]
     if not all(_LABEL.fullmatch(one) for one in plain):
         raise ValueError
     return ".".join(plain)
@@ -179,9 +176,7 @@ def _leave(v: Server, held: Held, dropped: Collection[str]) -> None:
     v.gone(held.name)
 
 
-def _given(
-    v: Server, me: Who, said: Row, old: Held, before: Held | None = None, *, other: bool = False
-) -> Row:  # fmt: skip
+def _given(v: Server, me: Who, said: Row, old: Held, before: Held | None = None, *, other: bool = False) -> Row:
     one = _whole(said)
     projects = sorted({*said["projects"]} or {me.project})
     closes, of = False, old if old.about else before
@@ -206,7 +201,7 @@ def _given(
         "refused": bool(before and before.broken),
         **{"mark": v.mark(one.values, one.shown), **now, "chat": bool(said["chat"])},
         "was": [*dict.fromkeys(it for it in was if it != old.name)][-_WAS:],
-    }  # fmt: skip
+    }
     v.put(old._replace(values=one.values, about=about))
     return {"name": old.name, "new": not old.about, "closes": closes}
 
@@ -235,14 +230,10 @@ def give(v: Server, me: Who, said: Row) -> Row:
 
 
 def _opens(me: Who, before: Row, kind: str, projects: Collection[str]) -> bool:
-    if (
-        me.agent == PERSON
-        or before["kind"] == "unsorted"
-        or not KINDS[before["kind"]].bound
-    ):
-        return False  # fmt: skip
+    if me.agent == PERSON or before["kind"] == "unsorted" or not KINDS[before["kind"]].bound:
+        return False
     mine = vault_rules.grown(before["projects"], me.project)
-    return not (KINDS[kind].bound and all(vault_rules.inside(one, mine) for one in projects))  # fmt: skip
+    return not (KINDS[kind].bound and all(vault_rules.inside(one, mine) for one in projects))
 
 
 def _renewed(old: Held, me: Who, said: Row) -> Row:
@@ -263,9 +254,7 @@ def _unsaid(old: Held, me: Who, said: Row) -> Row:
     page = _page(old) if said["page"] is None else checked_page(str(said["page"]))
     said["page"] = page
     here = [*projects, me.project]
-    said["projects"] = [
-        vault_rules.meant(one, here) for one in said["projects"]
-    ] or projects
+    said["projects"] = [vault_rules.meant(one, here) for one in said["projects"]] or projects
     if me.agent != PERSON:
         wider = not all(vault_rules.inside(one, projects) for one in said["projects"])
         other = said["kind"] != about["kind"] and about["kind"] != "unsorted"
@@ -302,7 +291,7 @@ def _says(v: Server, held: Held) -> dict[str, str]:
     if all(held.about["fields"].values()):
         return {}
     now = v.get(held.name, why=_LOOK)
-    return {one: now.values[one] for one, hidden in now.about.get("fields", {}).items() if not hidden}  # fmt: skip
+    return {one: now.values[one] for one, hidden in now.about.get("fields", {}).items() if not hidden}
 
 
 def _alike(v: Server, held: Held, name: str, one: Whole) -> bool:
@@ -322,14 +311,10 @@ def _alike(v: Server, held: Held, name: str, one: Whole) -> bool:
     return not one.says and all(_KEY.fullmatch(value) for value in hidden)
 
 
-_KEY: Final = re.compile(
-    r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{20,}|-----BEGIN .*", re.DOTALL
-)
+_KEY: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{20,}|-----BEGIN .*", re.DOTALL)
 
 
-def _same_account(
-    v: Server, all_: Collection[Held], me: Who, name: str, one: Whole
-) -> Held | None:
+def _same_account(v: Server, all_: Collection[Held], me: Who, name: str, one: Whole) -> Held | None:
     for held in all_:
         page = _page(held)
         if not ((page and page == one.page) or held.name == name):
@@ -364,7 +349,7 @@ def take(v: Server, me: Who, said: Row, *, trusts: bool) -> Row:
     ours = [held for held in all_ if held.about]
     allows: Row = {"trusts": True} if trusts else {}
     for held in ours:
-        if held.about["mark"] != same or not _mine(held, me) or not _alike(v, held, base, one):  # fmt: skip
+        if held.about["mark"] != same or not _mine(held, me) or not _alike(v, held, base, one):
             continue
         change = allows if not held.about["trusts"] else {}
         if one.page and not held.about["pages"]:
@@ -407,7 +392,7 @@ def sort(v: Server, me: Who, said: Row) -> Row:
     hidden = [called] if called else hidden
     if {*hidden} & (open_ | texts.keys()):
         raise no("field_taken", field=min({*hidden} & (open_ | texts.keys())))
-    values = {called if called and fields[one] else one: value for one, value in row.values.items()}  # fmt: skip
+    values = {called if called and fields[one] else one: value for one, value in row.values.items()}
     other = any(values.get(one, text) != text for one, text in texts.items())
     new = {
         **{"kind": said["kind"], "what": said["what"], "projects": said["projects"]},
@@ -440,7 +425,7 @@ def _same_site(me: Who, row: Held, old: Held, page: str) -> None:
     if row.about["kind"] == "unsorted":
         wider = bool(here) and origin(_page(row)) not in to
     else:
-        wider = (bool(here) and not to <= here) or old.about["trusts"] > row.about["trusts"]  # fmt: skip
+        wider = (bool(here) and not to <= here) or old.about["trusts"] > row.about["trusts"]
     if wider:
         raise no("only_a_person")
 
@@ -451,14 +436,14 @@ def site(v: Server, me: Who, said: Row) -> Row:
     name = _named(said["name"])
     if not (add or remove or trusts is not None):
         held = _looked(v, me, v.look(name), change=True)
-        return {"pages": held.about["pages"], "trusts": held.about["trusts"], "id": held.about["id"]}  # fmt: skip
+        return {"pages": held.about["pages"], "trusts": held.about["trusts"], "id": held.about["id"]}
     held = _looked(v, me, v.get(name, why=_LOOK), change=True)
     about = held.about
     pages, trusted, shut = [*about["pages"]], bool(about["trusts"]), {*about["shut"]}
     if add and origin(add) not in map(origin, pages):
         if pages and not person:
             raise no("only_a_person")
-        if any(held.values[one] in add for one, hidden in about["fields"].items() if hidden):  # fmt: skip
+        if any(held.values[one] in add for one, hidden in about["fields"].items() if hidden):
             raise no("value_in_words")
         pages.append(origin(add) if pages else add)
         shut.discard(origin(add))
@@ -496,7 +481,7 @@ def _usable(held: Held) -> None:
         raise no("not_ready", kind=held.about["kind"])
     if held.broken:
         raise no("broken")
-    if any(len(value.strip()) < SHORT for value in _hidden(held.values, [one for one, hidden in held.about["fields"].items() if not hidden])):  # fmt: skip
+    if any(len(value.strip()) < SHORT for value in _hidden(held.values, [one for one, hidden in held.about["fields"].items() if not hidden])):
         raise no("short", least=SHORT)
 
 
@@ -504,7 +489,7 @@ def facts(v: Server, me: Who, name: str) -> dict[str, str]:
     held = _looked(v, me, v.get(_named(name), why=f"{SAID}read"))
     if all(held.about["fields"].values()):
         raise no("nothing_to_read")
-    return {one: held.values[one] for one, hidden in held.about["fields"].items() if not hidden}  # fmt: skip
+    return {one: held.values[one] for one, hidden in held.about["fields"].items() if not hidden}
 
 
 def worked(v: Server, name: str, id_: str, ok: bool, at: int = 0) -> bool:
@@ -513,11 +498,7 @@ def worked(v: Server, name: str, id_: str, ok: bool, at: int = 0) -> bool:
     if not those:
         named = [one for one in all_ if one.name == name]
         those = (named or [one for one in all_ if name in one.about["was"]])[:1]
-        if (
-            those
-            and len(id_) != len(those[0].about["id"])
-            and those[0].about["at"] <= at
-        ):
+        if those and len(id_) != len(those[0].about["id"]) and those[0].about["at"] <= at:
             id_ = those[0].about["id"]
         elif not those or all(one.about["id"] != id_ for one in _older(v, those[0])):
             raise no("not_noted")
@@ -535,7 +516,7 @@ def take_out(v: Server, me: Who, name: str) -> None:
             raise no("by_hand")
     else:
         _looked(v, me, held, change=True)
-    ids = [held.about["id"], *(one.about["id"] for one in _older(v, held))] if held.about else []  # fmt: skip
+    ids = [held.about["id"], *(one.about["id"] for one in _older(v, held))] if held.about else []
     v.note_out([name, *held.about.get("was", [])], ids)
     v.gone(name)
 
@@ -548,12 +529,12 @@ def back(v: Server, me: Who, name: str) -> Row:
     if _opens(me, older.about, about["kind"], about["projects"]):
         raise no("loosened")
     shut = {*about["shut"]}
-    pages = [one for one in older.about["pages"] if origin(one) not in shut] or about["pages"]  # fmt: skip
+    pages = [one for one in older.about["pages"] if origin(one) not in shut] or about["pages"]
     closes = {*map(origin, pages)} != {*map(origin, about["pages"])}
     new = older.about | {
         **{one: about[one] for one in ("kind", "what", "projects", "shut", "was")},
         **{"pages": pages, "trusts": about["trusts"] and not closes},
-    }  # fmt: skip
+    }
     v.put(held._replace(values=older.values, about=new))
     return {"closes": closes}
 
@@ -584,13 +565,13 @@ def entries(v: Server, me: Who) -> tuple[list[Row], int, list[str]]:
                 **{"used_at": last.get("at", 0), "used_by": last.get("agent", ""), "used_on": last.get("machine", "")},
                 **{"used_for": last.get("for", ""), "uses": len(uses)},
             }
-        )  # fmt: skip
+        )
     return rows, len(all_) - len(rows), [one.name for one in there if not one.about]
 
 
 def uses(v: Server, name: str, machine: str, most: int) -> tuple[list[Row], list[str]]:
     all_ = _uses(v)
-    rows = [one for one in all_ if name in ("", one["name"]) and machine in ("", one["machine"])]  # fmt: skip
+    rows = [one for one in all_ if name in ("", one["name"]) and machine in ("", one["machine"])]
     if not machine:
         rows = [one for one in rows if not one["for"].startswith(SAID)]
     if machine:
@@ -598,5 +579,5 @@ def uses(v: Server, name: str, machine: str, most: int) -> tuple[list[Row], list
         for one in rows:
             seen = once.setdefault(one["name"], one | {"uses": 0})
             seen["uses"] += 1
-        return [*once.values()], sorted({one["machine"] for one in all_}) if not once else []  # fmt: skip
+        return [*once.values()], sorted({one["machine"] for one in all_}) if not once else []
     return rows[: max(1, most)], []

@@ -23,9 +23,7 @@ ENV: Final = {
 LONGEST_S: Final = 600.0
 
 
-def git(
-    folder: Path, *argv: str, source: IO[bytes] | None = None, data: bytes = b""
-) -> bytes:
+def git(folder: Path, *argv: str, source: IO[bytes] | None = None, data: bytes = b"") -> bytes:
     try:
         done = subprocess.run(
             ["git", "-C", folder, *argv],
@@ -82,11 +80,7 @@ def tree_of(repo: Path, commit: str) -> str:
     files = listing(repo, tree)
     ask = ("check-attr", "-z", "--stdin", f"--source={tree}", "filter")
     told = git(repo, *ask, data=b"\0".join(files)).split(b"\0")
-    filtered = {
-        name
-        for name, value in zip(told[::3], told[2::3], strict=False)
-        if value not in (b"unspecified", b"unset")
-    }
+    filtered = {name for name, value in zip(told[::3], told[2::3], strict=False) if value not in (b"unspecified", b"unset")}
     for path, (mode, _) in files.items():
         kind = "submodule" if mode == b"160000" else "filter"
         if mode == b"160000" or path in filtered:
@@ -148,15 +142,11 @@ def _entry(path: bytes) -> tuple[bytes, bytes]:
     return mode, digest.hexdigest().encode()
 
 
-def differences(
-    folder: Path, want: Mapping[bytes, tuple[bytes, bytes]]
-) -> list[tuple[Side, str]]:
+def differences(folder: Path, want: Mapping[bytes, tuple[bytes, bytes]]) -> list[tuple[Side, str]]:
     root = os.fsencode(folder)
     found: dict[bytes, Side] = {}
     seen: set[bytes] = set()
-    known = {
-        name[:at] for name in want for at, sign in enumerate(name) if sign == ord("/")
-    }
+    known = {name[:at] for name in want for at, sign in enumerate(name) if sign == ord("/")}
 
     def unreadable(error: OSError) -> None:
         found[os.path.relpath(os.fsencode(error.filename), root)] = "unreadable"

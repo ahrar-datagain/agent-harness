@@ -240,28 +240,16 @@ def _errno_status(state: str, exc: OSError) -> KeyStatus:
 
 
 def _read_salt(path: str) -> tuple[bytes | None, KeyStatus]:
-    flags = (
-        os.O_RDONLY
-        | os.O_NOFOLLOW
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
         return None, KeyStatus("not_created")
     except OSError as exc:
-        return None, _errno_status(
-            "unsafe" if exc.errno == _errno.ELOOP else "unreadable", exc
-        )
+        return None, _errno_status("unsafe" if exc.errno == _errno.ELOOP else "unreadable", exc)
     try:
         info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_size != SALT_BYTES
-        ):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size != SALT_BYTES:
             return None, KeyStatus("unsafe")
         data = os.read(fd, SALT_BYTES + 1)
     except OSError as exc:
@@ -351,16 +339,12 @@ def _under(path: str, root: str) -> str | None:
     return path[len(prefix) :] if path.startswith(prefix) else None
 
 
-def relativise(
-    path: str | os.PathLike[str], roots: Roots, *, key: bytes | None = None
-) -> str:
+def relativise(path: str | os.PathLike[str], roots: Roots, *, key: bytes | None = None) -> str:
     try:
         text = _fspath(path)
         if not text:
             return "<path:redacted>"
-        absolute = os.path.normpath(
-            text if os.path.isabs(text) else os.path.join(os.getcwd(), text)
-        )
+        absolute = os.path.normpath(text if os.path.isabs(text) else os.path.join(os.getcwd(), text))
         candidates = [absolute]
         real = os.path.realpath(absolute)
         if real != absolute:
@@ -368,9 +352,7 @@ def relativise(
         valid: list[Root] = []
         for root in roots:
             token, root_path = cast(tuple[object, object], root)
-            if (_ok(token, _DOLLAR_TOKEN_RE) or _ok(token, _PROJECT_TOKEN_RE)) and type(
-                root_path
-            ) is str:
+            if (_ok(token, _DOLLAR_TOKEN_RE) or _ok(token, _PROJECT_TOKEN_RE)) and type(root_path) is str:
                 valid.append(Root(token, root_path))
         valid.sort(key=lambda root: len(root.path), reverse=True)
         for candidate in candidates:
@@ -380,9 +362,7 @@ def relativise(
                     return _join(root.token, rel)
         if key is None:
             return "<path:redacted>"
-        digest = hmac.new(
-            key, absolute.encode("utf-8", "surrogateescape"), hashlib.sha256
-        ).hexdigest()
+        digest = hmac.new(key, absolute.encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()
         return f"<path:{digest[:8]}>"
     except Exception:
         return "<path:redacted>"
@@ -390,9 +370,7 @@ def relativise(
 
 def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
     code: object = getattr(exc, "code", None)
-    fields: list[tuple[str, str]] = [
-        ("code", code if _ok(code, _CODE_RE) else "invalid_error_code")
-    ]
+    fields: list[tuple[str, str]] = [("code", code if _ok(code, _CODE_RE) else "invalid_error_code")]
     rule: object = getattr(exc, "rule", None)
     if rule is not None:
         fields.append(("rule", rule if _ok(rule, _RULE_RE) else _REDACTED))
@@ -404,9 +382,7 @@ def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, 
             fields.append(
                 (
                     "path",
-                    relativise(item, known, key=key)
-                    if type(item) is str
-                    else "<path:redacted>",
+                    relativise(item, known, key=key) if type(item) is str else "<path:redacted>",
                 )
             )
     for name, value in _clean_detail(getattr(exc, "detail", None)).items():
@@ -455,9 +431,7 @@ def _fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
 
 def render(exc: BaseException, *, roots: Roots | None = None) -> str:
     try:
-        return "error " + " ".join(
-            f"{name}={value}" for name, value in _fields(exc, roots)
-        )
+        return "error " + " ".join(f"{name}={value}" for name, value in _fields(exc, roots))
     except BaseException:
         return _FALLBACK_LINE
 
@@ -471,9 +445,7 @@ def _write(stream: TextIO | None, line: str) -> None:
         pass
 
 
-def value_free_main(
-    main: Callable[[], int | None], *, stream: TextIO | None = None
-) -> int:
+def value_free_main(main: Callable[[], int | None], *, stream: TextIO | None = None) -> int:
     try:
         status: object = main()
     except SystemExit as stop:

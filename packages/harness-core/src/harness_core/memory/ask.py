@@ -47,9 +47,7 @@ class Seen:
 
     @property
     def current(self) -> bool:
-        return not (
-            self.run or self.labelled or self.replaced_by or self.retired_at is not None
-        )
+        return not (self.run or self.labelled or self.replaced_by or self.retired_at is not None)
 
 
 @dataclass
@@ -107,11 +105,7 @@ def _settle(folder: Folder) -> None:
     newest = max((seen.at for seen in folder.notes if seen.current), default=0)
     for seen in folder.notes:
         behind = (newest - seen.at) // _DAY_NS
-        if (
-            seen.current
-            and seen.note.type == "project"
-            and behind > folder.store.rules.old_after_days
-        ):
+        if seen.current and seen.note.type == "project" and behind > folder.store.rules.old_after_days:
             seen.behind = behind
 
 
@@ -134,19 +128,11 @@ def look(
             found.listing = folders.listing(top)
             for rel in sorted(found.listing.notes):
                 try:
-                    files[rel] = folders.read(
-                        top, rel, most=most, head=notes.HEAD_BYTES
-                    )
+                    files[rel] = folders.read(top, rel, most=most, head=notes.HEAD_BYTES)
                 except OSError:
                     files[rel] = None
-            marks = {
-                rel: retire.mark(rel, file.sha) for rel, file in files.items() if file
-            }
-            records = {
-                rel: retire.read(top, name)
-                for rel, name in marks.items()
-                if name in found.listing.marks
-            }
+            marks = {rel: retire.mark(rel, file.sha) for rel, file in files.items() if file}
+            records = {rel: retire.read(top, name) for rel, name in marks.items() if name in found.listing.marks}
             found.steady = found.listing == folders.listing(top)
             if found.steady:
                 break
@@ -156,9 +142,7 @@ def look(
             continue
         text = file.data.decode("utf-8", errors="replace")
         read = notes.read(text, file=rel.rsplit("/", 1)[-1])
-        if store.scope == "machine" and not (
-            file.whole and screen.passes(rel, file.data, read.note)
-        ):
+        if store.scope == "machine" and not (file.whole and screen.passes(rel, file.data, read.note)):
             found.withheld += 1
             continue
         note = read.note
@@ -280,9 +264,7 @@ def _closeness(seen: Seen, path: str) -> int:
         if cited == wanted:
             return 3
         if os.path.basename(cited) == base:
-            tail = f"/{wanted}".endswith(f"/{cited}") or f"/{cited}".endswith(
-                f"/{wanted}"
-            )
+            tail = f"/{wanted}".endswith(f"/{cited}") or f"/{cited}".endswith(f"/{wanted}")
             best = max(best, 2 if tail else 1)
     return best
 
@@ -290,21 +272,12 @@ def _closeness(seen: Seen, path: str) -> int:
 def _ranks(known: Sequence[Seen], question: Question) -> dict[int, float]:
     plain = " OR ".join(f'"{word}"' for word in question.words)
     about = " OR ".join(f'"{word}"' for word in question.topic)
-    match = " OR ".join(
-        part
-        for part in (plain, about and f"{{name description heading}} : ({about})")
-        if part
-    )
+    match = " OR ".join(part for part in (plain, about and f"{{name description heading}} : ({about})") if part)
     with contextlib.closing(sqlite3.connect(":memory:")) as db:
         try:
-            db.execute(
-                "CREATE VIRTUAL TABLE fts USING "
-                f"fts5({', '.join(_COLUMNS)}, tokenize='unicode61 remove_diacritics 2')"
-            )
+            db.execute(f"CREATE VIRTUAL TABLE fts USING fts5({', '.join(_COLUMNS)}, tokenize='unicode61 remove_diacritics 2')")
         except sqlite3.OperationalError:
-            raise HarnessError(
-                "memory_search_unsupported", detail={"sqlite": sqlite3.sqlite_version}
-            ) from None
+            raise HarnessError("memory_search_unsupported", detail={"sqlite": sqlite3.sqlite_version}) from None
         db.executemany(
             "INSERT INTO fts(rowid, name, description, heading, body) VALUES (?, ?, ?, ?, ?)",
             (

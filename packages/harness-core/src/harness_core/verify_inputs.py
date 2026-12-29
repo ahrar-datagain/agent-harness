@@ -20,9 +20,7 @@ class Snapshot:
     digest: str
     scope: str
     head: bytes = b""
-    files: dict[str, bytes] = field(
-        default_factory=dict[str, bytes], compare=False, repr=False
-    )
+    files: dict[str, bytes] = field(default_factory=dict[str, bytes], compare=False, repr=False)
     issue: str = ""
     path: str = ""
 
@@ -33,11 +31,7 @@ class Snapshot:
         return f"{domain}:{self.scope}:{key}"
 
     def changes(self, other: Snapshot) -> set[str]:
-        return {
-            name
-            for name in self.files.keys() | other.files.keys()
-            if self.files.get(name) != other.files.get(name)
-        }
+        return {name for name in self.files.keys() | other.files.keys() if self.files.get(name) != other.files.get(name)}
 
 
 def _records(data: bytes) -> list[bytes]:

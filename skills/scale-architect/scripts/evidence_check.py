@@ -33,9 +33,7 @@ def verify_sources(folder: Path, pins: set[str]) -> None:
     directory = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         for pin in sorted(pins):
-            fd = os.open(
-                pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-            )
+            fd = os.open(pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             with os.fdopen(fd, "rb") as source:
                 info = os.fstat(fd)
                 require(stat.S_ISREG(info.st_mode) and info.st_size > 0)
@@ -57,9 +55,7 @@ def evaluate(
     if expected_evidence is not None:
         require(digest(raw) == expected_evidence)
     p = obj(load(raw_policy), "operation mode paths cases calls batch_size capacity")
-    run = obj(
-        load(raw), "operation mode samples revision policy_sha256 checks capacity"
-    )
+    run = obj(load(raw), "operation mode samples revision policy_sha256 checks capacity")
     require(run["revision"] == revision and run["policy_sha256"] == expected_policy)
     result = analyze(p, run)
     paths = p["paths"]
@@ -113,15 +109,9 @@ def evaluate(
         result["capacity"] = cap
         gaps.extend(["capacity", k] for k in cap["gaps"])
         failures.extend(["capacity", k] for k in cap["failed"])
-        if (
-            any(s in paths for s in ("stream", "job"))
-            and run["capacity"]["workers"] is None
-        ):
+        if any(s in paths for s in ("stream", "job")) and run["capacity"]["workers"] is None:
             gaps.append(["workers_missing"])
-        if (
-            "stream" in paths
-            and (run["capacity"]["workers"] or {}).get("partitions") is None
-        ):
+        if "stream" in paths and (run["capacity"]["workers"] or {}).get("partitions") is None:
             gaps.append(["partitions_missing"])
     result.update(
         revision=revision,
@@ -134,9 +124,7 @@ def evaluate(
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(
-        description="Review a workload or gate a release using independent policy, revision and evidence pins."
-    )
+    cli = argparse.ArgumentParser(description="Review a workload or gate a release using independent policy, revision and evidence pins.")
     cli.add_argument("stage", choices=("review", "release"))
     cli.add_argument("--policy", required=True, type=Path)
     cli.add_argument("--policy-sha256", required=True)

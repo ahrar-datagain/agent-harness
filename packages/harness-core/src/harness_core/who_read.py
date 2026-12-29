@@ -40,7 +40,7 @@ LOOK: Final = "look"
 NOBODY: Final = "nobody"
 _PATCH: Final = "patch-id"
 _OURS: Final = "reading "
-_PICKED: Final = re.compile(r"cherry picked from commits? (?:[0-9a-f]{40}\.\.)?([0-9a-f]{40})")  # fmt: skip
+_PICKED: Final = re.compile(r"cherry picked from commits? (?:[0-9a-f]{40}\.\.)?([0-9a-f]{40})")
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS read_words(
   place TEXT NOT NULL, line INTEGER NOT NULL, nth INTEGER NOT NULL, unit TEXT NOT NULL, yes INTEGER NOT NULL, ids TEXT NOT NULL,
@@ -65,17 +65,15 @@ class Word(NamedTuple):
     machine: str = ""
 
     def row(self) -> list[Any]:
-        return [*self[:4], int(self.yes), json.dumps(self.ids), self.at, neighbours_list.join(self.who), self.model]  # fmt: skip
+        return [*self[:4], int(self.yes), json.dumps(self.ids), self.at, neighbours_list.join(self.who), self.model]
 
 
-_WORDS: Final = (
-    "SELECT place, line, nth, unit, yes, ids, at, who, model FROM read_words"
-)
+_WORDS: Final = "SELECT place, line, nth, unit, yes, ids, at, who, model FROM read_words"
 
 
 def _word(row: Sequence[Any], shift: float = 0, machine: str = "") -> Word:
     place, line, nth, unit, yes, ids, at, who, model = row
-    return Word(place, line, nth, unit, bool(yes), tuple(json.loads(ids)), at + shift, neighbours.address(who), model, machine)  # fmt: skip
+    return Word(place, line, nth, unit, bool(yes), tuple(json.loads(ids)), at + shift, neighbours.address(who), model, machine)
 
 
 def store(state: Path) -> Path:
@@ -89,24 +87,22 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
     before: Row = kept.get("cursor", {"at": now - older_read.WATCHED_S})
     if 0 <= now - before["at"] < EACH_S and not at_once:
         return
-    before = {**before, "at": min(before["at"], now) - ("span" not in before) * SHOWN_S}  # fmt: skip
+    before = {**before, "at": min(before["at"], now) - ("span" not in before) * SHOWN_S}
     texts, cursor = older_read.messages(here, before, now, ("READY",))
     new = _readings(state, before["at"] if kept else 0)
     for one in (one for one in texts if not one.first):
         own, model = one.reader[1] == one.thread, f"{one.provider} {one.model}".strip()
-        new += [Word(one.id, *w, one.at, one.reader, model) for w in read_words.said(one.text) if own or not w.yes]  # fmt: skip
+        new += [Word(one.id, *w, one.at, one.reader, model) for w in read_words.said(one.text) if own or not w.yes]
     with migration_view.writing(state, at, also=_DDL) as db:
         had = db.execute("SELECT count(*) FROM read_words").fetchone()
-        db.executemany("INSERT OR IGNORE INTO read_words(place, line, nth, unit, yes, ids, at, who, model) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new])  # fmt: skip
+        db.executemany(
+            "INSERT OR IGNORE INTO read_words(place, line, nth, unit, yes, ids, at, who, model) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new]
+        )
         news = had != db.execute("SELECT count(*) FROM read_words").fetchone()
         db.execute("DELETE FROM read_words WHERE at < ?", (now - KEPT_S,))
         db.execute("DELETE FROM read_ids WHERE at < ?", (now - KEPT_S,))
         of = migration_view.kept(db, "of").get("of", 0) + bool(news)
-        behind = (
-            f"it is still reading what was said since {clock(cursor['at'])}"
-            if cursor["at"] < now
-            else ""
-        )
+        behind = f"it is still reading what was said since {clock(cursor['at'])}" if cursor["at"] < now else ""
         neighbours_list.keep(db, now, cursor=cursor, of=of, why=behind)
 
 
@@ -114,11 +110,13 @@ def _readings(state: Path, since: float) -> list[Word]:
     with migration_view.opened(readings.store(state)) as db:
         ask = "SELECT id, ended, unit, state, base, tip, reader, model FROM readings WHERE ended > ? AND state IN ('go', 'fix')"
         rows = db.execute(ask, (since - 60,)).fetchall() if db else []
-    return [verdict(id_, at, unit, said, base, tip, neighbours.address(reader), model) for id_, at, unit, said, base, tip, reader, model in rows]  # fmt: skip
+    return [verdict(id_, at, unit, said, base, tip, neighbours.address(reader), model) for id_, at, unit, said, base, tip, reader, model in rows]
 
 
-def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, reader: Address, model: str) -> Word:  # fmt: skip
-    return Word(f"{_OURS}{id_}", 1, 0, unit[: read_words.UNIT], state == readings.GO, (f"{base}..{tip}" if base else tip,), at, reader, model.replace("/", " ", 1))  # fmt: skip
+def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, reader: Address, model: str) -> Word:
+    return Word(
+        f"{_OURS}{id_}", 1, 0, unit[: read_words.UNIT], state == readings.GO, (f"{base}..{tip}" if base else tip,), at, reader, model.replace("/", " ", 1)
+    )
 
 
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
@@ -137,7 +135,7 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
             said[w.at >= midnight].append(neighbours_list.said_of(w.row()))
     if lost := len(rows) - len(said[True]) - len(said[False]):
         why = why or f"{lost} words can't be passed on"
-    return {READ: {"of": of, "why": why, "words": said[True]}, READ_BEFORE: {"words": said[False]}}  # fmt: skip
+    return {READ: {"of": of, "why": why, "words": said[True]}, READ_BEFORE: {"words": said[False]}}
 
 
 def fails(state: Path, exc: Exception, now: float) -> None:
@@ -147,7 +145,7 @@ def fails(state: Path, exc: Exception, now: float) -> None:
 
 
 def hears(state: Path, now: float) -> None:
-    for ask in (partial(look, state, threads.machine(), now, at_once=True), partial(readings.look_all, state, now)):  # fmt: skip
+    for ask in (partial(look, state, threads.machine(), now, at_once=True), partial(readings.look_all, state, now)):
         try:
             # harness: allow-loop-io the words first, because taking them in says that all could be read
             ask()
@@ -162,8 +160,10 @@ def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
 
 def with_verdicts(words: Sequence[Word], reads: readings.Known) -> list[Word]:
     there = {x.place for x in words}
-    its = (verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX))  # fmt: skip
-    return sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)  # fmt: skip
+    its = (
+        verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX)
+    )
+    return sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)
 
 
 class Silent(NamedTuple):
@@ -177,9 +177,9 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
     here, missing, words = threads.machine(), list[Silent](), list[Word]()
     with migration_view.opened(store(state)) as db:
         kept: Row = migration_view.kept(db, "cursor", "why") if db else {}
-        words += [_word(row) for row in db.execute(_WORDS)] if db else []  # fmt: skip
+        words += [_word(row) for row in db.execute(_WORDS)] if db else []
     last = kept.get("cursor", {}).get("at", 0.0)
-    if why := kept.get("why") or ("" if now - last < LATE_S else f"it has not looked since {clock(last)}" if last else "it has never looked"):  # fmt: skip
+    if why := kept.get("why") or ("" if now - last < LATE_S else f"it has not looked since {clock(last)}" if last else "it has never looked"):
         missing.append(Silent(here, "this machine", why, itself=True))
     names: dict[str, tuple[str, float]] = {}
     said: dict[str, dict[str, str]] = defaultdict(dict)
@@ -188,10 +188,10 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
         if db is None:
             missing.append(Silent("", "the other machines", "this one has met none"))
         else:
-            names = {id_: (name, at) for id_, name, at in db.execute("SELECT id, name, heard FROM machines")}  # fmt: skip
+            names = {id_: (name, at) for id_, name, at in db.execute("SELECT id, name, heard FROM machines")}
             refused = migration_view.kept(db, "refused").get("refused", {})
             ask = "SELECT name, problem FROM lines WHERE id = '' AND problem <> ''"
-            missing += [Silent("", name, why) for name, why in db.execute(ask) if "no threads" not in why]  # fmt: skip
+            missing += [Silent("", name, why) for name, why in db.execute(ask) if "no threads" not in why]
         for part in neighbours_list.parts(db, READ, READ_BEFORE) if db else ():
             said[part.machine][part.name] = part.said.get("why", "")
             if part.machine != here:
@@ -205,7 +205,7 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
         elif refused.get(id_, {}).keys() & {READ, READ_BEFORE}:
             missing.append(Silent(id_, name, "what was said there can't be read here"))
         elif said[id_].keys() != {READ, READ_BEFORE}:
-            missing.append(Silent(id_, name, "its harness doesn't tell yet what was said there"))  # fmt: skip
+            missing.append(Silent(id_, name, "its harness doesn't tell yet what was said there"))
         elif why := said[id_][READ]:
             missing.append(Silent(id_, name, why, itself=True))
     return sorted(words, key=lambda w: w.at), missing
@@ -234,37 +234,37 @@ def asked(repo: Path, names: Sequence[str]) -> tuple[list[str], list[str]]:
     for low, high in zip(lows, ends[1::2], strict=True):
         found |= dict.fromkeys(reversed(parity.history(repo, [high], [low])[0]))
     if single:
-        base = parity.read(repo, "merge-base", "--octopus", *single, missing=True).decode().strip()  # fmt: skip
+        base = parity.read(repo, "merge-base", "--octopus", *single, missing=True).decode().strip()
         up = parity.read(repo, "rev-list", "--parents", "-1", base) if base else b""
         lows += up.decode().split()[1:]
     if len({*lows}) > 1:
-        lows = parity.read(repo, "merge-base", "--octopus", *lows, missing=True).decode().split()  # fmt: skip
+        lows = parity.read(repo, "merge-base", "--octopus", *lows, missing=True).decode().split()
     return [*(found | dict.fromkeys(single))], lows
 
 
 def _about(repo: Path, ids: Collection[str]) -> dict[str, _About]:
-    raw = parity.read(repo, "log", "--no-walk=unsorted", "--stdin", "--format=%H%x00%s%x00%B%x01", data=lines([*ids])) if ids else b""  # fmt: skip
+    raw = parity.read(repo, "log", "--no-walk=unsorted", "--stdin", "--format=%H%x00%s%x00%B%x01", data=lines([*ids])) if ids else b""
     rows = [x.strip("\n").split("\0") for x in raw.decode(errors="replace").split("\1")]
-    return {row[0]: _About(row[1], tuple(_PICKED.findall(row[2]))) for row in rows if len(row) == 3}  # fmt: skip
+    return {row[0]: _About(row[1], tuple(_PICKED.findall(row[2]))) for row in rows if len(row) == 3}
 
 
 def _here(state: Path, repo: Path, ids: Collection[str], now: float | None) -> set[str]:
     about, apart = str(parity.store(repo)), defaultdict[str, list[str]](list)
     with migration_view.opened(store(state)) as db:
-        for of, x in db.execute("SELECT about, id FROM read_ids WHERE about NOT IN (?, ?) ORDER BY at DESC", (_PATCH, about)) if db else ():  # fmt: skip
+        for of, x in db.execute("SELECT about, id FROM read_ids WHERE about NOT IN (?, ?) ORDER BY at DESC", (_PATCH, about)) if db else ():
             apart[of].append(x)
     some = {of: {*its[:20], *its[-20:]} for of, its in apart.items()}
     asked = {*ids}.difference(*apart.values()).union(*some.values())
-    found = {x for x in who_has.commits_of(repo, [*asked]) if x} if asked else set[str]()  # fmt: skip
-    if shared := [x for of, its in apart.items() if some[of] & found for x in its if x not in some[of]]:  # fmt: skip
+    found = {x for x in who_has.commits_of(repo, [*asked]) if x} if asked else set[str]()
+    if shared := [x for of, its in apart.items() if some[of] & found for x in its if x not in some[of]]:
         found |= {x for x in who_has.commits_of(repo, shared) if x}
     _keep(state, about, dict.fromkeys(found, ""), now)
     return found & {*ids}
 
 
-def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None) -> dict[str, str]:  # fmt: skip
+def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None) -> dict[str, str]:
     with migration_view.opened(store(state)) as db:
-        known: dict[str, str] = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)).fetchall()) if db else {}  # fmt: skip
+        known: dict[str, str] = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)).fetchall()) if db else {}
     if new := [x for x in ids if x not in known]:
         raw = parity._patch_ids(repo, new)  # pyright: ignore[reportPrivateUsage]
         said = (row.split() for row in raw.decode().splitlines())
@@ -277,32 +277,43 @@ def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None) -
 def _keep(state: Path, about: str, found: Mapping[str, str], now: float | None) -> None:
     if found and now is not None:
         with migration_view.writing(state, store(state), also=_DDL) as db:
-            db.executemany("INSERT OR REPLACE INTO read_ids(about, id, said, at) VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
+            db.executemany("INSERT OR REPLACE INTO read_ids(about, id, said, at) VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])
 
 
-def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str, Collection[str]]) -> set[tuple[str, str]]:  # fmt: skip
+def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str, Collection[str]]) -> set[tuple[str, str]]:
     if not deep:
         return set()
     lows = sorted({low for low, _ in deep})
-    base = parity.read(repo, "merge-base", "--octopus", *lows, missing=True).decode().split()  # fmt: skip
-    before = parity.read(repo, "rev-parse", f"{base[0]}^@").decode().split() if base else []  # fmt: skip
-    since = parity.outside(repo, {end for _, tip in deep for end in ends_at[tip]}, before)  # fmt: skip
+    base = parity.read(repo, "merge-base", "--octopus", *lows, missing=True).decode().split()
+    before = parity.read(repo, "rev-parse", f"{base[0]}^@").decode().split() if base else []
+    since = parity.outside(repo, {end for _, tip in deep for end in ends_at[tip]}, before)
     bit = {low: 1 << n for n, low in enumerate(lows)}
     below = dict[str, int]()
     for x in reversed(since):
         below[x] = bit.get(x, 0)
         for parent in since[x]:
             below[x] |= below.get(parent, 0)
-    return {(low, tip) for low, tip in deep if any(below.get(end, 0) & bit[low] for end in ends_at[tip])}  # fmt: skip
+    return {(low, tip) for low, tip in deep if any(below.get(end, 0) & bit[low] for end in ends_at[tip])}
 
 
-def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float | None, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
+def answers(
+    state: Path,
+    repo: Path,
+    commits: Sequence[str],
+    below: Sequence[str],
+    words: Sequence[Word],
+    now: float | None,
+    *,
+    lets_in: bool = False,
+    answered: Collection[tuple[str, str]] = (),
+    until: Mapping[str, float] | None = None,
+) -> dict[str, Answer]:
     until = until or {}
-    if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:  # fmt: skip
+    if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:
         full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
-        words = [w._replace(ids=tuple("..".join(full.get(x) or x for x in one.split("..")) for one in w.ids)) for w in words]  # fmt: skip
+        words = [w._replace(ids=tuple("..".join(full.get(x) or x for x in one.split("..")) for one in w.ids)) for w in words]
     about = _about(repo, commits)
-    todo, have = {x for one in about.values() for x in one.came} - about.keys(), {*about}  # fmt: skip
+    todo, have = {x for one in about.values() for x in one.came} - about.keys(), {*about}
     while todo:
         new = _about(repo, _here(state, repo, todo, now))
         have |= new.keys()
@@ -311,7 +322,7 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     ends = {x for w in words for one in w.ids for x in one.split("..")}
     have |= _here(state, repo, ends, now)
     above, _ = parity.history(repo, [*have], below)
-    bit = {x: 1 << n for n, x in enumerate([*reversed(above), *(about.keys() - above.keys())])}  # fmt: skip
+    bit = {x: 1 << n for n, x in enumerate([*reversed(above), *(about.keys() - above.keys())])}
     under, line, ends_at = dict[str, int](), dict[str, int](), dict[str, set[str]]()
     for x in reversed(above):
         under[x], ends_at[x] = bit[x], set[str]()
@@ -321,8 +332,8 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
             ends_at[x] |= ends_at.get(parent, {parent})
 
     deep = set[tuple[str, str]]()
-    for low, dots, tip in (one.partition("..") for w in words if w.yes for one in w.ids):  # fmt: skip
-        if dots and tip in above and low in have and low not in above and low not in ends_at[tip]:  # fmt: skip
+    for low, dots, tip in (one.partition("..") for w in words if w.yes for one in w.ids):
+        if dots and tip in above and low in have and low not in above and low not in ends_at[tip]:
             deep.add((low, tip))
     for low, tip in _deeper(repo, deep, ends_at):
         ends_at[tip].add(low)
@@ -335,9 +346,7 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
             if not dots or not {low, tip} <= have:
                 its |= bit.get(tip, 0) if not dots or not w.yes else 0
                 unclear |= bit.get(tip, 0) if dots and w.yes else 0
-            elif w.yes and not (
-                under.get(tip, 0) & bit.get(low, 0) or low in ends_at.get(tip, ())
-            ):
+            elif w.yes and not (under.get(tip, 0) & bit.get(low, 0) or low in ends_at.get(tip, ())):
                 unclear |= bit.get(tip, 0)
             else:
                 its |= (line if w.yes else under).get(tip, 0) & ~under.get(low, 0)
@@ -351,17 +360,17 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     for x, one in _about(repo, [x for x in above if bit[x] & every]).items():
         titles[one.title].append(x)
     came = {c: _came(c, about) for c in commits}
-    twins = {c: [x for x in {*came[c], *titles[about[c].title]} - {c} if bit[x] & every] for c in commits}  # fmt: skip
-    patch = _patches(state, repo, {x for c, its in twins.items() for x in (c, *its) if its and (x in have or x in above)}, now)  # fmt: skip
-    same = {c: [c, *(x for x in its if patch.get(x) and patch.get(x) == patch.get(c))] for c, its in twins.items()}  # fmt: skip
+    twins = {c: [x for x in {*came[c], *titles[about[c].title]} - {c} if bit[x] & every] for c in commits}
+    patch = _patches(state, repo, {x for c, its in twins.items() for x in (c, *its) if its and (x in have or x in above)}, now)
+    same = {c: [c, *(x for x in its if patch.get(x) and patch.get(x) == patch.get(c))] for c, its in twins.items()}
     inside = 0
     for c, its in same.items():
         inside |= under[c] | sum(bit[x] for x in its)
-    anew = Counter(about[c].title for c, its in same.items() if len(its) < 2 and not bit[c] & every)  # fmt: skip
+    anew = Counter(about[c].title for c, its in same.items() if len(its) < 2 and not bit[c] & every)
 
     def lies(its: int) -> bool:
         rest = its & ~inside
-        return not rest or rest.bit_count() <= anew.total() and Counter(name for name, some in titles.items() for x in some if bit[x] & rest) <= anew  # fmt: skip
+        return not rest or rest.bit_count() <= anew.total() and Counter(name for name, some in titles.items() for x in some if bit[x] & rest) <= anew
 
     present = inside | sum(bit[x] for title in anew for x in titles[title])
     laid: dict[Word, tuple[float, int]] = {}
@@ -379,24 +388,24 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     heirs = _appointed(words, answered)
     out: dict[str, Answer] = {}
     for c, title in ((c, about[c].title) for c in commits):
-        ways = {x: "its ID" if x == c else f"the same change as {x[:10]}" for x in same[c]}  # fmt: skip
-        ways |= {x: f"laid from {x[:10]}" + (" and changed on the way" if x in have else ", which isn't here to compare") for x in twins[c] if x in came[c] and x not in ways}  # fmt: skip
-        found = {w: way for w, (its, _) in names.items() for x, way in reversed(ways.items()) if bit[x] & its}  # fmt: skip
-        found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}  # fmt: skip
+        ways = {x: "its ID" if x == c else f"the same change as {x[:10]}" for x in same[c]}
+        ways |= {
+            x: f"laid from {x[:10]}" + (" and changed on the way" if x in have else ", which isn't here to compare")
+            for x in twins[c]
+            if x in came[c] and x not in ways
+        }
+        found = {w: way for w, (its, _) in names.items() for x, way in reversed(ways.items()) if bit[x] & its}
+        found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}
         end = until.get(c, float("inf"))
         found = {w: way for w, way in found.items() if w.at <= end}
         gone = 0 if found else sum(bit[x] for x in twins[c] if not bit[x] & inside)
         if gone:
-            found = {w: "the same title, and changed since then" for w, (its, _) in names.items() if not w.yes and its & gone and w.at <= end}  # fmt: skip
+            found = {w: "the same title, and changed since then" for w, (its, _) in names.items() if not w.yes and its & gone and w.at <= end}
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
         bases = sum(bit[x] for x in ways) | gone
-        upon = {
-            w
-            for w, (at, ancestors) in laid.items()
-            if at <= end and ancestors & bases and names[w][0] & (inside | gone)
-        }
+        upon = {w for w, (at, ancestors) in laid.items() if at <= end and ancestors & bases and names[w][0] & (inside | gone)}
         its = _decided(found, yes, upon, lets_in, heirs)
-        out[c] = (Answer(NOBODY, "", []) if gone and its.state != NO else its)._replace(title=title)  # fmt: skip
+        out[c] = (Answer(NOBODY, "", []) if gone and its.state != NO else its)._replace(title=title)
     return out
 
 
@@ -408,7 +417,7 @@ def _came(commit: str, about: Mapping[str, _About]) -> list[str]:
     return [*found][1:]
 
 
-def _appointed(words: Sequence[Word], answered: Collection[tuple[str, str]]) -> dict[str, dict[Address, float]]:  # fmt: skip
+def _appointed(words: Sequence[Word], answered: Collection[tuple[str, str]]) -> dict[str, dict[Address, float]]:
     points = defaultdict[str, list[str]](list)
     for no, go in answered:
         points[_OURS + go].append(_OURS + no)
@@ -420,7 +429,7 @@ def _appointed(words: Sequence[Word], answered: Collection[tuple[str, str]]) -> 
     return heirs
 
 
-def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word], lets_in: bool, heirs: Mapping[str, dict[Address, float]]) -> Answer:  # fmt: skip
+def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word], lets_in: bool, heirs: Mapping[str, dict[Address, float]]) -> Answer:
     ordered = sorted(found, key=lambda w: (w.at, w))
     nos = [w for w in ordered if not w.yes]
     replies = defaultdict[tuple[Address, str | None, bool], list[Word]](list)
@@ -441,9 +450,7 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
                 i = locate(group, max(no.at, start), key=attrgetter("at"))
                 if i < len(group):
                     eligible.append(group[i])
-        return min(
-            eligible, key=lambda w: (lets_in and not _ours(w), w.at, w), default=None
-        )
+        return min(eligible, key=lambda w: (lets_in and not _ours(w), w.at, w), default=None)
 
     repaired: list[Word] = []
     for no in reversed(nos):
@@ -456,11 +463,11 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
         return Answer(NOBODY, "", [])
     if yes:
         last = max(yes, key=lambda w: (w.at, w))
-        since = max(repaired, key=lambda w: w.at) if repaired else min(yes, key=lambda w: (w.at, w))  # fmt: skip
-        return Answer(YES, found[last], [last, *(w for w in ordered if w != last)], since=since)  # fmt: skip
+        since = max(repaired, key=lambda w: w.at) if repaired else min(yes, key=lambda w: (w.at, w))
+        return Answer(YES, found[last], [last, *(w for w in ordered if w != last)], since=since)
     if nos:
-        return Answer(YES, "a yes to its repair", repaired + nos, since=max(repaired, key=lambda w: w.at))  # fmt: skip
-    return Answer(LOOK, found[ordered[0]], ordered) if ordered else Answer(NOBODY, "", [])  # fmt: skip
+        return Answer(YES, "a yes to its repair", repaired + nos, since=max(repaired, key=lambda w: w.at))
+    return Answer(LOOK, found[ordered[0]], ordered) if ordered else Answer(NOBODY, "", [])
 
 
 def _ours(word: Word) -> bool:
