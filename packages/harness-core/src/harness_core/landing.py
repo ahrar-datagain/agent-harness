@@ -188,7 +188,9 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent))
 
 
-def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> tuple[dict[str, tuple[str, ...]], set[str]]:
+def to_read(
+    state: Path, reads: readings.Known, piece: readings.Piece, *, mends: dict[str, list[str]] | None = None
+) -> tuple[dict[str, tuple[str, ...]], set[str]]:
     root, now = piece.folder, reads.world.at
     new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}
     words, _ = who_read.known(state, now)
@@ -201,6 +203,8 @@ def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> tuple[
         or answers[x].state == who_read.NOBODY
         and not (len(part.parents) == 2 and live.needs_nobody(live.Plan(), part))
     }
+    if mends is not None:
+        mends.update({oid: older_git.mended(new[oid].text) for oid in needed if new[oid].files or len(new[oid].parents) != 1})
     if not needed:
         if live.plan(root).line.startswith(live.REMOTE) and (not (read := reads.of(piece.tip)) or read.state != readings.GO):
             return {piece.tip: ()}, set()

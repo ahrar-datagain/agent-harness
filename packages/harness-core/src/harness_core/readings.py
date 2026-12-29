@@ -38,6 +38,8 @@ VOID: Final = "void"
 STATES: Final = (OPEN, GO, FIX, VOID)
 ROUNDS: Final = 3
 ORIGINAL: Final = "waiting for the original reader on the required provider"
+UNKNOWN: Final = "waiting for proof of which finding, writer and reader this repair belongs to"
+CAPTAIN: Final = "the captain checks this LOW repair, without starting another reader"
 GIVEN_UP: Final = "it was given up"
 NEEDLESS: Final = "nobody has to read it any more"
 STOPPED: Final = "it was stopped"
@@ -81,6 +83,12 @@ CREATE INDEX IF NOT EXISTS reading_hands_open ON reading_hands(over, due);
 CREATE INDEX IF NOT EXISTS readings_unit ON readings(thread, unit, at);
 CREATE INDEX IF NOT EXISTS readings_at ON readings(at);
 CREATE UNIQUE INDEX IF NOT EXISTS readings_once ON readings(tip) WHERE state <> 'void';
+CREATE TABLE IF NOT EXISTS reading_findings(
+  repo TEXT NOT NULL, number TEXT NOT NULL, reading TEXT NOT NULL, tip TEXT NOT NULL, writer TEXT NOT NULL, reader TEXT NOT NULL,
+  weight TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(repo, number, reading)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_findings_at ON reading_findings(at);
+CREATE INDEX IF NOT EXISTS reading_findings_reading ON reading_findings(reading);
 """
 
 _CHILDREN: Final = "orchestration_v2_projection_subagents"
@@ -475,6 +483,23 @@ def says(state: Path, who: Address, units: Collection[str], stops: bool, now: fl
         )
 
 
+class Hand(NamedTuple):
+    thread: str
+    tip: str
+    unit: str
+    lead: Address
+    at: float
+    about: Row
+    began: float
+    over: float
+    due: float
+    next: Row
+    avoid: list[list[Any]]
+    ends: list[list[str]]
+    causes: list[str]
+    why: str
+
+
 class Piece(NamedTuple):
     folder: Path
     repo: str
@@ -490,6 +515,13 @@ class Piece(NamedTuple):
     different: str = ""
     unread: Mapping[str, Sequence[str] | None] = {}
     by_hand_s: int = 180
+    mends: Mapping[str, Sequence[str]] | None = None
+
+
+class Repair(NamedTuple):
+    before: Reading | None = None
+    why: str = ""
+    points: tuple[str, ...] = ()
 
 
 class Step(NamedTuple):
@@ -591,6 +623,28 @@ def thread_provider(thread: str, now: float) -> str:
     return os.environ.get("T3CODE_PROVIDER_INSTANCE_ID") or consult.normalize_provider(actor.current_actor().provider)
 
 
+def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair) -> Repair:
+    latest = next((one for one in reversed(before) if one.state in (GO, FIX)), None)
+    old = repair.before
+    if latest and latest.state == FIX:
+        if old and old.reader != latest.reader:
+            return Repair(why=UNKNOWN)
+        old = latest
+        if repair.why == CAPTAIN:
+            repair = Repair()
+    if old and (
+        old.writer != mine
+        or its.world.now(old.writer) != mine
+        or its.world.now(old.reader) != old.reader
+        or old.reader == mine
+        or not old.reader[1].startswith(OURS)
+    ):
+        return Repair(why=ORIGINAL)
+    if old and its.stopped(its.world.now(old.lead), old.unit):
+        return Repair(why=STOPPED)
+    return repair._replace(before=old)
+
+
 def chosen(
     its: Known,
     mine: Address,
@@ -599,9 +653,8 @@ def chosen(
     piece: Piece,
     place: Callable[[Row, set[str]], Place],
     *,
-    anew: bool = False,
-    required: str = "",
-    returning: Mapping[Address, str] | None = None,
+    repair: Repair,
+    returning: Mapping[Address, tuple[str, str]],
 ) -> Step:
     here, now = its.world.here, its.world.now
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
@@ -616,31 +669,28 @@ def chosen(
     }
     verdicts = [one for one in before if one.state in (GO, FIX)]
     latest = verdicts[-1] if verdicts else None
-    if required:
-        old = latest if latest and latest.state == FIX else None
-    elif anew or not latest or not latest.reader[1].startswith(OURS) or plan and plan.when >= latest.when:
-        old = None
-    else:
-        old = latest
+    repair = recheck(its, mine, verdicts, repair)
+    if repair.why:
+        return Step(repair.why)
+    old = repair.before
     if old:
+        if not (current := returning.get(old.reader)):
+            return Step(ORIGINAL)
+        provider, model = current
         named = {**old.target, "environmentId": old.reader[0]}
-        if required:
-            model = returning and returning.get(old.reader)
-            if not model or old.reader == mine or not old.reader[1].startswith(OURS):
-                return Step(ORIGINAL)
-            if (named.get("providerInstanceId"), named.get("model")) != (required, model):
-                named = {"environmentId": old.reader[0], "providerInstanceId": required, "model": model}
+        if (named.get("providerInstanceId"), named.get("model")) != current:
+            named = {"environmentId": old.reader[0], "providerInstanceId": provider, "model": model}
     got = place(named, failed)
     if not got.machine:
         return Step(got.why, place=got)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}
     same = old and (old.reader[0], named["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])
-    if required and old and (not same or named["model"] != got.target["model"]):
+    if old and (not same or named["model"] != got.target["model"]):
         return Step(ORIGINAL, place=got)
     ended = _ended(its, now(lead), unit, before)
     return Step(
         *("", None, {**got.target, **there}, got, old if same else None),
-        last=latest,
+        last=old or latest,
         had=_looked(verdicts),
         drops=tuple(one.id for one in before if one.state == OPEN and not one.began),
         gives_up=tuple(one.id for one in [*before, *([last] if last else [])] if one.why == GIVEN_UP),
