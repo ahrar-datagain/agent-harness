@@ -630,6 +630,8 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
                         )
             except move_t3.Deferred:
                 answer = _HELD
+            except move_t3.Refused:
+                answer = [WAIT, "T3 there did not accept the message"]
             except (move_t3.Changed, move_there.No) as no:
                 why = getattr(no, "why", "") or str(no).rstrip(".")
                 answer = [WAIT, f"T3 there did not take it: {why}"]

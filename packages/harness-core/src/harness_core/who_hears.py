@@ -1068,8 +1068,6 @@ def send(
             completed=completed,
             exact=True,
         )
-    except move_t3.Refused:
-        raise move_t3.Deferred("T3 did not accept the message") from None
     except move_t3.Lost:
         raise move_t3.Changed("T3 did not confirm the message") from None
 
@@ -1112,7 +1110,7 @@ def wake(
     text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
     try:
         send(whom[1], "wake:" + "\n".join(sorted(new)), text, models, ANSWER_S, anew=more, auto_settled=rested, completed=completed)
-    except move_t3.Deferred:
+    except move_t3.Deferred, move_t3.Refused:
         with desk.writing(state) as db:
             db.execute("DELETE FROM desk_told WHERE thread = ? AND what = 'tried:woke' AND at = ?", (whom[1], now))
         neighbours.wakes_at(state, now + AGAIN_S)

@@ -1388,6 +1388,8 @@ def tell(_: Path, job: Record) -> Record:
             raise No("it waits for an answer from a person")
         models = who_hears.selections([thread], required=job.get("required", ""))
         who_hears.send(thread, "move:" + text, text, models, 40)
+    except move_t3.Refused:
+        raise handed.No("move_untold", "T3 did not accept the message") from None
     except (No, move_t3.Changed) as exc:
         raise handed.No("move_untold", str(exc)) from None
     return {"ok": True}
