@@ -6,6 +6,7 @@ A machine that can't get through makes its own and offers it next time, even if 
 """
 
 import json
+import logging
 import signal
 import sqlite3
 import threading
@@ -24,6 +25,7 @@ from harness_core import (
     neighbours,
     neighbours_list,
     own_changes,
+    parity,
     paths,
     shared,
     shared_get,
@@ -136,6 +138,15 @@ def pinned(
     )
 
 
+def _original(kind: str) -> list[int]:
+    """The first shared release used its format numbers in the program's storage address."""
+    return [1, 2, 1, 4, 2 if kind == "ways" else 0]
+
+
+def _group(tips: Mapping[str, str], kind: str) -> str:
+    return digest([sorted(tips), kind, _original(kind)])
+
+
 def _version(kind: str) -> list[int]:
     from harness_core import ways_found, where_picture
 
@@ -185,9 +196,8 @@ def _valid(
         ):
             return False
         if kind == "parts":
-            if not row["parts"] or row["form"] != version[2]:
-                return False
-            if row["rule"] != version[3] and not (seed and row["rule"] < version[3]):
+            same = (row["form"], row["rule"]) == (version[2], version[3])
+            if not row["parts"] or not (same or seed):
                 return False
             ids = {p["id"] for p in row["parts"]}
             return (
@@ -213,8 +223,7 @@ def _valid(
                     for p in row["parts"]
                 )
             )
-        # Only the local reader of old names can offer an earlier compatible form as a seed.
-        if row["map"] != version[1] or not seed and row["form"] != version[4]:
+        if (row["map"], row["form"]) != (version[1], version[4]) and not seed:
             return False
         steps = {s["id"] for s in row["steps"]}
         ways = {w["id"]: len(w["steps"]) for w in row["ways"]}
@@ -227,10 +236,17 @@ def _valid(
             and len(steps) == len(row["steps"])
             and len(ways) == len(row["ways"])
             and all(
-                fields <= s.keys() and isinstance(s["at"], str) for s in row["steps"]
+                fields <= s.keys()
+                and all(isinstance(s[k], str) for k in ("key", "name", "at", "id"))
+                for s in row["steps"]
             )
             and all(
                 {"id", "name", "says", "keys", "pool", "told"} <= w.keys()
+                and all(isinstance(w[k], str) for k in ("id", "name", "says"))
+                and all(
+                    isinstance(w[k], list) and all(isinstance(v, str) for v in w[k])
+                    for k in ("keys", "pool")
+                )
                 for w in (*row["ways"], *row["none"])
             )
             and all(set(w["steps"]) <= steps for w in row["ways"])
@@ -275,7 +291,7 @@ def _unpack(data: bytes) -> Row:
     return cast(Row, row)
 
 
-def _allowed(config: paths.HarnessPaths, who: str, asked: Row) -> None:
+def _allowed(config: paths.HarnessPaths, who: str, asked: Row) -> Program:
     """Both ends must already have the whole program. No names, sentences or files go before the answer to this question."""
     tips = asked["tips"]
     if not isinstance(tips, dict) or not 0 < len(cast(Row, tips)) <= needs.ONE_PROJECT:
@@ -292,33 +308,50 @@ def _allowed(config: paths.HarnessPaths, who: str, asked: Row) -> None:
         raise No("unknown recipients")
     here = shared.index(config, set(ends))
     for first in ends:
-        # A second copy under another name must not get around an exclusion.
         if not here.get(first) or not all(
             machines.may_have(config, who, repo) for repo in here[first]
         ):
             raise No("this program isn't shared here")
+    return Program(
+        {
+            first: (here[first][0], parity.store(here[first][0]), tip)
+            for first, tip in ends.items()
+        },
+        {},
+    )
 
 
 def _answer(
-    config: paths.HarnessPaths, who: str, asked: Row, incoming: Row | None
+    config: paths.HarnessPaths,
+    who: str,
+    asked: Row,
+    incoming: Row | None,
+    here: Program,
 ) -> tuple[str, Row]:
     """Decide in one short transaction. Only the place's clock counts. Lost replies are safe to ask for again."""
     tips, kind = asked["tips"], asked["kind"]
-    group = digest([sorted(tips), kind, asked["v"]])
+    group = _group(tips, kind)
     folder = config.ensure_state_dir(config.state / "where" / "given" / group)
-    key = digest(tips)
+    key = digest(tips if asked["v"] == _original(kind) else [tips, asked["v"]])
     at = folder / key
 
     def read(name: str) -> Row:
         if not (raw := files.read_bytes(folder / name)):
             return {}
-        data = _unpack(raw)
-        if who != data["by"] and who not in data["allowed"]:
+        try:
+            data = _unpack(raw)
+            row: Row = data["row"]
+            if not _valid(row, kind, tips, exact=name == key, seed=name != key):
+                raise No("incomplete picture")
+            allowed = who == data["by"] or who in data["allowed"]
+        except ValueError, KeyError, TypeError, zlib.error:
+            logging.getLogger(__name__).warning(
+                "Skipping an unreadable shared picture in %s", folder
+            )
+            return {}
+        if not allowed:
             raise No("its maker does not share this picture with this machine")
-        row: Row = data["row"]
-        if not _valid(row, kind, tips, exact=name == key):
-            raise No("incomplete picture")
-        return row
+        return row if name == key else _seed(row)
 
     with files.exclusive_lock(folder / "lock", timeout_s=1):
         found = read(key)
@@ -334,7 +367,10 @@ def _answer(
         ):
             return "send", {}
         latest = folder / "latest.json"
-        recent: Row = cast(Row, files.read_state(latest))
+        recent = _local(latest)
+        prior = draft or (
+            read(recent["last"]) if not found and "last" in recent else {}
+        )
         if incoming is not None and not found:
             if not _valid(incoming, kind, tips, exact=True):
                 raise No("the picture does not match the question")
@@ -363,7 +399,9 @@ def _answer(
                     key,
                     *(name for name in before[: where.KEPT - 1] if name != key),
                 ]
-                if not (found or draft) or "last" not in recent:
+                if "last" not in recent or (
+                    not (found or draft) and (not prior or here.follows(prior))
+                ):
                     recent["last"] = key
                 files.atomic_write(latest, json.dumps(recent).encode())
                 used = {name for some in held.values() for name in some}
@@ -384,7 +422,6 @@ def _answer(
             return ("found", draft) if draft else ("busy", {})
         making[key] = {"by": who, "at": now, "naming": bool(draft)}
         files.atomic_write(claim, json.dumps(making).encode())
-        prior = draft or (read(recent["last"]) if recent else {})
         return "make", prior
 
 
@@ -404,12 +441,12 @@ def give(config: paths.HarnessPaths) -> int:
         ):
             raise No("another version of the picture")
         who = shared.caller(config, asked)
-        _allowed(config, who, asked)
-        action, row = _answer(config, who, asked, None)
+        here = _allowed(config, who, asked)
+        action, row = _answer(config, who, asked, None, here)
         if action == "send":
             shared.say(1, {"action": action})
             incoming = _receive(0, shared.hear(0)["size"])
-            action, row = _answer(config, who, asked, incoming)
+            action, row = _answer(config, who, asked, incoming, here)
         raw = _pack(row) if row else b""
         shared.say(1, {"action": action, "size": len(raw)})
         files.write_all(1, raw)
@@ -482,17 +519,36 @@ def _exchange(
             neighbours.name_here(config.state) or "here",
             question,
             offer or None,
+            here,
         )
     try:
         action, row = _visit(config, place, question, offer)
     except shared.Again:
         action, row = _visit(config, place, question, offer)
     if action == "found" or (action == "make" and row):
-        if not _valid(row, kind, here.tips, exact=action == "found"):
+        if not _valid(
+            row, kind, here.tips, exact=action == "found", seed=action == "make"
+        ):
             raise No("incomplete picture")
     elif action not in ("make", "busy") and not (action == "kept" and offer):
         raise No("unknown answer")
     return action, row
+
+
+def _seed(row: Row) -> Row:
+    """Only group membership, numbers and names carry over. The maker must run the current rules."""
+    return {**_content(row), "named": {}}
+
+
+def _local(at: Path, reader: Callable[[Path], Row] | None = None) -> Row:
+    try:
+        row = reader(at) if reader else files.read_state(at)
+        return cast(Row, row) if isinstance(row, dict) else {}
+    except HarnessError as exc:
+        if exc.code != "state_file_invalid":
+            raise
+        logging.getLogger(__name__).warning("Skipping an unreadable picture at %s", at)
+        return {}
 
 
 def keep(
@@ -513,19 +569,31 @@ def keep(
     tips, version = here.tips, _version(kind)
     folder = config.ensure_state_dir(config.state / "where" / "ours")
     at = folder / f"{digest([sorted(tips), kind, version])}.json"
+    original = folder / f"{_group(tips, kind)}.json"
+    last = original.with_suffix(".last")
 
     def read() -> Row:
-        return cast(Row, files.read_state(at))
+        row = _local(at)
+        return row if row and _valid(row, kind, tips, exact=False) else {}
+
+    def earlier() -> Row:
+        was = _local(last) or _local(original)
+        if _valid(was, kind, tips, exact=False, seed=True):
+            return _seed(was)
+        was = _local(old, read_old)
+        if isinstance(was.get("commits"), dict) and was["commits"].keys() == set(
+            here.prefixes.values()
+        ):
+            was["prefixes"] = here.prefixes
+            if _valid(was, kind, tips, exact=False, seed=True):
+                return _seed(was)
+        return {}
 
     def current(row: Row) -> bool:
         return bool(
             row
             and here.matches(row)
-            and (
-                row["form"] == version[4] and row["prefixes"] == here.prefixes
-                if parts
-                else row["rule"] == version[3]
-            )
+            and (not parts or row["prefixes"] == here.prefixes)
         )
 
     def reusable(row: Row) -> bool:
@@ -543,20 +611,24 @@ def keep(
     def save(row: Row) -> None:
         if asked and unfinished(row):
             row["asked"] = asked
-        files.atomic_write(at, json.dumps(row, ensure_ascii=False).encode())
+        data = json.dumps(row, ensure_ascii=False).encode()
+        if not row.get("busy"):
+            with files.exclusive_lock(last.with_suffix(".last.lock"), timeout_s=wait_s):
+                prior = earlier()
+                if not prior or here.follows(prior):
+                    files.atomic_write(last, data)
+        files.atomic_write(at, data)
 
     previous = read()
     if ready(previous):
         return previous
-    if not previous:
-        was = read_old(old) if read_old else cast(Row, files.read_state(old))
-        if was and was.get("commits", {}).keys() == set(here.prefixes.values()):
-            was["prefixes"] = here.prefixes
-            if _valid(was, kind, tips, exact=False, seed=True) and here.follows(was):
-                previous = was
     asked = previous.get("asked", 0) if current(previous) else 0
     offer = _content(previous) if reusable(previous) else {}
     draft = previous.get("draft", "") if offer else ""
+    if not current(previous):
+        prior = earlier()
+        if prior and here.follows(prior):
+            previous = prior
     action, why = "", ""
     if sharing and not (parts and parts.get("tried")):
         try:
