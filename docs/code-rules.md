@@ -82,9 +82,14 @@ trip = ["src/trip.py:CODE", "src/more.py"]
 
 - Red is an import that is neither Python's own nor in the group, also one inside a function. Only the changed files are looked at, and the whole
   group if its list has changed.
+- `FILE:NAME` is a list of names in that program. It may bring others along (`*MORE`, `*module.MORE`). One that only the running program knows is
+  red, and so is a line of the table that names nothing: nobody would see what is missing there.
+- A program that has to do without the others is a group of its own, even if it lies beside them there.
 - `[travels.stays]` says in a few words why something isn't needed there. For a file of the project that only counts inside a function: at the top
   of a file it breaks everything. A package from outside may stand at the top if it is there in another way.
-- The file of the checkout that is being checked counts, so a new name and its reason go out together with the code.
+- The file of the checkout that is being checked counts, so a new name and its reason go out together with the code. Several repositories in one
+  folder may share the file above them. The names begin with that of the repository then: `shop/src/trip.py:CODE`.
+- A folder without its `__init__.py` is no gap, because Python finds what lies in it all the same. One that is imported itself is.
 - It doesn't see what is imported by a text (`import_module(name)`), nor files that aren't Python, such as a list of settings that is read there.
 
 In seven days the harness had this fault three times (25, 27 and 29 December 2026), twice until no command ran on another machine any more.
