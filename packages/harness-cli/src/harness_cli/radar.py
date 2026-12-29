@@ -26,7 +26,6 @@ from harness_core import (
     verify,
     workspace_policy,
 )
-from harness_core.errors import HarnessError
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -201,6 +200,7 @@ def run_radar(argv: Sequence[str]) -> int:
     who_p = sub.add_parser(
         "who",
         parents=[sub_common],
+        allow_abbrev=False,
         help="Show owners for specific paths (or full status when no paths given).",
     )
     who_p.add_argument(
@@ -210,13 +210,7 @@ def run_radar(argv: Sequence[str]) -> int:
         "--commit",
         nargs="+",
         default=[],
-        help="Where these commits were made, on which branches they lie and who handed them in. A range works too, such as origin/main..abc1234, and MACHINE:BRANCH for a branch of another machine.",
-    )
-    who_p.add_argument(
-        "--work",
-        default="",
-        metavar="ITEM",
-        help="With --commit: the item that asks. Its own lines are marked.",
+        help="Where these commits were made and on which branches they lie. A range works too, such as origin/main..abc1234, and MACHINE:BRANCH for a branch of another machine.",
     )
     who_p.add_argument(
         "--get",
@@ -451,20 +445,15 @@ def run_radar(argv: Sequence[str]) -> int:
         print(line)
         return 0 if good else 1
 
-    if action == "who" and (opts.commit or opts.work or opts.get):
+    if action == "who" and (opts.commit or opts.get):
         from harness_core import screen, shared_get, who_has
 
         if opts.paths or not opts.commit:
-            cli.error("--commit takes commits alone, and --work goes with it")
+            cli.error("--commit takes commits alone, and --get goes with it")
         words = shared_get.words_of(config, opts.commit)
         if opts.get and any(".." in word for word in words):
             cli.error("--get takes no range. The last commit of it brings the others")
-        try:
-            found = who_has.listing(config, ws, words, opts.work)
-        except HarnessError as exc:
-            if exc.code != "work_item_not_found":
-                raise
-            cli.error(f"there is no item {opts.work!r} in this workspace")
+        found = who_has.listing(ws, words)
         there = shared_get.ask(config, ws, found, words, opts.get)
         found["there"] = there
         open_ = bool(found["unread"] or found["shut"])

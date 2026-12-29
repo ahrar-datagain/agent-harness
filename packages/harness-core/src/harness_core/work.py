@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import sqlite3
 from collections.abc import Generator, Mapping
@@ -171,22 +170,6 @@ def _ticket_failure(
     return {"call": call, **scope, "code": exc.code, "reason": reason}
 
 
-def usable_id(text: str) -> str:
-    """The ID of a thread, or empty if it can't be one. An ID with a character that nobody sees could pass for another one."""
-    clean = text.strip()
-    return clean if clean.isprintable() else ""
-
-
-def identified(actor: radar.Actor) -> radar.Actor:
-    """The caller with each ID in the usable form, or a refusal if the thread has none."""
-    seen = actor.observed
-    if seen is not None:
-        seen = frozenset(one for one in map(usable_id, seen) if one)
-    if not (thread := usable_id(actor.thread_id)):
-        raise HarnessError("work_caller_unidentified")
-    return dataclasses.replace(actor, thread_id=thread, observed=seen)
-
-
 def status_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -304,24 +287,3 @@ class LocalRefusal(HarnessError):
     ) -> None:
         super().__init__(code, detail=detail)
         self.said = said
-
-
-def read_item(
-    config: paths.HarnessPaths, workspace: Path, actor: radar.Actor, work_id: str = ""
-) -> dict[str, Any]:
-    """An item as it is stored, whoever asks: the named one, or the last open one of the caller."""
-    name = work_id.strip()
-    with open_db(config, workspace.resolve()) as conn:
-        if conn is None:
-            raise HarnessError("work_item_not_found")
-        if name:
-            ask = "SELECT * FROM work_items WHERE id = ? OR colophon_key = ? LIMIT 1"
-            row = conn.execute(ask, (name, name.upper())).fetchone()
-        else:
-            ask = """SELECT * FROM work_items WHERE thread_id IN (SELECT value FROM json_each(?))
-                AND status NOT IN ('done', 'landed', 'closed_unverified') ORDER BY updated_at DESC, id DESC LIMIT 1"""
-            mine = json.dumps(sorted(radar.actor_ids(actor)))
-            row = conn.execute(ask, (mine,)).fetchone()
-        if row is None:
-            raise HarnessError("work_item_not_found")
-        return _row_to_item(row)

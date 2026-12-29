@@ -199,7 +199,6 @@ and never keep an agent from working.
 | `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
 | `harness work add FILE` | What was found goes into the list of the ticket where it belongs. It shows up to eight for each finding, and you choose |
 | `harness work show TICKET` | The ticket itself: what is wanted, what is done, who has it |
-| `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet. With only the number of a ticket, the ticket |
 | `harness work status` | Which tickets of the project are open |
 
 ### Checking code
@@ -240,7 +239,7 @@ and never keep an agent from working.
 | `harness radar` | Who works on what in this project, and what collides |
 | `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
 | `harness radar drop RUN` | Take a message that you have done out of your queue in T3, and nobody is told that you were stopped |
-| `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, and who handed it in. A refused close names the command |
+| `harness radar who --commit COMMIT` | Where the commit was made and which branches have it |
 | `harness machines` | Which machine has room now. Add `--details` to see what runs there and who waits. |
 | `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on auto` takes the machine with the most room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
 | `harness move thread` | Takes a conversation to another machine with its branches, open changes and notes. If it can't go, everything stays as it was |

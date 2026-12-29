@@ -1,14 +1,7 @@
-"""What a number is that somebody has in hand, whichever command they ask with it: a ticket, a known fault, also one that is over, a reading,
-a question or line of a desk, something handed out, a commit or an old work item.
-
-Each command that doesn't know a number itself asks here, so nobody has to know which one to ask. It reads what this machine knows already
-and asks no other one. Each place is asked once, however many numbers there are."""
-
-import json
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterator, Sequence, Set
+from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -31,7 +24,6 @@ from harness_core import (
 from harness_core.neighbours import since
 
 NUMBER: Final = re.compile(r"[0-9a-f]{6,40}")
-_ITEM: Final = re.compile(r"LOCAL-[\w-]{1,80}")
 SHOWN: Final = 20
 """So many faults of one ticket that are over."""
 
@@ -49,7 +41,7 @@ def _word(name: str) -> str:
 
 def is_one(name: str) -> bool:
     """Whether it looks like any number of ours. If not, somebody has typed something else."""
-    return any(kind.fullmatch(_word(name)) for kind in (NUMBER, ticket_of.KEY, _ITEM))
+    return any(kind.fullmatch(_word(name)) for kind in (NUMBER, ticket_of.KEY))
 
 
 def what(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[dict[str, list[str]], list[str]]:  # fmt: skip
@@ -57,7 +49,6 @@ def what(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[dic
     words = {_word(name) for name in names}
     keys = {one for one in words if ticket_of.KEY.fullmatch(one)}
     numbers = {one for one in words if NUMBER.fullmatch(one)}
-    items = {one for one in words - keys if _ITEM.fullmatch(one)}
     looks: dict[str, Callable[[], Iterator[Line]]] = {}
     if keys or numbers:
         try:
@@ -72,8 +63,6 @@ def what(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[dic
                 "what is handed out": lambda: _handed(state, world, numbers, now),
                 "the commits": lambda: _commits(state, sorted(numbers), here),
             }
-    if items:
-        looks["the old work items"] = lambda: _items(items, here)
     said, blind = defaultdict[str, list[str]](list), list[str]()
     for of, look in looks.items():
         try:
@@ -93,9 +82,7 @@ def instead(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[
     unknown = [threads.one_line(_word(name), 90) for name, lines in said.items() if not lines]  # fmt: skip
     if keys := [one for one in unknown if ticket_of.KEY.fullmatch(one)]:
         out += [f"No known fault is open on {', '.join(keys)}, and this machine knows of none that is over. `harness work show {keys[0]}` asks Colophon for the ticket."]  # fmt: skip
-    if items := [one for one in unknown if one not in keys and _ITEM.fullmatch(one)]:
-        out += [f"This folder has no work item {', '.join(items)}. Only the folder in which one was begun knows it."]  # fmt: skip
-    if others := [one for one in unknown if one not in keys and one not in items]:
+    if others := [one for one in unknown if one not in keys]:
         some = others[0] if len(others) == 1 else "NUMBER"
         out += [f"Nothing on this machine has the number {', '.join(others)}: no fault, reading, desk, commit or thing handed out. `harness history find {some}` looks for it in what was said."]  # fmt: skip
         if all(map(NUMBER.fullmatch, others)):
@@ -214,12 +201,3 @@ def _commits(state: Path, numbers: Sequence[str], here: Path) -> Iterator[Line]:
     with ThreadPoolExecutor(8) as pool:
         for lines in pool.map(look, roots):
             yield from lines
-
-
-def _items(items: Collection[str], here: Path) -> Iterator[Line]:
-    from harness_core import paths, work
-
-    with work.open_db(paths.resolve(), radar.resolve_workspace(here)) as db:  # fmt: skip
-        ask = "SELECT id, title, status FROM work_items WHERE id IN (SELECT value FROM json_each(?))"  # fmt: skip
-        for id_, title, status in db.execute(ask, (json.dumps([*items]),)) if db else ():  # fmt: skip
-            yield id_, f"{id_} is a work item of this folder: {threads.one_line(str(title), 160)} ({status})."  # fmt: skip

@@ -39,7 +39,6 @@ harness("5-numbers", "migration", "status", me=two)
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
 harness("6-radar", "radar", me=one)
 harness("7-work", "work", "status", me=one)
-harness("7-work", "work", "context", me=one)
 
 t3(("first", "Prices", ""), ("second", "The list", "first"))
 config = paths.resolve()
