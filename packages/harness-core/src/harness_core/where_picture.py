@@ -54,9 +54,9 @@ def _moved(repo: Path, before: str, now: str, prefix: str) -> dict[str, str]:
 
 def descriptions(one: where.Map, *, note: bool = False) -> dict[str, str]:
     wanted = {(p, ""): names for p, names in one.db.execute("SELECT path, exports FROM files ORDER BY path") if not where.COPIED.search(p)}
-    known = where_says.lookup(one.sentences, wanted, note=note)
     if not note:
-        return {p: known.get((p, ""), "") for p, _ in wanted}
+        return {p: line for (p, _), line in where_says.for_naming(one.sentences, wanted).items()}
+    known = where_says.lookup(one.sentences, wanted, note=True)
     return {
         p: known.get((p, "")) or (screen.line("Defines " + ", ".join(json.loads(names)) + ".", 100) if names != "{}" else "")
         for (p, _), names in wanted.items()
@@ -112,12 +112,20 @@ def _folder_name(some: Sequence[str], taken: Collection[str]) -> str:
 
 
 def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
-    needs = [part for part in parts if not part["named"]]
-    inside = [(part, one) for part in parts for one in part.get("within", ()) if not one["named"]]
-    count = len(needs) + len(inside)
-    needs = [part for part in needs if all(says.get(p) for p in part["main_files"][:NAMED_BY])]
-    inside = [(part, one) for part, one in inside if all(says.get(p) for p in one["main_files"][:NAMED_BY])]
-    left = count - len(needs) - len(inside)
+    left = 0
+
+    def ready(group: Part | Subject) -> bool:
+        nonlocal left
+        if group["named"]:
+            return False
+        descriptions = [says[p] for p in group["main_files"][:NAMED_BY] if p in says]
+        if "" in descriptions:
+            left += 1
+            return False
+        return bool(descriptions)
+
+    needs = [part for part in parts if ready(part)]
+    inside = [(part, one) for part in parts for one in part.get("within", ()) if ready(one)]
     pending = {"why_not": where_says.WAITING, "waiting": left} if left else {}
     if not needs and not inside:
         return pending
@@ -126,7 +134,7 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
     said += [f"Taken: {', '.join(taken)}."] if taken else []
 
     def lines(some: Sequence[str]) -> list[str]:
-        return [f"- {screen.name(file)}: {screen.line(says[file], 170)}" for file in some]
+        return [f"- {screen.name(file)}: {screen.line(says[file], 170)}" for file in some if file in says]
 
     for part in needs:
         before = f", called {part['name']!r} until now" if part["does"] else ""

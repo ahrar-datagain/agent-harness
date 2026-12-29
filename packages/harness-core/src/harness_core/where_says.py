@@ -56,6 +56,11 @@ def _describable(subjects: Names) -> Names:
     return {subject: source for subject, source in subjects.items() if source != "{}"}
 
 
+def for_naming(at: Path, subjects: Names) -> Names:
+    known = lookup(at, subjects)
+    return {subject: known.get(subject, "") for subject in _describable(subjects)}
+
+
 def _known(db: sqlite3.Connection, keys: Iterable[str]) -> dict[str, str]:
     return dict(db.execute("SELECT key,line FROM sentence WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(keys)),)))
 

@@ -229,7 +229,7 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         if near:
             ids[n] = near["id"]
             told[n] = Told(near["name"], near["says"], near["keys"], names, near["pool"]) if near["keys"] else None
-    new = [(n, way) for n, way in enumerate(found) if n not in told and all(deed.doors[0].says for deed in way.maybe)]
+    new = [(n, way) for n, way in enumerate(found) if n not in told and all(deed.doors[0].says != "" for deed in way.maybe)]
     left = len(found) - len(told) - len(new)
     named: Row = {}
     if new and not busy:

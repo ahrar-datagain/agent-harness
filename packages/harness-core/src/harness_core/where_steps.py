@@ -36,7 +36,7 @@ class Step(NamedTuple):
     by: dict[tuple[str, str], tuple[str, int]]
     outside: tuple[str, ...]
     reached: dict[str, float]
-    says: str
+    says: str | None
 
 
 class Link(NamedTuple):
@@ -373,11 +373,6 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
         doors: dict[int, _Door] = {}
         for door in doors_of(program, repo.at, repo.commit):
             doors.setdefault(door.place, door)
-        wanted = {(path, name): source for i in doors for path, name, _, _, source in [program.places[i]]}
-        known = where_says.lookup(repo.sentences, wanted)
-        for i in doors:
-            path, name, a, b, _ = program.places[i]
-            program.places[i] = path, name, a, b, known.get((path, name), "")
         keys[repo] = _keys(program, doors, repo.prefix)
         some.append((repo, program, doors))
 
@@ -400,15 +395,18 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
             if door.kind in (JOB, EVENT, CALL):
                 waits.setdefault(door.label, key(repo, door))
     for repo, program, doors in some:
-        mine, its = _does(program, doors, keys[repo], addresses, waits, repo.prefix)
+        mine, its = _does(program, doors, keys[repo], addresses, waits, repo)
         found += mine
         links += its
     return found, list(dict.fromkeys(links))
 
 
 def _does(
-    program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], prefix: str
+    program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], repo: Repo
 ) -> tuple[list[Step], list[Link]]:
+    prefix = repo.prefix
+    wanted = {(path, name): source for i in doors for path, name, _, _, source in [program.places[i]]}
+    descriptions = where_says.for_naming(repo.sentences, wanted)
     data = _data(program)
     ends = frozenset(doors)
     reached = {i: _reached(program, i, ends, DEEP) for i in doors}
@@ -421,7 +419,7 @@ def _does(
     found: list[Step] = []
     links: list[Link] = []
     for i, door in doors.items():
-        path, name, _, _, says = program.places[i]
+        path, name, _, _, _ = program.places[i]
         does: dict[str, dict[str, float]] = {what: {} for what in (READS, MAKES, CHANGES, REMOVES)}
         by: dict[tuple[str, str], tuple[str, int]] = {}
         outside = Counter[str]()
@@ -447,7 +445,7 @@ def _does(
                 by,
                 tuple(one for one, _ in outside.most_common(6)),
                 {f"{prefix}{program.places[j][0]}:{program.places[j][1]}": much(j) * 0.93**far for j, far in reached[i].items() if j == i or j not in ends},
-                says,
+                descriptions.get((path, name)),
             )
         )
     return found, links
