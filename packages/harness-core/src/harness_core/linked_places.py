@@ -83,7 +83,8 @@ def _tailscale() -> _Peers:
         program = _tailscale_program()
         if not program:
             return found
-        result = subprocess.run([program, "status", "--json"], stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
+        cwd = os.path.dirname(program) if program.endswith(".exe") else None
+        result = subprocess.run([program, "status", "--json"], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
         status = _mapping(json.loads(result.stdout))
     except OSError, subprocess.SubprocessError, ValueError, RecursionError, HarnessError:
         return found
