@@ -732,15 +732,14 @@ def ui_policy_check(workspace: Path) -> Check:
             str(exc),
             "Correct the UI policy and run doctor again.",
         )
-    proof = policy.require_visual_proof or policy.require_visual_review
     old = [*(f"ui.{key}" for key in policy.unread), *workspace_policy.unread(workspace)]
     unread = f". Nothing reads {', '.join(old)} any more" if old else ""
     return Check(
         "workspace",
         "workspace.ui_policy",
         "ok",
-        f"UI source={Path(policy.source).name} visual={str(proof).lower()} "
-        f"review={str(policy.require_visual_review).lower()}{unread}",
+        f"UI source={Path(policy.source).name} "
+        f"visual={str(policy.require_visual_proof).lower()}{unread}",
     )
 
 
