@@ -930,7 +930,7 @@ class _Repo:
             has += size if file.state != OUT else 0
             found.append(file)
             same = (file.mode, file.oid) == (one.was, one.before)
-            if same and one.how == CHANGED and not one.oid:
+            if same and one.how == CHANGED and not one.mode:
                 at.incomplete(_OTHER_NOW)
             if not (same and copies_text.unchecked(file)):
                 changes.append(_Change(file, one.path, one.was, one.before))
@@ -943,18 +943,21 @@ class _Repo:
         return found + twice, changes, has, last
 
     def _loose(self, checkout: Checkout, one: Open) -> tuple[File, int, float]:
-        """One file as it lies in the folder, its size, and when it was changed. Of a submodule counts the commit that it stands on. What Git
-        couldn't compare is never taken for a deletion, and a link in its place isn't trusted: even a picture's name can be one."""
+        """One file as it lies in the folder, its size, and when it was changed. Of a submodule counts the commit that it stands on. What was
+        deleted is so in the copy too, also if it was only taken out of Git or is back by now. What Git couldn't compare is never taken for
+        a deletion, and a link in its place isn't trusted: even a picture's name can be one."""
         out = File(OPEN, one.how, "", "", OUT, "", copies_allowed.safe(one.path))
         if one.stands is not None:
             why = copies_allowed.why_not(one.path, PART, False)
             return out._replace(mode=PART, oid=one.stands, why=why), 0, 0
         limit, known = self.settings.file_mb, bool(one.before)
         at = checkout.root
+        if one.how == GONE:
+            return _gone(OPEN, one.path), 0, _gone_since(at / one.path)
         directory = checkout.stamp.directory if checkout.stamp else ()
         raw = open_file.read(at, one.path, limit, known=known, directory=directory)
         if raw.why in (open_file.UNREAD, open_file.LINK_ON_THE_WAY) or (
-            not raw.mode and one.how not in (GONE, copies_pieces.UNCHECKED)
+            not raw.mode and one.how != copies_pieces.UNCHECKED
         ):
             checkout.incomplete(_OTHER_NOW)
         if one.how == copies_pieces.UNCHECKED:

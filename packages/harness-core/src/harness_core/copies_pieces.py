@@ -85,7 +85,7 @@ class Row(NamedTuple):
 
 class Open(NamedTuple):
     """A file that is in no commit yet: what became of it, and how Git marks it and its number in the last commit. The next
-    two are given only for what was staged and has been changed again since."""
+    two are given only for what was staged and has been changed again since. Of one that was only taken out of Git there is no number."""
 
     path: str
     how: str
@@ -620,7 +620,7 @@ def _open(checkout: Checkout) -> None:
                 found[path] = Open(path, CONFLICT, *then)
             case "?":
                 path = row[2:]
-                then = (found[path].was, found[path].before) if path in found else ()
+                then = (found[path].was, found[path].before, _NOBODY) if path in found else ()  # fmt: skip
                 found[path] = Open(path, CHANGED if any(then) else NEW, *then)
             case _:
                 pass

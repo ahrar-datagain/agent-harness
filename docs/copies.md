@@ -154,7 +154,8 @@ a registration that changes during the scan makes the copy incomplete. Keep the 
 
 **Somebody can go on working meanwhile.** Git names the open files of a checkout and the commit that they stand on in one answer, and those files are
 read from the disk, also if they were staged or committed since. Only if they are put aside, put back as they were, or the checkout goes to another
-branch before that, the copy lacks them and says so.
+branch before that, the copy lacks them and says so. A file that Git calls deleted is deleted in the copy too, also if it lies on the disk: it was
+only taken out of Git, or somebody has brought it back since.
 
 Of a branch the copy has its last state and not those in between. So a folder without a branch and an old state are pieces of their
 own as soon as they stand on another commit than the last one of a piece, also if a branch went on from there.
