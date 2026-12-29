@@ -404,7 +404,8 @@ class Pulls(Lands):
         found = pulls_ask.into(self.root, self.branch) if pieces else {}
         self.pulls, later = found or {}, list[Piece]()
         merged = [x.tip for x in pieces if self.pulls.get(x.tip, {}).get("state") == "MERGED"]  # fmt: skip
-        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:])
+        came = cast(dict[str, str], self.kept.get("came_as", {})) | {x: str(cast(Row, self.pulls[x].get("mergeCommit") or {}).get("oid", "")) for x in merged}  # fmt: skip
+        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:], came_as=dict([*came.items()][-_MERGED:]))  # fmt: skip
         desk.landed(self.state, [x for one in pieces if one.tip in merged for x in one.lines], time.time())  # fmt: skip
         for one in (x for x in pieces if x.tip not in merged):
             pull = self.pulls.get(one.tip)
