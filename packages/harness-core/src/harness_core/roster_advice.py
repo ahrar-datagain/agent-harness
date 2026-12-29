@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from harness_core import catalog, paths
 from harness_core.catalog import Report
 from harness_core.errors import HarnessError
-from harness_core.roster_contract import KINDS, TRIAL_KINDS
+from harness_core.roster_contract import KINDS
 
 _FILE = "roster-facts.toml"
 _THRESHOLDS = {
@@ -116,23 +116,11 @@ class _Policy:
     orders: dict[str, Report] = field(default_factory=dict[str, Report])
     facts: dict[str, Report] = field(default_factory=dict[str, Report])
     priors: dict[str, Report] = field(default_factory=dict[str, Report])
-    trial: frozenset[str] = frozenset()
-    trial_hours: int = 0
 
     def apply(self, doc: Report, today: date, source: str) -> None:
         _require(
-            doc.keys()
-            <= {"thresholds", "billing", "preferences", "facts", "priors", "trial"}
+            doc.keys() <= {"thresholds", "billing", "preferences", "facts", "priors"}
         )
-        if "trial" in doc:
-            trial = doc["trial"]
-            _require(trial and trial.keys() <= {"kinds", "hours"})
-            if "kinds" in trial:
-                self.trial = frozenset(_sequence(trial["kinds"]))
-                _require(self.trial <= TRIAL_KINDS)
-            if "hours" in trial:
-                self.trial_hours = trial["hours"]
-                _require(type(self.trial_hours) is int and 1 <= self.trial_hours <= 720)
         for section in ("preferences", "facts", "priors"):
             _require(isinstance(doc.get(section, []), list))
         limits = doc.get("thresholds", {})
@@ -430,9 +418,7 @@ def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
             instance, _, line = selector.partition("/")
             if kind == "writer" and instance in reserved:
                 continue
-            result = snapshot.resolve(
-                instance, line, order["effort"], trial=kind in policy.trial
-            )
+            result = snapshot.resolve(instance, line, order["effort"])
             if not result["ok"]:
                 continue
             target = result["target"]
@@ -443,7 +429,7 @@ def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
         (i, line) for i, line, _ in snapshot.models() if i not in reserved
     )
     for instance, line in lines:
-        result = snapshot.resolve(instance, line, trial="writer" in policy.trial)
+        result = snapshot.resolve(instance, line)
         if result["ok"] and advice.available(instance, result):
             named.append(
                 {
@@ -580,9 +566,7 @@ class Advice:
         target = None
         for selector in order["lines"]:
             instance, _, line = selector.partition("/")
-            result = self.catalog.resolve(
-                instance, line, order["effort"], trial=kind in self.policy.trial
-            )
+            result = self.catalog.resolve(instance, line, order["effort"])
             entry: Report = {
                 "selector": selector,
                 **self._instance(instance),

@@ -17,6 +17,7 @@ from contextlib import (
     suppress,
 )
 from functools import cache, partial
+from hashlib import sha256
 from pathlib import Path
 from typing import Final, NamedTuple
 from zoneinfo import ZoneInfo
@@ -33,6 +34,7 @@ from harness_core import (
     neighbours,
     paths,
     rules_look,
+    selection,
     shared,
     shared_service,
     threads,
@@ -48,7 +50,7 @@ from harness_core.guard import settings
 from harness_core.guard.settings import PROBLEMS
 from harness_core.numbers import night
 
-from . import compact, hooks, listener, review_hooks, roster_versions, vault
+from . import compact, hooks, listener, review_hooks, vault
 
 _SILENT: Final = "systemd or launchd for this user gave no answer, or said no"
 _WORDS: Final = {
@@ -56,6 +58,9 @@ _WORDS: Final = {
     "vault_not_opened": "something in it can't be opened. `harness vault come-over` names it",
     "machine_unnamed": f"{shared.NO_NAME}. This is tried again each night",
     "no_scheduler": _SILENT,
+    "model_versions_unit_foreign": "a file was changed by hand and was left in place",
+    "model_versions_run_at_work": "the service is still running",
+    "model_versions_timer_on": "the timer is still enabled or active",
     "listener_silent": "it was started and does not answer. See: harness listener",
     "history_zone_unset": "nobody knows in which time zone a day ends here, because history.toml has no time_zone",
     "typescript_not_fetched": "TypeScript could not be fetched from registry.npmjs.org. This is tried again each night",
@@ -182,6 +187,7 @@ def _runs(config: paths.HarnessPaths) -> Iterator[str]:
         yield f"the timers for the disk, the daily text, the copy of unfinished work and the numbers, and the services for commits and tickets: {_SILENT}"
         return
     parts: dict[str, Callable[[], None]] = {
+        "retire the model timer": _retire_model_timer,
         "disk, every hour": disk_night.apply,
         "daily text": _text,
         "copy of unfinished work": copies_night.apply,
@@ -202,12 +208,27 @@ def _each(parts: dict[str, Callable[[], None]]) -> Iterator[str]:
             yield f"{name}: {why or render(exc)}"
 
 
+def _retire_model_timer() -> None:
+    pair = user_timer.Timer(
+        "model-versions",
+        "[Unit]\nDescription=Agent harness: looks for new model versions",
+    )
+    original = {
+        pair.service: "549d3d1fbb05478adfe3f53efb76738ba350a8e922faddc41d705efb3e5a20d9",
+        pair.timer: "9f0be890d53936d053ea47e5ad4c83dea8d20288f1e71640322d19947b2bb99c",
+    }
+    for name, text in pair.present().items():
+        path = user_timer.folder() / name
+        if path.is_symlink() or sha256(text.encode()).hexdigest() != original[name]:
+            raise HarnessError("model_versions_unit_foreign", paths=[path])
+    pair.remove()
+
+
 def models() -> list[str]:
-    """Read from T3 which version of each model line has worked here. Without T3 there is nothing to read."""
     if not threads.machine():
         return []
-    code, why = _quiet(partial(roster_versions.run, ["upgrade"]))
-    return [f"model versions: {why}"] if code else []
+    error = selection.drain()["error"]
+    return [f"model runs: {error}"] if error else []
 
 
 def _tell(config: paths.HarnessPaths, missing: list[str], unknown: list[str]) -> None:
