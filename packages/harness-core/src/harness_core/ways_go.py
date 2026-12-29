@@ -414,8 +414,8 @@ def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone
             olds, news = [*olds, *more[0]], [*news, *more[1]]
             ways = [_look(way.name, before, after, olds, news, folder) if way.name in again else way for way in ways]  # fmt: skip
     if ways and after.pictures:
-        allowed = sorted(set(before.pictures) & set(after.pictures) & set(names))
-        _pictures(back or folder / "back", allowed, olds, news, ways[0].notes)
+        allowed = set(before.pictures) & set(after.pictures)
+        _pictures(back or folder / "back", [w for w in ways if w.name in allowed], olds, news)  # fmt: skip
     return Gone(ways, (olds, news))
 
 
@@ -494,26 +494,33 @@ def _other(before: str, after: str, folder: Path) -> bool:
 PAIRS = 12
 
 
-def _pictures(back: Path, allowed: list[str], olds: list[_Trip], news: list[_Trip], notes: list[str]) -> None:  # fmt: skip
+def _pictures(back: Path, allowed: list[Way], olds: list[_Trip], news: list[_Trip]) -> None:  # fmt: skip
     """Compare inside the worker. Only the strongest changes make the journey home."""
     counts: dict[str, int] = {}
 
     def folders(way: str, trips: list[_Trip]) -> list[Path]:
         return [t.folder / "out" / way / "pictures" for t in trips if t.ways.get(way, {}).get("code") == 0]  # fmt: skip
 
+    def names(d: Path) -> set[str]:
+        if d.parent.is_symlink() or not d.is_dir(follow_symlinks=False):
+            return set()
+        return {p.name for p in d.glob("*.png") if p.is_file(follow_symlinks=False)}  # fmt: skip
+
     def changes() -> Iterable[dict[str, Any]]:
-        for way in allowed:
+        for one in allowed:
+            way = one.name
             good, fine = folders(way, olds), folders(way, news)
             if len(good) < 2 or not fine:
                 continue
             dirs = good[0], good[1], fine[0]
-            if not all(d.is_dir(follow_symlinks=False) and not d.parent.is_symlink() for d in dirs):  # fmt: skip
-                continue
+
+            first, again, current = map(names, dirs)
+            common = first & again & current
             counts[way] = 0
-            for new in fine[0].glob("*.png"):
-                old, repeat = good[0] / new.name, good[1] / new.name
-                if not all(p.is_file(follow_symlinks=False) for p in (old, repeat, new)):  # fmt: skip
-                    continue
+            if missing := (first | again | current) - common:
+                one.notes.append(f"steps without pictures on both sides: {len(missing)}")  # fmt: skip
+            for name in common:
+                old, repeat, new = (d / name for d in dirs)
                 try:
                     if change := picture(old, repeat, new):
                         uses = new.with_suffix(".txt")
@@ -521,7 +528,7 @@ def _pictures(back: Path, allowed: list[str], olds: list[_Trip], news: list[_Tri
                         counts[way] += 1
                         yield dict(change, way=way, name=new.stem, uses=used, source=(old, new))  # fmt: skip
                 except (OSError, ValueError, struct.error, zlib.error) as exc:
-                    notes.append(f"{way}: picture unreadable ({type(exc).__name__})")
+                    one.notes.append(f"picture unreadable ({type(exc).__name__})")
 
     try:
         top = nlargest(PAIRS, changes(), key=rank)
@@ -532,7 +539,8 @@ def _pictures(back: Path, allowed: list[str], olds: list[_Trip], news: list[_Tri
                 shutil.copyfile(source, back / name)
         (back / "pictures.json").write_text(json.dumps(dict(items=top, counts=counts)))
     except OSError as exc:
-        notes.append(f"could not return pictures ({type(exc).__name__})")
+        for one in allowed:
+            one.notes.append(f"could not return pictures ({type(exc).__name__})")
 
 
 def rank(row: dict[str, Any]) -> tuple[int, str, str]:

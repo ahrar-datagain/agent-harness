@@ -204,7 +204,9 @@ def picture(old: Path, repeat: Path, new: Path) -> dict[str, Any]:
     if not filecmp.cmp(old, repeat, shallow=False):
         other = _rows(repeat)
         if len(before) == len(other) == len(now):
-            now = [c if a == b else a for a, b, c in zip(before, other, now, strict=True)]  # fmt: skip
+            for i, (a, b) in enumerate(zip(before, other, strict=True)):
+                if a != b:
+                    now[i : i + 2] = before[i : i + 2]
         else:
             noise = {(i, j) for i, j, _, _ in _stretches(before, other)}
     diff = [
