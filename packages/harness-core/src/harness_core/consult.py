@@ -231,7 +231,7 @@ def decision_author_model(
     if thread != os.environ.get("T3CODE_THREAD_ID", "").strip():
         return unknown
     key = (
-        os.environ.get("T3CODE_HOME") or str(Path.home() / ".t3"),
+        str(paths.t3_home()),
         os.environ.get("T3CODE_ENVIRONMENT_ID", ""),
         thread,
     )

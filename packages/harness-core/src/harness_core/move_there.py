@@ -170,10 +170,13 @@ def t3_home(given: str, home: Path) -> Path:
     Every agent of T3 inherits T3CODE_HOME. With it a trial in a home of its own would reach the real T3, so that is refused."""
     if not given:
         return home / ".t3"
-    own, mine = Path(pwd.getpwuid(os.geteuid()).pw_dir).resolve(), home.resolve()
-    if mine != own and not Path(given).resolve().is_relative_to(mine):
+    place = home / given[2:] if given.startswith("~/") else Path(given)
+    own = mine = home.resolve()
+    with contextlib.suppress(KeyError):
+        own = Path(pwd.getpwuid(os.geteuid()).pw_dir).resolve()
+    if mine != own and not (place.is_absolute() and place.resolve().is_relative_to(mine)):  # fmt: skip
         raise No("This HOME is a trial, and T3CODE_HOME leads to a T3 outside of it. Unset T3CODE_HOME.")  # fmt: skip
-    return Path(given)
+    return place
 
 
 def _t3() -> Path:
