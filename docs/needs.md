@@ -22,7 +22,7 @@ repository only holds parts together, each part says it for itself: three are na
 the test of the part that was changed, however many there are.
 
 **A line of the server is quoted only if each of its words is one of ours** (`pytest`, `npm run test:unit`, `--frozen`), because what an
-agent reads goes to the company of its model, and whether a word gives something away can't be seen in it: a customer, a code or a
+agent reads goes to the company of its model, and whether a word gives something away can't be seen in it: a name, a code or a
 password can look like any other. Of every other line only the file is named: "tested as .github/workflows/test.yml says".
 
 ## The list

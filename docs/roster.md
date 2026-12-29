@@ -25,7 +25,7 @@ until = 2027-01-02T00:00:00+05:30
 
 [repos]
 "1234567890abcdef1234567890abcdef12345678" = "Shop"
-"234567890abcdef1234567890abcdef123456789" = "Orders"
+"234567890abcdef1234567890abcdef123456789" = "Search"
 ```
 
 List every repository the preference covers. A project containing an unlisted

@@ -18,8 +18,8 @@ One command takes the folder of a finished walk, publishes it as one page, reads
 may be deleted here.
 
 ```
-harness ui publish FOLDER --subject bill-automation-walk --check     # show everything, send nothing
-harness ui publish FOLDER --subject bill-automation-walk
+harness ui publish FOLDER --subject export-walk --check     # show everything, send nothing
+harness ui publish FOLDER --subject export-walk
 ```
 
 It prints the link, the version and the files that may be deleted. **It deletes nothing itself.** The exit code is 0
@@ -33,8 +33,8 @@ publishes a new version.
 ## Which outcome the walk shows
 
 ```
-harness ui publish FOLDER --subject bill-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd --check
-harness ui publish FOLDER --subject bill-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd
+harness ui publish FOLDER --subject export-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd --check
+harness ui publish FOLDER --subject export-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd
 ```
 
 Repeat `--shows` for each outcome. Take at least eight characters of its ID from
@@ -90,9 +90,9 @@ and the one after it finishes the walk.
 - **Stakeholders:** `unlisted`. Anyone with the link can open it. That needs three options, every time:
 
 ```
-harness ui publish FOLDER --subject bill-automation-stakeholders \
+harness ui publish FOLDER --subject export-stakeholders \
   --anyone-with-the-link-can-open-it \
-  --pictures-show-data-of "a made-up client" \
+  --pictures-show-data-of "an invented account" \
   --every-picture-looked-at-by "NAME"
 ```
 

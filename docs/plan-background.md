@@ -317,15 +317,15 @@ Tried on 27 December in two projects, the harness itself and a web service, on t
 - **Four cries were real, and nobody had written them down:** a step that takes 9 s instead of 4, an answer that lost its content type, a
   ticket that can no longer be finished as before, and a crash.
 - **30 faults drawn by lot, from the version before each to the one that brought it: none was shown.** They need a special case: two at the
-  same moment, a full disk, a large amount. Of 223 repaired faults 12 change at all what comes out of a way.
+  same moment, a full disk, a large number. Of 223 repaired faults 12 change at all what comes out of a way.
 - **These 12, put back with the words of another commit beside them: all 12 were shown.**
 
-An outside reader then found that it swallowed some real changes: an amount of seven digits that doubled counted as an ID, a crash that writes
-a file with another number in its name each time counted as chance, and of many amounts only the first was shown. Repaired on the same day,
+An outside reader then found that it swallowed some real changes: a number of seven digits that doubled counted as an ID, a crash that writes
+a file with another number in its name each time counted as chance, and of many numbers only the first was shown. Repaired on the same day,
 and measured again with what the old and the new comparison say of the same outputs:
 
 - **3,080 faults put into real outputs of 60 versions of both projects:** 1,863 were shown before, all of them now. Of 616 doubled large
-  amounts it had shown 17, and of 616 new files with a drawn name none.
+  numbers it had shown 17, and of 616 new files with a drawn name none.
 - **48 harmless versions, drawn by lot:** a difference in 8 of 248 ways, before and now the same 8. Three versions were different as asked,
   one cried, and one was the same when it was gone again. So false cries haven't become more.
 - **The 12 faults, gone again on two machines each:** all 12 were shown.
@@ -333,7 +333,7 @@ and measured again with what the old and the new comparison say of the same outp
 
 The next reader found that the repair hid something new: a word that is there only sometimes and always says "ok" counted as drawn, so
 "failed" passed. The cause lay deeper. It asked which words occur at a place, and not which word was seen to vary. Now it goes word by word, and
-an ID counts like any other word, because the model can tell a check sum behind a wanted price from a bill that names another client:
+an ID counts like any other word, because the model can tell a check sum behind a wanted change from an entry that names another record:
 
 - **5,000 invented programs whose chance is known, one fault in each:** of 2,745 that are always there 2,745 are shown (2,281 by the version
   before, 2,173 by the one before that), of 515 that are there only sometimes 506 (406 and 330). Without a fault 1,013 of 5,000 cry (1,101 and
