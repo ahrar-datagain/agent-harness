@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS desk_lines(
   thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, ready INTEGER NOT NULL,
   text TEXT NOT NULL, unchecked TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL, file TEXT NOT NULL,
   at REAL NOT NULL, asked TEXT NOT NULL DEFAULT '', seen TEXT NOT NULL DEFAULT '', different TEXT NOT NULL DEFAULT '',
-  route TEXT NOT NULL DEFAULT '', said REAL NOT NULL DEFAULT 0, PRIMARY KEY(thread, unit)
+  route TEXT NOT NULL DEFAULT '', said REAL NOT NULL DEFAULT 0, ticket TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread, unit)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_asks(
   id TEXT PRIMARY KEY, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL,
@@ -248,7 +248,7 @@ _ASKED: Final = f"""
 
 class Line(NamedTuple):
     """What holds of a unit now. `at` is the time by the clock of whoever wrote it, and `when` by the clock here. A verdict on a hand-in
-    renews both, for it is news. `said` stays: when its writer said it, by the clock here."""
+    renews both, for it is news. `said` stays: when its writer said it, by the clock here. `ticket` is that of a hand-in, see `ticket_of.names`."""
 
     sender: Address
     unit: str
@@ -267,6 +267,7 @@ class Line(NamedTuple):
     route: str = ""
     original: Address | None = None
     said: float = 0.0
+    ticket: str = ""
 
     @property
     def note(self) -> bool:
@@ -448,6 +449,11 @@ class World:
         from harness_core import who_hears
 
         return who_hears.whose(self, address)
+
+    @property
+    def keys(self) -> set[str]:
+        """How the tickets of the projects begin that Colophon has: `ABC` for `ABC-12`."""
+        return {key for _, said in self.tickets.values() for key in said.get("keys", ())}  # fmt: skip
 
     def typed(self, address: Address) -> Address:
         """The same thread by the ID of its machine, if somebody has typed the name of that machine."""
@@ -791,7 +797,14 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
         whose: Row = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
         whose |= {"lead": address(row["lead"]), "ready": bool(row["ready"])}
         about = (
-            {"asked": "", "seen": "", "different": "", "route": "", "original": None}
+            {
+                "asked": "",
+                "seen": "",
+                "different": "",
+                "route": "",
+                "original": None,
+                "ticket": "",
+            }
             | row
             | whose
             | {"said": (row.get("said") or row["at"]) + shift}
@@ -1508,6 +1521,7 @@ def say(
     different: str = "",
     branch: str = "",
     tip: str = "",
+    ticket: str = "",
     file: str = "",
     asks: Mapping[str, tuple[str, str]] | None = None,
     wait: float = 5,
@@ -1528,15 +1542,15 @@ def say(
             leads_now(db, naming, naming.now(lead), [mine], now)
         if text:
             columns = {row[1] for row in db.execute("PRAGMA table_info(desk_lines)")}
-            for name in ("asked", "seen", "different", "route"):
+            for name in ("asked", "seen", "different", "route", "ticket"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")  # fmt: skip
             if "said" not in columns:
                 db.execute("ALTER TABLE desk_lines ADD COLUMN said REAL NOT NULL DEFAULT 0")  # fmt: skip
             db.execute(
                 "INSERT OR REPLACE INTO desk_lines "
-                "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different, route, said) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different, route, said, ticket) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     thread,
                     place,
@@ -1553,6 +1567,7 @@ def say(
                     different,
                     report,
                     now,
+                    ticket,
                 ),  # fmt: skip
             )
         for kind, (what, meanwhile) in (asks or {}).items():

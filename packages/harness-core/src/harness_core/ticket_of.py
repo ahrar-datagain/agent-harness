@@ -322,6 +322,17 @@ def knows(state: Path, keys: Collection[str], now: float) -> None:
         neighbours_list.keep_all(db, now, {_KEYS: {"keys": sorted(keys)}})
 
 
+def names(unit: str, title: str, keys: Collection[str]) -> str:
+    """The ticket of a hand-in: the one after which its unit is called, else the one with which the title of its commit begins, or the only
+    one in it. Empty if neither says one. Then it is where its thread was."""
+    begins, said = _BEGINS_WITH.match(title), _ours(KEY.findall(title), keys)
+    own = [
+        *_ours(KEY.findall(unit), keys),
+        *_ours(begins.groups() if begins else (), keys),
+    ]
+    return own[0] if own else said[0] if len(said) == 1 else ""
+
+
 def handed(state: Path, thread: str, title: str, now: float) -> None:
     """This thread has just handed in a commit with this title. If the title begins with a ticket, nothing says more surely whose it is."""
     if not (named := _BEGINS_WITH.match(title)):

@@ -140,11 +140,14 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
         turns: list[tuple[str, float]] = [(key, float(at)) for key, at in its["on"]]
         for (key, since), after in zip(turns, [*turns[1:], ("", 0.0)], strict=True):
             on[key].append((neighbours.address(name), since, after[1], its))
-    lines: defaultdict[Address, list[desk.Line]] = defaultdict(list)
+    lines: defaultdict[Address | str, list[desk.Line]] = defaultdict(list)
     asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
-    read: defaultdict[Address, list[readings.Reading]] = defaultdict(list)
+    read: defaultdict[Address | str, list[readings.Reading]] = defaultdict(list)
     for line in world.lines:
-        lines[threads.follow(world.moves, line.sender)].append(line)
+        writer = threads.follow(world.moves, line.sender)
+        lines[line.ticket or writer].append(line)
+        if line.ticket and all(threads.follow(world.moves, one[0]) != writer for one in on[line.ticket]):  # fmt: skip
+            on[line.ticket].append((line.sender, line.when, line.when, of.get(neighbours_list.join(line.sender), {"name": ""})))  # fmt: skip
     for ask in world.asks:
         if world.open(ask):
             sender = threads.follow(world.moves, ask.sender)
@@ -152,7 +155,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     with suppress(*readings.broken()):
         for one in sorted(readings.known(state, world, now).readings, key=lambda one: one.when):  # fmt: skip
             if one.state != readings.VOID:
-                read[threads.follow(world.moves, one.writer)].append(one)
+                read[one.ticket or threads.follow(world.moves, one.writer)].append(one)  # fmt: skip
     machines = {name for name, _ in world.told.values()}
     units = {desk.unit_of(title) for title, _ in world.titles.values()} | {line.unit for line in world.lines}  # fmt: skip
     units = {name for name in units if name.isupper() and len(name) > 2}
@@ -171,9 +174,8 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     for key, its in on.items():
         pause = pauses.get(key.rpartition("-")[0])
         who: list[Who] = []
-        said: list[desk.Line] = []
+        said, seen = [*lines[key]], [*read[key]]
         held: list[desk.Ask] = []
-        seen: list[readings.Reading] = []
         steps: list[tuple[str, bool]] = []
         for address_, began, until, about in sorted(its, key=lambda one: one[1]):
             now_ = threads.follow(world.moves, address_)
@@ -209,7 +211,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             said=other,
             handed=handed,
             asks=held,
-            read=seen,
+            read=sorted(seen, key=lambda one: one.when),
             live=at,
             version=version,
             steps=steps,

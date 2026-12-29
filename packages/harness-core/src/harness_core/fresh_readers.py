@@ -140,7 +140,7 @@ def _notes(state: Path, hand: Hand, **new: object) -> Hand:
     return hand._replace(**cast(dict[str, Any], new))
 
 
-def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], wrote: tuple[Collection[str], Collection[str]], may: Sequence[Sequence[object]], now: float) -> Hand:  # fmt: skip
+def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], wrote: tuple[Collection[str], Collection[str]], may: Sequence[Sequence[object]], now: float, ticket: str = "") -> Hand:  # fmt: skip
     """All that a reader of this hand-in needs, so that one can begin without its writer. `wrote` are the providers that have surely
     written it, none if nobody can say that, and those that perhaps have. `may` is what the review policy of its repository says of
     each model."""
@@ -150,6 +150,7 @@ def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by
         "helped": readings.helped(mine) or {},
         **{"by": [*by], "wrote": sorted(wrote[0]), "perhaps": sorted(wrote[1]), "may": [*map(list, may)]},
         "project": threads.about(mine[1])[0],
+        "ticket": ticket,
     }  # fmt: skip
     with readings.writing(state) as db:
         db.execute(

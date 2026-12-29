@@ -435,6 +435,7 @@ def _desk(said: Any) -> Row:
             "asked": literal(row.get("asked")),
             "seen": literal(row.get("seen")),
             "different": _texts(160)(row.get("different")),
+            "ticket": _texts(30)(row.get("ticket")),
         }
         return {
             **{"thread": _id(row["thread"]), "lead": _addresses(row["lead"])},
@@ -538,6 +539,7 @@ def _readings(said: Any) -> Row:
             **{
                 "ended": _time(row.get("ended", 0)),
                 "handed": _time(row.get("handed", 0)),
+                "ticket": _texts(30)(row.get("ticket")),
                 "target": target_from(row.get("target", {})),
             },
         }

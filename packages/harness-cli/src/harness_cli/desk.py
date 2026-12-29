@@ -304,6 +304,10 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         not naming and (not given or text) and who_hears.uncertain(world, mine, given)
     )
     puts_off = who_hears.above(world, mine, lead) and not opts.ready and not asks.keys() - {desk.STUCK}  # fmt: skip
+    commit = ""
+    if opts.ready and tip:
+        with suppress(HarnessError, OSError, ValueError):
+            commit = parity.read(Path.cwd(), "log", "-1", "--format=%s", tip).decode()
     ids = desk.say(
         *(state, mine, lead, unit, now),
         text=text,
@@ -314,6 +318,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         different=different,
         branch=branch,
         tip=tip,
+        ticket=ticket_of.names(unit, commit, world.keys) if opts.ready and tip else "",
         file=file,
         asks=asks,
         naming=naming,
@@ -322,8 +327,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     if opts.ready and tip:
         board.handed(state, mine, unit, tip, now, its)
         with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
-            title = parity.read(Path.cwd(), "log", "-1", "--format=%s", tip).decode()
-            ticket_of.handed(state, mine[1], title, now)
+            ticket_of.handed(state, mine[1], commit, now)
     desk.spread(state, now)
     world = desk.world(state, mine[0])
     who_hears.fresh(world)
