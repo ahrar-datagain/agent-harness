@@ -89,6 +89,13 @@ CREATE TABLE IF NOT EXISTS reading_findings(
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS reading_findings_at ON reading_findings(at);
 CREATE INDEX IF NOT EXISTS reading_findings_reading ON reading_findings(reading);
+CREATE TABLE IF NOT EXISTS reading_successors(
+  source TEXT PRIMARY KEY, tip TEXT NOT NULL UNIQUE, appointment TEXT NOT NULL, at REAL NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_successors_at ON reading_successors(at);
+CREATE TABLE IF NOT EXISTS reading_starts(
+  source TEXT PRIMARY KEY, tip TEXT NOT NULL UNIQUE, reading TEXT NOT NULL UNIQUE
+) STRICT, WITHOUT ROWID;
 """
 
 _CHILDREN: Final = "orchestration_v2_projection_subagents"
@@ -208,6 +215,7 @@ class Known:
     stops: list[Stop] = field(default_factory=list[Stop])
     waits: dict[tuple[Address, str], str] = field(default_factory=dict[tuple[Address, str], str])
     repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])
+    successors: dict[str, list[Row]] = field(default_factory=dict[str, list[Row]])
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
@@ -343,6 +351,8 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             found["plans"].append({**dict(row), "target": json.loads(row["target"])})
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):
             found["stops"].append(dict(row))
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_successors'").fetchone():
+            found["successors"] = [json.loads(row[0]) for row in db.execute("SELECT appointment FROM reading_successors ORDER BY at DESC LIMIT ?", (MOST,))]
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():
             ask = "SELECT thread, tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
@@ -352,7 +362,7 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
                 if also:
                     one["also"] = list(also)
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
-                            json_extract(about, '$.piece.repo') AS repo
+                            json_extract(about, '$.piece.repo') AS repo, coalesce(json_extract(about, '$.piece.base'), '') AS base
                      FROM reading_hands WHERE over = 0 AND json_valid(about)
                        AND (json_type(about, '$.piece.tip') IS NULL OR json_extract(about, '$.piece.tip') = tip)
                        AND typeof(repo) = 'text' AND repo <> '' AND typeof(said) IN ('integer', 'real')
@@ -376,6 +386,8 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
     for row in said.get("plans", ()):
         lead, when = (machine, row["lead"]), row["at"] + shift
         known.plans.append(Plan(lead, row["unit"], row["target"], row["joined"], when))
+    for row in said.get("successors", ()):
+        known.successors.setdefault(row["tip"], []).append({**row, "machine": machine})
     for row in said.get("stops", ()):
         who, when = (machine, row["who"]), row["at"] + shift
         known.stops.append(Stop(who, row["unit"], bool(row["stops"]), when))
@@ -522,6 +534,7 @@ class Repair(NamedTuple):
     before: Reading | None = None
     why: str = ""
     points: tuple[str, ...] = ()
+    successor: Row | None = None
 
 
 class Step(NamedTuple):
@@ -673,7 +686,12 @@ def chosen(
     if repair.why:
         return Step(repair.why)
     old = repair.before
-    if old:
+    if repair.successor:
+        if not old or old != latest or old.id != repair.successor["fix"]:
+            return Step(UNKNOWN)
+        named = repair.successor["target"]
+        old = None
+    elif old:
         if not (current := returning.get(old.reader)):
             return Step(ORIGINAL)
         provider, model = current
@@ -687,6 +705,8 @@ def chosen(
     same = old and (old.reader[0], named["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])
     if old and (not same or named["model"] != got.target["model"]):
         return Step(ORIGINAL, place=got)
+    if repair.successor and not matches(named, got):
+        return Step("waiting for the appointed independent reviewer", place=got)
     ended = _ended(its, now(lead), unit, before)
     return Step(
         *("", None, {**got.target, **there}, got, old if same else None),
@@ -694,8 +714,17 @@ def chosen(
         had=_looked(verdicts),
         drops=tuple(one.id for one in before if one.state == OPEN and not one.began),
         gives_up=tuple(one.id for one in [*before, *([last] if last else [])] if one.why == GIVEN_UP),
-        round=rounds(ended) + 1,
+        round=rounds(latest if repair.successor else ended) + 1,
         attempt=last.attempt + 1 if last else 1,
+    )
+
+
+def matches(target: Row, place: Place) -> bool:
+    return (
+        target["environmentId"] == place.machine
+        and target.get("projectId", place.project) == place.project
+        and all(target[key] == place.target.get(key) for key in ("providerInstanceId", "model"))
+        and target.get("options", {}).items() <= place.target.get("options", {}).items()
     )
 
 

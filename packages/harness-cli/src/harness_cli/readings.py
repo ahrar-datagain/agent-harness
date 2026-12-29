@@ -59,6 +59,12 @@ def add(sub: Any) -> Mapping[str, Any]:
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")
     how.add_argument("--nobody", action="store_true", help="waive review, which can let the change land even while a manual review is pending")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")
+    plan.add_argument(
+        "--successor",
+        nargs=4,
+        metavar=("FIX", "SOURCE", "TIP", "CAPTAIN"),
+        help="project lead only, with one --unit and a named --reader. Appoint one independent review of the frozen repair after an explicitly closed FIX. Give both full commits.",
+    )
     stop = sub.add_parser(
         "stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more"
     )
@@ -125,6 +131,14 @@ def _units(given: Collection[str]) -> list[str]:
 
 def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     units, named = _units(opts.unit), ", ".join(opts.unit) or "all your units"
+    if opts.successor:
+        from harness_core import review_successor
+
+        if len(units) != 1 or not opts.reader:
+            raise desk.No("reading_successor", "Name one unit and its independent reviewer.")
+        review_successor.appoint(state, mine, units[0], readings.target(opts.reader), *opts.successor, now=now)
+        desk.spread(state, now)
+        return {"ok": True, "tip": opts.successor[2]}, [f"One successor review appointed for {named} at {opts.successor[2]}. The FIX still stands."]
     out: list[str] = []
     if opts.reader or opts.joined or opts.nobody:
         target = readings.target(opts.reader) if opts.reader else {}
