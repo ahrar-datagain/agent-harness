@@ -1214,6 +1214,7 @@ def _say_all(
     here, now = work.seen.machine, work.now
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
+    db.execute("DELETE FROM parts WHERE name = ?", (PACKETS,))
     before = own(db, here)
     had = before.get(THREADS, (0, {}))[1]
     if more.get("tickets"):
@@ -1303,7 +1304,7 @@ def _say_all(
         room.get("t3_main", 0) > listener_cost.T3_BUSY,
     )
     mark = digest({**said, "threads": calm, "offer": readings, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
-    news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS, PACKETS})
+    news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS})
     previous = migration_view.kept(db, "mark", "last_agent")
     news = news or mark != previous.get("mark")
     last = previous.get("last_agent", 0.0)

@@ -71,7 +71,7 @@ anything, on every provider and machine. The order stays as it was written. `whe
 on the orders of one week (1,197 on three machines, 20 to 27 December 2026):
 
 **Who gets them.** Words don't tell a wish from a question, but what the lead has given along does: a worktree of its own, or the role
-`implementation`. Then the first order gets them, and each [new piece](compact.md) in the same thread. Readers, research and tasks marked
+`implementation`. Then the first order gets them, and each new piece in the same thread. Readers, research and tasks marked
 as read-only don't. 545 of the 1,197 orders had this sign. An agent read 130 of them, drawn by lot, and judged each:
 
 | | Wish for a change | Unclear | Something else |

@@ -1,8 +1,7 @@
 """Which ticket a thread works on, and how far its record says it is.
 
-This is the one place for it: the list of threads, the packet for a new piece and the tickets themselves all ask here. Nobody has to
-say it. It is read from what is there anyway: the order, the title, the record of the piece, the branch,
-and the thread that gave the work. Only what names a ticket as the thread's own counts. An order that merely mentions one says nothing
+This is the one place for it: the list of threads and the tickets themselves ask here. Nobody has to say it. It is read from what is there
+anyway: the order, the title, the record of the piece, the branch, and the thread that gave the work. Only what names a ticket as the thread's own counts. An order that merely mentions one says nothing
 about whose it is, and then the thread has none.
 
 Each of these places speaks when it changes. The one that spoke last counts, so whoever goes on to the next piece takes its ticket

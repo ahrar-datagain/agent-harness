@@ -73,7 +73,7 @@ NUMBERS: Final = "numbers"
 TEXTS: Final = "texts"
 """What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
 PACKETS: Final = "packets"
-"""Until 29 December 2026 each machine said here what its emptied conversations had cost. An older one still does, and hears that it is over."""
+"""Until 29 December 2026 each machine said here what its emptied conversations had cost. An older one still does, and each look takes it out again."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
