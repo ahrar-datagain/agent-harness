@@ -1337,6 +1337,7 @@ def say(
     report = FOLLOW if naming else route
     place = unit + NOTE * (report == ONCE and not ready)
     with writing(state, wait) as db:
+        first = directed is False and text and not db.execute("SELECT 1 FROM desk_lines WHERE thread = ? LIMIT 1", (thread,)).fetchone()
         if naming:
             leads_now(db, naming, naming.now(lead), [mine], now)
         if text:
@@ -1391,6 +1392,11 @@ def say(
             (now - KEPT_S, NOTICED + "*", NOTICED + LED + "*"),
         )
         db.execute("DELETE FROM desk_asks WHERE at < ?", (now - PAST_S,))
+    if first:
+        from harness_core import leading
+
+        with suppress(*_broken()):
+            leading.reported(state, mine, lead, now)
     return ids
 
 

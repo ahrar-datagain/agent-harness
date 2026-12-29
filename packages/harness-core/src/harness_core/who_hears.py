@@ -356,6 +356,46 @@ def subjects(world: World, lead: Address, repos: Collection[str] = ()) -> dict[A
     return {who: subject for who, subject in _known(world).subjects.items() if leads(world, who) == lead and not project.isdisjoint(_place(world, who)[1])}
 
 
+def subject_name(rest: str) -> str:
+    return _trailing_tickets(rest.partition(" · ")[0].strip())[0]
+
+
+def for_subject(world: World, lead: Address, repos: set[str], subject: str) -> Address | None:
+    if not _current(world, lead) or lead in world.queue_held or reach(world, lead).how not in (STEP, WAKE):
+        return None
+    known = _known(world)
+    if not repos.isdisjoint(known.awaiting_moves or _awaiting_moves(world, known)):
+        return None
+    wanted, _ = _trailing_tickets(subject.strip())
+    if (
+        wanted != subject.strip()
+        or wanted.endswith("…")
+        or " · " in wanted
+        or threads.TICKET.fullmatch(wanted)
+        or (wanted and threads.one_line(f"CAPTAIN · {wanted} ·") != f"CAPTAIN · {wanted} ·")
+    ):
+        return None
+    matches: set[Address] = set()
+    for who, (title, _) in world.titles.items():
+        head, _, rest = title.partition(" · ")
+        if head.casefold() != "captain" or who in known.whole or world.now(who) != who:
+            continue
+        name = subject_name(rest)
+        if wanted and name.casefold() != wanted.casefold():
+            continue
+        places = _place(world, who)[1]
+        if not repos.isdisjoint(places) or (not places and leads(world, who) == lead):
+            matches.add(who)
+    if not matches:
+        return NOBODY if wanted else None
+    if len(matches) != 1:
+        return None
+    captain = next(iter(matches))
+    if captain not in known.subjects or leads(world, captain) != lead or not repos.issubset(_place(world, captain)[1]):
+        return None
+    return captain
+
+
 def for_ticket(world: World, lead: Address, repos: Collection[str], ticket: str) -> Address | None:
     known = _known(world)
     if not known.awaiting_moves.isdisjoint(repos):
