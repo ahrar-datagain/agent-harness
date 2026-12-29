@@ -129,16 +129,18 @@ def run(call: list[str], at: Path, home: Path = HOME, limit: float = ONE_S, text
 
 def lists(there: Path, its: Path, all_: bool) -> None:
     """A copy of what the harness has written down here. What has secrets in it stays out, and what is larger than `MOST`, such as the copies of
-    unfinished work. A folder with many stores has one for each project, which only somebody needs who asks in a real one."""
+    unfinished work. A folder with many stores has one for each project, which only somebody needs who asks in a real one. While this looks, others
+    go on there: a try-out that nobody uses any more takes thousands of files with it."""
     for one in there.iterdir():
         found = list[Path]()
         size = 0
         for file in [one] if one.is_file() else one.rglob("*"):
             if one.name in SECRET or size > MOST:
                 break
-            if file.is_file() and not file.is_symlink() and not file.name.endswith(("-wal", "-shm", ".lock", ".turn")):  # fmt: skip
-                size += file.stat().st_size
-                found.append(file)
+            with contextlib.suppress(FileNotFoundError):
+                if file.is_file() and not file.is_symlink() and not file.name.endswith(("-wal", "-shm", ".lock", ".turn")):  # fmt: skip
+                    size += file.stat().st_size
+                    found.append(file)
         if size > MOST or not all_ and sum(file.suffix == ".sqlite3" for file in found) > 4:  # fmt: skip
             continue
         for file in found:
