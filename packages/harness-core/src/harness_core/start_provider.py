@@ -1,10 +1,11 @@
-"""The owner's time-limited provider preference for new work in one repository."""
+"""The owner's time-limited provider preference for new work in selected repositories."""
 
 import re
 import tomllib
+from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from harness_core import host, paths
 from harness_core.errors import HarnessError
@@ -12,18 +13,21 @@ from harness_core.neighbours import Row
 
 
 class Preference(NamedTuple):
-    repo: str = ""
+    repos: frozenset[str] = frozenset()
     provider: str = ""
     warning: str = ""
     until: datetime | None = None
     project: str = ""
 
+    def covers(self, roots: Collection[str]) -> bool:
+        return bool(roots) and self.repos.issuperset(roots)
+
     def at(self, folder: Path) -> str:
         from harness_core import own_changes
 
-        if self.repo:
+        if self.repos:
             try:
-                if own_changes.identity(folder) == self.repo:
+                if own_changes.identity(folder) in self.repos:
                     return self.provider
             except HarnessError, OSError:
                 return ""
@@ -38,23 +42,36 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         from harness_core import limits_read
 
         data = tomllib.loads(raw.decode())
-        repo, provider, until = data["repo"], data["provider"], data["until"]
-        project = data.get("project", "")
+        provider, until = data.pop("provider"), data.pop("until")
+        if "repo" in data and "repos" not in data:
+            data["repos"] = {data.pop("repo"): data.pop("project", "")}
+        projects = data.pop("repos")
         if (
-            data.keys() - {"repo", "provider", "until", "project"}
-            or not isinstance(project, str)
-            or not project.isprintable()
-            or project != project.strip()
-            or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", repo)
+            data
+            or not isinstance(projects, dict)
+            or not projects
             or provider not in limits_read.PROVIDERS
             or not isinstance(until, datetime)
             or until.utcoffset() is None
         ):
             raise ValueError
-        return (
-            Preference(repo, provider, until=until, project=project)
-            if now < until.timestamp()
-            else Preference()
+        names: list[str] = []
+        for repo, label in cast(Row, projects).items():
+            if (
+                not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", repo)
+                or not isinstance(label, str)
+                or not label.isprintable()
+                or label != label.strip()
+            ):
+                raise ValueError
+            names.append(label or repo)
+        if now >= until.timestamp():
+            return Preference()
+        project = (
+            ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+        )
+        return Preference(
+            frozenset(cast(Row, projects)), provider, until=until, project=project
         )
     except (
         HarnessError,
