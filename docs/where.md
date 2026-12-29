@@ -154,7 +154,7 @@ nothing of it is in Git, nobody edits it, and two agents can't clash over it.
 - **Nobody draws it on purpose.** Whoever asks first after a new commit has it made, in a process of its own. It goes on from the map
   before, so only the changed files are read. There is no service and no timer.
 - **Nobody waits for it but the very first.** As long as a new one is being made, the one before answers.
-- **It's never old.** What your checkout has otherwise than the map, open files too, is read when you ask.
+- **Search includes your edits.** The harness reads the files that differ from the map when you ask.
 - **Nobody reads half of one.** It gets its name only when it is whole. If its maker is ended, the next who asks begins anew.
 - **One whose commit is gone is passed over.** That happens after a branch was written anew. The next one is made from it all the same,
   because it goes by the files.
@@ -168,8 +168,9 @@ Only if none fits does the harness make a map of the commit where the checkout l
 The main line still gets its own map at each new commit.
 
 At the start of a turn the whole question has three seconds, including all repositories and retries. A build can finish in the background.
-For names in a message, the harness skips hits in changed files and looks for the names in their current text. Only a place without
-a description needs its callers. An order that starts a piece still gets the full search with all the checkout's changes.
+For names in a message, the harness skips hits in changed files and looks for the names in their current text. Ties go by file path
+and line. If a definition has no description, “used by” lists callers from the saved map. Edits to callers and re-exports can take
+until the next map to appear there. `harness where` and an order that starts a piece both search with all the checkout's changes.
 
 On a machine with little else to do:
 

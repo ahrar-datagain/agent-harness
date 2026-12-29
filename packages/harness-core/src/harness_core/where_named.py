@@ -9,7 +9,8 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
-from itertools import chain
+from heapq import merge
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -24,7 +25,7 @@ _NAME: Final = re.compile(r"_|/|\w\.\w|[a-z][A-Z]")
 """What no word of the language looks like. A plain word in backticks (`build`, `certify`) was hardly ever meant as the function with that name."""
 _FILE: Final = re.compile(r"\w\.\w{2,4}$")
 _HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.doc FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
-    WHERE n.name IN (SELECT value FROM json_each(?))"""
+    WHERE n.name IN (SELECT value FROM json_each(?)) ORDER BY f.path, p.a, p.name"""
 
 
 class _Found(NamedTuple):
@@ -48,7 +49,6 @@ def _names(name: str, path: str) -> bool:
 
 
 def _changed(one: where.Map, names: Sequence[str]) -> Iterator[tuple[str, str, str, int, str]]:  # fmt: skip
-    """A qualified name can be a method, or a definition in the file of that name."""
     parts = {name.rpartition(".") for name in names if "/" not in name}
     lasts = {last for _, _, last in parts}
 
@@ -78,13 +78,16 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     files, places = defaultdict[str, list[tuple[str, _Found]]](list), defaultdict[str, list[tuple[str, str, _Found]]](list)  # fmt: skip
     for n, one in enumerate(maps):
         skipped = set(one.pending)
-        saved = ((p, s) for p, s in one.db.execute("SELECT path, says FROM files") if p not in skipped)  # fmt: skip
-        current = ((p, where_map.says(text)) for p, text in one.changed.items() if p.rpartition("/")[2] in ends)  # fmt: skip
-        for path, says in chain(saved, current):
-            if (end := path.rpartition("/")[2]) in ends:
-                files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, says=says)))  # fmt: skip
+        if ends:
+            saved = ((p, s) for p, s in one.db.execute("SELECT path, says FROM files ORDER BY path") if p not in skipped)  # fmt: skip
+            current = ((p, where_map.says(text)) for p, text in one.changed.items() if p.rpartition("/")[2] in ends)  # fmt: skip
+            for path, says in merge(saved, sorted(current)):
+                if (end := path.rpartition("/")[2]) in ends:
+                    files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, says=says)))  # fmt: skip
         previous = (row for row in one.db.execute(_HAS, (lasts,)) if row[2] not in skipped)  # fmt: skip
-        for last, place, path, line, doc in chain(previous, _changed(one, names)):
+        by_location = itemgetter(2, 3, 1)
+        changed = sorted(_changed(one, names), key=by_location)
+        for last, place, path, line, doc in merge(previous, changed, key=by_location):
             places[last].append((place, path, _Found(n, path, place, line, doc)))
     named = {name: [one for path, one in files[name.rpartition("/")[2]] if _names(name, path)] for name in names}  # fmt: skip
     near = {(one.map, one.file) for some in named.values() for one in some if len(some) <= where_rank.OWNERS}  # fmt: skip

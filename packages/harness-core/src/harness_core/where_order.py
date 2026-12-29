@@ -29,7 +29,6 @@ FIRST: Final = 4_000
 SHORT: Final = 2_500
 """An order with fewer letters mostly says in which file more of it stands. That file adds a wording, and takes nothing away."""
 WAIT_S: Final = 3.0
-"""The whole question has this long. A map already begun goes on for the next order."""
 ABOVE: Final = (
     "Where your order may belong, looked up by a program from its words, in {}. A beginning and not a list of everything: some of it"
     " won't fit, and what has to change can also lie elsewhere."
@@ -65,8 +64,6 @@ def _changes(came: moments.Came, me: str) -> bool:
 
 
 def said(payload: Row, me: str) -> str:
-    """One limit for the whole hook, including the T3 lookup and the work on changed files."""
-
     def answer() -> str:
         with suppress(*neighbours.broken(), LookupError):
             if not (folder := moments.folder(payload)):

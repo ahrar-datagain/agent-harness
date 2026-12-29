@@ -1,11 +1,3 @@
-"""Where a wish belongs: the places of a program that a few words are about, with their code, who uses them and what they use.
-
-There is one map (`where_map`) for each program and commit of its main line on a machine, outside every checkout. The first who
-asks has it made by a process of its own, so nobody's time limit cuts it off, and it gets its name only when it is whole. Everybody
-else waits for that one, or takes the nearest that is there. Either way what this checkout has otherwise than the map, open files too,
-is read at the moment of the question and replaces those files in the answer. So an older map never makes an answer old, and nobody
-has to watch files. What can't be answered is said in a sentence (`HINTS`)."""
-
 import hashlib
 import json
 import os
@@ -55,11 +47,9 @@ SHOW_LINES: Final = 400
 WAIT_S: Final = 90.0
 """So long somebody waits for the first map of a program. The largest one here, 58,000 places, takes half a minute."""
 FAR: Final = 150
-"""Beyond this many changed files prefer a closer commit. On nucleus a full layer of just 58 took 3.5 seconds of processor."""
 TOO_MANY: Final = 20 * FAR
 LIMIT_S: Final = 900
 KEEP_BYTES: Final = 512 * 1024 * 1024
-"""After the first hour, keep the most recently used maps for a day within this much per repository. Fourteen harness maps take 226 MB."""
 _BEGUN_S: Final = 5.0
 """A process that was started so long ago holds the lock, or it has come to nothing."""
 
@@ -127,7 +117,6 @@ class Map(NamedTuple):
     gone: int
     of: Program
     pending: tuple[str, ...] = ()
-    """For a message, the paths still to be checked against the names it mentions, including deletions."""
 
 
 class Place(NamedTuple):
@@ -322,7 +311,6 @@ def _used(at: Path) -> Path:
 
 
 def _nearest(repo: Path, own: str, line: str) -> tuple[str, list[str]]:
-    """When no map fits, use the main line or, far from it, the fork point or the checkout's commit."""
     commit, changed = line, _changed(repo, line)
     if len(changed) > FAR and own and own != line:
         left = calm_git.look(repo, "merge-base", own, line, missing=True)
@@ -335,12 +323,15 @@ def _nearest(repo: Path, own: str, line: str) -> tuple[str, list[str]]:
 
 
 def _nearby(repo: Path, folder: Path, base: str, line: str) -> tuple[Path, str, list[str]] | None:  # fmt: skip
-    """Compare saved commits with HEAD in one Git call. If the checkout and a commit both changed a file, their changes
-    might cancel. Only then do we need to ask Git again, and only if this map could be nearer than the best so far."""
-    local = set(_changed(repo, base))
-    if base == line and len(local) <= FAR and (at := _file(folder, line)).exists():
-        return _used(at), line, sorted(local)
+    changed_here = None
+    if base == line and (at := _file(folder, line)).exists():
+        changed_here = _changed(repo, base)
+        if len(changed_here) <= FAR:
+            return _used(at), line, changed_here
     saved = [at.name.partition(".")[0] for at in _kept(folder)]
+    if not saved:
+        return None
+    local = set(changed_here if changed_here is not None else _changed(repo, base))
     pairs = "".join(f"{one} {base}\n" for one in dict.fromkeys([line, *saved]) if OID.fullmatch(one))  # fmt: skip
     question = "diff-tree", "--stdin", "--always", "--format=%x00%H", "-r", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"  # fmt: skip
     raw = calm_git.look(repo, *question, data=pairs.encode())
@@ -373,7 +364,6 @@ def _nearby(repo: Path, folder: Path, base: str, line: str) -> tuple[Path, str, 
 
 
 def _map(repo: Path, git: Path, own: str, until: float) -> tuple[Path, str, list[str]]:
-    """Keep the main line current. A distant checkout needs a map of its own only when none on disk is close enough."""
     folder = _folder(paths.resolve(), git)
     line = tip(repo, own=own)
     if folder.is_dir() and (found := _nearby(repo, folder, own or line, line)):
@@ -620,10 +610,10 @@ def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool
     """The map can be the oldest one and go in this very moment, so it is looked for once more."""
     at, commit, changed = _map(repo, git, own, until)
     try:
-        db = _own_layer(at) if changed else _reader(at)
+        db = _own_layer(at) if changed and not named else _reader(at)
     except (sqlite3.OperationalError, FileNotFoundError):  # fmt: skip
         at, commit, changed = _map(repo, git, own, until)
-        db = _own_layer(at) if changed else _reader(at)
+        db = _own_layer(at) if changed and not named else _reader(at)
     try:
         about = dict(db.execute("SELECT name, said FROM about"))
         if about.get("commit") != commit or about.get("form") != where_map.FORM:
@@ -697,7 +687,7 @@ def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple
         f" CROSS JOIN names n ON n.id = u.name AND n.defined > 0 CROSS JOIN places b ON b.last = n.id WHERE a.id <> b.id AND {where_map.SURE}"
         " UNION ALL SELECT 'used_by', b.id, a.id, (SELECT count(*) FROM uses o WHERE o.place = a.id) FROM shown s CROSS JOIN places b ON b.id = s.id"
         f" CROSS JOIN names n ON n.id = b.last CROSS JOIN uses u ON u.name = n.id CROSS JOIN places a ON a.id = u.place WHERE a.id <> b.id AND {where_map.SURE}"
-        ") JOIN places p ON p.id = j JOIN files f ON f.id = p.file ORDER BY much, j"
+        ") JOIN places p ON p.id = j JOIN files f ON f.id = p.file ORDER BY much, f.path, p.a, p.name"
     ):
         row = found.setdefault((i, how), [])
         if len(row) < most and (path, name, a) not in row:
@@ -765,11 +755,6 @@ def _mostly_unread(maps: Sequence[Map]) -> str:
 
 
 def callers(one: Map, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], list[tuple[str, str, int]]]:  # fmt: skip
-    """Only a definition without a description needs callers. Include files that can bring its module in through another file."""
-    if one.pending:
-        names = {name.rpartition(".")[2] for _, name in wanted} | {reach.module(path) for path, _ in wanted}  # fmt: skip
-        selected = ((p, "", text) for p, text in one.changed.items() if any(name in text for name in names))  # fmt: skip
-        where_map.replace(one.db, one.pending, selected)
     query = "SELECT f.path,p.name,p.id FROM places p JOIN files f ON f.id=p.file WHERE f.path IN (SELECT value FROM json_each(?))"
     ids = {i: (path, name) for path, name, i in one.db.execute(query, (json.dumps([p for p, _ in wanted]),)) if (path, name) in wanted}  # fmt: skip
     return {ids[i]: uses for (i, how), uses in _around(one.db, ids, 2).items() if how == "used_by"}  # fmt: skip
