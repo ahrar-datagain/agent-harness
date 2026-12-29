@@ -624,11 +624,13 @@ def chosen(
         if one.tip == piece.tip and one.state == VOID and one.why not in (GIVEN_UP, FULL, STOPPED, NEEDLESS) and not one.why.startswith(TAKEN)
     }
     verdicts = [one for one in before if one.state in (GO, FIX)]
-    old = verdicts[-1] if verdicts and not anew else None
-    if old and (not old.reader[1].startswith(OURS) or plan and plan.when >= old.when):
+    latest = verdicts[-1] if verdicts else None
+    if required:
+        old = latest if latest and latest.state == FIX else None
+    elif anew or not latest or not latest.reader[1].startswith(OURS) or plan and plan.when >= latest.when:
         old = None
-    if required and verdicts and verdicts[-1].state == FIX:
-        old = verdicts[-1]
+    else:
+        old = latest
     if old:
         named = {**old.target, "environmentId": old.reader[0]}
         if required:
@@ -647,7 +649,7 @@ def chosen(
     ended = _ended(its, now(lead), unit, before)
     return Step(
         *("", None, {**got.target, **there}, got, old if same else None),
-        last=verdicts[-1] if verdicts else None,
+        last=latest,
         had=_looked(verdicts),
         drops=tuple(one.id for one in before if one.state == OPEN and not one.began),
         gives_up=tuple(one.id for one in [*before, *([last] if last else [])] if one.why == GIVEN_UP),
