@@ -6,7 +6,6 @@ A wish names no file. `harness where` says which places of a program it is about
 harness where "a message sent twice"         # the places that fit, the likeliest first
 harness where --show app/messages.py:send    # one place whole, with everything that uses it
 harness where --show :send                   # the same, without knowing the file
-harness where --files                        # files with a sentence or the names they define
 harness where --parts                        # what the program consists of, what changed this week, who works where
 harness where --ways                         # what happens in it from one end to the other, step by step
 ```
@@ -16,8 +15,7 @@ Each takes `--repo FOLDER` for another checkout and `--json`. In a folder with s
 ## What you read
 
 At most 9,000 letters, which is less than 3,500 tokens. Up to 20 places, grouped by file. The number says how likely each is. The first three come
-with the first ten lines of their code, and all with who uses them and what they use. Code excerpts and `--show` keep comments
-and tool directives as written, with credentials masked. Below stand up to twenty further files, the commit
+with the first ten lines of their code, and all with who uses them and what they use. Below stand up to twenty further files, the commit
 that was read, and how many files of your own were read on top of it.
 
 - **It's a beginning, not a list of everything.** See [how good it is](#how-good-it-is).
@@ -28,48 +26,6 @@ that was read, and how many files of your own were read on top of it.
   program is in other languages than in those, that stands first.
 - **If it can't answer,** it says why in one sentence: no Git here, a repository that Git can't read, no commit yet, nothing in a language that
   is read, no such word, more than 12 repositories in one folder, or more than 3,000 open files that are in no commit.
-
-## Where the sentences come from
-
-A function's description comes from the [same code the search reads](#searching-without-comments). Both omit trailing
-whitespace and empty lines. The map removes credentials and hashes the exact text of each item sent to the model. A file gets a description from
-its public names and their available sentences. A leading underscore on a class, function or method keeps it out of this list.
-The file key covers that input. SQLite keeps the answers beside the maps,
-outside Git. A changed file, even one still open in an editor, can use a sentence only when its key still matches.
-A question reads the local store. While a sentence is missing the answer shows callers, and `--files` lists definitions.
-
-One background process per program on each machine reads the main line to make missing sentences. It takes what answers named in the past seven days
-first, then workflow doors, then definitions another file uses, most used first. It also covers files named in answers or
-needed for the picture. The hourly visit picks up requests even if the main line has stood still. Machines exchange keys,
-recent requests and sentences through the same connection as the parts. A repeat upload keeps the first sentence and adds
-any newly permitted machines to its readers. Machines reserve one question at a time per program.
-A reservation expires after two minutes. A disconnected machine works locally and offers its answers when it can connect.
-While separated, machines can duplicate work and each has its own budget. A machine out of model capacity waits an hour
-before asking again. It can still read another machine's answers.
-
-**How well it worked on 29 December 2026.** We drew 30 functions with existing descriptions from each of this program
-and Colophon. Codex Astra 6.3 judged 180 shuffled pairs of code and description without knowing the source. It required
-a true statement that says what the function is for. Sonnet 5.6 passed 58 of 60, Haiku 5.5 passed 55 and the existing
-descriptions passed 41. Sonnet missed a qualification about control characters and one about typed links. The trial
-judged the full replies. Four Sonnet replies and 34 Haiku replies ran past the 100 characters the map keeps.
-Repeat that comparison if the model changes. Below 57 of 60, reconsider using its sentences.
-
-**What it costs.** Two questions of 30 functions to Sonnet at low effort took 28.9 seconds and 21,142 tokens in and 4,346 out.
-The worker takes up to 30 items together, splitting near 60,000 characters and taking a longer item alone. The limit of
-200 questions per program per UTC day lets both these programs start in a day and spreads a much larger one across days.
-Unfinished work stays eligible. The first run and a typical day below are estimates from real code, without private queries.
-
-| Program | When | Items | Questions | Tokens in | Tokens out |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Harness | First run | 3,728 | 126 | 1,002,000 | 270,000 |
-| Harness | Typical day | 674 | 26 | 355,000 | 49,000 |
-| Colophon | First run | 2,613 | 92 | 1,125,000 | 189,000 |
-| Colophon | Typical day | 78 | 4 | 62,000 | 5,700 |
-
-First runs use commits `439e58bf` and `17fdac4`. Typical means the median of each column over daily main-line snapshots
-from 22 to 28 December, starting with a warm store on the 21st. We counted changed inputs and batches, estimated file
-inputs using the trial's mean sentence length, and calibrated token estimates with the two replies. Intermediate commits,
-retries and places seen only in answers can add work. These figures exclude the separate naming of parts and ways.
 
 ## Everybody begins with the picture
 
@@ -257,8 +213,7 @@ the next time.
 ## The parts of a program
 
 A program groups the files by who uses whom, into 9 to 16 parts. A small model gives each one a name and a sentence, once. It
-gets the names and generated sentences of its central files, never code. A new part waits for those sentences before the
-model names it. Until then it takes its name from a folder. Changing the question alone keeps existing names.
+gets the names of files and the first words of their first comment, never code. Until it answers, a part can take its name from a folder.
 
 **No part swallows the program.** In the largest program one part had 41 % of the lines and half of all changes, and for most wishes the picture said no more than "in the large one". So of
 a part with more than a fourth of the lines the largest subjects become parts of their own, as long as there are at most 16. What a subject is, the links inside that part say. The one that the others hang on
@@ -319,14 +274,11 @@ Beside it, on none of these ways: analysis template (7), agent definition (5), �
 1. **Doors:** pages, routes, commands, scheduled jobs, messages that somebody waits for, and what a screen starts on the server. In a library its public
    calls. What each does with data is gathered along the calls behind it, up to the next door. What nearly every door goes through says nothing.
 2. **Groups:** doors belong together if one writes what another one reads. Doors that do the same are one.
-3. **The story:** a small model gets each new group once the doors it can choose have their descriptions. It gets labels, names of data and those descriptions, never code. It picks three to eight doors, puts them in their
+3. **The story:** a small model gets each group, with labels and names of data and never code. It picks three to eight doors, puts them in their
    order and names them, or says that there is no story. One call for the whole program. It can only pick doors that are there.
 4. **The order is checked:** `/lists/{id}/rows` needs `POST /lists` before it, and a job comes after whoever starts it. That overrules the model.
 
-While descriptions are missing or the model is unavailable the ways have names from the code, in the order for which most speaks.
-In a fresh comparison without descriptions a release command looked like opening a web page. With its sentence that mistake
-went away. A function that lists who can read an investigation still looked like a list of who had read it. Existing names
-survive, so a correct name already there stays.
+Without a model the ways are there all the same, with names from the code, and in the order for which most speaks.
 
 **One for all, and nobody edits it.** They are made by themselves after the picture of the program, for each new main line, and the first who asks before that makes
 them. Everybody else reads those. Twenty who asked at once in a new program got the
@@ -388,65 +340,10 @@ It was lowest in the server, 42 %.
 The files are put in order by their best two places since 27 December. On 67 other commits of five programs one of the first five files was right
 in 67 % instead of 64 %. The answer named 63 % of the changed files instead of 60 %, and 23 % of the places instead of 25 %.
 
-### Searching without comments
-
-The map looks for words in names, paths and code. A message, a URL or a value compared by the program still counts.
-A remark or a string that stands alone as a description does not. The Python tokenizer and the script parser in
-ast-grep tell the two apart. This happens when the map reads a file, including an open edit.
-
-Earlier changes help choose the file. The map looks for similar words in commit messages and gives more weight to a
-change of a few files. A name in the question counts on its own. The strongest matches pass some of their weight to
-callers and callees once. Size counts more when choosing a function inside the file. It is measured in searchable
-words, so breaking a line in two adds nothing. A second place from the same file gets half the weight of its first.
-
-We tried the alternatives separately. On 55 descriptions of faults here, naming the functions touched by earlier
-commits with similar words won six and lost two against the old search on stripped code. Reading those patches alone
-took 6.8 seconds. Giving messages, data and commands, or names of callers and callees extra weight won no functions
-on balance. The search uses the existing file history. It asks neither a model nor a network service.
-
-We used alternating entries of sets A, B and C to choose the weights. We opened the other halves once on 29 December
-2026. The two open projects took no part in choosing the weights. The tables show gains and losses against the previous
-search on code with comments. Set A has its own table because the history available changes the result.
-
-| Set | Questions | Changed file in five, before → after (won, lost) | Changed file in twenty | Changed function named |
-| --- | ---: | --- | --- | --- |
-| B · First sentence of a harness change description | 109 | 82 → 85 (+4, −1) | 94 → 96 (+3, −1) | 61 → 57 (+7, −11) |
-| C · Colophon titles | 60 | 55 → 52 (+1, −4) | 59 → 59 (+0, −0) | 51 → 49 (+3, −5) |
-| D · HTTPX and Vue titles | 80 | 71 → 73 (+3, −1) | 76 → 76 (+0, −0) | — |
-
-B, C and D used the code and history of the parent commit. B and C required a changed place already present there.
-We counted a function only if the answer showed its name and line range. The loss on functions in B and on both
-measures in C exceeded the target of three percentage points. In the halves held out, B named 30 of 54 functions
-against 32 and C named 24 of 30 against 25. Of 40 titles each, HTTPX found 36 in five both times and Vue went
-from 35 to 37. Both found 38 in twenty both times.
-
-**Why A needs care.** For 200 Harness commit titles the exercise keeps the program at `4a1adb6117` and compares the old code with a version
-after removing comments and formatting at 160 columns. The first pass includes the very commits being asked about.
-The second hides their changed paths but still knows later history. Each pair below counts hits in five and in twenty.
-
-| History available | Before | Old search without comments | New search (won, lost) |
-| --- | --- | --- | --- |
-| All commits | 155 / 181 | 143 / 171 | 179 (+27, −3) / 192 (+13, −2) |
-| Changed paths hidden | 139 / 169 | 126 / 161 | 149 (+19, −9) / 177 (+12, −4) |
-| Only history through each parent | 176 / 192 | — | 172 (+6, −10) / 191 (+4, −5) |
-
-The last comparison is the better guide to a new question. In its held-out half we found 85 instead of 88 in five
-and 95 in twenty both times. With this cutoff A, B and C together found 309 files in five against 313 before.
-
-After that judgment we corrected two effects of formatting. A type annotation can wrap before the equals sign,
-and adjacent strings can join. With the same weights, all 200 answers put the same 20 places in the same order at
-80 and 160 columns in both passes. The final replay gave **180 (+28, −3) / 192 (+13, −2)** with all commits and
-**150 (+19, −8) / 177 (+12, −4)** with changed paths hidden. The other rows above are the original judgments.
-
-Deleting comments and descriptions independently left the search index and links unchanged for all 13,347 places
-here and 6,555 in Colophon. On the same machine the first map took 8.70 seconds here, up from 7.75, and 4.81
-seconds in Colophon, up from 4.76. The harness map shrank from 16.8 to 12.9 MB.
-
-With an existing map and 58 changed files, 100 of 100 turn-start questions returned an answer in under one
-second. The median was 0.681 seconds and the 95th percentile was 0.828. In a separate trial with 60 changed files
-the first question took 1.67 seconds against 1.28 before. The next four took 0.44 to 0.57 seconds against 0.80 to
-0.91. A worker now keeps up to 16 MiB of parsed open files for its last checkout. The former 4 MiB allowance
-made it read most of the edits again on every question.
+**What decides the order:** how well the words fit the text, the name and the path, how many of the telling words are there, whether earlier
+commits with like words changed the file, whether it was changed just now, what the places around it say, and how long it is.
+The weights were fitted on 300 changes of six programs, and each program was judged by weights that hadn't seen it. "Changed just now" is
+the strongest sign.
 
 **The links** were compared with Python's own parser, in this program and in the server. 93 and 97 % of the shown ones are right, and 98 and 99 % of
 those that are there are found. The first version went by the name alone. Then 65 % were right.
@@ -467,8 +364,9 @@ those that are there are found. The first version went by the name alone. Then 6
 nobody reads count together. Migrations, tests, test data and what comes from elsewhere don't count on either side. If more can't be read than
 can, no order gets places and no map is made for it. `harness where` still answers, because somebody has asked, and says it first.
 
-It reads Python, TypeScript and JavaScript through `reach.py`. Only script files load the Python binding of ast-grep.
-An earlier trial of 27 lines found 87 % of the functions in a program of 5,100 Rust files, and did Dart as well. The trial used the following approach.
+It reads Python, TypeScript and JavaScript, all through `reach.py`. Nothing on our machines reads the others for us: there is no
+ctags and no tree-sitter. A trial of 27 lines, without a new package, found 87 % of the functions in a program of 5,100 Rust files, and
+did Dart as well. So this is the price:
 
 - **Once, for all languages with braces** (Go, Rust, Java, Kotlin, Swift, C#, Dart, PHP, C): one shared reader of 40 to 60 lines in `reach.py`.
 - **For each of them** about five lines, which say what the head of a function looks like and how comments and quotes are written, and
