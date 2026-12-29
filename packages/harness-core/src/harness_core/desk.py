@@ -1650,8 +1650,18 @@ def _itself(line: Line) -> str:
 
 def made(state: Path, line: Line, repo: str, sure: bool, now: float) -> None:
     """Note in which repository this commit was not published yet when it was handed in, or nothing if it was. Only if it is `sure` that
-    whoever hands it in has made it, or its reader has said yes, nobody has to read it before it leaves the desk."""
+    whoever hands it in has made it, nobody has to read it before it leaves the desk."""
     _set(state, [(_itself(line), now, 0.0 if sure else now, repo, now)])
+
+
+def repo_of(world_: World, line: Line) -> str:
+    """The repository in which it was handed in, as `made` has noted it."""
+    return world_.mark(_itself(line)).said
+
+
+def landed(state: Path, lines: Collection[Line], now: float) -> None:
+    """These are on the main line of a project in which nobody has to put them there. Whether they run is seen later (`went_live`)."""
+    _set(state, [(x.key, 0.0, x.at, LANDED, now) for x in lines])
 
 
 def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> Row:
@@ -1669,7 +1679,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         its, mark = found.mark(_itself(x)), found.mark(x.key)
         sure = its.said and its.seen > its.over
         waiting = mark.over < x.at or mark.said in (RUNS if sure else (LANDED,))
-        if x.ready and x.tip and waiting and (sure or found.verdicts.get(x.tip) == "go" or found.read(x)):  # fmt: skip
+        if x.ready and x.tip and waiting and (sure or mark.over >= x.at or found.read(x)):  # fmt: skip
             for id_ in [its.said] if its.said else found.repos.get(found.now(x.sender)) or all_:  # fmt: skip
                 waits[id_][x.short] = x
     now_: Row = {}

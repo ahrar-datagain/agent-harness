@@ -125,7 +125,8 @@ looked for, if a small one isn't there whole, or if all of it is less than ten l
 it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
 machine that can see what runs says that it is live, and none that can't takes that back.
 
-You have to have read the hand-in first if its commit can be somebody else's. It is their own only if T3 has this folder for their thread
+What goes [onto the main line by itself](parity.md#onto-the-line) with its yes leaves the desk with that. Otherwise you have to have read the hand-in first if its
+commit can be somebody else's. It is their own only if T3 has this folder for their thread
 alone, if they began before it was made there, and if nobody else has handed in the same one before. A hand-in without a new commit says
 something else, perhaps that the commit was forgotten, so it stays until you take it.
 

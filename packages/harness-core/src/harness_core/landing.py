@@ -116,8 +116,8 @@ class Lands:
         return who_has.commits_of(self.root, [self.ref])[0] if self.ref else ""
 
     def handed(self, its: Said, line: str) -> list[Piece]:
-        """What is handed in, not dealt with, and not on the line yet, the oldest first. What lay there before this program began stays
-        with its lead, until somebody hands it in once more."""
+        """What is handed in, not dealt with, and not on the line yet, the oldest first. What has its yes and is there by now is
+        dealt with. What lay there before this program began stays with its lead, until somebody hands it in once more."""
         world, since = its.world, self.kept.get("since", time.time())
         lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and not world.dealt(x)]  # fmt: skip
         lines.sort(key=lambda x: x.when)
@@ -126,6 +126,8 @@ class Lands:
             found.setdefault(tip, []).append(one)
         found.pop("", None)
         open_ = parity.outside(self.root, found, [line]) if found else {}
+        there = [x for tip in found.keys() - open_ for x in found[tip]]
+        desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)  # fmt: skip
         return [Piece(tip, lines) for tip, lines in found.items() if tip in open_]
 
     def held(self, its: Said, one: Piece) -> str:
@@ -362,57 +364,32 @@ def begins(config: paths.HarnessPaths, root: Path, now: float) -> None:
                 raise
 
 
-class Line(NamedTuple):
-    """A main line that hand-ins go onto without anybody, since when, and what waits there."""
-
-    root: Path
-    ref: str
-    since: float
-    waits: Sequence[str]
-
-
-def by_itself(state: Path, repos: Collection[str]) -> dict[str, Line]:
-    """Those of these repositories that have one. A hook asks this at each step, so it asks no Git."""
-    found = dict[str, Line]()
+def by_itself(state: Path, repos: Collection[str]) -> dict[str, Row]:
+    """Those of these repositories whose hand-ins go onto the line without anybody, with what is noted there: since when (`since`), and what
+    waits. A hook asks this at each step, so it asks no Git."""
+    found = dict[str, Row]()
     for id_, root in older.repositories(state).items():
         with suppress(HarnessError, OSError):
             if id_ in repos and (kept := cast(Row, files.read_state(state / "live" / id_[:16] / _KEPT, default={}))).get("since"):  # fmt: skip
                 how = live.plan(root)
                 if how.put and how.seen and how.line:
-                    found[id_] = Line(root, f"refs/heads/{how.line}", kept["since"], kept.get("waits", ()))  # fmt: skip
+                    found[id_] = kept
     return found
 
 
-_THERE: Final = "is on the main line, and not live yet"
-
-
-def on_way(
-    state: Path, world: desk.World, lines: Iterable[desk.Line]
-) -> dict[str, str]:
+def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[str, str]:  # fmt: skip
     """Which of these have their yes and go onto the line by themselves, by their keys, and where each is, in words. Their lead has nothing to
-    do with them. Where nobody knows for sure that all of it goes by itself, it isn't among them. A writer can be settled by now, and then it goes
-    by where the lead works. The desk hears only of what is published, so the line itself is asked about what has been away for long."""
-    where = dict[str, Collection[str]]()
-    yes = [x for x in lines if x.ready and world.verdicts.get(x.tip) == readings.GO]
-    for one in yes:
-        where[one.key] = world.repos.get(world.now(one.sender)) or world.repos.get(world.now(one.lead), ())  # fmt: skip
-    mains = by_itself(state, {x for its in where.values() for x in its}) if yes else {}
-    yes = [x for x in yes if (its := where[x.key]) and all(y in mains and x.when >= mains[y].since for y in its)]  # fmt: skip
-    long = [x for x in yes if world.at - x.when >= ON_WAY_S]
-    there = set[str]()
-    for id_, main in mains.items():
-        if tips := {x.tip for x in long if id_ in where[x.key]}:
-            with suppress(HarnessError, OSError):
-                tips = {*who_has.commits_of(main.root, [*tips])} - {""}
-                there |= tips - parity.outside(main.root, tips, [main.ref]).keys()
+    do with them."""
+    yes = {x: desk.repo_of(world, x) for x in lines if x.ready and world.verdicts.get(x.tip) == readings.GO}  # fmt: skip
+    mains = by_itself(state, {*yes.values()}) if yes else {}
     back = {x.sender[1] for x in world.asks if x.sender[1].startswith(desk.LANDS) and world.open(x)}  # fmt: skip
     found = dict[str, str]()
-    for one in yes:
-        waits = (why for x in where[one.key] for y in mains[x].waits if (why := y.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip
+    for one, repo in yes.items():
+        if not (main := mains.get(repo)):
+            continue
+        waits = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip
         why, has = next(waits, "").strip(" :."), f"{desk.LANDS}{one.tip}" in back
-        if one.tip in there:
-            found[one.key] = f", and {_THERE}"
-        elif why.startswith("is ") or not why and not has and one not in long:
+        if why.startswith("is ") or not why and not has and world.at - one.when < ON_WAY_S:  # fmt: skip
             found[one.key] = f", and {why or 'goes onto the main line by itself'}"
         else:
             found[one.key] = f", and isn't on the main line: {why or '`harness live` says more'}{', and its writer has it back' if has else ''}"  # fmt: skip
@@ -423,7 +400,7 @@ def later(state: Path, world: desk.World, lines: Collection[desk.Line]) -> list[
     """These lines as their lead hears of them. What goes onto the line by itself is news only if it isn't there after `ON_WAY_S`, also for
     somebody who has seen it on its way."""
     way = on_way(state, world, lines)
-    return [x._replace(at=x.at + ON_WAY_S, when=x.when + ON_WAY_S) if x.key in way else x for x in lines if not way.get(x.key, "").endswith(_THERE)]  # fmt: skip
+    return [x._replace(at=x.at + ON_WAY_S, when=x.when + ON_WAY_S) if x.key in way else x for x in lines]  # fmt: skip
 
 
 def _named(its: Said, one: Piece) -> list[tuple[object, ...]]:

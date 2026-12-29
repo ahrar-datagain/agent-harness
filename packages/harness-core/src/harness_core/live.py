@@ -1085,7 +1085,6 @@ class Go:
 
     def _watches(self, one: Run, before: Look) -> None:
         """For some minutes: does it still run, and is anything worse than before? Only what is bad twice counts."""
-        self._quiet(one)
         began, unsure = self.clock(), ""
         for after in LOOKS if self.how.look else LOOKS[:1]:
             self.sleep(max(0.0, after - (self.clock() - began)))
@@ -1239,28 +1238,22 @@ class Go:
         return f"live.{self.folder.name}.{one.id}"
 
     def _quiet(self, one: Run) -> None:
-        """What was said of it is over. If the desk is busy the next call takes it off, and nothing here may stop whoever watches a version."""
+        """What was said of it is over."""
         state = self.config.state
-        with suppress(*neighbours.broken(), TimeoutError):
-            who_hears.matter(state, self._part(one), "", "")
-            if not one.told:
-                return
-            with desk.writing(state) as db:
+        who_hears.matter(state, self._part(one), "", "")
+        if one.told:
+            with suppress(*neighbours.broken()), desk.writing(state) as db:
                 for thread in one.told:
                     desk.reports(db, f"{self._part(one)}.{thread}", None, {})
             one.told = []
             self._keeps(one)
 
     def _says(self, one: Run, text: str) -> None:
-        """One line for the lead, and one for each thread that wrote something of it, while it can still do something. A desk that is busy stops
-        no version on its way out or back."""
+        """One line for the lead, and one for each thread that wrote something of it, while it can still do something."""
         head = f"{one.key}, {self.root.name} {one.new[:9]}: "
         said = threads.one_line(head + text, desk.LETTERS)
         state = self.config.state
-        there = False
-        with suppress(*neighbours.broken(), TimeoutError):
-            there = who_hears.matter(state, self._part(one), "LIVE", said, folder=self.root)  # fmt: skip
-        if not there:
+        if not who_hears.matter(state, self._part(one), "LIVE", said, folder=self.root):
             print(f"Nobody could be told: {said}", file=sys.stderr)
         with suppress(*neighbours.broken(), TimeoutError):
             if not (here := threads.machine()):
