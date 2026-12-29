@@ -544,9 +544,11 @@ class Look:
         return hand.tip in self.goes or said and hand.tip not in self.landed
 
     def _of(self, address: Address) -> list[Unit]:
-        """The pieces of one thread: what it works on now, and what it has handed in and isn't live yet."""
+        """The pieces of one thread: what it works on now, and what it has handed in and isn't live yet, the newest first. A helper that has done
+        its task is over, but what it has handed in isn't. What lies under a newer hand-in of the same thread went into it, and so did the same
+        commit under another name. Whoever is still at it a while after they have handed something in has begun something else, also within one
+        long turn. Whoever repairs what came back has nothing else in hand, and neither has whoever rests, unless they have said so since."""
         who = self.who(address)
-        # A helper that has done its task is over. What it has handed in isn't.
         open_ = address in self.world.states and address not in self.world.done
         name = self.names.get(address, "")
         mine = {unit: hand for (one, unit), hand in self.hands.items() if one == address}  # fmt: skip
@@ -555,22 +557,18 @@ class Look:
         self.old += [unit for unit, hand in left.items() if unit not in waiting and self.now - hand.when < desk.KEPT_S]  # fmt: skip
         found: list[Unit] = []
         taken = set[str]()
-        # The newest first. What lies under a newer one of the same thread went into it, and so did the same commit under another name.
         for unit, hand in sorted(waiting.items(), key=lambda one: -one[1].when):
             if hand.tip not in taken:
                 taken |= {hand.tip, *self._below(hand.tip)}
                 found.append(self._handed(who, unit, hand, open_))
         if not open_ or any(one.state in (REPAIR, STUCK) for one in found):
-            # It repairs what came back, and that stands there already.
             return found
         lines = [line for (one, unit), line in self.lines.items() if one == address and unit not in waiting]  # fmt: skip
         line = max(lines, key=lambda one: one.when, default=None)
         handed = max((hand.when for hand in mine.values()), default=0.0)
-        # Whoever is still at it a while after they have handed something in has begun something else, also within one long turn.
         began = max(self.world.began.get(address, 0.0), who.last - QUIET_S)
         state = self.how(address)
         works = state in desk.WORKS or state == "queued"
-        # Whoever has handed something in and rests has nothing else in hand, unless they have said something else since.
         if mine and not (line and line.when > handed) and not (works and began > handed):  # fmt: skip
             return found
         if not works and not self._speaks(line, address, bool(mine)):
@@ -578,7 +576,7 @@ class Look:
         titled = desk.unit_of(self.world.titles.get(address, ("", 0.0))[0])
         if line and line.when > handed and line.unit not in (name, titled) and address not in self.leading:  # fmt: skip
             name = line.unit if not threads.TICKET.fullmatch(line.unit) else name
-        if all(one.name != task_names.plain(name) for one in found):
+        if all(one.name != self.named(address, name)[0] for one in found):
             found.insert(0, self._works(who, name, line))
         return found
 
@@ -610,13 +608,15 @@ class Look:
         return found
 
     def named(self, address: Address, unit: str) -> tuple[str, str]:
-        """What a piece is called and its ticket, also of a thread that is closed."""
+        """What a piece is called and its ticket, also of a thread that is closed. Who hands in under the number of the ticket or of the commit
+        has said no name, and then the one of the thread counts. That is plain already, and what stands behind it tells it apart."""
         title = self.world.titles.get(address, ("", 0.0))[0]
         its = self.tickets.get(address)
         own, titled = (next((one for one in threads.TICKET.findall(text) if one.rpartition("-")[0] in self.keys), "") for text in (unit, title))  # fmt: skip
-        # Who hands in under the number of the ticket or of the commit has said no name.
-        name = self.names.get(address, unit) if threads.TICKET.fullmatch(unit) or _COMMIT.fullmatch(unit) else unit  # fmt: skip
-        return task_names.plain(name), own or (its["ticket"] if its else "") or titled
+        name = self.names.get(address, "")
+        if name != unit and not threads.TICKET.fullmatch(unit) and not _COMMIT.fullmatch(unit):  # fmt: skip
+            name = ""
+        return name or task_names.plain(unit), own or (its["ticket"] if its else "") or titled  # fmt: skip
 
     def _unit(self, who: Who, name: str, line: desk.Line | None) -> Unit:
         lead = who_hears.leads(self.world, who.address) or (self.world.now(line.lead) if line else None)  # fmt: skip
