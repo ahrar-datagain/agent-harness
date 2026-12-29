@@ -50,7 +50,6 @@ def unfinished(state: Path, now: float) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for file in (state / "moves").glob("*.json"):
         with suppress(OSError, ValueError, KeyError, TypeError):
-            # harness: allow-loop-io one small file for each move
             one = json.loads(file.read_text())
             if one["move"] and one["thread"] and is_open(one, now):
                 found.append(one)
@@ -115,7 +114,6 @@ class Rest:
                 return
             try:
                 with suppress(move_there.No, HarnessError, OSError, sqlite3.Error):
-                    # harness: allow-loop-io each move is a step of its own, and there are few
                     move.bring_to_an_end(self.config, [one["thread"]])
             finally:
                 tried.touch(mode=0o600)
@@ -127,7 +125,6 @@ class Rest:
 
         found: list[str] = []
         for thread in (one["thread"] for one in waits):
-            # harness: allow-loop-io two short questions for each move that waits, of which there are few
             if move.decided(thread):
                 found.append(thread)
             elif self.said.get(thread) != (now := move.said_in(thread)):

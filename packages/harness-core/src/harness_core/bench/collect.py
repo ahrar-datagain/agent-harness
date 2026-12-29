@@ -281,7 +281,6 @@ def _cut(
     )
     db.executemany("INSERT OR REPLACE INTO threads VALUES (?, ?)", [*bases.items()])
     for table, whole, old in (("steps", steps, old_steps), ("shown", shown, old_shown)):
-        # harness: allow-loop-io two fixed tables, whatever they hold
         db.executemany(
             f"INSERT OR REPLACE INTO {table} VALUES (?, ?, ?, ?, ?)",
             [
@@ -291,7 +290,6 @@ def _cut(
                 if old.get(id_) != row and row[1] >= bases.get(row[0], 0.0)
             ],  # fmt: skip
         )
-        # harness: allow-loop-io two fixed tables, whatever they hold
         db.execute(f"DELETE FROM {table} WHERE at < (SELECT base FROM threads t WHERE t.thread = {table}.thread)")  # fmt: skip
     return +new
 
@@ -304,7 +302,6 @@ def _forget(state: Path, db: sqlite3.Connection) -> None:
     if gone:
         store.unjudge(state)
     for table in ("moments", "steps", "shown") if gone else ():
-        # harness: allow-loop-io three fixed tables, whatever they hold
         db.execute(f"DELETE FROM {table} WHERE thread IN (SELECT value FROM json_each(?))", (json.dumps(gone),))  # fmt: skip
 
 

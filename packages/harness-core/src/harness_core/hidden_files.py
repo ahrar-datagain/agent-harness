@@ -180,7 +180,6 @@ def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]
                     continue
             index_stamp(sub)
             # Do not accept an answer from a parent repository if the checkout went away.
-            # harness: allow-loop-io one question per checked-out repository
             raw = parity.read(
                 sub, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"
             )

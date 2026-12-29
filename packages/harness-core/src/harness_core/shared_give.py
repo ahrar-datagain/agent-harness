@@ -168,7 +168,6 @@ def _answer(
         lines: Row = {}
         for key, repo in here.items():
             try:
-                # harness: allow-loop-io one set of published names per repository
                 wanted = shared.line_names(repo)
                 names = shared.tracking(repo, *wanted, "refs/heads/main")
                 # Master is a fallback for a project without main. A local main never supplies a tip.
@@ -193,7 +192,6 @@ def _answer(
     meant: dict[Path, dict[str, str]] = {}
     for ws, repos in of.items():
         for name, repo in repos:
-            # harness: allow-loop-io a few questions for each repository of that workspace
             meant[repo] = _meant(config, repo, who)
             ends = _chosen(config, repo, asked.words, meant[repo], found["many"])
             if who or ends.keys() != asked.words.keys():
@@ -254,7 +252,6 @@ def _here(
     index = shared.index(config, {str(row.get("first")) for row in asked.values()})
     for name, about in asked.items():
         try:
-            # harness: allow-loop-io one search for each repository of that workspace
             repo = shared.find(config, about, index)
         except shared.No as no:
             shut.append(str(no))
@@ -377,7 +374,6 @@ def sent(
     only by the names that are `meant` for it."""
     people, me = _people(config), neighbours.name_here(config.state)
     for repo, one in listings:
-        # harness: allow-loop-io the repositories of one workspace
         _names(repo, one, people, me, None if meant is None else meant[repo])
 
 
@@ -403,7 +399,6 @@ def _names(
         says = "%(trailers:key=Harness-Thread,valueonly,unfold,separator=%x2C)"
         form = f"--format=%(ahead-behind:{commit}) %(refname) {says}%00"
         where = (f"--contains={commit}", f"{shared.AREA}/", *shared.GOES)
-        # harness: allow-loop-io one question for each commit that somebody has asked for by its number
         listed = os.fsdecode(parity.read(repo, "for-each-ref", form, *where))
         rows: list[Row] = []
         for line in listed.split("\0"):

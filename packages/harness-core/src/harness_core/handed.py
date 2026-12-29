@@ -485,7 +485,6 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None) -
                 ask = "SELECT id, tried, problem FROM lines WHERE problem <> '' AND id <> ''"
                 found.lost = {id_: (tried, why) for id_, tried, why in db.execute(ask)}  # fmt: skip
                 ask = "SELECT machine, at, said FROM parts WHERE name = ?"
-                # harness: allow-loop-io the one part of each machine, of which a person has a handful
                 for machine, at, packed in db.execute(ask, (PART,)).fetchall():
                     with suppress(*neighbours.broken(), zlib.error, LookupError, TypeError, AttributeError):  # fmt: skip
                         said = desk.decoded(_parts, current, machine, packed)
@@ -1258,7 +1257,6 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
             where[one.place].append(one.id)
     rows: list[tuple[str, str, float, float, str]] = []
     lost: dict[str, str] = {}
-    # harness: allow-loop-io one question for each machine that has something of ours, a handful at most
     for place, ids in where.items():
         try:
             said = there(config, place, {"do": "tell", "ids": ids})
@@ -1731,7 +1729,6 @@ def _received(
             at = when[source]
         attempts[actor[1]].append((token, key, marker, at))
     earlier: list[tuple[str, str, str]] = []
-    # harness: allow-loop-io one indexed read per recipient with an interrupted send
     for thread, pending in attempts.items():
         messages = kept_messages.direct(
             found.here, thread, min(row[3] for row in pending) - desk.NEAR_S
@@ -1844,7 +1841,6 @@ def _counts(state: Path, found: World, now: float) -> None:
         add = "INSERT OR IGNORE INTO handed_read VALUES(?, '', ?)"
         # harness: allow-loop-io what has ended since the last look, a few at most
         mine = [id_ for id_ in new if db.execute(add, (f"took:{id_}", now)).rowcount]
-    # harness: allow-loop-io the same few
     for one, job in (new[id_] for id_ in mine):
         took = job.ended - job.begun - job.waited
         actor = radar.current_actor({"T3CODE_THREAD_ID": one.thread})
@@ -1937,7 +1933,6 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
 def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:  # fmt: skip
     waits: list[float] = []
     declined: list[tuple[str, str]] = []
-    # harness: allow-loop-io whoever rests and has something out, a few at most
     for lead in leads:
         if who_hears.reach(found.board, lead, returning=True).how != who_hears.WAKE:
             continue

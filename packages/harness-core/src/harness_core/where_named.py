@@ -53,12 +53,10 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     lasts = json.dumps([name.rpartition(".")[2] for name in names if "/" not in name])
     files, places = defaultdict[str, list[tuple[str, _Found]]](list), defaultdict[str, list[tuple[str, str, _Found]]](list)  # fmt: skip
     for n, one in enumerate(maps):
-        # harness: allow-loop-io the few repositories of one project, two questions for each
         for file, path, says in one.db.execute("SELECT id, path, says FROM files"):
             if (end := path.rpartition("/")[2]) in ends:
                 whole = f"{one.repo.name}/{path}"
                 files[end].append((f"/{whole}", _Found(n, file, 0, whole if len(maps) > 1 else path, says)))  # fmt: skip
-        # harness: allow-loop-io the second of them
         for last, place, path, file, id_ in one.db.execute(_HAS, (lasts,)):
             places[last].append((place, path, _Found(n, file, id_)))
     named = {name: [one for path, one in files[name.rpartition("/")[2]] if _names(name, path)] for name in names}  # fmt: skip

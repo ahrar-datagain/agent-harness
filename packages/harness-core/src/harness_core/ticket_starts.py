@@ -491,7 +491,6 @@ class Starts:
     def repos(self, project: str) -> list[str]:
         """The repositories of this project, by the name that they have on every machine: those whose settings say so, or else those in which
         its tickets were worked on, the one with the most of them first."""
-        # harness: allow-loop-io once for each repository on this machine, two small files each
         return [repo for repo, at in older.repositories(self.state).items() if older.project(at) == project] or [*self.place.get("repos_of", {}).get(project, ())]  # fmt: skip
 
     def project(self, machine: str, repos: Sequence[str]) -> tuple[Row | None, str]:
@@ -551,7 +550,6 @@ class Starts:
             if row.get("next", 0) > self.now and row["stage"] != SAYS:
                 continue
             try:
-                # harness: allow-loop-io a few tickets, and only one of them has a step that asks anybody
                 if self._one(key, row, its, facts, paused):
                     return
             except (HarnessError, *neighbours_list.ODD) as exc:
@@ -721,7 +719,6 @@ class Starts:
             return model
         near = [who for who in self.world.states if who[0] == self.world.here]
         near.sort(key=lambda who: self.world.last.get(who, 0), reverse=True)
-        # harness: allow-loop-io the first one nearly always has it
         found = [model for who in near[:5] if (model := threads.about(who[1])[1])]
         return found[0] if found else {}
 
@@ -879,7 +876,6 @@ class Starts:
             for one in found:
                 if (key := one["key"]) in self.rows and self.rows[key]["stage"] != STOPPED:  # fmt: skip
                     continue
-                # harness: allow-loop-io only a ticket that has the mark and that nobody has heard of, so nearly never one
                 past: list[Row] = colophon_tickets.call(["issue", "history", key, "--limit", "50", "--json"])  # fmt: skip
                 if last := next((c for c in past if c["kind"] == "transitioned" and c["changes"]["status"]["to"] == STEP), None):  # fmt: skip
                     self.hears({**last, "issue": one, "project": one["project"]})

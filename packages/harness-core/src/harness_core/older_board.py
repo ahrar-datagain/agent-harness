@@ -175,7 +175,6 @@ class _Board:
         """The tickets of pieces that have a line about a fault. Asked only where nothing is known yet."""
         found: set[str] = set()
         for project in self.projects:
-            # harness: allow-loop-io once, a few pages for each project
             lines = pieces._pages("delivery", "todos", "--project", project, of="todos")[0]  # fmt: skip  # pyright: ignore[reportPrivateUsage]
             found |= {one["key"] for one in lines if _TITLE.match(one["title"])}
         return found
@@ -187,7 +186,6 @@ class _Board:
     def named(self, keys: Collection[str]) -> dict[str, Row]:
         found: dict[str, Row] = {}
         for some in batched(sorted(keys), 100):
-            # harness: allow-loop-io a hundred tickets with one question
             found |= self.lists(f"key in ({', '.join(some)})")
         return found
 
@@ -483,7 +481,6 @@ class _Board:
         for ops in batched(self.ops(one), 50):
             fresh = [op["id"] for op in ops if "title" in op and op["id"] not in one.items]  # fmt: skip
             try:
-                # harness: allow-loop-io fifty lines of one ticket with each call
                 row = self.call(["work", "update", one.key, "--if-version", str(mine["version"]), "--file", "-"], ops)  # fmt: skip
             except TicketCallError as exc:
                 if _GONE in exc.reason:
@@ -625,7 +622,6 @@ class _Board:
                 key: when for key, when in was["at"].items() if self.now - when < _DAY
             }
             news = its.keys() - at.keys()
-            # harness: allow-loop-io once for each project in which something has changed
             if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, quiet=not news):  # fmt: skip
                 named[project] = {"at": at | dict.fromkeys(news, self.now), "text": why}
             if not its:

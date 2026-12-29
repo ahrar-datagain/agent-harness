@@ -71,7 +71,6 @@ def _opened(conf: paths.HarnessPaths, box: str) -> dict[str, Row]:
         id_, mark, body = str(row["id"]), row["data"][:32], row["data"][32:]
         seal, sign = (hmac.digest(master.read_bytes(), f"{one} {id_}".encode(), "sha256") for one in ("seal", "mark"))  # fmt: skip
         if hmac.compare_digest(hmac.digest(sign, body, "sha256"), mark):
-            # harness: allow-loop-io once in the life of a machine, and each value has a key of its own
             values[id_] = json.loads(_plain(body, seal))
     return values
 
@@ -116,7 +115,6 @@ def bring(conf: paths.HarnessPaths) -> Over:
             n += 1
             left = [one.values for one in old if one.about["id"] not in out]
             if left and not _is_there(v, name, left):
-                # harness: allow-loop-io each entry is written and compared by itself
                 name = vault_list.changed(v, lambda old=old: _entry(v, old))
                 over.brought.append(entry["name"])
                 _came(conf, good[-1]["id"], name)
@@ -145,7 +143,6 @@ def _is_there(v: Server, name: str, all_: list[Row]) -> bool:
         return False
     left = [{*one.values()} for one in all_]
     for n in range(held.version, 0, -1):
-        # harness: allow-loop-io the server keeps twenty, and mostly the first one is it
         there_ = {*v.get(held.name, why=_LOOK, version=n).values.values()}
         left = [one for one in left if not one <= there_]
         if not left or not there_:
@@ -249,7 +246,6 @@ def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
         for box in (*_BOXES, "here"):
             tables = _OURS_HERE if box == "here" else ()
             if (file := _folder(conf) / f"{box}.sqlite3").exists():
-                # harness: allow-loop-io four files, once in the life of a machine
                 db = open_.enter_context(closing(files.open_sqlite(file, write=True, timeout=20, isolation_level=None)))  # fmt: skip
                 boxes.append((db, [one for one in _locked(db) if one in tables or not tables]))  # fmt: skip
         if _what_lies(conf) != before:

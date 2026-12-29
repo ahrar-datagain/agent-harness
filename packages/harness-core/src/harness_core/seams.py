@@ -370,7 +370,6 @@ def _work(
         parents = history.commits[run[0]].parents
         base = parents[0] if parents else _nothing(repo)
         if (base, run[-1]) not in asked:
-            # harness: allow-loop-io a few questions for each stretch of a piece, and a version has few
             work = reach.changed(repo, base, run[-1], counts)
             asked[base, run[-1]] = list(work.places)
         for path, name in asked[base, run[-1]]:

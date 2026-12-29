@@ -194,7 +194,6 @@ class _Map:
         first = {i: x / whole for i, x in begin.items()}
         rank, links = dict(first), dict[int, list[tuple[int, float]]]()
         for _ in range(_ROUNDS):
-            # harness: allow-loop-io four rounds, each with one question for all places
             links |= self.links(rank.keys() - links.keys())
             step = defaultdict[int, float](float, {i: (1 - _ON) * x for i, x in first.items()})  # fmt: skip
             for i, x in rank.items():
@@ -219,7 +218,6 @@ def signs(
         past = one.signs["past"]
         best = sorted(past, key=lambda f: (-past[f], f))[:_FILES]
         one.ask({*one.signs["text"], *one.signs["name"], *around, *one.exact})
-        # harness: allow-loop-io the few repositories of one project
         for i, file, a, b in one.db.execute(
             "SELECT id, file, a, b FROM some JOIN places USING(id)"
             f" UNION SELECT id, file, a, b FROM places WHERE file IN ({','.join('?' * len(best))})",

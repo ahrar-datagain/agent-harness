@@ -73,7 +73,6 @@ class _Asks:
         self.cannot: list[str] = []
         for name, repo in self.repos.items():
             try:
-                # harness: allow-loop-io a few questions for each repository of the workspace
                 about = shared.about(repo)
                 known = zip(ends, who_has.commits_of(repo, ends), strict=True)
                 self.here[name] = {end: commit for end, commit in known if commit}
@@ -368,7 +367,6 @@ def _left(
                 f"{names} both have a commit {word}. Give more digits, if it is a number"
             )
         name, commit = have[0]["repo"], _end(have[0], word)
-        # harness: allow-loop-io the few commits that somebody has typed
         _keep(config, asks.repos[name], {word: commit}, got)
         if word not in got:
             left.setdefault(name, (have[0], {}))[1][word] = commit
@@ -426,7 +424,6 @@ def _have(
     if len({known[word] for known in asks.here.values() if word in known}) > 1:
         raise shared.No(f"more than one repository here has a commit {word}")
     for name, known in asks.here.items():
-        # harness: allow-loop-io only the repository that has it is asked further
         if word in known and word not in got:
             _keep(config, asks.repos[name], {word: known[word]}, got)
 
@@ -452,7 +449,6 @@ def _keep(
     with _alone(config, repo, "got", ANSWER_S):
         for commit in whole:
             asked = ("for-each-ref", "--count=1", f"--contains={commit}", *stay)
-            # harness: allow-loop-io the few commits that somebody has typed
             if not _git(repo, *asked).stdout:
                 # So one name stays for each line of work, however often somebody asks for its newest.
                 old = _names(repo, GOT, f"--merged={commit}").items()

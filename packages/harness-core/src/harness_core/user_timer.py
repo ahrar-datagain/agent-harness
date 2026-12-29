@@ -46,6 +46,7 @@ def environment() -> str:
     """The lines for a service that looks where this session looks: the search path, and every folder that is not in its
     usual place."""
     home = paths.resolve().home
+    paths.t3_home(home=home)
     env = {"PATH": f"{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin"}
     env |= {
         name: value

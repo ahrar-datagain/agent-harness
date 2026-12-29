@@ -108,7 +108,6 @@ def tidy(state: Path, db: sqlite3.Connection, now: float) -> None:
     old = (now - DAYS * 86_400,)
     unjudge(state, old[0])
     for table in ("steps", "shown", "moments", "trials"):
-        # harness: allow-loop-io four fixed tables, whatever they hold
         db.execute(f"DELETE FROM {table} WHERE at < ?", old)
     db.execute("DELETE FROM answers WHERE trial NOT IN (SELECT id FROM trials) OR moment NOT IN (SELECT id FROM moments)")  # fmt: skip
 

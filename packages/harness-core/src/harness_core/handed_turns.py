@@ -531,7 +531,6 @@ def everywhere(
             size = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 2
             for group in itertools.batched(news, size):
                 values = ",".join(["(?, 0, 0, '', 0, '', ?)"] * len(group))
-                # harness: allow-loop-io one insert per batch of bound message times
                 db.execute(
                     f"""INSERT INTO handed_turns(thread, began, ended, how, behind, said, wrote) VALUES {values}
                         ON CONFLICT(thread) DO UPDATE SET wrote = max(handed_turns.wrote, excluded.wrote)""",
