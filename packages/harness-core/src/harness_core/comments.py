@@ -12,6 +12,8 @@ from harness_core.code_rules import PART, Change, Hit, scan
 
 RULE: Final = "arch.comment"
 LONGEST: Final = 100
+AT_ONCE: Final = 200
+"""More are only deleted if the call names their number, so that a fault of this check is seen before it's saved."""
 _SAYS: Final = f"This comment has no link and no tool reads it, nor is it one line of up to {LONGEST} characters right above a definition."  # fmt: skip
 _FIX: Final = "Say it with a name or a type, link it, or delete it: `harness verify-changed --fix PATH` does."  # fmt: skip
 _LINK: Final = re.compile(r"https?://\w")
@@ -19,7 +21,7 @@ _TOOL: Final = re.compile(
     r"""(?:^[\s#/*{!]*|\s(?:\#|//)\s*)(?:
     (?i:noqa|nosec|nosemgrep|nosonar|nopep8)\b | [\w-]+:\s*ignore\s*(?:\[|$) | type:\s*(?:ignore|\(.*\)\s*->|[\w.]+\[)
     | (?:pyright|basedpyright|pyrefly|mypy|ruff|pylint|flake8|isort|yapf|ty|fmt|pragma|codespell|cspell|tslint|cython|vim):
-    | (?:gitleaks|checkov|trivy|rtl):\w | autoprefixer: | purgecss\ | harness:\ (?:allow-|commands-about) | -\*- | coding[:=] | %%
+    | shellcheck\ \w+[\w-]*= | (?:gitleaks|checkov|trivy|rtl):\w | autoprefixer: | purgecss\ | harness:\ (?:allow-|commands-about) | -\*- | coding[:=] | %%
     | (?:eslint|oxlint|oxfmt|biome|stylelint|prettier|dprint|deno-lint|deno-fmt)-(?:disable|enable|ignore|env)
     | eslint\ [\w@/-]+: | globals?\ [\w$]+(?:\s*[:,]|\s*\*/) | ast-grep-ignore:(?!.*(?:arch\.comment|\bpart\.))
     | (?:istanbul|c8|v8)\ ignore | node:coverage | webpack[A-Z]\w+: | turbopack[A-Z]
@@ -27,7 +29,7 @@ _TOOL: Final = re.compile(
     | @(?:ts-|jsx|effect-|vite-|vitest-|jest-|flow\b|format\b|generated\b|internal\b|public\b|deprecated\b)
     | @(?:type|typedef|param|returns?|property|template|satisfies|import|this|extends|implements)\s*\{
     | falls?[\s-]?through\W*$ )
-    | \A\#! | \A\{?/\*+\s*@[\w-]+\s*\*/ | \A/\*[\w@-]+\*/\Z
+    | \A\#(?:!|(?:SBATCH|PBS|BSUB|compdef|autoload|cloud-config)\b|[A-Z_]+\#\Z) | \A\{?/\*+\s*@[\w-]+\s*\*/ | \A/\*[\w@-]+\*/\Z
     | \A/\*\s*(?i:graphql|html|css|sql|glsl|wgsl)\s*\*/\Z""",
     re.M | re.X,
 )
@@ -38,13 +40,36 @@ _GO_WHOLE: Final = re.compile(
     re.I | re.M,
 )
 """The lines below it are what a program has to print, or C."""
-_C: Final = re.compile(rb'\r?\n[ \t]*(?:import\s+)?"C"')
+_SHELL: Final = re.compile(r"\.(?:sh|bash|zsh|ksh|bats|command)$")
+_NO_SHELL: Final = re.compile(
+    r"\.(?:pyi?|[cm]?[jt]sx?|go|css|j2|jinja2?|tmpl|tpl|erb|in)$"
+)
+_SHELL_FIRST: Final = re.compile(rb"#![^\n]*\b(?:ba|da|k|z)?sh\b")
+_C: Final = re.compile(rb'[ \t]*\r?\n[ \t]*(?:import\s+)?"C"')
 _WHOLE: Final = re.compile(
     r"copyright\s+(?:\(c\)|©|\d{4})|SPDX-License-Identifier|licen[sc]ed under|@licen[sc]e|@preserve|\A/\*!"
-    r"|\A#\s///\s\w|Code generated .*DO NOT EDIT",
+    r"|\A#\s///\s\w|\A### BEGIN INIT INFO|Code generated .*DO NOT EDIT",
     re.I,
 )
 """A licence, or settings for a tool, with all lines that belong to it."""
+
+
+class Red(NamedTuple):
+    hit: Hit
+    old: bool
+    """These words stood in the file before the change already."""
+
+
+class TooMany(ValueError):
+    """So many comments would go at once, and nobody has named their number."""
+
+    def __init__(self, gone: Sequence[Red], files: int, named: int) -> None:
+        why = f"You named {named}." if named else f"More than {AT_ONCE} at once go only by their number."  # fmt: skip
+        super().__init__(
+            f"{len(gone)} comments in {files} files would go, {sum(one.old for one in gone)} of them old."
+            f" Nothing was changed. {why}"
+            f" Look at them first, then call `harness verify-changed --fix --comments {len(gone)}`."
+        )
 
 
 class _Comment(NamedTuple):
@@ -54,24 +79,39 @@ class _Comment(NamedTuple):
     tool: bool
 
 
+def _shell(path: str, data: bytes) -> bool:
+    known = _SHELL.search(path)
+    return bool(known or _SHELL_FIRST.match(data) and not _NO_SHELL.search(path))
+
+
 def unhidden(
     root: Path, files: Iterable[str], found: dict[str, list[Hit]]
 ) -> dict[str, list[Hit]]:
-    """`ast-grep-ignore` is for the rules. If it hid comments as well, every one of them could stay."""
+    """`ast-grep-ignore` is for the rules. If it hid comments as well, every one of them could stay.
+
+    And ast-grep knows a shell script only by its ending. Many have none."""
     word, other = b"ast-grep-ignore", b"ast-grep-ign0re"
-    some = {path: data for path in files if word in (data := (root / path).read_bytes())}  # fmt: skip
+    some: dict[str, bytes] = {}
+    names: dict[str, str] = {}
+    for path in files:
+        data = (root / path).read_bytes()
+        script = _shell(path, data) and not _SHELL.search(path)
+        if script or word in data:
+            name = "script.sh" if script else Path(path).name
+            some[path], names[path] = data, f"{len(some)}/{name}"
     if not some:
         return found
     with tempfile.TemporaryDirectory(prefix="comments-") as folder:
         for path, data in some.items():
-            (Path(folder) / path).parent.mkdir(parents=True, exist_ok=True)
-            (Path(folder) / path).write_bytes(data.replace(word, other))
-        bare = scan(Path(folder), [*some])
+            copy = Path(folder) / names[path]
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(data.replace(word, other))
+        bare = scan(Path(folder), [*names.values()])
     for path in some:
         rules = [one for one in found.pop(path, []) if not one.rule.startswith(PART)]
         parts = [
             one._replace(text=one.text.replace(other.decode(), word.decode()))
-            for one in bare.get(path, [])
+            for one in bare.get(names[path], [])
             if one.rule.startswith(PART)
         ]
         if rules or parts:
@@ -114,7 +154,9 @@ def _edited(functions: Sequence[Hit], where: Change) -> set[int]:
     inner: dict[int, Hit] = {}
     for one in sorted(functions, key=lambda one: (one.start, -one.end)):
         inner.update(dict.fromkeys(range(one.first + 1, one.last + 1), one))
-    edited = {inner[line] for line in where.at if line in inner}
+    heads = {one.first for one in functions} - where.lines
+    at = {line for line in where.at if line not in heads or line + 1 not in where.at}
+    edited = {inner[line] for line in at if line in inner}
     edited.update(one for one in functions if one.first in where.lines)
     return {line for one in edited for line in range(one.first, one.last + 1)}
 
@@ -133,6 +175,19 @@ def _read_for_the_map(
     return lines
 
 
+def _usage(path: str, data: bytes, whole: Sequence[_Comment]) -> Hit | None:
+    """The first comment of a shell script says how to call it. Some scripts print it."""
+    at = 0
+    if _shell(path, data):
+        for hit, _, tool in whole:
+            if data[at : hit.start].strip():
+                break
+            if not tool:
+                return hit
+            at = hit.end
+    return None
+
+
 def _needed(path: str, data: bytes, hit: Hit) -> bool:
     go = path.endswith(".go")
     return bool(
@@ -146,12 +201,13 @@ def _needed(path: str, data: bytes, hit: Hit) -> bool:
 def faults(path: str, data: bytes, hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
     edited = _edited([one for one in hits if one.rule == PART + "function"], where)
     whole = _whole(path, data, hits)
+    usage = _usage(path, data, whole)
     read: set[int] | None = None
     for hit, column, tool in whole:
         lines = range(hit.first, hit.last + 1)
         if where.lines.isdisjoint(lines) and edited.isdisjoint(lines):
             continue
-        if tool or _needed(path, data, hit):
+        if tool or hit is usage or _needed(path, data, hit):
             continue
         if column >= 0 and len(lines) == 1 and len(hit.text) <= LONGEST:
             if read is None:
@@ -162,16 +218,20 @@ def faults(path: str, data: bytes, hits: Sequence[Hit], where: Change) -> Iterat
         yield hit._replace(rule=RULE, says=_SAYS, fix=_FIX)
 
 
-def _without(data: bytes, gone: Iterable[Hit]) -> tuple[bytes, int]:
-    """JSX stays beside other code and between two texts: people would see another blank there."""
-    count = 0
-    for one in sorted(gone, key=lambda one: one.start, reverse=True):
+def _without(data: bytes, red: Iterable[Red]) -> tuple[bytes, list[Red]]:
+    """What stays: JSX beside other code and between two texts, where people would see another blank. And in a shell
+    script what stands behind a backslash, which would join the next line."""
+    gone: list[Red] = []
+    for some in sorted(red, key=lambda some: some.hit.start, reverse=True):
+        one = some.hit
         begin = data.rfind(b"\n", 0, one.start) + 1
         stop = data.find(b"\n", one.end)
         stop = len(data) if stop < 0 else stop
         before, after = data[begin : one.start], data[one.end : stop]
         texts = data[: one.start].rstrip()[-1:] not in b">}" and data[one.end :].lstrip()[:1] not in b"<{"  # fmt: skip
         if one.text[0] == "{" and ((before + after).strip() or texts):
+            continue
+        if one.text[0] == "#" and data[: one.start].rstrip().endswith(b"\\"):
             continue
         if not (before + after).strip():
             data = data[:begin] + data[stop + 1 :]
@@ -180,8 +240,8 @@ def _without(data: bytes, gone: Iterable[Hit]) -> tuple[bytes, int]:
         else:
             line = b"\n" if "\n" in one.text else b""
             data = data[: one.start] + line + data[one.end :].removeprefix(b" ")
-        count += 1
-    return data, count
+        gone.append(some)
+    return data, gone
 
 
 def _code(path: str, data: bytes, hits: Iterable[Hit]) -> tuple[list[bytes], str]:
@@ -193,12 +253,15 @@ def _code(path: str, data: bytes, hits: Iterable[Hit]) -> tuple[list[bytes], str
     return (left + data[at:]).split(), tree
 
 
-def delete(red: dict[Path, dict[str, list[Hit]]]) -> int:
-    """Take these comments out and nothing else. A file that would say something else without them stays as it is."""
-    count = 0
+def delete(
+    red: dict[Path, dict[str, list[Red]]], named: int = 0
+) -> tuple[list[Red], int]:
+    """Take these comments out and nothing else: which went, and from how many files. A file that would say something
+    else without them stays as it is."""
+    ready: list[tuple[Path, bytes, bytes, list[Red]]] = []
     for repo, files in red.items():
         old = {path: (repo / path).read_bytes() for path in files}
-        new = {path: _without(old[path], gone) for path, gone in files.items()}
+        new = {path: _without(old[path], some) for path, some in files.items()}
         with tempfile.TemporaryDirectory(prefix="comments-") as folder:
             sides = Path(folder) / "old", Path(folder) / "new"
             for path, (data, _) in new.items():
@@ -214,8 +277,25 @@ def delete(red: dict[Path, dict[str, list[Hit]]]) -> int:
                     same = _code(path, old[path], before) == _code(path, data, after)
             except SyntaxError:
                 continue
-            meant = there.issuperset(one[3:6] for one in files[path])
-            if same and meant and (repo / path).read_bytes() == old[path]:
-                (repo / path).write_bytes(data)
-                count += gone
-    return count
+            its = all(
+                old[path].startswith(
+                    one.hit.text.split("\n")[0].encode(), one.hit.start
+                )
+                for one in files[path]
+            )
+            if (
+                gone
+                and same
+                and its
+                and there.issuperset(one.hit[3:6] for one in files[path])
+            ):
+                ready.append((repo / path, old[path], data, gone))
+    every = [one for *_, gone in ready for one in gone]
+    if (named or len(every) > AT_ONCE) and named != len(every):
+        raise TooMany(every, len(ready), named)
+    count, went = 0, list[Red]()
+    for file, before, data, gone in ready:
+        if file.read_bytes() == before:
+            file.write_bytes(data)
+            count, went = count + 1, went + gone
+    return went, count
