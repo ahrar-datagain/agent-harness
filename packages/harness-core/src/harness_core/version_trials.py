@@ -492,21 +492,21 @@ def explain(key: Key, line: Line, model: str, look: Look, *, why: bool = True) -
     lacks = missing(v, of, look.plan.hours)
     if not lacks:
         return "All conditions are met. The next session that can write says so in the record."
-    said: list[str] = []
+    parts: list[str] = []
     if "full_day" in lacks:
         left = v.begun + look.plan.hours * 3600 - line_versions.now().timestamp()
-        said.append(f"It is decided in {_span(left)} at the earliest. {_NEXT}")
+        parts.append(f"It is decided in {_span(left)} at the earliest. {_NEXT}")
         if "finished_run" in lacks:
-            said.append("So far no run on it has finished.")
+            parts.append("So far no run on it has finished.")
     else:
-        said.append(
+        parts.append(
             f"It is not decided yet, because no run on it has finished. {_NEXT}"
         )
     if "finished_run" in lacks and of.unclear:
-        said.append(
+        parts.append(
             "Runs that asked for it finished, and it is not clear which answered."
         )
-    return " ".join(said)
+    return " ".join(parts)
 
 
 class Lasting(NamedTuple):
