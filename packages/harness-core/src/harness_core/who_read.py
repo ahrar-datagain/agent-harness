@@ -198,12 +198,14 @@ def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
 
 
 class Answer(NamedTuple):
-    """`state` is yes, no, nobody, or look if a person has to. `how` says by which way the first word belongs to the commit."""
+    """`state` is yes, no, nobody, or look if a person has to. `how` says by which way the first word belongs to the commit, and `since` is
+    the word that made it a yes."""
 
     state: str
     how: str
     words: list[Word]
     title: str = ""
+    since: Word | None = None
 
 
 class _About(NamedTuple):
@@ -274,8 +276,9 @@ def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None
             db.executemany("INSERT OR REPLACE INTO read_ids VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
 
-def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float) -> dict[str, Answer]:  # fmt: skip
-    """Who has read each of these commits. A set of commits is a number here, with one bit for each."""
+def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
+    """Who has read each of these commits, or who had by the time that `until` names for it. A set of commits is a number here, with one bit
+    for each."""
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:  # fmt: skip
         full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
         words = [w._replace(ids=tuple("..".join(full.get(x) or x for x in one.split("..")) for one in w.ids)) for w in words]  # fmt: skip
@@ -289,9 +292,7 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     ends = {x for w in words for one in w.ids for x in one.split("..")}
     have |= _here(state, repo, ends, now)
     above, _ = parity.history(repo, [*have], below)
-    # Whatever isn't in this repository any more has a bit as well: a word can name it, and a commit can say that it came from it.
     bit = {x: 1 << n for n, x in enumerate([*reversed(above), *(about.keys() - above.keys())])}  # fmt: skip
-    # What lies below each commit, what of it is on its own line and wasn't merged in, and the commits right outside, which `below` has.
     under, line, ends_at = dict[str, int](), dict[str, int](), dict[str, set[str]]()
     for x in reversed(above):
         under[x], ends_at[x] = bit[x], set[str]()
@@ -322,16 +323,13 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     every = 0
     for its, unclear in names.values():
         every |= its | unclear
-    # The same change under another ID. Only commits with one title are compared, because each comparison costs time.
     titles: dict[str, list[str]] = defaultdict(list)
     for x, one in _about(repo, [x for x in above if bit[x] & every]).items():
         titles[one.title].append(x)
     came = {c: _came(c, about) for c in commits}
     twins = {c: [x for x in {*came[c], *titles[about[c].title]} - {c} if bit[x] & every] for c in commits}  # fmt: skip
-    # Of a range only its ends are in `have`. What lies between them is here as well, and most of a piece does.
     patch = _patches(state, repo, {x for c, its in twins.items() for x in (c, *its) if its and (x in have or x in above)}, now)  # fmt: skip
     same = {c: [c, *(x for x in its if patch.get(x) and patch.get(x) == patch.get(c))] for c, its in twins.items()}  # fmt: skip
-    # What is in this version, under whatever ID.
     inside = 0
     for c, its in same.items():
         inside |= under[c] | sum(bit[x] for x in its)
@@ -345,9 +343,10 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         ways |= {x: f"laid from {x[:10]}" + (" and changed on the way" if x in have else ", which isn't here to compare") for x in twins[c] if x in came[c] and x not in ways}  # fmt: skip
         found = {w: way for w, (its, _) in names.items() for x, way in reversed(ways.items()) if bit[x] & its}  # fmt: skip
         found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}  # fmt: skip
+        end = (until or {}).get(c, float("inf"))
+        found = {w: way for w, way in found.items() if w.at <= end}
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
-        # Two pieces can have one name. So a repair has to lie on top of what was refused.
-        upon = {w for w in laid if any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
+        upon = {w for w in laid if w.at <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
         out[c] = _decided(found, yes, upon)._replace(title=title)
     return out
 
@@ -365,7 +364,7 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
     """A no ends only with a later yes of the same reader: to the same commit, or to the same piece, word for word, if it lies on top
     of what was refused and all that it names is in this version."""
     nos = [w for w in found if not w.yes]
-    ends = [w for w in {*yes, *laid} if nos]
+    ends = sorted({*yes, *laid} if nos else (), key=lambda w: w.at)
     repaired = {
         no: next((w for w in ends if w.who == no.who and w.who[1] and w.at > no.at and (w in yes or w.unit == no.unit != "")), None)
         for no in nos
@@ -376,9 +375,11 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
         return Answer(LOOK if others else NO, how, [stands[-1], *others[-1:]])
     if yes:
         last = max(yes, key=lambda w: w.at)
-        return Answer(YES, found[last], [last, *(w for w in found if w is not last)])
+        since = max((w for w in repaired.values() if w), default=min(yes, key=lambda w: w.at), key=lambda w: w.at)  # fmt: skip
+        return Answer(YES, found[last], [last, *(w for w in found if w is not last)], since=since)  # fmt: skip
     if nos:
-        return Answer(YES, "a yes to its repair", [w for w in repaired.values() if w] + nos)  # fmt: skip
+        its = [w for w in repaired.values() if w]
+        return Answer(YES, "a yes to its repair", its + nos, since=max(its, key=lambda w: w.at))  # fmt: skip
     return Answer(LOOK, next(iter(found.values())), [*found]) if found else Answer(NOBODY, "", [])  # fmt: skip
 
 

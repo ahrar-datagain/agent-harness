@@ -395,8 +395,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
             "providerInstanceId": by,
             "model": model,
         }
-        whose["ended"] = row["ended"] + shift if row.get("ended") else 0.0
-        whose["handed"] = row.get("handed") or 0.0
+        whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("began", "ended", "handed")}  # fmt: skip
         about = row | whose
         known.add(Reading(**{name: about[name] for name in Reading._fields}))
     for row in said.get("plans", ()):

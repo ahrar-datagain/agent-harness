@@ -75,7 +75,7 @@ def _ticket(opts: argparse.Namespace, state: Path, world: desk.World, me: Addres
     try:
         found, rows = _piece(opts, state, world, me, project, repos, key)
     except desk.No:
-        if not went["parts"] and not went["name"]:
+        if went["unsure"] == wish_to_live.NONE and not went["parts"] and not went["gaps"]:  # fmt: skip
             raise
         found, rows = {"ok": True}, [f"No open piece of {key}."]
     return {**found, "wish_to_live": went}, [*rows, *wish_to_live.lines(went)]

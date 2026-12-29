@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime
+from functools import partial
 from heapq import nlargest
 from itertools import batched
 from pathlib import Path
@@ -40,6 +41,7 @@ from harness_core.who_read import Word
 
 WORDS, OPENED = "the owner's words", "opened"
 YES, NO, NOBODY, UNKNOWN = "yes", "no", "nobody", "unknown"
+NONE, MUTE = "Colophon has no such ticket", "Colophon doesn't say it right now"
 _WISH: Final = re.compile(r"owner['’]s words, (\d{1,2} [A-Z][a-z]{2}),? (\d\d:\d\d): *[\"“]([^\"”]+)")  # fmt: skip
 _KEYS: Final = 200
 """So many tickets Colophon is asked about in one question."""
@@ -87,7 +89,7 @@ def _under(tip: str, off: Mapping[str, Sequence[str]], commits: _Commits) -> tup
 
 
 class _Verdict(NamedTuple):
-    """What a reader had said of a commit by the time it went live. `same` if that reader had it just as it is."""
+    """What a reader had said of a commit by the time it went live, and when it was handed in for that. `same` if they had it just as it is."""
 
     yes: bool
     at: float
@@ -97,34 +99,34 @@ class _Verdict(NamedTuple):
 
 
 def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], now: float) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
-    """By the record that the release asks too: each commit by its number, or the same change under another one. The first yes counts after
-    which no reader said no. And those of which that record can't say it clearly."""
+    """By the record that the release asks too, as it was when each commit went live: by its number, or the same change under another one.
+    A no holds until its own reader takes it back. And those of which that record can't say it clearly."""
     found: dict[str, _Verdict] = {}
     unsure = set[str]()
-    for commit, answer in who_read.answers(state, repo, [*wanted], [base], heard, now).items():  # fmt: skip
-        its = sorted((one for one in answer.words if one.at <= brought[commit][1]), key=lambda one: one.at)  # fmt: skip
-        if not its:
-            continue
-        if answer.state == who_read.LOOK and all(one.yes for one in its):
+    until = {one: brought[one][1] for one in wanted}
+    for commit, answer in who_read.answers(state, repo, [*wanted], [base], heard, now, until=until).items():  # fmt: skip
+        if word := answer.since:
+            read = {one.place: ours[id_] for one in answer.words if (id_ := one.place.removeprefix("reading ")) in ours}  # fmt: skip
+            mine = read.get(word.place)
+            hands = [mine.handed] if mine else [one.handed for one in read.values() if one.handed <= word.at]  # fmt: skip
+            found[commit] = _Verdict(True, word.at, max(hands, default=0.0), mine)
+        elif nos := [one for one in answer.words if not one.yes]:
+            found[commit] = _Verdict(False, nos[0].at, 0.0)
+        elif answer.state == who_read.LOOK:
             unsure.add(commit)
-            continue
-        read = {one.place: ours[id_] for one in answer.words if (id_ := one.place.removeprefix("reading ")) in ours}  # fmt: skip
-        after = max((n for n, one in enumerate(its) if not one.yes), default=-1) + 1
-        word = its[min(after, len(its) - 1)]
-        handed = min((one.handed for one in read.values() if one.handed), default=0.0)
-        found[commit] = _Verdict(word.yes, word.at, handed, read.get(word.place))
     return found, unsure
 
 
-def _alike(repo: Path, commits: _Commits, brought: Mapping[str, _Version], wanted: Collection[str], ours: Collection[Reading]) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
+def _alike(repo: Path, newest: str, commits: _Commits, brought: Mapping[str, _Version], wanted: Collection[str], ours: Collection[Reading]) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
     """The same for commits that somebody has put together anew out of what was read: as the graph finds them, by half of their lines. Of the
-    piece that is the nearest its last round counts. And those that are too short to prove anything."""
+    piece that is the nearest its last round counts. And those that are too short to prove anything, or that only take lines out: whoever has
+    read a piece that touches all of their files can have read them."""
     ends = [brought[one][1] for one in wanted]
     its = [one for one in ours if ends and min(ends) - _BACK_S < one.ended <= max(ends)]  # fmt: skip
     names = sorted({one.tip for one in its})
     full = dict(zip(names, who_has.commits_of(repo, names), strict=True))
-    line = older_git.version(repo).tip
-    off = parity.outside(repo, {one for one in full.values() if one}, [line])
+    line = [one for one in (older_git.version(repo).tip, newest) if one]
+    off = parity.outside(repo, {one for one in full.values() if one}, line)
     under = {name: _under(one, off, commits) for name, one in full.items()}
     files = older_git.files_of(repo, {one for own, _ in under.values() for one in own})
     theirs = {name: {file for one in own for file in files.get(one, ())} for name, (own, _) in under.items()}  # fmt: skip
@@ -142,7 +144,7 @@ def _alike(repo: Path, commits: _Commits, brought: Mapping[str, _Version], wante
             one = max((x for x in close if (x.writer, x.unit) == (close[0].writer, close[0].unit)), key=lambda x: x.ended)  # fmt: skip
             stand, many = has[commit, full[one.tip]]
             found[commit] = _Verdict(one.state == readings.GO, one.ended, one.handed, one, stand == many)  # fmt: skip
-        elif any(2 * stand >= many for *_, x in some for stand, many in [has.get((commit, full[x.tip]), (0, 0))]):  # fmt: skip
+        elif any(2 * stand >= many if many else theirs[x.tip].issuperset(commits[commit].files) for *_, x in some for stand, many in [has.get((commit, full[x.tip]), (0, 0))]):  # fmt: skip
             unsure.add(commit)
     return found, unsure
 
@@ -160,12 +162,12 @@ def _waited(at: float, said: Sequence[_Verdict], changed: float, sure: bool) -> 
     if not all(one.yes for one in said):
         return row | {"reader": NO}
     last = max(said, key=lambda one: one.at)
-    handed = last.reading.handed if last.reading else min((one.handed for one in said if one.handed), default=0.0)  # fmt: skip
-    began = last.reading.began if last.reading else None
+    handed = last.handed if 0 < last.handed <= last.at else None
+    began = last.reading.began or None if last.reading else None
     ready = min(at, max(last.at, changed))
     return row | {
         "reader": YES,
-        "handed": handed if 0 < handed <= last.at else None,
+        "handed": handed,
         "began": began,
         "yes": last.at,
         "ready": ready,
@@ -192,25 +194,29 @@ def _wished(ticket: Row) -> Row:
     return {"at": at, "from": WORDS if found else OPENED, "words": said}
 
 
-def _tickets(keys: Collection[str]) -> tuple[dict[str, Row], str]:
-    """What Colophon has of them, and why it doesn't say it if it doesn't."""
+def _tickets(keys: Collection[str]) -> tuple[dict[str, Row], set[str]]:
+    """What Colophon has of them, and those whose text it doesn't say right now."""
     rows: dict[str, Row] = {}
+    mute = set[str]()
 
-    def asks(what: str) -> list[Row]:
-        return colophon_tickets.call(["issue", "list", what, "--all", "--json"]) or []
+    def asks[T](how: Callable[[str], T], what: str) -> T | None:
+        with suppress(HarnessError, LookupError, TypeError, OSError):
+            return how(what)
+        return None
 
-    try:
-        for some in batched(sorted(keys), _KEYS):
-            those = f"key IN ({', '.join(some)})"
-            # harness: allow-loop-io one round for each two hundred tickets
-            with ThreadPoolExecutor(8) as pool:
-                listed, said = pool.map(asks, (those, f"{those} AND description ~ \"owner's words\"")) if len(some) > 1 else ([], [])  # fmt: skip
-                worded = [row["key"] for row in said] if len(some) > 1 else some
-                rows |= {row["key"]: row for row in listed if row["key"] not in worded}
-                rows |= {row["key"]: row for row in pool.map(colophon_tickets.view_issue, worded) if row}  # fmt: skip
-    except HarnessError, LookupError, TypeError, OSError:
-        return rows, "Colophon doesn't say it right now"
-    return rows, ""
+    def listed(what: str) -> dict[str, Row]:
+        its: list[Row] = colophon_tickets.call(["issue", "list", what, "--all", "--json"]) or []  # fmt: skip
+        return {row["key"]: row for row in its}
+
+    for some in batched(sorted(keys), _KEYS):
+        those = f"key IN ({', '.join(some)})"
+        # harness: allow-loop-io one round for each two hundred tickets
+        with ThreadPoolExecutor(8) as pool:
+            has, worded = pool.map(partial(asks, listed), (those, f"{those} AND description ~ \"owner's words\""))  # fmt: skip
+            whole = dict(zip(worded or (), pool.map(partial(asks, colophon_tickets.view_issue), worded or ())))  # fmt: skip
+        rows |= (has or {}) | {key: row for key, row in whole.items() if row}
+        mute |= {*some} if has is None or worded is None else {key for key, row in whole.items() if not row}  # fmt: skip
+    return rows, mute
 
 
 def _heard(world: desk.World, its: Collection[str]) -> float:
@@ -242,7 +248,7 @@ def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callabl
         wanted = {one for its in by.values() for one in its}
         here = {id_: one for id_, one in ours.items() if one.repo == repo}
         verdicts, unsure = _said(state, root, there[0].old, brought, wanted, said, here, world.at)  # fmt: skip
-        more, short = _alike(root, commits, brought, wanted - verdicts.keys() - unsure, here.values())  # fmt: skip
+        more, short = _alike(root, there[-1].new, commits, brought, wanted - verdicts.keys() - unsure, here.values())  # fmt: skip
         verdicts, unsure = {**verdicts, **more}, unsure | short
         made = parity.history(root, {there[-1].new}, [there[0].old])[1]
         upto = _heard(world, {one.writer[0] for one in here.values()} | {one.who[0] for one in said})  # fmt: skip
@@ -279,15 +285,15 @@ def of(state: Path, world: desk.World, keys: Collection[str] = ()) -> dict[str, 
         for key, some in its.items():
             parts[key] += some
     asked = {*keys} or {*parts}
-    rows, why = _tickets(asked)
+    rows, mute = _tickets(asked)
     found: dict[str, Row] = {}
     for key in sorted(asked):
         row = rows.get(key)
-        wish = _wished(row) if row else {"at": None, "from": "", "words": ""}
+        wish = _wished(row) if row and key not in mute else {"at": None, "from": "", "words": ""}  # fmt: skip
         its = sorted(parts[key], key=lambda one: one["live"])
         for one in its:
             one["after_h"] = _hours(one["live"] - wish["at"] if wish["at"] else None)
-        found[key] = {"ticket": key, "name": row["summary"] if row else "", "wish": wish, "parts": its, "known": known, "gaps": gaps, "unsure": "" if row else why or "Colophon has no such ticket"}  # fmt: skip
+        found[key] = {"ticket": key, "name": row["summary"] if row else "", "wish": wish, "parts": its, "known": known, "gaps": gaps, "unsure": MUTE if key in mute else "" if row else NONE}  # fmt: skip
     return found
 
 
@@ -305,7 +311,7 @@ def lines(row: Row) -> list[str]:
             some = f" (a reader's yes for {one['read']} of its {one['commits']} commits)" if one["read"] < one["commits"] else ""  # fmt: skip
             return f"it only waited {one['release_h']} h for the release, {reader}{some}"  # fmt: skip
         return {
-            NO: "a reader found something in it, and no yes came before it went live",
+            NO: "a reader found something in it, and hadn't taken that back when it went live",
             NOBODY: "nobody read it before it went live",
             UNKNOWN: "whether a reader said yes isn't known",
         }[one["reader"]]
