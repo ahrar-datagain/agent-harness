@@ -100,6 +100,10 @@ class Plan(NamedTuple):
     line: str = ""
     limit_s: int = 1800
     aside: tuple[str, ...] = ()
+    staging: str = ""
+    repositories: tuple[str, ...] = ()
+    promotion: str = "manual"
+    via: str = ""
 
 
 class Unseen(HarnessError):
@@ -165,9 +169,12 @@ def read(table: Mapping[str, Any]) -> Plan:
         "on",
         "line",
         "limit",
+        "staging",
+        "promotion",
+        "via",
     )
     for key, value in table.items():
-        if key == "aside":
+        if key in ("aside", "repositories"):
             if not isinstance(value, list) or not all(isinstance(x, str) and x for x in cast(list[object], value)):
                 raise _wrong(key, "expected_a_list_of_paths")
         elif key not in texts:
@@ -182,7 +189,14 @@ def read(table: Mapping[str, Any]) -> Plan:
         raise _wrong("limit", "expected_a_time_such_as_30m")
     said = {key: str(table[key]) for key in texts if key in table and key != "limit"}
     seconds = int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
-    return Plan(**{**said, "yes": yes}, limit_s=seconds, aside=tuple(table.get("aside", ())))
+    how = Plan(**{**said, "yes": yes}, limit_s=seconds, aside=tuple(table.get("aside", ())), repositories=tuple(table.get("repositories", ())))
+    if "promotion" in table and not how.staging or how.promotion not in ("manual", "predict", "automatic"):
+        raise _wrong("promotion", "expected_manual_predict_or_automatic_with_staging")
+    if bool(how.staging) != bool(how.repositories) or how.staging and not all((how.put, how.seen, how.back, how.look, how.check, how.line)):
+        raise _wrong("staging", "expected_repositories_line_check_put_seen_back_look")
+    if how.via and (how.staging or how.put or how.seen or not how.line):
+        raise _wrong("via", "expected_only_a_line_and_no_deployment")
+    return how
 
 
 def plan(root: Path) -> Plan:
@@ -287,6 +301,8 @@ def places(root: Path, how: Plan, log: Path) -> Seen:
 
 
 def seen(root: Path) -> str:
+    if plan(root).staging:
+        raise Unseen("live_staging", "Only an exact release identifies the running version.")
     folder = store(paths.resolve(), root).parent
     log = folder / f"asked-{token_hex(3)}.log"
     try:
@@ -530,9 +546,9 @@ def _there(command: str, at: Path) -> bool:
     return asked.returncode == 0
 
 
-def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
+def first(root: Path, how: Plan, old: str, new: str, log: Path, *, source_only: bool = False) -> list[str]:
     wrong = list[str]()
-    for name in ("put", "seen", "back", "check"):
+    for name in () if source_only or how.via else ("put", "seen", "back", "check"):
         command = getattr(how, name)
         if not command and name in ("put", "seen"):
             wrong.append(f"`{name}` is missing in [live].")
@@ -657,6 +673,8 @@ class Go:
     def all(self) -> list[Run]:
         from harness_core import live_setup
 
+        if self.how.staging or self.how.via:
+            raise Unseen("live_staging", "Use the complete release at its staging repository.")
         if not live_setup.permitted(self.config, self.root, self.how):
             raise Unseen("live_setup", live_setup.WAIT)
         done = list[Run]()
@@ -1273,7 +1291,7 @@ def hears(state: Path, now: float) -> None:
 
 
 def goes_by_itself(how: Plan) -> bool:
-    return bool(how.put and how.seen) or how.line.startswith(REMOTE)
+    return not (how.staging or how.via) and (bool(how.put and how.seen) or how.line.startswith(REMOTE))
 
 
 def _goes_live(root: Path) -> Plan | None:

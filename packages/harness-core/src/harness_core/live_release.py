@@ -1,0 +1,138 @@
+import json
+import re
+import time
+from collections.abc import Mapping
+from dataclasses import asdict
+from typing import Any, NamedTuple, cast
+
+from harness_core import calm_git, files, landing, live, live_setup, own_changes, ways, who_read, workspace_policy
+from harness_core.promotion import Release, Version
+
+type Row = dict[str, Any]
+
+
+def require(ok: object, reason: str) -> None:
+    if not ok:
+        raise live.Unseen("live_release", reason)
+
+
+def strings(row: Row, key: str, count: int) -> Version:
+    values: list[str] = row.get(key, [])
+    require(isinstance(row.get(key), list) and len(values) == count and all(type(x) is str and x for x in values), f"Expected {count} entries in {key}.")
+    return tuple(values)
+
+
+def document(text: str) -> Row:
+    try:
+        result = json.loads(text)
+    except ValueError:
+        result = None
+    require(isinstance(result, dict), "Expected one JSON object.")
+    return cast(Row, result)
+
+
+def release(row: Row, count: int) -> Release:
+    require(type(row.get("name")) is str, "The release has no name.")
+    one = Release(row["name"], strings(row, "commits", count), strings(row, "artifacts", count))
+    require(one.whole(), "Every part needs its full commit and artifact digest.")
+    return one
+
+
+class Decision(NamedTuple):
+    approved: bool
+    held: bool
+    refused: bool
+
+
+class Project:
+    def __init__(self, go: live.Go) -> None:
+        self.go, self.how, self.config = go, go.how, go.config
+        self.roots = tuple((go.root / x).resolve() for x in go.how.repositories)
+        self.count = len(self.roots)
+        self.tasks = ways.plan(workspace_policy.load_section(go.root, "ways"))
+        self.log = go.folder / "staging.log"
+        self.file = go.folder / "prepared.json"
+        require(self.roots and self.roots[0] == go.root and len(set(self.roots)) == self.count, "List each repository once, starting with this one.")
+        self.ids = tuple(map(own_changes.identity, self.roots))
+        require(all(self.ids) and len(set(self.ids)) == self.count, "Every repository must have its own history.")
+        require(self.tasks.build and self.tasks.ways and self.how.check, "Set check, build and the everyday ways.")
+        require(live_setup.permitted(go.config, go.root, go.how), live_setup.WAIT)
+
+    def manifest(self) -> tuple[str, Version, bool]:
+        try:
+            row = document((self.go.root / self.how.staging).read_text())
+        except OSError as exc:
+            raise live.Unseen("live_manifest", "Cannot read the staging release.") from exc
+        name = row.get("name")
+        pins = strings(row, "commits", self.count)
+        require(type(name) is str and name.strip() and all(re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", x) for x in pins), "Name a release and its full commits.")
+        return str(name), pins, row.get("reversible") is True
+
+    def votes(self, its: landing.Said, bases: Version, pins: Version) -> Decision:
+        state, now = self.config.state, time.time()
+        approved, refused, held = True, False, bool(its.world.trouble or its.silent)
+        for root, base, pin in zip(self.roots, bases, pins, strict=True):
+            since = live.between(root, base, pin)
+            words = its.verdicts({pin})
+            answers = who_read.answers(state, root, [*since, base], [], words, now, lets_in=True, answered=its.reads.answered())
+            refused |= any(x.state in (who_read.NO, who_read.LOOK) for x in answers.values())
+            approved &= all(answers[x].state == who_read.YES or len(one.parents) == 2 and not one.files for x, one in since.items())
+            lands = landing.Lands(self.config, root)
+            lines = [x for x in its.world.lines if x.tip in answers and x.ready]
+            held |= bool(lands.held(its, landing.Piece(pin, lines)))
+        return Decision(approved and not refused, held, refused)
+
+    def current(self) -> landing.Said:
+        who_read.hears(self.config.state, time.time())
+        return landing.said(self.config.state, time.time())
+
+    def command(self, cmd: str, env: Mapping[str, str]) -> live.Said:
+        return live.call(cmd, self.go.root, env, self.how.limit_s, self.log)
+
+    def policy(self) -> str:
+        return (self.go.folder / "allowed").read_text()
+
+    def prepare(self, bases: Version) -> tuple[Release, bool]:
+        name, pins, safe = self.manifest()
+        decision = self.votes(self.current(), bases, pins)
+        require(decision.approved and not decision.held, "Approval is missing, refused or on hold.")
+        for root, base, pin in zip(self.roots, bases, pins, strict=True):
+            how = live.plan(root)
+            if root != self.go.root:
+                require(how.via and (root / how.via).resolve() == self.go.root, "Each member must name this release repository in [live].via.")
+            line = how.line
+            require(calm_git.look(root, "merge-base", base, pin, missing=True).decode().strip() == base, "The release would remove a commit.")
+            require(calm_git.look(root, "merge-base", pin, line, missing=True).decode().strip() == pin, "The commit has not landed.")
+            wrong = live.first(root, how, base, pin, self.log, source_only=root != self.go.root)
+            require(not wrong, " ".join(wrong))
+        env = {"COMMITS": json.dumps(pins), "RELEASE": name}
+        require(self.command(self.how.check, env).code == 0, "Required checks did not pass.")
+        if self.file.exists():
+            stored = document(self.file.read_text())
+            old = release(stored, self.count)
+            if old.name == name and stored.get("policy") == self.policy():
+                require(old.commits == pins, "The same release name was used for different commits.")
+                return old, safe
+        built = self.command(self.tasks.build, env)
+        require(built.code == 0, "The build failed.")
+        full = release(document(built.text), self.count)
+        require((full.name, full.commits) == (name, pins), "Build output belongs to another release.")
+        files.atomic_write(self.file, json.dumps(asdict(full) | {"policy": self.policy()}).encode())
+        return full, safe
+
+    def seen(self, target: str) -> tuple[Release, str, str, str]:
+        said = live.call(self.how.seen, self.go.root, {"TARGET": target}, live.SEEN_S, self.log)
+        require(said.code == 0, f"Cannot see {target}.")
+        row = document(said.text)
+        require(row.get("target") == target and isinstance(row.get("release"), dict), f"Expected a full {target} observation.")
+        require(all(type(row.get(k)) is str and row[k].strip() for k in ("operation", "status", "epoch")), "Missing operation, status or health period.")
+        return release(row["release"], self.count), row["operation"], row["status"], row["epoch"]
+
+    def preview(self, build: bool) -> Row:
+        observed, operation, status, _ = self.seen("production")
+        require(status == "ok", "Production is not confirmed.")
+        result: Row = {"production": asdict(observed), "operation": operation}
+        if build:
+            with files.exclusive_lock(self.go.folder / "one.lock", timeout_s=0):
+                result["prepared"] = asdict(self.prepare(observed.commits)[0])
+        return result

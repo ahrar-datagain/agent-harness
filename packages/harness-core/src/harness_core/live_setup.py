@@ -47,7 +47,7 @@ def look(config: paths.HarnessPaths, world: desk.World, roots: Mapping[str, Path
         if not (ready := repos & finished & roots.keys()):
             continue
         with suppress(HarnessError, OSError):
-            if any((how := live.plan(roots[x])).put and how.seen for x in repos & roots.keys()):
+            if any((how := live.plan(roots[x])).put and how.seen and not how.staging for x in repos & roots.keys()):
                 continue
             repo = min(repos)
             needed[repo] = (repos, roots[min(ready)].name)
@@ -76,7 +76,10 @@ def _approval(root: Path, how: live.Plan, repo: str, lead: Address, notice: tupl
     tasks = workspace_policy.load_section(root, "ways")
     if not all((how.put, how.seen, how.look, how.back)) or not ways.plan(tasks).ways:
         raise live.Unseen("live_incomplete", "Set put, seen, look and back in [live] and at least one everyday task in [ways].")
-    data = json.dumps([repo, lead, notice, how, tasks], sort_keys=True).encode()
+    members = tuple(own_changes.identity((root / x).resolve()) for x in how.repositories)
+    if how.staging and (not ways.plan(tasks).build or not all(members) or len(set(members)) != len(members) or members[0] != repo):
+        raise live.Unseen("live_scope", "Set a build and list each repository once, starting with this one.")
+    data = json.dumps([repo, lead, notice, how, tasks, members], sort_keys=True).encode()
     return "live.allow." + hashlib.sha256(data).hexdigest()
 
 
@@ -110,17 +113,17 @@ def allow(config: paths.HarnessPaths, root: Path) -> None:
 
 def permitted(config: paths.HarnessPaths, root: Path, how: live.Plan, world: desk.World | None = None) -> bool:
     state = config.state
-    if not how.put and not how.seen or not _record(state).exists() and not how.on:
+    if not how.put and not how.seen or not _record(state).exists() and not how.on and not how.staging:
         return True
     repo = own_changes.identity(root)
     notice = _notices(state).get(repo)
-    if not notice and not how.on:
+    if not notice and not how.on and not how.staging:
         return True
     world = world or desk.world(state, threads.machine())
     if not notice:
         remote = _notice(world, repo)
         if not remote:
-            return not world.trouble
+            return not world.trouble and not how.staging
         notice = remote[1]
     lead = world.now((desk.PART, repo))
     if world.trouble or not desk.is_thread(lead):

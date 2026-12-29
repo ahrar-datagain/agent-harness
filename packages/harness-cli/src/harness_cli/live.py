@@ -29,6 +29,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace", type=Path, default=Path())
     parser.add_argument("--json", action="store_true")
     those = parser.add_subparsers(dest="action")
+    those.add_parser("prepare", help="Check and build the complete staging release without sending it.")
     those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")
@@ -79,6 +80,25 @@ def run(argv: Sequence[str]) -> int:
     if not live_setup.permitted(config, root, live.plan(root)):
         print(json.dumps({"live": None, "wait": live_setup.WAIT}) if args.json else live_setup.WAIT)
         return 1 if args.action else 0
+    how = live.plan(root)
+    if how.via:
+        print(f"This repository goes out through {how.via}.")
+        return 1 if args.action else 0
+    if how.staging:
+        from harness_core.live_release import Project
+
+        if args.action not in (None, "prepare") or not live.mine(config, how):
+            print("Use `harness live prepare` on the release machine.", file=sys.stderr)
+            return 1
+        try:
+            view = Project(live.Go(root, _me())).preview(bool(args.action))
+        except live.Unseen as exc:
+            print(exc.said, file=sys.stderr)
+            return 1
+        print(json.dumps(view, indent=1))
+        return 0
+    if args.action == "prepare":
+        parser.error("prepare requires staging settings")
     if args.action == "go":
         return _go(
             config,
