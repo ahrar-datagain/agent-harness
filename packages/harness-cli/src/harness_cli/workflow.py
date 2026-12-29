@@ -25,6 +25,7 @@ from harness_core import (
     radar,
     receipts,
     screen,
+    start_provider,
     ui_proof,
     walks,
     work,
@@ -516,7 +517,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness consult",
-        description="Pick an available reviewer target (`delegate_task` JSON) and emit an architecture-grounded, context-rich review or second-opinion brief.",
+        description="Pick an available reviewer and prepare a review or second-opinion brief for a visible T3 thread. Use --json for the full brief.",
     )
     cli.add_argument(
         "paths",
@@ -652,9 +653,16 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             aff = [str(r["route"]) for r in cast(list[dict[str, Any]], vp["affected_routes"]) if not r.get("dynamic")]
             if aff:
                 print(f"  [visual] Affected bare default route(s) without fresh visual proof: {', '.join(aff[:5])}")
-        print("  delegate_task target:")
-        for ln in json.dumps(sel["target"], indent=2).splitlines():
-            print(f"    {ln}")
+        if packet["ok"]:
+            if packet["mode"] == "review":
+                print("  Hand in finished work with `harness desk say --ready` for the planned review.")
+            print("  To ask directly, open a visible T3 thread with `t3_thread_launch`.")
+            print("  Name the role, subject and work item in `title`. Use `brief` from --json as `message` and set `notifyOnCompletion=true`.")
+            print("  modelSelection:")
+            for ln in json.dumps(start_provider.model(sel["target"]), indent=2).splitlines():
+                print(f"    {ln}")
+        else:
+            print(f"  {packet['brief']}")
         if packet["targets"]:
             print(f"  Included {len(packet['targets'])} target path(s) + full read-only codebase access ({ctx.get('workspace_root', ws)}).")
     return 0 if packet["ok"] else 3
@@ -755,7 +763,7 @@ def run_ui(argv: Sequence[str]) -> int:
         "publish",
         parents=[sub_common],
         allow_abbrev=False,
-        help="Put a finished walk on Colophon, read every file back and say which may be deleted here.",
+        help="Put a finished walk on Colophon and read every file back.",
     )
     pub_p.add_argument("folder", type=Path, nargs="?", help="The walk: an index.html and files.")
     pub_p.add_argument("--subject", default="", help="Its address for good, without a date.")

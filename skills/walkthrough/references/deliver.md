@@ -14,14 +14,14 @@ the recording time. For other recordings supply an offset-aware timestamp
 from the actual capture record. Example inputs here are fictional.
 
 ```sh
-python3 -I -B scripts/delivery.py title --workflow "Export" --environment QA --started "2026-12-14T09:30:12+00:00" --zone UTC --role "Editor" --role "Reviewer"
+python3 -I -B scripts/delivery.py title --workflow "Export" --environment "Example A" --started "2026-12-14T09:30:12+00:00" --zone UTC --role "Editor" --role "Reviewer"
 ```
 
 The example prints two lines:
 
 ```text
-Title on the page: Export walk 14 Dec 2026 09-30-12 UTC — Editor + Reviewer [QA]
-Name of the file: export-walk-14-dec-2026-09-30-12-utc-editor-reviewer-qa.mp4
+Title on the page: Export walk 14 Dec 2026 09-30-12 UTC — Editor + Reviewer [Example A]
+Name of the file: export-walk-14-dec-2026-09-30-12-utc-editor-reviewer-example-a.mp4
 ```
 
 Write the title above the recording on the page, and call the file by its
@@ -44,9 +44,14 @@ Never substitute a gallery of clips for a full walk.
 - Keep raw logs, traces, OCR, internal reports and intermediate frames out.
   Keep technical analysis separate from team videos. Preserve earlier versions.
 - Check the uploaded copy. Give the user the verified links and a short issue
-  summary. Remove only the staging files this run owns after verification and
-  according to the approved retention policy. Protect an unmatched original in
-  the permitted durable location. Report any hold and the next safe action.
+  summary. Protect an unmatched original in the permitted durable location.
+  Report any hold and the next safe action.
+- Leave every picture and video in place, even after publication. Never delete
+  a folder that contains them. T3 threads need the original paths. Only the
+  cleanup program may remove temporary media, and only after 14 days.
+- On any error, delete nothing. After verifying all required uploads, remove
+  only this run's disposable non-media staging files and only as the approved
+  retention policy permits.
 
 Pin a defect to the exact version of the file and to its millisecond range.
 
@@ -82,9 +87,9 @@ harness ui publish FOLDER --subject NAME
    `--anyone-with-the-link-can-open-it`, `--pictures-show-data-of "WHOSE"` and
    `--every-picture-looked-at-by "WHO"`. WHO really looked at every picture.
    Such a page has no e-mail address and no private name but those in WHOSE.
-4. `Link:` is the address to hand on. `May be deleted here:` lists the local
-   files whose bytes came back. Delete only those, never on “Sent” or “Read
-   back” alone. If the walk goes to Drive too, check that upload first.
+4. Hand on `Link:` after all checks pass. For cleanup, consider only non-media
+   files the command explicitly lists as safe to delete. Neither “Sent” nor
+   “Read back” is enough. If the walk goes to Drive too, check that upload first.
 5. `NOT FINISHED`: the walk may be there or still arrive. Delete nothing. Run
    the same line again.
 6. `NOT SENT`: nothing left. Mend what the message names and run it again.

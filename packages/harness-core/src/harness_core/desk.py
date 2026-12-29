@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 WORD: Final = "word"
 STUCK: Final = "stuck"
+NO_READER: Final = "No reader has begun for an hour."
 DONT: Final = "dont"
 PART: Final = "part"
 PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and the settings of T3"}
@@ -109,7 +110,6 @@ CREATE TABLE IF NOT EXISTS desk_told(
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_heirs(old TEXT PRIMARY KEY, new TEXT NOT NULL, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_led(thread TEXT PRIMARY KEY, lead TEXT NOT NULL, at REAL NOT NULL) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS desk_due(key TEXT PRIMARY KEY, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_began(thread TEXT PRIMARY KEY, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_past(
   at REAL NOT NULL, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, kind TEXT NOT NULL
@@ -382,6 +382,8 @@ class World:
         if ask.kind in _STILL:
             return self._wanted(ask)
         line = self.newest.get((self.now(ask.sender), ask.unit))
+        if ask.kind == STUCK and ask.text == NO_READER and line:
+            return line.ready and ask.at >= line.at and not self.dealt(line) and line.tip not in self.verdicts
         if not line or not line.ready or not (end := self.dealt(line)):
             return True
         if self.mark(line.key).said not in (LIVE, LANDED):
@@ -495,8 +497,8 @@ def store(state: Path) -> Path:
 
 
 @contextmanager
-def writing(state: Path, wait: float = 5, also: str = "") -> Generator[sqlite3.Connection]:
-    with migration_view.writing(state, store(state), wait, also=_DDL + also) as db:
+def writing(state: Path, wait: float = 5, also: str = "", reads: bool = False) -> Generator[sqlite3.Connection]:
+    with migration_view.writing(state, store(state), wait, _DDL + also, reads) as db:
         yield db
 
 
@@ -1249,8 +1251,27 @@ def held(world_: World, who: Address) -> str:
     return f"{when}, and reads it once they go on. So send nothing."
 
 
+ROLES: Final = {"writer", "reviewer", "captain", "lead"}
+
+
+def heading(title: str) -> str:
+    head, _, rest = title.partition(" · ")
+    role = head.casefold()
+    if role not in ROLES or not rest.strip():
+        return head
+    parts = rest.split(" · ")
+    if role == "reviewer" and " · round " in rest:
+        subject = rest.partition(" · round ")[0].split(" · ")
+        if len(subject) > 1 and threads.TICKET.fullmatch(subject[-1]):
+            subject.pop()
+        return next((part for part in subject if part.isupper()), subject[-1])
+    if role == "writer":
+        return next((part for part in parts if part.isupper()), parts[0])
+    return parts[0]
+
+
 def unit_of(title: str) -> str:
-    short = title.split(" · ")[0].split(", ")[0].split(": ")[0].strip()
+    short = heading(title).split(", ")[0].split(": ")[0].strip()
     return threads.one_line(short, 60)
 
 
@@ -1522,22 +1543,23 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         if x.ready and x.tip and waiting and (sure or mark.over >= x.at or found.read(x)):
             for id_ in [its.said] if its.said else found.repos.get(found.now(x.sender)) or all_:
                 waits[id_][x.short] = x
-    now_: Row = {}
-    gone: list[str] = []
-    for git, about in repos.items():
+
+    def one(git: str, about: Row) -> tuple[list[list[str]], list[str]]:
         mine, part = waits.get(about["id"], {}), f"live.{about['id'][:16]}."
         said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None
-        gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
+        gone = [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
         came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
         begins = lands.get(about["id"], {}).get("since", math.inf)
-        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]], sorted(mine)]
+        heads = [*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]]
         at, known = seen.get(git, ([], []))
-        new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]
+        checked = mine.keys() & set(known) if at == heads else set[str]()
+        new = sorted((x for id_, x in mine.items() if id_ not in checked), key=lambda x: x.when, reverse=True)[:40]
+        result = [heads, sorted(checked | {x.short for x in new})]
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}
         if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):
-            continue
+            return result, gone
         itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}
         said_new = {x for x in full if found.mark(_itself(x)).said}
         squashed = [oid for oid in full.values() if came.get(oid)]
@@ -1558,6 +1580,18 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             if said and said != before and (when >= mark.seen if before else said != BACK):
                 rows.append((x.key, when, x.at, said, now))
         _set(state, rows)
+        return result, gone
+
+    now_: Row = {git: seen[git] for git in repos if git in seen}
+    gone: list[str] = []
+    order = sorted(repos, key=lambda git: (git < seen.get("next", ""), git))
+    for git in order:
+        try:
+            now_[git], closed = one(git, repos[git])
+        except (*neighbours.broken(), TypeError, LookupError):
+            now_["next"] = order[1] if git == order[0] and len(order) > 1 else git
+            break
+        gone.extend(closed)
     if gone:
         with writing(state) as db:
             db.execute("UPDATE desk_asks SET over = ? WHERE id IN (SELECT value FROM json_each(?))", (now, json.dumps(gone)))
@@ -1637,16 +1671,16 @@ class _Shown:
     def tell(self, thread: str, what: Collection[str]) -> None:
         self.told += [(thread, one) for one in what]
 
-    def write(self, state: Path, now: float, wait: float = 5) -> None:
+    def write(self, state: Path, now: float, wait: float = 5, text: str = "") -> None:
         if not self.rows and not self.told:
             return
-        with writing(state, wait) as db:
+        with writing(state, wait, reads=bool(text)) as db:
             if self.rows:
                 _put(db, self.rows)
                 add = "INSERT OR IGNORE INTO desk_began(thread, at) VALUES(?, ?)"
                 db.executemany(add, [(lead, now) for lead in self.began])
             _tell(db, self.told, now)
-        if self.rows:
+        if self.rows and not (text and migration_view.later is not None):
             with suppress(migration_view.Late):
                 spread(state, now)
 
@@ -1966,6 +2000,20 @@ def message(world_: World, to: Address, text: str) -> str:
     return f'`t3_thread_send({there}threadId="{to[1]}", mode="auto", message={json.dumps(text, ensure_ascii=False)})`'
 
 
+def answer_comes(world_: World, ask: Ask, text: str) -> str:
+    from harness_core import who_hears
+
+    to = world_.now(ask.sender)
+    if why := held(world_, to):
+        return f"{ask.unit} {why}"
+    if state_of(world_, to) in WORKS:
+        return f"{ask.unit} reads it at their next step."
+    if who_hears.reach(world_, to, returning=True).how == who_hears.WAKE:
+        return f"{ask.unit} rests and gets it as a message now. Send nothing."
+    call = message(world_, to, f'To "{ask.text}": {text}')
+    return f"{ask.unit} rests. This brings it to them: {call}"
+
+
 def lead_of(state: Path, world_: World, mine: Address) -> tuple[str, Address | None]:
     from harness_core import who_hears
 
@@ -2174,7 +2222,36 @@ def _for_lead(
         lead[1],
         [*["quiet"] * bool(first), *["open"] * any(ask.id in again for ask in new)],
     )
+    out += who_joins(state, found, lead, first, now, space - sum(len(t) + 1 for t in out))
     return [HEAD, *out, said_once.once(_ALL)]
+
+
+def who_joins(state: Path, world: World, lead: Address, lines: Collection[Line], now: float, room: float = math.inf) -> list[str]:
+    hint = "This project doesn't land by itself. Whoever leads it joins it after the checks on a clean export, and only the active lead pushes."
+    repos = list[Collection[str]]()
+    for x in lines:
+        if x.ready:
+            if repo := repo_of(world, x):
+                repos.append((repo,))
+            else:
+                who = threads.follow(world.moves, x.sender)
+                known = world.repos.get(who) or world.origins.get(who, ("", ()))[1]
+                repos.append(known or world.repos.get(world.now(x.lead)) or world.repos.get(lead, ()))
+    if repos and room > len(hint):
+        from harness_core import live, older
+
+        with suppress(*neighbours.broken(), LookupError):
+            roots = older.repositories(state)
+            manual = set[str]()
+            for r in set(chain.from_iterable(repos)) & roots.keys():
+                with suppress(*neighbours.broken()):
+                    if (roots[r] / ".git").exists() and not live.plan(roots[r]).line:
+                        manual.add(r)
+            if any(group and manual.issuperset(group) for group in repos):
+                with writing(state, HOOK_S) as db:
+                    ask = "INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'who joins', ?)"
+                    return [hint] if db.execute(ask, (lead[1], now)).rowcount else []
+    return []
 
 
 def tell(state: Path, thread: str, what: Collection[str], now: float, over: str = "") -> None:
@@ -2197,26 +2274,36 @@ def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float)
     db.execute("DELETE FROM desk_told WHERE at < ?", (now - PAST_S - KEPT_S,))
 
 
-def _for_sender(state: Path, world_: World, mine: Address, room: int, done: _Shown) -> list[str]:
+ANSWERED: Final = "answered:"
+
+
+def unread_answers(state: Path, world_: World, mine: Address) -> list[tuple[str, str]]:
+    from harness_core import who_hears
+
     _, asks = world_.said_by(mine)
     if not asks:
         return []
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT what FROM desk_told WHERE thread = ?"
-        told = {row[0] for row in db.execute(ask, (mine[1],))} if db else set[str]()
-    texts: list[tuple[str, str]] = []
+        ask = "SELECT what, at FROM desk_told WHERE thread = ?"
+        told: dict[str, float] = dict(db.execute(ask, (mine[1],))) if db else {}
+    now = time.time()
+    if now - told.get("tried:woke", 0) < who_hears.AGAIN_S:
+        return []
+    texts: dict[str, tuple[str, float]] = {}
     for one in asks:
         mark = world_.mark(one.id)
         wrote = world_.heard.get((mine[1], world_.now(one.lead)), 0) > one.when
         if mark.over >= one.at:
             said = f'Your lead has answered "{one.text}": {mark.said or "settled"}'
-            texts.append((f"answered:{one.id}", said))
+            texts[ANSWERED + one.id] = said, one.when
         elif wrote and world_.open(one):
             said = f'Your lead has written to you since you said "{one.text}". If that settles it: `harness desk close {one.id}`.'
-            texts.append((f"wrote:{one.id}", said))
-    out, names = _fits([one for one in texts if one[0] not in told], room)
-    done.tell(mine[1], names)
-    return out
+            texts[f"wrote:{one.id}"] = said, one.when
+    new = {x: texts[x] for x in texts if x not in told and f"woke:{x}" not in told}
+    if had := came(mine[1], dict(new.values())):
+        keys = [key for key, (said, _) in new.items() if said in had]
+        who_hears.claimed(state, mine[1], "woke", keys, now)
+    return [(key, said) for key, (said, _) in new.items() if said not in had]
 
 
 def brings(unit: str, ready: bool, text: str, short: str, details: Collection[str] = ()) -> str:
@@ -2284,12 +2371,14 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     else:
         out = _for_lead(state, found, mine, now, begins, room, done)
         left = room - sum(len(text) + 1 for text in out)
-        out += _for_sender(state, found, mine, left, done)
+        mine_, names = _fits(unread_answers(state, found, mine), left)
+        done.tell(thread, names)
+        out += mine_
         if begins:
             left = room - sum(len(text) + 1 for text in out)
             out += _blind(state, found, mine, now, left, done)
-    done.write(state, now, HOOK_S)
-    return "\n".join(out)
+    done.write(state, now, HOOK_S, text := "\n".join(out))
+    return text
 
 
 def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
@@ -2303,12 +2392,17 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     ]
     if not asks:
         return ""
-    known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
+    from harness_core import leading
+
+    known = {who: unit_of(title) for who, (title, _) in found.titles.items() if not leading.reads(who, title)}
     whose = dict[str, set[Address]]()
     for x in asks:
+        if x.unit.casefold() in ROLES:
+            whose[x.id] = {found.now(x.sender)}
+            continue
         near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}
         whose[x.id] = {who for who, unit in known.items() if unit == x.unit and near & {*found.repos.get(who, ())}}
-        if not whose[x.id] and known.get(found.now(x.sender), x.unit) != x.unit:
+        if not whose[x.id] and known.get(found.now(x.sender)) != x.unit:
             whose[x.id] = {found.now(x.lead)}
     if not (asks := [x for x in asks if whose[x.id]]):
         return ""
@@ -2345,5 +2439,5 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     looked = {f"looked:{x.id}" for x in asks if not (closed or unread) and not made & whose[x.id]} - told
     done.tell(thread, [*names, *looked])
     with suppress(sqlite3.Error, OSError, HarnessError):
-        done.write(state, now, HOOK_S)
+        done.write(state, now, HOOK_S, "\n".join(said))
     return "\n".join(said)

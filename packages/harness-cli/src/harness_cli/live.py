@@ -18,8 +18,7 @@ seen = "curl -fsS https://example.org/version"    # prints the commit that is li
 back = "git push -f REMOTE $LIVE:refs/heads/main"       # $LIVE is what was there before
 look = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
 yes  = "nobody"                                   # or "lead" or "person"
-
-More: docs/live.md of the harness."""
+"""
 
 
 def _parser() -> argparse.ArgumentParser:

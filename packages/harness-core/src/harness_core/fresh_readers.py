@@ -8,6 +8,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -18,6 +19,7 @@ from harness_core import (
     goes_on,
     handed,
     kept_messages,
+    landing,
     migration_view,
     move_t3,
     neighbours,
@@ -26,7 +28,6 @@ from harness_core import (
     places,
     reading_order,
     readings,
-    stopped,
     t3_runs,
     threads,
     who_hears,
@@ -109,7 +110,7 @@ def _hands(state: Path, where: str, *more: object) -> list[Hand]:
 
 
 def _notes(state: Path, hand: Hand, **new: object) -> Hand:
-    raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes") else value for key, value in new.items()}
+    raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes", "about") else value for key, value in new.items()}
     if new.get("next") == {}:
         raw["next"] = ""
     with readings.writing(state) as db:
@@ -129,9 +130,11 @@ def keeps(
     models: Sequence[Sequence[object]],
     now: float,
     ticket: str = "",
+    merged: Collection[str] = (),
 ) -> None:
     about = {
         "said": now,
+        "merged": sorted(merged),
         "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
         "provider": readings.thread_provider(mine[1], now),
         "models": models,
@@ -146,7 +149,8 @@ def keeps(
         )
         db.execute(
             """INSERT INTO reading_hands(thread, tip, unit, lead, at, about) VALUES(?, ?, ?, ?, ?, ?)
-               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead, about = excluded.about, over = 0, due = 0""",
+               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead,
+                 about = json_set(excluded.about, '$.order', reading_hands.about -> '$.order'), over = 0, due = 0""",
             (mine[1], piece.tip, unit, "\t".join(lead), now, json.dumps(about)),
         )
         db.execute("DELETE FROM reading_hands WHERE at < ?", (now - KEPT_S,))
@@ -165,15 +169,18 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Call
     if models is None:
         from harness_core import consult
 
-        policy = consult.load_policy(_piece(hand).folder)
-        levels = {(x.providerInstanceId, x.model, x.line.lower()): [x.effort, x.options] for x in policy.allowed_models}
-        models = [[*spec, *levels[tuple(spec[:3])]] for spec in about["may"] if tuple(spec[:3]) in levels]
-    avoid = {(machine, who) for machine, who, until, _ in hand.avoid if not machine or now < until <= now + AGAIN_S}
-    avoid.update(
-        (one.reader[0], one.target["providerInstanceId"])
-        for one in its.readings
-        if one.state == VOID and one.why == readings.FULL and now - one.ended < AGAIN_S
-    )
+        folder = _piece(hand).folder
+        if not folder.is_dir():
+            models = [[*spec, None, dict[str, Any]()] for spec in about["may"]]
+        else:
+            levels = {(x.providerInstanceId, x.model, x.line.lower()): [x.effort, x.options] for x in consult.load_policy(folder).allowed_models}
+            models = [[*spec, *levels[tuple(spec[:3])]] for spec in about["may"] if tuple(spec[:3]) in levels]
+    full = ((one.reader[0], one.target["providerInstanceId"], one.until, one.ended) for one in its.readings if one.state == VOID and one.why == readings.FULL)
+    avoid: dict[tuple[str, str], float] = {}
+    for machine, who, until, at in chain(hand.avoid, full):
+        if not machine or not until or until > now:
+            key = machine, who
+            avoid[key] = max(avoid.get(key, 0), now if until else at)
 
     def place(prefer: Row, barred: set[str]) -> Place:
         return places.reader(
@@ -211,7 +218,7 @@ _MESSAGES: Final = "orchestration_v2_projection_messages"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _SHAPE: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT") | {"ordinal": "INTEGER"},
-    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json"), "TEXT"),
+    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json", "run_id"), "TEXT"),
     _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "payload_json"), "TEXT"),
 }
 _BY: Final = {
@@ -220,7 +227,7 @@ _BY: Final = {
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
 }
 _TURNS: Final = f"""
-    SELECT r.status, json_extract(r.payload_json, '$.startedAt', '$.completedAt'),
+    SELECT r.status, json_array(json_extract(r.payload_json, '$.startedAt'), json_extract(r.payload_json, '$.completedAt'), r.run_id),
            CASE WHEN coalesce(json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
                               json_extract(r.payload_json, '$.restartContinuationOfRunId')) IS NULL
                 THEN instr(coalesce(json_extract(m.payload_json, '$.text'), ''), ?2) BETWEEN 1 AND ?3 END
@@ -229,16 +236,15 @@ _TURNS: Final = f"""
      WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 20
 """
 _ANSWER: Final = f"""
-    SELECT json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
-     WHERE m.thread_id = ? AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1
+    SELECT m.run_id, json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
+     WHERE m.thread_id = ? AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 20
 """
 
 
 _WHY: Final = f"""
     SELECT i.type, json_extract(i.payload_json, '$.failure.message') FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
      WHERE i.thread_id = ?1 AND i.type IN ('run_interrupt_request', 'error')
-       AND i.run_id = (SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
-                        WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 1)
+       AND i.run_id = ?2
 """
 
 
@@ -273,7 +279,7 @@ def begins(state: Path, said: Row) -> Row:
 
 def _turns(thread: str, mark: str) -> list[tuple[str, str, bool]]:
     first = 1 if thread.startswith(readings.OURS) else sys.maxsize
-    with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract", "instr", "coalesce")) as db:
+    with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract", "json_array", "instr", "coalesce")) as db:
         rows = db.execute(_TURNS, (thread, mark, first)).fetchall()
     found, mine = list[tuple[str, str, bool]](), False
     for status, times, begun in reversed(rows):
@@ -289,25 +295,32 @@ def stands(state: Path, said: Row) -> Row:
         at = next((n for n, turn in enumerate(turns) if turn[2]), None)
         if at is None:
             continue
-        status, times, _ = turns[0] if thread.startswith(readings.OURS) else turns[at]
-        began, ended = json.loads(times)
+        if thread.startswith(readings.OURS):
+            first = max(n for n, turn in enumerate(turns) if turn[2])
+            at = next((n for n in range(first + 1) if json.loads(turns[n][1])[0]), 0)
+        status, times, _ = turns[at]
+        began, ended, run = json.loads(times)
         its: Row = {"status": status, "began": readings.seconds(began), "ended": readings.seconds(ended)}
         if thread.startswith(readings.OURS) and status in t3_runs.FINISHED:
-            its |= _end(thread, status, its["ended"])
+            its |= _end(thread, status, its["ended"], run, readings.marked(mark))
         found[thread] = its
     return {"ok": True, "readers": found}
 
 
-def _end(thread: str, status: str, ended: float) -> Row:
+def _end(thread: str, status: str, ended: float, run: str, id_: str) -> Row:
     with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract",)) as db:
-        row = db.execute(_ANSWER, (thread,)).fetchone()
-        whys = dict(db.execute(_WHY, (thread,)).fetchall())
+        replies: dict[str, str] = {}
+        for which, text in db.execute(_ANSWER, (thread,)):
+            replies.setdefault(which, text or "")
+        whys = dict(db.execute(_WHY, (thread, run)))
     ran = t3_runs.model_at(thread, ended)
     until = t3_runs.full_until(thread) if status == "failed" else None
-    answer = whys.get("error") if status == "failed" else row[0] if row else ""
+    answer = next((text for text in replies.values() if f"VERDICT {id_} " in text.replace("*", "").replace("`", "")), replies.get(run, ""))
     stopped_ = status == "interrupted" and "run_interrupt_request" in whys
+    if (stopped_ or status == "cancelled") and time.time() < ended + 60:
+        return {"status": "waiting"}
     return {
-        "answer": str(answer or ""),
+        "answer": str(whys.get("error") or "") if status == "failed" else answer,
         "ran": [[ran.instance, ran.model]] if ran else [],
         "until": until,
         "stopped": stopped_,
@@ -367,7 +380,7 @@ def look(config: paths.HarnessPaths, now: float | None = None) -> None:
         _Go(config, here, now).all()
     due = waits(state, now)
     if now + 60 <= due < float("inf"):
-        stopped.wakes_at(state, due)
+        neighbours.wakes_at(state, due)
 
 
 @dataclass
@@ -446,6 +459,7 @@ class _Go:
 
     def settles(self, hands: Collection[Hand]) -> bool:
         ended: list[tuple[Any, ...]] = []
+        titles: dict[str, Verdict] = {}
         for hand in hands:
             one = self.own(hand)
             if not one or not _still(one) or not one.reader[1].startswith(readings.OURS):
@@ -456,6 +470,7 @@ class _Go:
                     continue
                 ran = [x for x in stand["ran"] if x]
                 model = "/".join(ran[-1]) if ran else one.model
+                titles[one.id] = said
                 ended.append((said.state, self.now, model, json.dumps(said.found), said.why, said.until, one.id))
         if not ended:
             return False
@@ -467,6 +482,7 @@ class _Go:
             ).rowcount
         if not changed:
             return False
+        readings.show(self.state, titles, self.now)
         for thread in {hand.thread for hand in hands}:
             readings.look(self.state, (self.here, thread), self.now, spreads=False)
         return True
@@ -498,6 +514,16 @@ class _Go:
     def own(self, hand: Hand) -> Reading | None:
         return self.its.of(hand.tip, (self.here, hand.thread))
 
+    def covered(self, hand: Hand) -> bool:
+        about = hand.about
+        later = sorted(r.id for tip in about["piece"]["older"] if (r := self.its.of(tip)) and r.state == GO and r.ended >= about.get("said", hand.at))
+        if not later or later == about.get("checked") or not (piece := _piece(hand)).folder.is_dir():
+            return False
+        if not landing.to_read(self.state, self.its, piece)[0]:
+            return True
+        _notes(self.state, hand, about={**about, "checked": later})
+        return False
+
     def one(self, hand: Hand) -> None:
         lead = who_hears.brought(
             self.its.world,
@@ -527,7 +553,7 @@ class _Go:
         if theirs and theirs.state in (GO, FIX) and not self.shares(hand, theirs):
             self.rests(hand, "", self.now + 30)
             return
-        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand):
+        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand) or not one and self.covered(hand):
             self.over(hand, own)
             return
         if hand.next and (why := self.unwanted(hand)) is not None:
@@ -632,7 +658,11 @@ class _Go:
 
     def tells_ends(self, hand: Hand) -> Hand:
         left: list[list[str]] = []
+        own = self.own(hand) if hand.ends else None
+        repair = own and own.state == FIX and own.round < readings.ROUNDS and not self.word(hand.lead, hand.unit)
         for machine, thread, mark in hand.ends:
+            if repair and own and own.reader == (machine, thread) and mark == readings.mark(own.id):
+                continue
             try:
                 self.there(machine, {"do": "reader-ends", "thread": thread, "mark": mark})
             except (*readings.broken(), move_t3.Changed, move_t3.Refused, move_t3.Lost):
@@ -727,8 +757,9 @@ class _Go:
             _notes(self.state, hand, over=self.now, began=word.at, why="")
             return "it was read by somebody whom its lead has asked"
         world, about = self.its.world, _names(hand.unit)
+        known = {world.now(one.reader): one.unit for one in sorted(self.its.readings, key=lambda r: r.when)}
         for who, (title, _) in world.titles.items():
-            if about and about <= _names(title) and goes_on.reads(title) and world.states.get(who) in desk.WORKS:
+            if about and about <= _names(known.get(who, title)) and goes_on.reads(title) and world.states.get(who) in desk.WORKS:
                 return "somebody whom its lead has asked reads it"
         return ""
 
@@ -753,6 +784,22 @@ class _Go:
         )
         place = step.place
         if not place or not place.machine:
+            mine = self.here, hand.thread
+            if (
+                place
+                and self.now - hand.at >= STUCK_S
+                and not any(x.sender == mine and x.unit == hand.unit and x.text == desk.NO_READER and x.when >= hand.at for x in self.its.world.asks)
+            ):
+                desk.say(
+                    self.state,
+                    mine,
+                    self.its.world.now(hand.lead),
+                    hand.unit,
+                    self.now,
+                    directed=False,
+                    asks={desk.STUCK: (desk.NO_READER, "the harness keeps looking")},
+                )
+                desk.spread(self.state, self.now)
             return _notes(self.state, hand, why=step.why, due=self.now + AGAIN_S, causes=causes)
         called = neighbours.name_here(self.state) if place.machine != self.here else ""
         if place.machine != self.here and not called:
@@ -762,14 +809,25 @@ class _Go:
         order = f"{readings.OURS}{id_}"
         number = step.before.reader[1] if step.before else order
         order_ = reading_order if piece.repo in reading_order.HERE_FIRST else readings
+        if not piece.folder.is_dir():
+            from harness_core import older
+
+            piece = piece._replace(folder=older.repositories(self.state).get(piece.repo, piece.folder))
+        separate = self.its.separate()
+        also = tuple(x for x in hand.about.get("merged", ()) if x not in separate)
+        if also:
+            piece = piece._replace(around=(("Read these merged commits in full", also), *piece.around))
         text = order_.task(id_, hand.unit, piece, step, called)
         model = {
             "instanceId": place.target["providerInstanceId"],
             "model": place.target["model"],
             "options": [{"id": key, "value": value} for key, value in place.target.get("options", {}).items()],
         }
-        new = move_t3.New(order, number, place.project, readings.title(id_, hand.unit, step), text, model, "", False, "")
+        writer = self.its.world.titles.get((self.here, hand.thread), ("", 0))[0]
+        title = readings.title(id_, hand.unit, step, writer)
+        new = move_t3.New(order, number, place.project, title, text, model, "", False, "")
         about: Row = {
+            "also": also,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
@@ -841,9 +899,7 @@ class _Go:
             if stand.get("stopped") or stand["status"] == "cancelled":
                 self.over(hand, None)
                 return hand, False
-            return self.wrong(hand, tells=True, failed=stand.get("until") is None), True
-        if stand and stand["status"] == "completed" and readings.verdict(stand["answer"], its["id"], hand.tip).state == VOID:
-            return self.wrong(hand, tells=True, failed=True), True
+            return self.wrong(hand, tells=True, failure=stand), True
         if stand and stand["began"]:
             if not self.admits(hand, stand["began"]):
                 self.drops(hand)
@@ -858,17 +914,19 @@ class _Go:
         *,
         whole: bool = False,
         tells: bool = False,
-        failed: bool = False,
+        failure: Row | None = None,
     ) -> Hand:
         its = hand.next
         machine, who = (
             its["place"]["machine"],
             its["place"]["target"]["providerInstanceId"],
         )
-        avoid = [row for row in hand.avoid if not row[0] or row[2] > self.now]
-        avoid.append(["" if failed else machine, "" if whole else who, self.now + AGAIN_S, 0])
+        until = failure.get("until") if failure else self.now + AGAIN_S
+        key = ("" if until is None else machine, "" if whole else who)
+        avoid = {(m, p): [m, p, end, at] for m, p, end, at in hand.avoid if not m or not end or end > self.now}
+        avoid[key] = [*key, until or 0, self.now]
         ends_ = [*hand.ends, *([_its(its)] if tells else [])]
-        return self.tells_ends(_notes(self.state, hand, next={}, avoid=avoid, ends=ends_))
+        return self.tells_ends(_notes(self.state, hand, next={}, avoid=list(avoid.values()), ends=ends_))
 
     def admits(self, hand: Hand, began: float) -> bool:
         its = hand.next
@@ -913,8 +971,16 @@ class _Go:
             )
             db.execute("DELETE FROM readings WHERE at < ?", (self.now - KEPT_S,))
             db.execute(
-                "UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ? WHERE thread = ? AND tip = ?",
-                (json.dumps(ends_), began, self.now + SHORT_S, hand.thread, hand.tip),
+                """UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ?,
+                   about = json_set(about, '$.order', json(?)) WHERE thread = ? AND tip = ?""",
+                (
+                    json.dumps(ends_),
+                    began,
+                    self.now + SHORT_S,
+                    json.dumps({its["id"]: its.get("also", [])}),
+                    hand.thread,
+                    hand.tip,
+                ),
             )
         return True
 

@@ -146,7 +146,7 @@ def add(sub: Any) -> Mapping[str, Callable[..., Said]]:
         *("--to",),
         default="",
         metavar="THREAD",
-        help="who works on it now: a name, an ID or a link",
+        help="Send the message first. This records the thread by name, ID or link and checks whether work began.",
     )
     note.add_argument("--nothing", action="store_true", help="these need no note")
     for one in (open_, note):

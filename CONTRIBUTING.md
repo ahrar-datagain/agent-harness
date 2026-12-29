@@ -48,12 +48,11 @@ Fix errors before editing.
 
 If you set `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, use a full path or start
 with `~/`. Codex reads skills from `~/.agents/skills` even with a custom
-`CODEX_HOME`. See [agent folders](docs/adding-a-skill.md#try-it-in-your-agent).
+`CODEX_HOME`.
 
 ## Add a skill
 
-Start at [Create a branch](docs/adding-a-skill.md#create-a-branch) to write,
-check, try and submit a skill.
+Use [Add a skill](docs/adding-a-skill.md) to write and try a skill.
 
 ## Change code
 
@@ -92,8 +91,7 @@ runs that set on our own machines before a change goes to `main`.
 A pull request asks a maintainer to review and merge your branch into
 `main`. It needs green checks and approval from one maintainer.
 
-For a code change, replace the example paths, message and branch
-below with your own. For a skill, use the [worked commands](docs/adding-a-skill.md#submit-the-change).
+Replace the example paths, message and branch below with your own.
 
 ```sh
 git status --short

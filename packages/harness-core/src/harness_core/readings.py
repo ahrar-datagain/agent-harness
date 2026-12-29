@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import (
+    board,
     desk,
     migration_view,
     neighbours,
@@ -144,6 +146,7 @@ class Reading(NamedTuple):
     target: Row
     handed: float = 0.0
     ticket: str = ""
+    also: tuple[str, ...] = ()
 
     def counted(self) -> str:
         return _counted(self.found)
@@ -207,6 +210,9 @@ class Known:
             last = self.tips.get((one.tip, whose))
             if not last or (rank(last.state), last.when) <= (rank(one.state), one.when):
                 self.tips[one.tip, whose] = one
+
+    def separate(self) -> set[str]:
+        return {x.tip for x in self.world.lines if x.ready} | {r.tip for r in self.readings}
 
     def plan(self, lead: Address, unit: str) -> Plan | None:
         its = [one for one in self.plans if self.world.now(one.lead) == lead]
@@ -290,8 +296,17 @@ def store(state: Path) -> Path:
     return state / "readings" / "readings.sqlite3"
 
 
-def writing(state: Path, wait: float = 5) -> Any:
-    return migration_view.writing(state, store(state), wait, also=_DDL)
+def writing(state: Path, wait: float = 5, reads: bool = False) -> Any:
+    return migration_view.writing(state, store(state), wait, _DDL, reads)
+
+
+def orders(db: sqlite3.Connection, ids: Collection[str]) -> dict[str, tuple[float, str, tuple[str, ...]]]:
+    if not ids or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():
+        return {}
+    ask = """SELECT r.id, h.at, h.about ->> '$.ticket', h.about ->> '$.order'
+             FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
+             JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip WHERE json_valid(h.about)"""
+    return {id_: (at, ticket or "", tuple(json.loads(order or "{}").get(id_, ()))) for id_, at, ticket, order in db.execute(ask, (json.dumps([*ids]),))}
 
 
 def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:
@@ -319,11 +334,11 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():
             ask = "SELECT thread, tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
-            ask = """SELECT r.id, h.at, iif(json_valid(h.about), h.about ->> '$.ticket', '') FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
-                       JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip"""
-            handed = {id_: (at, ticket or "") for id_, at, ticket in db.execute(ask, (json.dumps([one["id"] for one in found["readings"]]),))}
+            handed = orders(db, [one["id"] for one in found["readings"]])
             for one in found["readings"]:
-                one["handed"], one["ticket"] = handed.get(one["id"], (0.0, ""))
+                one["handed"], one["ticket"], also = handed.get(one["id"], (0.0, "", ()))
+                if also:
+                    one["also"] = list(also)
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
                             json_extract(about, '$.piece.repo') AS repo
                      FROM reading_hands WHERE over = 0 AND json_valid(about)
@@ -344,7 +359,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
             "model": model,
         }
         whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
-        about = {"ticket": ""} | row | whose
+        about = {"ticket": ""} | row | whose | {"also": tuple(row.get("also", ()))}
         known.add(Reading(**{name: about[name] for name in Reading._fields}))
     for row in said.get("plans", ()):
         lead, when = (machine, row["lead"]), row["at"] + shift
@@ -647,6 +662,7 @@ YOUR FIRST QUESTION, before any other: is it what was asked for, in the words of
 the writer's `Asked:` line, at the top of their `PIECE.md`, or in the ticket. If it isn't there, use \
 `harness history find --owner "a few of their words"`. Begin your answer with one line, `IS IT THAT: yes`, or instead of \
 "yes": `part of it, missing is ...`, or `no, it is ...`, or `nobody asked for it, a user gets from it ...`."""
+READY_LINE: Final = "For each piece you reviewed, end your answer with `<piece> READY yes|no <commits>`. Give all 40 characters of each commit or both ends of BASE..TIP. Keep the same piece name after repairs."
 _NOT_IT: Final = f"""\
 If it is "no", look for no faults: end with FIX and the one line `HIGH {MISSING} · {WRONG}: it is ... · \
 from the first day on`. What is missing without a word of the writer goes under `## SAME DAY`."""
@@ -685,12 +701,17 @@ _REAL: Final = re.compile(rf"\bMADE\W+(?i:nothing)\b.*\bSEEN\b|\bHERE\W+[1-9][\d
 _TWICE: Final = re.compile(r"\bTWICE\W+\w")
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 
-BLOCK: Final = """\
+FOR_PEOPLE: Final = """\
+For people: <what the owner, or a person who uses the program, can do or see now that they couldn't before, in their words, or nothing. What only agents notice is nothing>
+Shown: <what> | <before> | <now> (1–4 rows, only this change in their words. Omit for pictures.)"""
+
+BLOCK: Final = f"""\
 END YOUR ANSWER LIKE THIS, with the heading and the ```, or nothing counts as read.
 
+{FOR_PEOPLE}
 ## Verdict
 ```
-VERDICT {id} FIX {tip}
+VERDICT {{id}} FIX {{tip}}
 HIGH <file:line> · <what> · <the day on which it happens>
 ```
 
@@ -793,9 +814,30 @@ def not_read(piece: Piece, step: Step) -> str:
     return _UNREAD.format(commits=", ".join(oid[:12] for oid in new[:SHOWN]) + more) if new else ""
 
 
-def title(id_: str, unit: str, step: Step) -> str:
+def review_subject(unit: str, writer: str) -> str:
+    from harness_core import task_names
+
+    if unit.casefold() == "writer" and writer:
+        unit = desk.heading(writer)
+    ticket = threads.TICKET.match(unit)
+    name = unit[ticket.end() :].lstrip(" ·:,-") if ticket else unit
+    if task_names.leads(writer):
+        return " · ".join(filter(None, (name[:1].upper() + name[1:], ticket[0] if ticket else "")))
+    sentence = task_names.does(writer)
+    if sentence and task_names.plain(desk.unit_of(sentence)).casefold() == task_names.plain(desk.unit_of(name)).casefold():
+        sentence = ""
+    if sentence:
+        sentence = threads.one_line(sentence[0].upper() + sentence[1:], 72)
+        if ticket and not name:
+            return f"{ticket[0]}, {sentence}"
+    return " · ".join(filter(None, (sentence, name, ticket[0] if ticket else "")))
+
+
+def title(id_: str, unit: str, step: Step, writer: str = "") -> str:
+    subject = review_subject(unit, writer)
     effort = " ".join(str(x) for x in step.target.get("options", {}).values())
-    return f"reading {id_} · {unit}, round {step.round} · {step.target['model']} {effort}".strip()
+    model = f"{step.target['model']} {effort}".strip()
+    return f"REVIEWER · {subject} · round {step.round} · {model} · {id_}"
 
 
 NOTHING: Final = "it ended without a verdict"
@@ -820,6 +862,27 @@ class Verdict(NamedTuple):
     found: list[str]
     why: str
     until: float = 0
+    shown: board.Shown = board.Shown()
+
+
+def _for_people(lines: list[str]) -> board.Shown:
+    people = ""
+    rows: list[tuple[str, str, str]] = []
+    for line in lines:
+        label, _, value = line.strip().partition(":")
+        if label == "For people" and value.strip() and not value.lstrip().startswith("<"):
+            with suppress(HarnessError, OSError, ValueError):
+                people = board.fits(threads.one_line(value, board.SAID))
+                rows.clear()
+        elif label == "Shown" and people and len(rows) < board.COMPARISONS:
+            cells = value.split("|")
+            if len(cells) == 3 and not value.lstrip().startswith("<"):
+                with suppress(HarnessError, OSError, ValueError):
+                    what, before, now = (board.fits(threads.one_line(cell, board.WIDTH)) for cell in cells)
+                    rows.append((what, before, now))
+    if people and board.unnoticed(people):
+        return board.Shown(board.NOTHING)
+    return board.Shown(people, rows=tuple(rows))
 
 
 def verdict(answer: str, id_: str, tip: str) -> Verdict:
@@ -837,7 +900,12 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     open_ = [f"{one[1]} {threads.one_line(one[2], 600)}" for one in found if real(answer, one[2])]
     if hit[2] == "FIX" and not open_:
         return Verdict(VOID, [], NAMELESS)
-    return Verdict(GO if hit[2] == "GO" and not open_ else FIX, open_[:FOUND], _beside(answer))
+    return Verdict(
+        GO if hit[2] == "GO" and not open_ else FIX,
+        open_[:FOUND],
+        _beside(answer),
+        shown=_for_people(answer.splitlines()[:at]),
+    )
 
 
 def real(answer: str, finding: str, beside: bool = False) -> bool:
@@ -916,6 +984,20 @@ def judged(child: Child, tip: str, here: str) -> Verdict | None:
     return verdict(child.answer, child.id, tip)
 
 
+def show(state: Path, titles: Mapping[str, Verdict], now: float) -> None:
+    ids = [id_ for id_, said in titles.items() if said.shown.people]
+    if not ids:
+        return
+    try:
+        with migration_view.opened(store(state)) as db:
+            ask = """SELECT id, thread, unit, tip FROM readings WHERE id IN (SELECT value FROM json_each(?))
+                     AND ended = ? AND state IN ('go', 'fix')"""
+            kept = [(thread, unit, tip, titles[id_].shown) for id_, thread, unit, tip in db.execute(ask, (json.dumps(ids), now))] if db else []
+        board.reviewed(state, kept, now)
+    except broken() as exc:
+        logging.getLogger(__name__).warning("Could not keep the reviewer's title (%s)", type(exc).__name__)
+
+
 def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tuple[str, str]]:
     with migration_view.opened(store(state)) as db:
         ask = f"SELECT id, tip, began, state FROM readings WHERE thread = ? AND {STILL}"
@@ -923,13 +1005,16 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
     if not waits:
         return []
     changed: list[tuple[Any, ...]] = []
+    titles: dict[str, Verdict] = {}
     for child in children(mine):
         if child.id not in waits:
             continue
         tip, began, was = waits[child.id]
         said = judged(child, tip, mine[0])
-        state_, found, why, until = said or (OPEN, [], "", 0.0)
+        state_, found, why, until, _ = said or Verdict(OPEN, [], "")
         if state_ != was or (said and was == OPEN) or not began:
+            if said:
+                titles[child.id] = said
             by = (
                 "\t".join(child.address) if child.address[1] else "",
                 f"{child.provider}/{child.ran or child.model}",
@@ -946,6 +1031,7 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
                 WHERE id = ? AND {STILL}""",
             changed,
         )
+    show(state, titles, now)
     return [(row[-1], row[0]) for row in changed]
 
 
@@ -1180,7 +1266,7 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     one = max(came, key=lambda x: x.when, default=None)
     if not one or len(said := shared(its, one, mine) or heard(its, one)) >= room:
         return ""
-    with writing(state, desk.HOOK_S) as db:
+    with writing(state, desk.HOOK_S, reads=True) as db:
         db.execute("INSERT OR IGNORE INTO reading_heard(thread, id, at) VALUES(?, ?, ?)", (mine[1], one.id, now))
     return said
 
@@ -1201,7 +1287,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         return ""
     its = known(state, desk.glimpse(state, here), now)
     by_id = {one.id: one for one in its.readings}
-    texts: list[tuple[str, str, str]] = []
+    texts: list[tuple[str, tuple[str, str], str]] = []
     for id_, state_, began, halted, task_ in rows:
         if not (one := by_id.get(id_)):
             continue
@@ -1213,22 +1299,22 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
                 said += f" {line.tip[:12]}, which you have handed in since, " + (
                     'waits for the repair. If it is in there already, say "ready" once more.' if waits_ else "is read next by itself."
                 )
-            texts.append(("told = 2", id_, said))
+            texts.append(("told = 2", (id_, state_), said))
         elif began and not halted and task_ and its.stopped(its.world.now(one.lead), one.unit):
             said = f"The reading of {one.unit} was stopped. End its reader now: `task_cancel(taskId={json.dumps(task_)})`. Its verdict, if one still comes, starts nothing."
-            texts.append(("halted = 1", id_, said))
+            texts.append(("halted = 1", (id_, state_), said))
     out: list[str] = []
-    done: dict[str, list[str]] = {}
-    for column, id_, said in texts:
+    done: dict[str, list[tuple[str, str]]] = {}
+    for column, was, said in texts:
         if len(said) >= room:
             break
         room -= len(said) + 1
         out.append(said)
-        done.setdefault(column, []).append(id_)
+        done.setdefault(column, []).append(was)
     if done:
-        with writing(state, desk.HOOK_S) as db:
-            for column, ids in done.items():
-                ask = f"UPDATE readings SET {column} WHERE id IN (SELECT value FROM json_each(?))"
+        with writing(state, desk.HOOK_S, reads=True) as db:
+            for column, its_ in done.items():
+                ask = f"UPDATE readings SET {column} WHERE (id, state) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))"
                 # harness: allow-loop-io two columns at most
-                db.execute(ask, (json.dumps(ids),))
+                db.execute(ask, (json.dumps(its_),))
     return "\n".join(out)

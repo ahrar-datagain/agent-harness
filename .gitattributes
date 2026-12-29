@@ -1,3 +1,1 @@
 * text=auto eol=lf
-# Each piece adds its lines at the same place there. Both sides stay, and nobody has to put them together by hand.
-docs/plan-background.md merge=union

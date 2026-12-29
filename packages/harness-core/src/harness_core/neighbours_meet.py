@@ -567,9 +567,8 @@ def _answer(
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
     if not touched():
-        from harness_core import handed, live, stopped
+        from harness_core import handed, live
 
-        stopped.tells(state, time.time())
         handed.at_look(state)
         if new:
             live.hears(state, time.time())

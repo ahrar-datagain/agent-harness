@@ -1,9 +1,13 @@
-Set up agent-harness on this machine. Never ask for a password, key or code in chat. Never open a credential file or share account details. Leave settings, hooks and existing work alone.
+Install or upgrade Agent Harness on this machine from PASTE_URL_HERE.
 
-1. Run git --version. If Git is missing or older than 2.54.0, update it yourself and check again: on macOS brew install git, on Ubuntu or WSL sudo add-apt-repository -y ppa:git-core/ppa && sudo apt update && sudo apt install -y git, elsewhere see https://git-scm.com/install/linux. If that needs my password, show me the command and wait until I have run it.
-2. Use this folder if it's the checkout (look for packages/harness-cli and skills/manifest.json). Otherwise reuse the checkout at ~/agent-harness. If neither exists, run git clone PASTE_URL_HERE ~/agent-harness with my own Git access. If the placeholder remains, ask for a clone URL without credentials first. Never overwrite another folder. If Git refuses access, stop, explain what it refused without pasting logs and tell me to check the address and ask the owner for access.
-3. Run command -v uv. If uv is missing, show me this official install command and ask before running it. Wait for approval.
-curl -LsSf https://astral.sh/uv/install.sh | sh
-4. If uv is still not on PATH, use ~/.local/bin/uv for every uv command below. In the checkout run uv sync --frozen and then uv run harness onboard. If it says that repack.packKeptObjects is not set, show me git config --global repack.packKeptObjects true, say that it keeps Git from losing commits, and run it after my yes. For onboard, exit 3 means continue with the steps left. On failure stop and explain the problem safely.
-5. Do the automatic steps yourself. For each step only I can do, repeat the command's own words and wait for me. Keep notes separate. After I finish a step, rerun onboarding. Don't repeat questions or retry failed steps in a loop.
-6. Finish with uv run harness doctor and show me its report, including anything it couldn't check.
+1. Use a GitHub clone address without credentials. If the address is missing or access fails, stop and tell me what I need to do. Never ask for secrets in chat, open credential files or switch accounts. I handle sign-ins and provider approvals.
+
+2. Check git --version (2.54.0 or newer) and uv --version (0.13.7 or newer). For a missing or older tool, show me the official installation steps for this system and ask before proceeding. I run any command that needs a password. Recheck both versions.
+
+3. For either a first install or an upgrade, clone into a new folder outside any repository. Leave existing checkouts and work in progress alone.
+
+4. In the clone, run uv run harness setup --dry-run. Show me the version, proposed changes, any backup location and which old Harness hooks, rules and programs would be replaced. Flag anything uncertain or skipped. Keep my own rules, unrelated hooks and disabled settings intact. Leave unidentified programs alone, even if the name matches. Never remove anything by hand.
+
+5. Wait for my approval. From the same clone, run uv run harness setup. Confirm only if the plan still matches. If it changes, decline and show me again. Use --yes only if I explicitly authorize skipping confirmation for that exact plan.
+
+6. Check that any reported backup and previous program folders exist. Compare ~/.local/bin/harness --version with the preview. Tell me what changed and what remains. Ask me to start a new session and handle any Codex /hooks review myself. If setup found no agent or needs approval, preview again after I finish that step. On failure, stop and explain without sharing private details.

@@ -52,6 +52,7 @@ NEW: Final = (
     "on which ticket a hand-in and its reading stand",
     "the writer targets each machine offers for new work",
     "which models and efforts a caller can keep for new work",
+    "the before and after comparisons a reviewer gives for a change",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -479,6 +480,7 @@ def _readings(said: Any) -> Row:
             **{
                 "ended": _time(row.get("ended", 0)),
                 "handed": _time(row.get("handed", 0)),
+                "also": _ids(row.get("also", [])),
                 "ticket": _texts(30)(row.get("ticket")),
                 "target": target_from(row.get("target", {})),
             },

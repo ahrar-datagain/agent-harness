@@ -31,7 +31,7 @@ _LOOK: Final = (
 
 
 def arguments(one: argparse.ArgumentParser) -> None:
-    one.add_argument("file", type=Path, help="The rule, written for ast-grep (docs/code-rules.md).")
+    one.add_argument("file", type=Path, help="An ast-grep rule like those in .harness/rules/ with the remedy in its note field.")
     one.add_argument(
         "--repair", default="HEAD", metavar="COMMIT or ID", help="The commit that repairs the mistake, or the number of the fault. Without it your last commit."
     )
