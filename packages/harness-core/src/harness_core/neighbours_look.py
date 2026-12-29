@@ -852,8 +852,9 @@ class _Look:
             broken.add("could not read which tickets the threads work on")
         if more.get("tickets") and "rests" not in more["tickets"]:
             broken.add("could not read who has stopped which threads")
+        called = state / "called"
         with suppress(OSError):
-            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in (state / "called").iterdir()}  # fmt: skip
+            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in called.iterdir()} if called.is_dir() else {}  # fmt: skip
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:

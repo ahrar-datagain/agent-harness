@@ -358,9 +358,9 @@ class _Night:
         """By project, the repositories that it had the last time and of which nobody can say anything now."""
 
     def kept(self, last: Mapping[str, Any], new: Mapping[str, Any]) -> Row:
-        """The older days stay as they were counted then."""
-        old = {day: row for day, row in last.items() if self.oldest <= day < self.first}
-        return dict(sorted({**old, **new}.items()))
+        """The older days stay as they were counted then, and go once they are too old."""
+        old = {day: row for day, row in last.items() if day < self.first}
+        return {day: row for day, row in sorted({**old, **new}.items()) if day >= self.oldest}  # fmt: skip
 
     def show(self, whose: str, day: str, rows: Row) -> None:
         if day > later(self.until, -_LATEST):
