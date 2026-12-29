@@ -506,14 +506,27 @@ def _readings(said: Any) -> Row:
     def repository(row: Row) -> Row:
         return {
             **{key: _id(row[key]) for key in ("thread", "tip", "repo")},
+            "base": _id_or_none(row.get("base", "")),
             "unit": _texts(160)(row["unit"]),
             "lead": _addresses(row["lead"]),
             "said": _time(row["said"]),
         }
 
+    def successor(row: Row) -> Row:
+        from harness_core.readings import target_from
+
+        return {
+            **{key: _id(row[key]) for key in ("lead", "repo", "fix", "source", "base", "tip", "from", "id", "command")},
+            **{key: _addresses(row[key]) for key in ("captain", "writer", "reader")},
+            "unit": _texts(60)(row["unit"]),
+            "said": _time(row["said"]),
+            "target": target_from(row["target"]),
+        }
+
     with suppress(*ODD):
         return {
             "readings": _those(said["readings"], one),
+            "successors": _those(said.get("successors", []), successor),
             "plans": _those(said["plans"], plan),
             "stops": _those(said["stops"], stop),
             "waits": _those(said.get("waits", []), wait),
