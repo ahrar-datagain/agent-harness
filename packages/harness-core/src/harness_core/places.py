@@ -165,12 +165,16 @@ def _offered(said: Row, requested: Row, now: float) -> bool:
         return False
     for row in said.get("fresh", {}).get("named", ()):
         if row["providerInstanceId"] == instance and row["model"] == model:
-            return all(
-                key == row["effort"] and value in row["tiers"]
-                for key, value in requested.get("options", {}).items()
-                if key in EFFORT_IDS or key == row["effort"]
-            )
+            return _effort_offered(row, requested.get("options", {}))
     return False
+
+
+def _effort_offered(row: Row, options: Row) -> bool:
+    return all(
+        key == row["effort"] and value in row["tiers"]
+        for key, value in options.items()
+        if key in EFFORT_IDS or key == row["effort"]
+    )
 
 
 def writer(
@@ -1222,11 +1226,13 @@ def reader(
                 spec = next((x for x in fits if x[1] == model), fits[0])
                 same = instance == provider
                 level, options = spec[4:]
-                if named:
-                    options = {**prefer.get("options", {}), **options}
+                requested: Row = prefer.get("options", {}) if named else {}
+                options = {**options, **requested}
                 if "tiers" not in row:
                     options = {**row.get("options", {}), **options}
-                else:
+                elif not _effort_offered(row, requested):
+                    continue
+                elif row["effort"] not in requested:
                     options = catalog.reader_options(
                         options, level, row["effort"], row["tiers"], same
                     )

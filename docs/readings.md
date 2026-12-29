@@ -1,11 +1,11 @@
 # From "ready" to the reader and back
 
 1. The harness starts a fresh conversation for each new reader. Whoever wrote the change cannot read it in their own conversation.
-2. It chooses among the project’s `[[review.allowed_models]]` that can begin now. Another provider goes first because it can find different faults. On the writer’s provider the reader uses the next available effort above the project setting, if there is one.
+2. It chooses among the project’s `[[review.allowed_models]]` that can begin now. Another provider goes first because it can find different faults. If the lead leaves effort open, the project setting applies. On the writer’s provider it goes up one available level, if possible.
 3. If the turn has not begun after two minutes, or ends without a verdict, the harness asks the next reader immediately. If nobody can begin, it tries every minute without sending account notices.
 4. A provider that fails on this commit, including a refusal by its filter, is skipped for this commit. It can read the next one.
 5. The verdict counts on any provider. It must come from the reader the harness asked and name the reading and exact commit.
-6. A lead can name a reader to try first or say that no reading is needed. If the named reader cannot begin, the harness picks another.
+6. A lead can name a reader to try first or say that no reading is needed. A named effort applies exactly to that reader. If the reader cannot begin, the harness picks another.
 
 ## As a lead
 
@@ -44,7 +44,7 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
 3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest. Only [a long one begins anew](#a-long-conversation-begins-anew)
    if you rest. Repair, commit, and say "ready" once more with the `--unit` that stands there: another name is
-   another piece. The same reader continues if available and reads only what is new.
+   another piece. The same reader continues at the same effort if available and reads only what is new.
 5. **A newer commit while the reader is still at the last one:** hand it in, and forget it. It is read after that by itself. If the last
    one gets a FIX, the newer one waits for the repair. Is it in there already? Then say "ready" once more.
 6. **Something bars its way,** a stop, three times FIX, or that nobody has to read it: hand it in all the same. It is kept, and its
