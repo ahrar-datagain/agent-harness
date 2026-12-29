@@ -1,9 +1,9 @@
 # Agent Harness — Repository Map
 
-Keep this file short (~100 lines). Put deep specs in `docs/` and enforce recurring
+Put deep specs in `docs/` and enforce recurring
 invariants mechanically in `sensors.py` and `verify-changed`.
 
-**What gets built next, and why:** [docs/plan.md](docs/plan.md), one page. A new part of the harness has to answer
+A new part of the harness has to answer
 its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is built for one project only.
 
 ## Core Principles
@@ -12,7 +12,7 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
   mechanical backpressure; never lock out agents or force the owner to rescue a workflow.
 - **One shared checkout, path-scoped work.** Commit and format by explicit path only
   (`git add -- <paths>`). Never `git add -A`, `git reset --hard`, or `git checkout -- .`.
-- **Verify changed paths fast.** Run `harness verify-changed <paths>` during iteration.
+- Run `harness verify-changed <paths>` during iteration.
   Use clean `git archive` exports for release gates and `harness leak scan` before pushing.
 - **Batched calls.** Prove a constant count at 1 and 1,000 items even outside SQL.
 - **No tests to keep.** What people do every day is gone on the old and the new version beside each other: the [main ways](docs/ways.md),
@@ -41,7 +41,7 @@ The captain owns analysis, code, writers, provider choices and checks. In a proj
 - **Before a change of what the harness says to agents goes out:** `harness bench try` runs it [on work that really happened](docs/bench.md).
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **You have mended a mistake that a program could see:** `harness older rule RULE.yml` tries [your rule on your repair](docs/code-rules.md#a-rule-out-of-a-repair).
-- **Ready, stuck, or a decision is needed:** `harness desk say` reaches [your captain or direct lead](docs/desk.md). "Ready" [brings the reader](docs/readings.md).
+- **Ready, stuck, or a decision is needed:** `harness desk say` reaches [your captain or direct lead](docs/desk.md).
 
 ## Where Code Lives
 
@@ -109,5 +109,5 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 2. `uv run harness land-check <touched paths>`
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
-5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it. `harness live go` does this step and the next one, and [takes back what is worse](docs/live.md#the-harness-itself).
+5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it.
 6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks). Run [`harness hooks loss status`](docs/uncommitted.md) for the exact shell check, verify provider trust and delivery, and confirm zero other blocking registrations.
