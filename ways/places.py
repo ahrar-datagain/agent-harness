@@ -56,6 +56,7 @@ with neighbours.writing(config.state) as db:
     neighbours_list.say(db, here, {neighbours_list.THREADS: report}, now)
 harness("8-place", "work", "place", "The list", "--files", "src/prices.py", me=two)
 harness("8-place", "work", "place", "The list", "--files", "src/prices.py", "--json", me=two)
+harness("8-vault", "work", "place", "--needs-vault", "The list", "--json", me=two)
 
 config.config.mkdir(parents=True, exist_ok=True)
 now_at = datetime.now(UTC)

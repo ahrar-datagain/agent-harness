@@ -426,10 +426,12 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     )
 
     opts = cli.parse_args(list(argv))
+    as_json = bool(opts.json or getattr(opts, "sub_json", False))
+    if opts.action == "place" and opts.needs_vault:
+        return place_cli.vault_check(as_json)
     config = paths.resolve()
     named = getattr(opts, "sub_workspace", None) or opts.workspace
     ws = _resolve_ws(named, config)
-    as_json = bool(opts.json or getattr(opts, "sub_json", False))
     if opts.action == "place":
         return place_cli.run(opts, ws, as_json, named)
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
