@@ -41,6 +41,8 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "with `harness ui attach --route ROUTE --image PNG`.",
     ("ui", "walkthrough"): "`harness ui walkthrough` is gone: walk the page as the `walkthrough` skill says, and put "
     "the walk on Colophon with `harness ui publish FOLDER`.",
+    ("ui", "record"): "`harness ui record` is gone: `harness desk say --ready` brings the reader and keeps the verdict. "
+    "`harness consult --visual` still shows the pictures to whoever gives a second opinion.",
     ("ui", "record-walkthrough"): "`harness ui record-walkthrough` is gone: `harness desk say --ready` brings the reader and keeps the "
     "verdict.",
     ("consult", "--record-verdict"): "`harness consult --record-verdict` is gone: `harness desk say --ready` brings the reader and keeps the "

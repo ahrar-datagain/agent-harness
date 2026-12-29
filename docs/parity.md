@@ -142,7 +142,8 @@ of this holds:
 4. **The full check is green on the joined state** (`check` in `[live]`, and what takes seconds). So the line only moves to what was checked, and the
    release doesn't check the same tree again, unless the command of the check names `$LIVE`. The main ways decide after that whether it goes out.
 
-What is ready together goes as one. If that is red, they go one by one. A join is called "Join" and what the newest commit of the piece says of itself that is no merge.
+What is ready together goes as one. If that is red, they go one by one. A join is called "Join" and what the newest commit of the piece says of itself that is no merge. Each piece
+gets one, also if it has the main line in it already, so the first parent of what comes onto the line is always the line as it was.
 
 | What happens | Who hears it |
 | --- | --- |

@@ -226,7 +226,8 @@ class Lands:
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:  # fmt: skip
         """One state with all that join, what is in it, and what clashes with the line itself. What only clashes with another one that is
-        in it waits until that one is on the line."""
+        in it waits until that one is on the line. Each gets a join of its own, also if it has the line in it already: the first parent
+        of what comes onto the line is always the line as it was, and the release goes along those."""
         at, picked, clashes = line, list[Piece](), list[Piece]()
         for one in pieces:
             if not (before := self._git("merge-base", at, one.tip)):
@@ -234,7 +235,7 @@ class Lands:
                 continue
             tree, *stuck = self._merged(at, one.tip)
             if not stuck and not (stuck := self._undone(before, at, one.tip, tree)):
-                at = one.tip if before == at else self._commits(tree, at, one)
+                at = self._commits(tree, at, one)
                 picked.append(one)
             elif at == line:
                 files_ = _some([*dict.fromkeys(stuck)])

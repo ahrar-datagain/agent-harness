@@ -7,7 +7,7 @@ Three things do not wait, and no newer state takes them away: the lead's word is
 because something the lead relies on is wrong or must not happen yet. They stay open until whoever said it takes it back or
 the lead answers.
 
-What an agent can't say itself is seen from outside: that it has stopped (`stopped`), or that it rests with a report.
+What an agent can't say itself is seen from outside: that it has stopped (`stopped`), or that it stands still (`_rests`).
 
 Each machine keeps what its own threads have said. The exchange of `neighbours` brings it to the others, and nobody writes
 into the store of another one. Nothing here sends a message or stops anybody."""
@@ -27,6 +27,8 @@ from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cache
+from itertools import chain
 from pathlib import Path
 from secrets import token_hex
 from types import MappingProxyType
@@ -80,7 +82,7 @@ STOPPED: Final = "stopped"
 LIMIT: Final = "limit"
 """The same, because its account has no room left."""
 RESTS: Final = "rests"
-"""It rests, and its last line is a report."""
+"""It rests, nothing will wake it, and it hasn't answered its lead."""
 WENT: Final = "went"
 """It had stopped because its account was empty, and has gone on by itself since. It is read once and wakes nobody."""
 OUTSIDE: Final = {
@@ -127,7 +129,8 @@ GRACE_S: Final = 60
 """So long a question is left to the message that brings it. Then it is shown here, if none has come."""
 STOOD_S: Final = 300
 """Many go on by themselves after an error. So long nobody hears of it."""
-REST_S: Final = 1800
+REST_S: Final = 600
+"""So long a thread may rest before its lead hears that it owes them an answer. In three days 28 of 75 went on within that time."""
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 _GRAVEST: Final = (DONT, WORD, STUCK, STOPPED, LIMIT, RESTS, WENT)
 WORKS: Final = frozenset(("preparing", "starting", "running", "waiting"))
@@ -135,7 +138,7 @@ WORKS: Final = frozenset(("preparing", "starting", "running", "waiting"))
 ENDED: Final = frozenset(("completed",))
 """How it calls one that has ended by itself, after which a thread rests. Not one that was stopped (`threads.BY_HAND`), and of a thread
 that somebody has settled it says nothing here."""
-_STILL: Final = {STOPPED: ("failed",), LIMIT: ("failed",), RESTS: ENDED}
+_STILL: Final = {STOPPED: ("failed",), LIMIT: ("failed",)}
 """What was only seen of a thread holds no longer once it goes on or is settled."""
 NO_STOPS: Final = "could not read which threads have stopped"
 """What a look says of itself then."""
@@ -419,9 +422,15 @@ class World:
     past: list[tuple[float, Address, Address]] = field(
         default_factory=list[tuple[float, Address, Address]]
     )
-    spoke: list[tuple[float, Address, Address]] = field(
-        default_factory=list[tuple[float, Address, Address]]
+    spoke: list[tuple[float, Address, Address, float]] = field(
+        default_factory=list[tuple[float, Address, Address, float]]
     )
+    """Who has said something to whom, in a report, a question or a message, or T3 in the place of a helper that has ended: when by our
+    clock, by whom, to whom, and when by the clock there."""
+    still: dict[Address, tuple[bool, str]] = field(
+        default_factory=dict[Address, tuple[bool, str]]
+    )
+    """Of each thread that rests, whether something of its own wakes it, and its last words (`threads.ends`)."""
     # Identity only. Old addresses must never become open, eligible or wakeable from these facts.
     origins: dict[Address, tuple[str, Collection[str]]] = field(
         default_factory=dict[Address, tuple[str, Collection[str]]]
@@ -508,6 +517,8 @@ class World:
 
         if ask.over or self.mark(ask.id).over >= ask.at or self.dropped(ask):
             return False
+        if ask.kind == RESTS:
+            return self.rests(ask.sender)
         if ask.kind in _STILL:
             return self._wanted(ask)
         line = self.newest.get((self.now(ask.sender), ask.unit))
@@ -518,6 +529,11 @@ class World:
         if self.mark(line.key).said not in (LIVE, LANDED):
             return True
         return ask.at > line.at and (ask.kind == DONT or ask.when > end)
+
+    def rests(self, who: Address) -> bool:
+        """Whether its last turn has ended by itself and it isn't on its way to another machine. Before somebody is woken T3 is asked again
+        (`who_hears.fresh`), and by then it can have gone on, been stopped or been settled."""
+        return self.states.get(who, self.rested.get(who)) in ENDED and who not in self.moving  # fmt: skip
 
     def _wanted(self, ask: Ask) -> bool:
         """Whether a thread that stands still has anything left to do. Whoever has handed in has nothing, unless its reader has said no or
@@ -821,7 +837,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     for when, thread, to in said.get("past", ()):
         world.past.append((when + shift, (machine, thread), address(to)))
     for when, thread, to in said.get("spoke", ()):
-        world.spoke.append((when + shift, (machine, thread), address(to)))
+        world.spoke.append((when + shift, (machine, thread), address(to), when))
     for what, (seen, over, text, first) in said.get("marks", {}).items():
         if what.startswith(GOES):
             seen, over = seen + shift, over + shift
@@ -898,23 +914,43 @@ def _pieces(state: Path, world: World, wait: float) -> None:
 
 
 def _rests(world: World) -> None:
-    """Who has ended a turn long ago, and whose last word was a report. Whoever has asked something may rest, and so may
-    whoever is ready."""
-    from harness_core import who_hears
+    """A thread stands still and owes its lead an answer: they have written to it, and since then it has said nothing to them, no report,
+    question, hand-in or message, and T3 hasn't told them of its end either. As long as something is out that will wake it, it only waits:
+    something of its own (`still`), a reader at its piece, or a helper that works, waits itself or is just about to be told of. Its lead
+    hears it once for each order, however often it rests after that. The time of an order is by the clock where it was written: by ours it
+    differs a little after each exchange, and the same order would count as a new one. Who was stopped by hand or put away owes nothing."""
+    from harness_core import readings, who_hears
 
-    asked_ = {world.now(ask.sender) for ask in world.asks if world.open(ask) and ask.kind != WENT}  # fmt: skip
-    for sender, line in world.last_line.items():
-        unit = line.unit
-        last = world.last.get(sender, world.at)
-        when = max(line.when, last)
-        rests = world.states.get(sender) in ENDED and world.at - when >= REST_S
-        if not rests or line.ready or world.dealt(line) or sender in asked_:
+    states, now_ = {**world.rested, **world.states}, cache(world.now)
+    last: dict[tuple[Address, Address], tuple[float, float]] = defaultdict(lambda: (0, 0))  # fmt: skip
+    own = [(x.said, x.sender, x.lead, x.at) for x in world.lines]
+    own += [(x.when, x.sender, x.lead, x.at) for x in world.asks if x.kind in KINDS]
+    for when, sender, to, at in chain(world.spoke, own):
+        both = now_(sender), now_(to)
+        last[both] = max(last[both], (when, at))
+    owes: dict[Address, Ask] = {}
+    for who, (_, words) in world.still.items():
+        lead = who_hears.leads(world, who)
+        if not lead or not world.rests(who):
             continue
-        if sender != world.now(line.lead) and not who_hears.above(
-            world, sender, line.lead
-        ):
-            id_ = key(line.key, str(line.at))[:6]
-            world.asks.append(Ask(id_, sender, unit, line.lead, RESTS, line.text, "", line.at, 0, when))  # fmt: skip
+        wrote, at = last[lead, who]
+        if wrote > last[who, lead][0]:
+            unit = unit_of(world.titles.get(who, (who[1], 0))[0])
+            id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
+            owes[who] = Ask(id_, who, unit, lead, RESTS, words, "", at, 0, world.last.get(who, world.at))  # fmt: skip
+    if not owes:
+        return
+    waits = {who for who, (wakes, _) in world.still.items() if wakes}
+    for (who, _), x in world.newest.items():
+        if x.ready and x.tip and not world.dealt(x) and world.at - x.said < who_hears.OLD_S and world.verdicts.get(x.tip, readings.OPEN) == readings.OPEN:  # fmt: skip
+            waits.add(who)
+    todo = [*waits, *(who for who, state in states.items() if state in WORKS or state == "queued")]  # fmt: skip
+    todo += [who for who, ask in owes.items() if not world.read(ask, ask.lead)]
+    while todo:
+        if (lead := who_hears.leads(world, todo.pop())) and lead not in waits:
+            waits.add(lead)
+            todo.append(lead)
+    world.asks += [ask for who, ask in owes.items() if world.at - ask.when >= REST_S and who not in waits]  # fmt: skip
 
 
 def _part(found: World, machine: str, at: float, said: Row) -> None:
@@ -982,6 +1018,10 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         where = "here" if machine == found.here else "on another machine"
         found.blind.append(f"It can't be seen {where} right now which threads have stopped: {why}.")  # fmt: skip
     _stops(found, machine, said.get("desk", {}), shift)
+    found.still |= {(machine, id_): (bool(wakes), last) for id_, (wakes, last) in said.get("still", {}).items()}  # fmt: skip
+    for pair, when in chain(said["heard"].items(), said.get("told", {}).items()):
+        to, _, sender = pair.partition("\t")
+        found.spoke.append((when + shift, neighbours.address(sender), (machine, to), when))  # fmt: skip
     if machine != found.here:
         _add(found, machine, said.get("desk", {}), shift)
         return
@@ -1188,7 +1228,7 @@ def _led_by(world: World) -> None:
             if who_hears.also(world, ask.lead, ask.sender):
                 kept.append(ask)
             continue
-        if ask.kind in OUTSIDE:
+        if ask.kind in OUTSIDE and ask.kind != RESTS:
             lead = who_hears.leads(world, ask.sender) or NOBODY
             note = ""
             if who_hears.not_known(world, ask.sender):
@@ -2077,7 +2117,8 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     state = world_.states.get(ask.sender, "")
     ago, way = since(now - ask.when), neighbours.send(*ask.sender, state)
     if ask.kind == RESTS:
-        return f"{ask.unit} RESTS since {ago}, and its last line is a report, not ready: {ask.text}. If it is to go on: {way}"
+        last = f' Its last words: "{ask.text}"' if ask.text else ""
+        return f"{ask.unit} RESTS since {ago}, nothing will wake it, and it hasn't answered what you wrote to it at {clock(ask.at)}.{last} If it is to go on: {way}"
     if ask.kind == WENT:
         return f"{ask.unit} {ask.text}. There is nothing to do."
     if ask.kind == LIMIT and ask.meanwhile == AGAIN:
@@ -2351,7 +2392,7 @@ def _cut(text: str, room: int) -> str:
 
 
 def _grace(ask: Ask) -> float:
-    return GRACE_S if ask.kind in KINDS else 0 if ask.kind == WENT else STOOD_S
+    return GRACE_S if ask.kind in KINDS else 0 if ask.kind in (WENT, RESTS) else STOOD_S
 
 
 def came(thread: str, wanted: Mapping[str, float]) -> set[str]:
@@ -2446,7 +2487,7 @@ def _for_lead(
         if last and 0 <= now - last < QUIET_S:
             fresh = [line for line in fresh if line.ready]
     fresh.sort(key=lambda line: (not line.ready, -line.when))
-    again = _again(state, found, lead, [x for x in asks if x not in unread], now) if begins else {}  # fmt: skip
+    again = _again(state, found, lead, [x for x in asks if x not in unread and x.kind != RESTS], now) if begins else {}  # fmt: skip
     whose, all_ = dict[str, str](), together(found, late, now) | again
     for ask in asks:
         if ask.id in all_:

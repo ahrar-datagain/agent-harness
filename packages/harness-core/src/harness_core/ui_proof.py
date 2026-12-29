@@ -33,7 +33,6 @@ from urllib.parse import urlparse
 from harness_core import (
     colophon_tickets,
     files,
-    fs,
     parity,
     paths,
     radar,
@@ -43,7 +42,6 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import offline
-from harness_core.skills import tree as file_tree
 
 _UI_EXTENSIONS: Final[tuple[str, ...]] = (
     ".tsx",
@@ -105,13 +103,13 @@ _UNREAD: Final = (
     "wait_ms",
     "max_console_errors",
     "auth_path_patterns",
+    "require_visual_review",
 )
 
 
 @dataclass(frozen=True)
 class UiPolicy:
     require_visual_proof: bool = False
-    require_visual_review: bool = False
     base_url: str = ""
     viewports: tuple[tuple[int, int], ...] = ((1440, 900),)
     has_explicit_viewports: bool = False
@@ -292,7 +290,6 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
 
     return UiPolicy(
         require_visual_proof=flag("require_visual_proof"),
-        require_visual_review=flag("require_visual_review"),
         base_url=base,
         viewports=tuple(viewports) or defaults.viewports,
         has_explicit_viewports=bool(viewports),
@@ -669,7 +666,6 @@ def analyze_ui_impact(
         "default_view_traps": traps,
         "policy": {
             "require_visual_proof": policy.require_visual_proof,
-            "require_visual_review": policy.require_visual_review,
             "base_url": policy.base_url,
             "viewports": [f"{w}x{h}" for w, h in policy.viewports]
             if policy.has_explicit_viewports
@@ -971,14 +967,6 @@ def probe_browser_runtime() -> dict[str, Any]:
     }
 
 
-def _sha256_file(path: Path) -> tuple[str, int, int, int]:
-    data = file_tree.read(path)
-    valid, w, h = receipts.is_valid_png_bytes(data)
-    if not valid:
-        raise HarnessError("invalid_png_artifact", detail={"path": str(path)})
-    return (hashlib.sha256(data).hexdigest(), len(data), w, h)
-
-
 def _route_to_slug(route: str, index: int = 0) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "_", route.strip("/")).strip("_") or "root"
     digest = hashlib.sha256(route.encode("utf-8")).hexdigest()[:8]
@@ -1038,12 +1026,12 @@ NOTHING: Final = "nothing"
 
 
 def _picture(given: Path) -> tuple[Path, int, int]:
-    """A PNG that is there and can be read whole, with its width and height."""
+    """A PNG that is there, with its width and height."""
     source = given.expanduser()
-    if source.is_symlink() or not source.is_file():
+    size = receipts.png_size(source.read_bytes()) if source.is_file() else None
+    if size is None:
         raise HarnessError("invalid_png_artifact", detail={"path": str(source)})
-    _, _, width, height = _sha256_file(source)
-    return source, width, height
+    return source, *size
 
 
 def attach_visual_proof(
@@ -1076,15 +1064,21 @@ def attach_visual_proof(
             "one_before_for_each_picture",
             detail={"pictures": len(pictures), "before": len(before)},
         )
-    olds = [_picture(old)[0] if old else None for old in before]
-    taken: list[tuple[str, Path, str]] = []
+    olds = [_picture(old) if old else None for old in before]
+    extra = [
+        (kind, _picture(path))
+        for kind, path in (("spec", spec_image_path), ("compare", compare_image_path))
+        if path
+    ]
+    taken: list[tuple[str, tuple[Path, int, int], str]] = []
     for route, image in pictures:
         if "?" in route:
             raise HarnessError(
                 "query_param_not_allowed_on_default_route",
                 detail={"route": route},
             )
-        source, width, height = _picture(image)
+        picture = _picture(image)
+        _, width, height = picture
         size = f"{width}x{height}"
         if viewport.strip():
             wanted = parse_viewport(viewport)
@@ -1094,7 +1088,20 @@ def attach_visual_proof(
                     "invalid_png_dimensions",
                     detail={"viewport": size, "actual": f"{width}x{height}"},
                 )
-        taken.append((normalize_route(route), source, size))
+        taken.append((normalize_route(route), picture, size))
+    for kind, (_, width, height) in extra:
+        size = taken[0][2]
+        if kind == "spec" and not receipts.fold_dims_match_viewport(
+            width, height, size
+        ):
+            raise HarnessError(
+                "invalid_png_dimensions",
+                detail={
+                    "kind": kind,
+                    "viewport": size,
+                    "actual": f"{width}x{height}",
+                },
+            )
     routes = list(dict.fromkeys(route for route, _, _ in taken))
 
     target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter, raw_paths)
@@ -1126,75 +1133,34 @@ def attach_visual_proof(
     visual_id = "vis-" + hashlib.sha256(vid_seed.encode("utf-8")).hexdigest()[:16]
     out_dir = receipts.visual_proof_dir(config, ws) / visual_id
     files.ensure_private_dir(out_dir, base=config.state)
-    with fs.SafeDir.open(out_dir, root=config.state) as area:
-        output_info = os.fstat(area.fd)
 
     eff_base = validate_http_url(base_url, field="base_url") if base_url.strip() else ""
     captures: list[dict[str, Any]] = []
-    for at, (route, source, size) in enumerate(taken):
+    for at, (route, picture, size) in enumerate(taken):
+        old = olds[at] if olds else None
         shots: list[dict[str, Any]] = []
-        for kind, given in (
-            ("fold", source),
-            ("before", olds[at] if olds else None),
-            ("spec", spec_image_path.expanduser() if spec_image_path else None),
-            (
-                "compare",
-                compare_image_path.expanduser() if compare_image_path else None,
-            ),
+        for kind, (source, width, height) in (
+            ("fold", picture),
+            *([("before", old)] if old else []),
+            *extra,
         ):
-            if given is None:
-                continue
-            if given.is_symlink() or not given.is_file():
-                fs.owned_tree(out_dir, root=config.state, expected=output_info)
-                raise HarnessError("invalid_png_artifact", detail={"path": str(given)})
-            name = f"{_route_to_slug(route, at)}_{size}_{kind}.png"
-            with fs.SafeDir.open(
-                out_dir, root=config.state, expected=output_info
-            ) as area:
-                area.write_new(name, file_tree.read(given))
-                digest, size_b, w, h = _sha256_file(area.path / name)
-            if kind in ("fold", "spec") and not receipts.fold_dims_match_viewport(
-                w, h, size
-            ):
-                fs.owned_tree(out_dir, root=config.state, expected=output_info)
-                raise HarnessError(
-                    "invalid_png_dimensions",
-                    detail={"kind": kind, "viewport": size, "actual": f"{w}x{h}"},
-                )
+            path = out_dir / f"{_route_to_slug(route, at)}_{size}_{kind}.png"
+            path.write_bytes(source.read_bytes())
             shots.append(
                 {
                     "kind": kind,
                     "viewport": size,
-                    "path": str((out_dir / name).resolve()),
-                    "sha256": digest,
-                    "bytes": size_b,
-                    "width": w,
-                    "height": h,
+                    "path": str(path.resolve()),
+                    "width": width,
+                    "height": height,
                 }
             )
-        url = f"{eff_base.rstrip('/')}{route}" if eff_base else route
-        is_new = olds and olds[at] is None
         captures.append(
             {
-                "source": "attached",
                 "route": route,
                 "viewport": size,
-                "requested_url": url,
-                "final_url": url,
-                "status_code": 200,
-                "redirected": False,
-                "auth_redirected": False,
-                "query_bypass": False,
-                "nav_error": "",
-                "console_errors": [],
-                "page_errors": [],
-                "failed_requests": [],
-                "dom": {},
-                "spec_url": spec_url.strip(),
-                "spec_status": "attached" if spec_image_path else "",
                 "screenshots": shots,
-                "ok": True,
-                **({"before": NOTHING} if is_new else {}),
+                **({"before": NOTHING} if olds and old is None else {}),
             }
         )
     spec_refs = (
@@ -1218,7 +1184,6 @@ def attach_visual_proof(
         routes=routes,
         captures=captures,
         spec_refs=spec_refs,
-        ok=True,
         author_provider=author_provider or actor.provider,
         visual_id=visual_id,
         now=ts,
@@ -1245,10 +1210,7 @@ def evaluate_visual_gate(
     """Evaluate UI route impact & Tree-SHA visual proof compliance for `land-check`."""
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
-    eff_require_review = policy.require_visual_review
-    eff_require_visual = bool(
-        require_visual or policy.require_visual_proof or eff_require_review
-    )
+    eff_require_visual = require_visual or policy.require_visual_proof
 
     impact = analyze_ui_impact(ws, changed_files, repo_filter=repo_key)
     default_routes = cast(list[str], impact["default_capture_routes"])
@@ -1261,38 +1223,11 @@ def evaluate_visual_gate(
         if tree_sha
         else None
     )
-    sticky_rej = receipts.standing_rejection(
-        config,
-        ws,
-        repo=repo_key,
-        tree_sha=tree_sha,
-        capture=latest_any,
-        holds=receipts.is_authenticated_capture_pass(config, ws, latest_any),
-    )
-    rejected: tuple[str, str, str] | None = None
-    if latest_any is not None and latest_any.get("review_verdict") == "fail":
-        rejected = (
-            str(latest_any["visual_id"]),
-            str(latest_any.get("reviewer_provider") or ""),
-            str(latest_any.get("review_summary") or ""),
-        )
-    elif sticky_rej is not None:
-        rejected = (
-            sticky_rej.rejected_id,
-            sticky_rej.rejected_by,
-            sticky_rej.rejected_summary,
-        )
-    explicitly_rejected = rejected is not None
     needs_dynamic_proof = bool(
         eff_require_visual and not default_routes and dynamic_routes
     )
 
-    if (
-        not default_routes
-        and not traps
-        and not explicitly_rejected
-        and not needs_dynamic_proof
-    ):
+    if not default_routes and not traps and not needs_dynamic_proof:
         return {
             "ui_touched": bool(ui_changed),
             "required": False,
@@ -1316,15 +1251,7 @@ def evaluate_visual_gate(
     req_spec_routes = [r for r in default_routes if r in route_specs_cfg]
     pages = cast(list[dict[str, Any]], impact["affected_routes"])
     attach_cmd = attach_command(pages, req_viewports, changed_files) if pages else ""
-    review_cmd = shlex.join(
-        [
-            "harness",
-            "consult",
-            "--visual",
-            "--",
-            *changed_files,
-        ]
-    )
+    review_cmd = shlex.join(["harness", "consult", "--visual", "--", *changed_files])
 
     valid_receipt: dict[str, Any] | None = None
     reasons: list[str] = []
@@ -1338,8 +1265,6 @@ def evaluate_visual_gate(
             required_dynamic_routes=dynamic_routes,
             required_viewports=req_viewports,
             required_spec_routes=req_spec_routes,
-            require_review=eff_require_review,
-            require_cross_provider=eff_require_review,
             now=now,
         )
     elif default_routes:
@@ -1354,8 +1279,6 @@ def evaluate_visual_gate(
                 required_routes=(),
                 required_dynamic_routes=dynamic_routes,
                 required_viewports=req_viewports,
-                require_review=eff_require_review,
-                require_cross_provider=eff_require_review,
                 now=now,
             )
             if valid_receipt is None:
@@ -1369,12 +1292,6 @@ def evaluate_visual_gate(
             reasons = [
                 f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."
             ]
-    elif rejected is not None:
-        reasons = [
-            f"Visual receipt {rejected[0]} was rejected by reviewer "
-            f"({rejected[1] or 'unknown'}): "
-            f"{rejected[2] or 'VISUAL_CHANGES_REQUESTED'}."
-        ]
 
     warnings: list[str] = []
     visual_issues: list[dict[str, Any]] = []
@@ -1400,50 +1317,30 @@ def evaluate_visual_gate(
             }
         )
 
-    if valid_receipt is not None and valid_receipt.get("review_verdict") == "pass":
-        if not valid_receipt.get("cross_provider", True):
-            warnings.append(
-                f"Visual review on {valid_receipt['visual_id']} came from same provider "
-                f"({valid_receipt['reviewer_provider']}) as author ({valid_receipt['author_provider']}); "
-                "recommend opposite-provider visual review. A receipt takes one verdict,"
-                f" so hand the pictures in again: run `{attach_cmd}`, then"
-                f" `{review_cmd}`."
-            )
-
-    if (default_routes and valid_receipt is None) or explicitly_rejected:
+    if default_routes and valid_receipt is None:
         msg = (
             f"UI diff affects bare default route(s) ({routes_said(default_routes)}): "
             + "; ".join(reasons[:2])
-            if default_routes
-            else "; ".join(reasons[:2])
         )
         warnings.append(msg)
         visual_issues.append(
             {
                 "rule": "ui.visual_proof_required"
-                if (eff_require_visual or explicitly_rejected)
+                if eff_require_visual
                 else "ui.visual_proof_advisory",
-                "path": str(impact["affected_routes"][0]["page_file"])
-                if impact["affected_routes"]
-                else repo_key,
+                "path": str(pages[0]["page_file"]) if pages else repo_key,
                 "line": 1,
                 "message": msg,
-                "fix": f"Run `{attach_cmd}` and visually verify screenshots with `{review_cmd}`."
-                if default_routes
-                else "Address the visual review findings and re-record a passing visual proof receipt.",
-                "command": attach_cmd
-                if default_routes or rejected is None
-                else shlex.join(
-                    ["harness", "ui", "status", f"--receipt={rejected[0]}"]
-                ),
+                "fix": f"Run `{attach_cmd}` and visually verify screenshots with `{review_cmd}`.",
+                "command": attach_cmd,
             }
         )
 
     blocking = (
         eff_require_visual
-        and (bool(default_routes) or bool(dynamic_routes))
+        and bool(default_routes or dynamic_routes)
         and valid_receipt is None
-    ) or explicitly_rejected
+    )
     return {
         "ui_touched": True,
         "required": eff_require_visual,
@@ -1495,14 +1392,6 @@ def format_ui_routes_text(
     return "\n".join(lines)
 
 
-def _host_showed_text(rec: Mapping[str, Any]) -> list[str]:
-    """What the host showed of a capture's model when its verdict was given, if it was asked."""
-    if rec.get("host_model") is None:
-        return []
-    said = rec["host_model"] or "none, the host could not show one"
-    return [f"  author's model when the verdict was given: {said}"]
-
-
 def _asked_with(**given: str) -> str:
     """The options a question was asked with, for the command that answers it."""
     return "".join(
@@ -1517,41 +1406,17 @@ def format_visual_receipt_text(rec: Mapping[str, Any] | None, *, repo: str = "")
             "Visual proof: none recorded yet. Take a picture of each changed page, then run"
             f" `harness ui attach --route <route> --image <PNG>{_asked_with(repo=repo)}`."
         )
-    status = "OK" if rec.get("ok") else "FAILED"
-    routes_s = ", ".join(cast(list[str], rec.get("routes", []))) or "(none)"
-    review = str(rec.get("review_verdict", "pending"))
-    if rec.get("reviewer_provider"):
-        xp = "cross-provider" if rec.get("cross_provider") else "same-provider"
-        review = f"{review} ({rec['reviewer_provider']}, {xp})"
     lines = [
-        f"Visual Receipt {rec['visual_id']} [{status}] ({rec['repo']} @ {str(rec['tree_sha'])[:12]}):",
-        f"  routes:  {routes_s}",
-        f"  review:  {review}",
-        *_host_showed_text(rec),
+        f"Visual Receipt {rec['visual_id']} ({rec['repo']} @ {rec['tree_sha'][:12]}):",
+        f"  routes:  {', '.join(rec['routes']) or '(none)'}",
     ]
-    if rec.get("base_url"):
+    if rec["base_url"]:
         lines.append(f"  base:    {rec['base_url']}")
-    for cap in cast(list[dict[str, Any]], rec.get("captures", [])):
-        ce = len(cast(list[Any], cap.get("console_errors", [])))
-        pe = len(cast(list[Any], cap.get("page_errors", [])))
-        flags: list[str] = []
-        if cap.get("auth_redirected"):
-            flags.append("AUTH-REDIRECTED")
-        if cap.get("query_bypass"):
-            flags.append("QUERY-BYPASS")
-        dom = cast(dict[str, Any], cap.get("dom") or {})
-        if dom.get("horizontal_overflow"):
-            flags.append(f"OVERFLOW+{dom.get('overflow_px', 0)}px")
-        if dom.get("broken_images"):
-            flags.append(f"BROKEN-IMG={dom['broken_images']}")
-        flag_str = (" [" + ", ".join(flags) + "]") if flags else ""
-        lines.append(
-            f"  - {cap['route']} ({cap.get('viewport', '')}): HTTP {cap.get('status_code', 0)}, "
-            f"console_err={ce}, page_err={pe}{flag_str}"
-        )
-        for shot in cast(list[dict[str, Any]], cap.get("screenshots", [])):
+    for cap in cast(list[dict[str, Any]], rec["captures"]):
+        lines.append(f"  - {cap['route']} ({cap['viewport']})")
+        for shot in cast(list[dict[str, Any]], cap["screenshots"]):
             lines.append(
-                f"      {shot['kind']}: {shot['path']} ({shot.get('width', 0)}x{shot.get('height', 0)}, sha256={str(shot.get('sha256', ''))[:12]})"
+                f"      {shot['kind']}: {shot['path']} ({shot['width']}x{shot['height']})"
             )
         if cap.get("before") == NOTHING:
             lines.append("      before: nothing, this screen is new")

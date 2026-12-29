@@ -18,7 +18,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
 | T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
-| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). |
+| All | `Stop`, also Claude `StopFailure` | Tell the other machines at once that the turn is over. In a thread in which a person has written, [read the end in their place](reader.md). |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 

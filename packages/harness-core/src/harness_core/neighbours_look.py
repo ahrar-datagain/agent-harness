@@ -28,7 +28,6 @@ from harness_core import (
     files,
     fresh_readers,
     handed,
-    handed_turns,
     improve,
     migration_view,
     move_rest,
@@ -789,28 +788,23 @@ class _Look:
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what was handed out")
         try:
-            launches = more.get("desk", {}).get("led", {})
-            completed = {
-                one.id: one
-                for one in rested
-                if one.state in (*desk.ENDED, "failed", "new")
-                and not one.moving
-                and one.id not in open_ids
-                and one.id not in seen.moved
-                and one.id not in more["waits"]["of"]
-                and one.id not in more["waits"]["held"]
-                and (by := launches.get(one.id, ("",))[0])
-                and neighbours.address(by)[0] != seen.machine
+            all_ = {one.id: one for one in (*rested, *seen.threads)}
+            still = {
+                id_
+                for id_, one in all_.items()
+                if one.state in desk.ENDED
+                and now - one.last < threads.HEARD_S
+                and not id_.startswith(readings.OURS)
             }
-            turns = handed_turns.everywhere(
-                state, seen.threads, heard, now, rested=completed
-            )
-            out["turns"] = [row for row in turns if "launch" not in row]
-            out[handed.OUTCOMES] = [row for row in turns if "launch" in row]
+            ends = threads.ends(seen.machine, still, all_, now)
+            wake = handed.still_out(state, now).union(more["waits"]["of"], more["waits"]["held"])  # fmt: skip
+            more["still"] = {id_: [int(wakes or id_ in wake), words_] for id_, (wakes, words_) in ends.rests.items()}  # fmt: skip
+            more["told"] = {"\t".join((to, *who)): at for (to, who), at in ends.told.items()}  # fmt: skip
+            heard |= {"\t".join((to, *who)): at for (to, who), at in ends.heard.items()}  # fmt: skip
         except OSError, ValueError, sqlite3.Error, HarnessError:
-            broken.add("could not read how the turns of threads have ended")
+            broken.add("could not read how threads rest")
         try:
-            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now, outcomes=out.get(handed.OUTCOMES, ()))  # fmt: skip
+            out["read"] = handed.read_here(state, seen.machine, now)
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add("could not read which ends the threads have read")
         try:
