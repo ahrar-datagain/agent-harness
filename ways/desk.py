@@ -200,6 +200,7 @@ with sqlite3.connect(HOME / ".t3/userdata/statev2.sqlite") as db:
     db.execute(
         f"UPDATE {table}runs SET status = 'failed' WHERE thread_id = 'mcp:stock'"
     )
+neighbours_look.look(config, asked=())
 harness("subject", "desk", "take-over", "project", me=lead)
 harness("subject", "desk", "say", "--word", "Who chooses the boxes?", "--until-then", "I count them", me="mcp:boxes")  # fmt: skip
 harness("subject", "desk", "say", "I have the order list.", "--word", "Print the shop name?", "--until-then", "I lay out the labels", me="mcp:labels")  # fmt: skip

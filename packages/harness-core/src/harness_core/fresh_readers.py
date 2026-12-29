@@ -19,6 +19,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -190,26 +191,29 @@ def asks(
     if models is None:
         from harness_core import consult
 
-        policy = consult.load_policy(_piece(hand).folder)
-        levels = {
-            (x.providerInstanceId, x.model, x.line.lower()): [x.effort, x.options]
-            for x in policy.allowed_models
-        }
-        models = [
-            [*spec, *levels[tuple(spec[:3])]]
-            for spec in about["may"]
-            if tuple(spec[:3]) in levels
-        ]
-    avoid = {
-        (machine, who)
-        for machine, who, until, _ in hand.avoid
-        if not machine or now < until <= now + AGAIN_S
-    }
-    avoid.update(
-        (one.reader[0], one.target["providerInstanceId"])
+        folder = _piece(hand).folder
+        if not folder.is_dir():
+            models = [[*spec, None, dict[str, Any]()] for spec in about["may"]]
+        else:
+            levels = {
+                (x.providerInstanceId, x.model, x.line.lower()): [x.effort, x.options]
+                for x in consult.load_policy(folder).allowed_models
+            }
+            models = [
+                [*spec, *levels[tuple(spec[:3])]]
+                for spec in about["may"]
+                if tuple(spec[:3]) in levels
+            ]
+    full = (
+        (one.reader[0], one.target["providerInstanceId"], one.until, one.ended)
         for one in its.readings
-        if one.state == VOID and one.why == readings.FULL and now - one.ended < AGAIN_S
+        if one.state == VOID and one.why == readings.FULL
     )
+    avoid: dict[tuple[str, str], float] = {}
+    for machine, who, until, at in chain(hand.avoid, full):
+        if not machine or not until or until > now:
+            key = machine, who
+            avoid[key] = max(avoid.get(key, 0), now if until else at)
 
     def place(prefer: Row, barred: set[str]) -> Place:
         return places.reader(
@@ -352,6 +356,8 @@ def _end(thread: str, status: str, ended: float) -> Row:
     until = t3_runs.full_until(thread) if status == "failed" else None
     answer = whys.get("error") if status == "failed" else row[0] if row else ""
     stopped_ = status == "interrupted" and "run_interrupt_request" in whys
+    if stopped_ and time.time() < ended + 60:
+        return {"status": "waiting"}
     return {
         "answer": str(answer or ""),
         "ran": [[ran.instance, ran.model]] if ran else [],
@@ -850,6 +856,20 @@ class _Go:
         )
         place = step.place
         if not place or not place.machine:
+            mine = self.here, hand.thread
+            if (
+                place
+                and self.now - hand.at >= STUCK_S
+                and not any(
+                    x.sender == mine
+                    and x.unit == hand.unit
+                    and x.text == desk.NO_READER
+                    and x.when >= hand.at
+                    for x in self.its.world.asks
+                )
+            ):
+                desk.say(self.state, mine, self.its.world.now(hand.lead), hand.unit, self.now, directed=False, asks={desk.STUCK: (desk.NO_READER, "the harness keeps looking")})  # fmt: skip
+                desk.spread(self.state, self.now)
             return _notes(
                 self.state, hand, why=step.why, due=self.now + AGAIN_S, causes=causes
             )
@@ -861,6 +881,12 @@ class _Go:
         order = f"{readings.OURS}{id_}"
         number = step.before.reader[1] if step.before else order
         order_ = reading_order if piece.repo in reading_order.HERE_FIRST else readings
+        if not piece.folder.is_dir():
+            from harness_core import older
+
+            piece = piece._replace(
+                folder=older.repositories(self.state).get(piece.repo, piece.folder)
+            )
         text = order_.task(id_, hand.unit, piece, step, called)
         model = {"instanceId": place.target["providerInstanceId"], "model": place.target["model"], "options": [{"id": key, "value": value} for key, value in place.target.get("options", {}).items()]}  # fmt: skip
         new = move_t3.New(order, number, place.project, readings.title(id_, hand.unit, step), text, model, "", False, "")  # fmt: skip
@@ -933,13 +959,7 @@ class _Go:
             if stand.get("stopped") or stand["status"] == "cancelled":
                 self.over(hand, None)
                 return hand, False
-            return self.wrong(hand, tells=True, failed=stand.get("until") is None), True
-        if (
-            stand
-            and stand["status"] == "completed"
-            and readings.verdict(stand["answer"], its["id"], hand.tip).state == VOID
-        ):
-            return self.wrong(hand, tells=True, failed=True), True
+            return self.wrong(hand, tells=True, failure=stand), True
         if stand and stand["began"]:
             if not self.admits(hand, stand["began"]):
                 self.drops(hand)
@@ -954,20 +974,24 @@ class _Go:
         *,
         whole: bool = False,
         tells: bool = False,
-        failed: bool = False,
+        failure: Row | None = None,
     ) -> Hand:
         its = hand.next
         machine, who = (
             its["place"]["machine"],
             its["place"]["target"]["providerInstanceId"],
         )
-        avoid = [row for row in hand.avoid if not row[0] or row[2] > self.now]
-        avoid.append(
-            ["" if failed else machine, "" if whole else who, self.now + AGAIN_S, 0]
-        )
+        until = failure.get("until") if failure else self.now + AGAIN_S
+        key = ("" if until is None else machine, "" if whole else who)
+        avoid = {
+            (m, p): [m, p, end, at]
+            for m, p, end, at in hand.avoid
+            if not m or not end or end > self.now
+        }
+        avoid[key] = [*key, until or 0, self.now]
         ends_ = [*hand.ends, *([_its(its)] if tells else [])]
         return self.tells_ends(
-            _notes(self.state, hand, next={}, avoid=avoid, ends=ends_)
+            _notes(self.state, hand, next={}, avoid=list(avoid.values()), ends=ends_)
         )
 
     def admits(self, hand: Hand, began: float) -> bool:
