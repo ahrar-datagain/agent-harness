@@ -1268,17 +1268,17 @@ def _whole(its: Known, one: Reading) -> str:
 
 def note(its: Known, line: desk.Line, now: float) -> str:
     """What stands behind a line on the desk that is ready. A lead who has named nobody reads once, at the end of the desk, how
-    to do it."""
+    to do it. A reader of its own that broke off counts for nothing once the piece is read with another one."""
     if not line.ready or not line.tip:
         return ""
     lead = its.world.now(line.lead)
     one = its.of(line.tip)
     if (waits := its.waits.get(line.tip)) and (not one or one.state == VOID or not one.began):  # fmt: skip
         return waits
-    if not one:
+    plan = its.plan(lead, line.unit)
+    if not one or (one.state == VOID and plan and plan.joined):
         if its.stopped(lead, line.unit):
             return "no reader, because it is stopped"
-        plan = its.plan(lead, line.unit)
         if plan and plan.joined:
             its_ = [x for x in its.readings if x.unit == plan.joined and its.world.now(x.lead) == lead]  # fmt: skip
             last = max(its_, key=lambda x: x.when, default=None)
