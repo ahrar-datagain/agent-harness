@@ -3,6 +3,7 @@ import itertools
 import json
 import os
 import subprocess
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +16,16 @@ SHOP = """git init -qb main shop; cd shop; git config user.name a; git config us
 printf '[live]\nline = "main"\nread = "landed"\n' > .harness.toml; git add .; git commit -qm start; echo start $(git rev-parse HEAD)
 for x in piece-1:main piece-2:piece-1 top-1:piece-1; do git checkout -qb ${x%:*} ${x#*:}
 echo 1 > ${x%:*}; git add .; git commit -qm ${x%:*}; echo ${x%:*} $(git rev-parse HEAD); done"""
+
+
+def complete(rows):
+    return len({json.dumps(row[:-1]) for row in rows}) == len(rows) and Counter(row[0] for row in rows) == {
+        "What may go onto the main line?": 245,
+        "What comes off the main line?": 245,
+        "What is on the main line?": 245,
+        "How far does the next version go?": 673,
+        "When may all of it be sent?": 438,
+    }
 
 
 def read(lines):
