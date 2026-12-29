@@ -104,7 +104,7 @@ def _taken(config: paths.HarnessPaths, one: Source) -> None:
     copy = _folder(config) / rules_source.NAME
     if raw := host.read(copy):
         with suppress(Wrong):
-            rules_source.vanished(config, rules_source.read(raw.decode()), one)
+            rules_source.vanished(config, rules_source.parse(raw.decode()), one)
     if raw != one.raw.encode():
         config.ensure_state_dir(copy.parent)
         files.atomic_write(copy, one.raw.encode())
@@ -260,12 +260,12 @@ def _address(row: Mapping[str, Any]) -> str:
 class Along(NamedTuple):
     files: dict[str, tuple[str, everywhere.Row]]
     trouble: str
-    stamps: dict[str, float]
+    stamps: dict[str, float | None]
 
 
 def _along(config: paths.HarnessPaths) -> Along:
     of_ours = [rules_source.place(config), config.config / everywhere.NAME, config.host_toml]
-    stamps = {str(one): one.stat().st_mtime for one in of_ours if one.exists()}
+    stamps = {str(one): one.stat().st_mtime if one.exists() else None for one in of_ours}
     out, wrong = dict[str, tuple[str, everywhere.Row]](), list[str]()
     try:
         rows = (everywhere.rows(config) or ([],))[0]
@@ -275,11 +275,13 @@ def _along(config: paths.HarnessPaths) -> Along:
         if not row.get(everywhere.SAME):
             continue
         name = str(row["file"])
+        file = host.place(config, name)
         try:
-            file = host.place(config, name)
             at = file.stat().st_mtime
             text = file.read_text("utf-8")
         except (OSError, ValueError) as exc:
+            if isinstance(exc, FileNotFoundError):
+                stamps[str(file)] = None
             wrong.append(f"{name} can't be read ({type(exc).__name__})")
             continue
         stamps[str(file)] = at

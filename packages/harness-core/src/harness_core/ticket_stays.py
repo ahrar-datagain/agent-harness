@@ -112,6 +112,8 @@ def _stays(config: paths.HarnessPaths) -> None:
     if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):
         rests(ELSEWHERE_S)
         return
+    from harness_core import change_follow
+
     feed, held = Feed(), list[Row]()
     try:
         with colophon_stays.staying():
@@ -125,6 +127,8 @@ def _stays(config: paths.HarnessPaths) -> None:
                 if not person and time.monotonic() - last < LOOKS_S:
                     continue
                 last = 0.0 if person else time.monotonic()
+                if not person:
+                    change_follow.before_tickets(config, time.time())
                 with contextlib.suppress(*ticket_writer.BROKEN):
                     ticket_writer.bring(config, time.time(), pages=held)
     finally:

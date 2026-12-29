@@ -834,7 +834,7 @@ def release_blocked(found: bundle.Reference) -> Refusal:
     if found.state == "no_bundle":
         return Refusal(
             f"The installed release {revision[:12]} carries no skill bundle.",
-            "Install a release that carries its skills (docs/release-check.md).",
+            "Install a release that carries its skills.",
             found.reason or "skill_bundle_unrecorded",
         )
     if found.state == "bundle_invalid":
@@ -849,7 +849,7 @@ def release_blocked(found: bundle.Reference) -> Refusal:
     why = _NO_RELEASE.get(code, "")
     return Refusal(
         "The record of the installed release cannot be read.",
-        (f"{why} " if why else "") + "Install the release again (docs/release-check.md).",
+        (f"{why} " if why else "") + "Install the release again.",
         code,
     )
 
