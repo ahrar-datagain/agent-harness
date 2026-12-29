@@ -24,7 +24,7 @@ from harness_core import (
     paths,
     threads,
 )
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, store_unavailable
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
     DOOR,
@@ -507,11 +507,9 @@ def serve(argv: Sequence[str] = ()) -> int:
     quietly(LIMIT_S)
     config = paths.resolve()
     if list(argv) == ["--offer"]:
-        from harness_core import places_linked
-
-        _look_again(config)
-        print(text(places_linked.answer(config)))
-        return 0
+        reply = _look_again(config, offer=True)
+        print(text(reply))
+        return os.EX_NOINPUT if "refused" in reply else 0
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     began, used, late = time.monotonic(), cpu(), False
     with suppress(BrokenPipeError, _Silent):
@@ -548,7 +546,9 @@ def _answer(
     used: float,
 ) -> bool:
     state = config.state
-    _look_again(config)
+    if refused := _look_again(config):
+        _send(sink, refused)
+        return False
     with neighbours.writing(state) as db:
         now = time.time()
         mine = _have(db, now)
@@ -589,7 +589,21 @@ def _answer(
     return True
 
 
-def _look_again(config: paths.HarnessPaths) -> None:
+def _look_again(config: paths.HarnessPaths, *, offer: bool = False) -> Row:
+    try:
+        _refresh(config)
+        if offer:
+            from harness_core import places_linked
+
+            return places_linked.answer(config)
+    except (PermissionError, sqlite3.Error) as exc:
+        if not isinstance(exc, PermissionError) and not store_unavailable(exc):
+            raise
+        return {"v": VERSION, "refused": neighbours.why(exc)}
+    return {}
+
+
+def _refresh(config: paths.HarnessPaths) -> None:
     beside = files_beside(config.state)
     with (
         suppress(HarnessError),
