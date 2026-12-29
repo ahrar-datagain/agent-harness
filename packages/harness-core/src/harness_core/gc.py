@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import (
+    copies_pieces,
     disk,
     disk_clean,
     files,
@@ -44,6 +45,7 @@ from harness_core.errors import HarnessError
 from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
 from harness_core.skills import tree
 
+_PIECE: Final = ".lane/PIECE.md"
 _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
 _RULE_MAX_LINES: Final = 250
 _RULE_MAX_BYTES: Final = 20_480
@@ -303,17 +305,42 @@ def _recheck_registrations(ws: Path, repo: dict[str, Any]) -> None:
             parity.checked_checkout(Path(wt["path"]), main=root)
 
 
-def _confirmed(cfg: paths.HarnessPaths, root: Path) -> bool:
-    place = shared.place(cfg)
-    if not place or place.here:
-        return bool(place)
-    store = parity.store(root)
-    row = shared.kept(cfg, "sent.json").get(str(store), {})
-    said = row.get("said", {})
-    clear = (
-        all(said.get(k) == [] for k in ("damaged", "there")) and said.get("doubt") == ""
-    )
-    return clear and row.get("sign") == shared_send.sign(store)
+def _records(root: Path, trees: list[dict[str, Any]]) -> None:
+    refs = shared.tracking(root, "refs/harness/open/")
+    wanted = sorted({refs[w["record"]] for w in trees if refs.get(w["record"])})
+    data = "".join(f"{tip}:{_PIECE}\n" for tip in wanted).encode()
+    how = "cat-file", "--batch-check=%(objecttype) %(objectname)"
+    rows = parity.read(root, *how, data=data).decode().splitlines()
+    saved = dict(zip(wanted, rows, strict=True))
+    for wt in trees:
+        name = wt["record"]
+        wt["previous"] = refs.get(name, wt["oid"])
+        wt["saved"] = saved.get(refs.get(name, ""), "")
+        missing = name in refs and not wt["saved"].startswith("blob ")
+        if missing or not shared.goes(name):
+            wt["hold"] = "unreadable_record"
+
+
+def _piece(path: Path, wt: dict[str, Any], pending: bytearray, apply: bool) -> bytes:
+    with fs.SafeDir.open(path / ".lane", root=path) as lane:
+        info = lane.info("PIECE.md")
+        if not info or os.listdir(lane.fd) != ["PIECE.md"]:
+            wt["retained_paths"] = [f".lane/{f}" for f in os.listdir(lane.fd)]
+            raise HarnessError("other_lane_contents")
+        data = tree.read(Path("PIECE.md"), info, at=lane.fd)
+        if "blob " + copies_pieces.number(data, len(wt["oid"]) == 64) != wt["saved"]:
+            if apply:
+                header = (
+                    f"commit {wt['record']}\ncommitter Harness <harness@localhost> {int(time.time())} +0000\n"
+                    f"data 8\nPIECE.md\nfrom {wt['previous']}\ndeleteall\nM 100644 inline {_PIECE}\ndata {len(data)}\n"
+                )
+                pending.extend(header.encode() + data + b"\n\n")
+            raise HarnessError("record_needs_copy")
+        if not wt["confirmed"]:
+            raise HarnessError("record_not_confirmed")
+        if apply:
+            lane.remove_file("PIECE.md", info)
+        return data
 
 
 def finished(
@@ -334,6 +361,7 @@ def finished(
         return {"error": "unconfirmed_line"}
     trees = [w for w in repo["worktrees"] if parity.task_folder(Path(w["path"]), cfg)]
     repo["worktrees"] = trees
+    edited = {r["checkout"] for r in repo["dirty"] if r["code"] != "??"}
     holds = t3_runs.checkout_holds(time.time() - 2 * disk.DAY)
     for wt in trees:
         path, branch = Path(wt["path"]), wt["branch"]
@@ -346,15 +374,21 @@ def finished(
             retained = parity.cleanup_contents(path, parity.DEFAULT_REGENERABLE_DIRS)[1]
             if retained:
                 wt["retained_paths"] = retained
-                wt["hold"] = wt["hold"] or "ignored_or_dirty_content"
-    wanted = [w for w in trees if not w["hold"] and w["merge_kind"] != "merged"]
-    if wanted and _confirmed(cfg, root):
-        for wt in wanted:
-            wt["copied"] = shared.goes("refs/heads/" + wt["branch"])
+                if retained in ([_PIECE], [".lane/"]) and str(path) not in edited:
+                    wt["record"] = "refs/harness/open/" + path.name
+                else:
+                    wt["hold"] = wt["hold"] or "ignored_or_dirty_content"
+    if records := [w for w in trees if not w["hold"] and w.get("record")]:
+        _records(root, records)
+    sent = shared.kept(cfg, "sent.json")
+    confirmed = shared_send.confirmed(cfg, parity.store(root), sent)
     base = cfg.home / ".t3/worktrees"
     used = disk_clean.in_use(cfg, str(base), Path("/proc"), time.time())
     for wt in trees:
         wt["hold"] = wt["hold"] or used.why(wt["path"], frozenset())
+        wt["confirmed"] = confirmed
+        copied = confirmed and shared.goes("refs/heads/" + wt["branch"])
+        wt["covered"] = wt["merge_kind"] == "merged" or copied
     got = cleanup_worktrees_and_branches(
         root, config=cfg, snapshot=snap, apply=apply, hourly=True
     )
@@ -366,6 +400,9 @@ def finished(
             for wt in removed:
                 row = {k: wt[k] for k in ("path", "branch", "bytes", "oid")}
                 print(json.dumps(dict(day=time.strftime("%Y-%m-%d"), **row)), file=log)
+    if data := got.get("records"):
+        how = "-c", "core.hooksPath=/dev/null", "fast-import", "--quiet", "--done"
+        parity.read(root, *how, data=data)
     keep = got["skipped_worktrees"]
     return dict(remove=removed or got["preview"], keep=keep, issues=got["issues"])
 
@@ -469,10 +506,13 @@ def cleanup_worktrees_and_branches(
             if repo["line_oid"] and b["merge_kind"] == "unknown"
         }
         registrations: dict[Path, Path] | None = None
+        pending = bytearray()
         for wt in candidate_trees:
             path = Path(wt["path"])
             reason = ""
             missing = wt["merge_kind"] == "prunable"
+            record = hourly and wt.get("record")
+            body = None
             if hourly and wt["hold"]:
                 reason = wt["hold"]
             elif hold:
@@ -488,14 +528,14 @@ def cleanup_worktrees_and_branches(
             ):
                 reason = "protected_or_active_worktree"
             elif (
-                (not missing and not wt["clean"])
+                (not missing and not wt["clean"] and not record)
                 or Path.cwd().is_relative_to(path)
                 or workspace.resolve().is_relative_to(path)
             ):
                 reason = "dirty_or_current_worktree"
             elif wt["branch"] in unjudged:
                 reason = "patch_unavailable"
-            elif not wt["safe_to_remove"] and not (hourly and wt.get("copied")):
+            elif not wt["safe_to_remove"] and not (hourly and wt["covered"]):
                 reason = "unconfirmed_tip" if hourly else "requires_line_ancestry"
             else:
                 try:
@@ -522,6 +562,7 @@ def cleanup_worktrees_and_branches(
                                 path, snap["regenerable_dirs"]
                             )
                         )[1]
+                        and not (record and contents[1] == wt["retained_paths"])
                     ):
                         wt = {**wt, "retained_paths": contents[1]}
                         reason = "ignored_or_dirty_content"
@@ -570,6 +611,7 @@ def cleanup_worktrees_and_branches(
                             if size.why:
                                 raise HarnessError("worktree_unreadable")
                             wt["bytes"] = size.size
+                        body = _piece(path, wt, pending, apply) if record else None
                         if not apply:
                             report["preview"].append(wt)
                             continue
@@ -594,7 +636,11 @@ def cleanup_worktrees_and_branches(
                         else "worktree_remove_failed"
                     )
             if reason:
+                if body is not None:
+                    files.atomic_write(path / _PIECE, body, replace=False)
                 report["skipped_worktrees"].append({**wt, "skip_reason": reason})
+        if pending:
+            report["records"] = bytes(pending) + b"done\n"
         if hourly:
             removed = {(w["branch"], w["oid"]) for w in report["removed_worktrees"]}
             candidates = [b for b in candidates if (b["branch"], b["oid"]) in removed]

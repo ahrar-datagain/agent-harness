@@ -205,6 +205,8 @@ Every thread using the checkout must have been settled, archived or deleted for 
 A claim, a process using the folder, a Git operation, a missing branch or an uncertain check keeps it.
 So does any edit or extra file, including ignored files, except for disposable caches and installed packages.
 
+A lone, untracked `.lane/PIECE.md` may go on a later pass once its bytes match the [confirmed copy](commits.md) under `refs/harness/open/FOLDER`, where FOLDER is the checkout's last path component.
+
 If the cached main line contains the tip, the branch goes with the checkout. Otherwise the folder can go
 only after [the shared machine](commits.md) has acknowledged the unchanged Git names. The branch stays
 so that a message to the thread brings its own work back. The hourly check leaves stashes and unrelated
