@@ -144,10 +144,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
     read: defaultdict[Address | str, list[readings.Reading]] = defaultdict(list)
     for line in world.lines:
-        writer = threads.follow(world.moves, line.sender)
-        lines[line.ticket or writer].append(line)
-        if line.ticket and all(threads.follow(world.moves, one[0]) != writer for one in on[line.ticket]):  # fmt: skip
-            on[line.ticket].append((line.sender, line.when, line.when, of.get(neighbours_list.join(line.sender), {"name": ""})))  # fmt: skip
+        lines[line.ticket or threads.follow(world.moves, line.sender)].append(line)
     for ask in world.asks:
         if world.open(ask):
             sender = threads.follow(world.moves, ask.sender)
@@ -156,6 +153,13 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
         for one in sorted(readings.known(state, world, now).readings, key=lambda one: one.when):  # fmt: skip
             if one.state != readings.VOID:
                 read[one.ticket or threads.follow(world.moves, one.writer)].append(one)  # fmt: skip
+    there = {(key, threads.follow(world.moves, one[0])) for key, its in on.items() for one in its}  # fmt: skip
+    hands = [(one.when, one.ticket, one.sender) for one in world.lines] + [(one.when, one.ticket, one.writer) for its in read.values() for one in its]  # fmt: skip
+    for when, ticket, name in sorted(hands, reverse=True):
+        writer = threads.follow(world.moves, name)
+        if ticket and (ticket, writer) not in there:
+            there.add((ticket, writer))
+            on[ticket].append((writer, when, when, of.get(neighbours_list.join(writer)) or of.get(neighbours_list.join(name), {"name": ""})))  # fmt: skip
     machines = {name for name, _ in world.told.values()}
     units = {desk.unit_of(title) for title, _ in world.titles.values()} | {line.unit for line in world.lines}  # fmt: skip
     units = {name for name in units if name.isupper() and len(name) > 2}
@@ -190,9 +194,10 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
                     near = not rest.at and any(abs(last - at) < NEAR_S for at in pause.times)  # fmt: skip
                     one = one._replace(along=near or now_ in pause.who)
             who.append(one)
-            upto = until or world.at + _EARLY_S
-            said += [line for line in lines[now_] if began - _EARLY_S <= line.when < upto]  # fmt: skip
-            seen += [one for one in read[now_] if began - _EARLY_S <= one.when < upto]
+            if until != began:
+                upto = until or world.at + _EARLY_S
+                said += [line for line in lines[now_] if began - _EARLY_S <= line.when < upto]  # fmt: skip
+                seen += [one for one in read[now_] if began - _EARLY_S <= one.when < upto]  # fmt: skip
             held += () if until else asks[now_]
             steps += () if until else [(text, done) for text, done in about["steps"]]
         who = [one for one in who if one.state != ELSEWHERE] or who[-1:]

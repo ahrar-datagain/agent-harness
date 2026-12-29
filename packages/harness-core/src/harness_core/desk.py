@@ -248,7 +248,7 @@ _ASKED: Final = f"""
 
 class Line(NamedTuple):
     """What holds of a unit now. `at` is the time by the clock of whoever wrote it, and `when` by the clock here. A verdict on a hand-in
-    renews both, for it is news. `said` stays: when its writer said it, by the clock here. `ticket` is that of a hand-in, see `ticket_of.names`."""
+    renews both, for it is news. `said` stays: when its writer said it, by the clock here. `ticket` is that of a hand-in, see `ticket_of.of_hand`."""
 
     sender: Address
     unit: str

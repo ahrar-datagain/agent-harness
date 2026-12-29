@@ -107,8 +107,8 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
 - **Which ticket is a thread's?** `ticket_of.py` is the one place that says so, and the packet for a new piece asks it too. An order that gives a ticket (`ticket ABC-12`, or the only one
   in its first line), the title, the record of the piece, an open work item and the branch count, and so does the title of a commit that is handed in, if it begins with the ticket (`ABC-12: what it does`). The one that spoke last wins, so a thread takes its ticket along to the
   next piece. A helper without a ticket of its own belongs to that of its lead. An order that names several gives none: then nobody is asked, and nothing is written.
-- **Which ticket is a hand-in's?** The one after which it is called, else the one in the title of its commit, wherever that stands there. Whoever hands in says it along, so nobody has to compare clocks,
-  and its reading stands on the same one. If neither names one, both are where the thread was at that moment.
+- **Which ticket is a hand-in's?** The one with which the title of its commit begins, else the only one in the name that its writer gives it, else the only one in that title, else the one on which its thread
+  is at that moment. It is said along with the hand-in, so nobody has to compare clocks, and its reading stands on the same one.
 - **Only sentences that a person understands** go there. One with the number of a commit, a path, a command or the name of a machine is left out. Every text passes the leak screen
   last, and a private sentence becomes "One sentence is left out here, because it has something private in it".
 - **One program writes,** on the one machine that has the list of private names, from what all machines have told (`ticket_writer.py`). Its words stand first in a field and end with

@@ -134,9 +134,13 @@ def given(text: str, keys: Collection[str]) -> str:
         top = body
     if len(named := _ours(_FORM.findall(top), keys)) == 1:
         return named[0]
-    line = next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS]
-    first = _ours(KEY.findall(line), keys)
-    return first[0] if len(first) == 1 and _ours(_ONE.findall(line), keys) else ""
+    return _only(next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS], keys)  # fmt: skip
+
+
+def _only(text: str, keys: Collection[str]) -> str:
+    """The ticket that a text names, if it names no other."""
+    named = _ours(KEY.findall(text), keys)
+    return named[0] if len(named) == 1 and _ours(_ONE.findall(text), keys) else ""
 
 
 def _read(name: str) -> str:
@@ -322,15 +326,12 @@ def knows(state: Path, keys: Collection[str], now: float) -> None:
         neighbours_list.keep_all(db, now, {_KEYS: {"keys": sorted(keys)}})
 
 
-def names(unit: str, title: str, keys: Collection[str]) -> str:
-    """The ticket of a hand-in: the one after which its unit is called, else the one with which the title of its commit begins, or the only
-    one in it. Empty if neither says one. Then it is where its thread was."""
-    begins, said = _BEGINS_WITH.match(title), _ours(KEY.findall(title), keys)
-    own = [
-        *_ours(KEY.findall(unit), keys),
-        *_ours(begins.groups() if begins else (), keys),
-    ]
-    return own[0] if own else said[0] if len(said) == 1 else ""
+def of_hand(state: Path, thread: str, unit: str, title: str, keys: Collection[str]) -> str:  # fmt: skip
+    """The ticket of a hand-in: the one with which the title of its commit begins, else the only one in the name that its writer gives it, else
+    the only one in that title. If none of them says one, it is the one on which its thread is now."""
+    begins, its = _BEGINS_WITH.match(title), of(state, thread)
+    said = (begins[1] if begins else "", _only(unit, keys), _only(title, keys), "" if its.helps else its.ticket)  # fmt: skip
+    return next(iter(_ours(said, keys)), "")
 
 
 def handed(state: Path, thread: str, title: str, now: float) -> None:

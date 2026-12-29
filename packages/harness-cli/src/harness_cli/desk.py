@@ -307,7 +307,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     commit = ""
     if opts.ready and tip:
         with suppress(HarnessError, OSError, ValueError):
-            commit = parity.read(Path.cwd(), "log", "-1", "--format=%s", tip).decode()
+            commit = parity.read(Path.cwd(), "log", "-1", "--first-parent", "--no-merges", "--format=%s", tip).decode()  # fmt: skip
+    ticket = ticket_of.of_hand(state, mine[1], opts.unit or "", commit, world.keys) if opts.ready else ""  # fmt: skip
     ids = desk.say(
         *(state, mine, lead, unit, now),
         text=text,
@@ -318,7 +319,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         different=different,
         branch=branch,
         tip=tip,
-        ticket=ticket_of.names(unit, commit, world.keys) if opts.ready and tip else "",
+        ticket=ticket,
         file=file,
         asks=asks,
         naming=naming,
