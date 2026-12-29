@@ -904,12 +904,17 @@ _TWICE: Final = re.compile(r"\bTWICE\W+\w")
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 """How a point stands there. `older_board` makes a line of the ticket of it."""
 
-BLOCK: Final = """\
+FOR_PEOPLE: Final = """\
+For people: <what they can do or see now that they couldn't before, in their words, or nothing>
+Shown: <what> | <before> | <now> (one to four lines, only what that sentence says, in its words, as seen on both versions. None if a picture shows it.)"""
+
+BLOCK: Final = f"""\
 END YOUR ANSWER LIKE THIS, with the heading and the ```, or nothing counts as read.
 
+{FOR_PEOPLE}
 ## Verdict
 ```
-VERDICT {id} FIX {tip}
+VERDICT {{id}} FIX {{tip}}
 HIGH <file:line> · <what> · <the day on which it happens>
 ```
 

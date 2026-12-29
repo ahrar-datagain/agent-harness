@@ -54,6 +54,7 @@ END LIKE THIS, or nothing counts. Leave out an empty heading, but never {TOO_MUC
 - none: <where you looked>
 ## {OLDER}
 - HIGH: <who lost what> · <file:line> · TWICE: <both times, and where each stands>
+{readings.FOR_PEOPLE}
 ## Verdict
 ```
 VERDICT {{id}} FIX {{tip}}

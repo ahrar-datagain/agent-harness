@@ -25,6 +25,10 @@ our_words = ["reader", "hand-in"]
 
 ## Show what changed
 
+The [reviewer](readings.md#the-verdict) can replace the title and show up to four comparisons with it.
+Each compares what they saw in the two versions. A picture can show the change instead.
+If the reviewer writes `For people: nothing`, the change has no page. Without a valid new title, the writer's words stay.
+
 Keep the output from the old and new versions. Add both with the hand-in or to the same change afterwards.
 
 ```sh
