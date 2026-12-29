@@ -3,6 +3,7 @@ import os
 import re
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -26,13 +27,51 @@ def _writers(subject: str, key: str) -> str:
     )
 
 
-def _here(world: desk.World, me: Address, repos: set[str], folder: str) -> bool:
-    if not repos or not folder:
-        return False
-    if (known := world.roots.get(os.path.normpath(folder))) and set(known) != repos:
-        return False
-    own = words.places_of([me[1]], desk.HOOK_S).get(me[1])
-    return bool(own and not own.gone and not own.child and own.folder and os.path.realpath(own.folder) == os.path.realpath(folder))
+def _inactive(world: desk.World, captains: set[Address]) -> set[Address]:
+    resting = {who for who in captains if world.rests(who)}
+    if not resting:
+        return resting
+    resting.difference_update(threads.follow(world.moves, word.writer) for word in world.words)
+    for who, state in world.states.items():
+        if not resting:
+            break
+        if state not in desk.WORKS and state != "queued":
+            continue
+        lead = who_hears.leads(world, who)
+        if lead and lead in resting and not set(world.repos.get(who, ())).isdisjoint(world.repos.get(lead, ())):
+            resting.remove(lead)
+    return resting
+
+
+def _visible(world: desk.World, me: Address, repos: set[str], folder: str) -> desk.World | None:
+    mine = set(world.repos.get(me, ()))
+    if not folder or not mine or not mine.issubset(repos):
+        return None
+    if (known := world.roots.get(os.path.normpath(folder))) and set(known) != mine:
+        return None
+    captains = {who for who, (title, _) in world.titles.items() if title.casefold().startswith("captain · ") and not repos.isdisjoint(world.repos.get(who, ()))}
+    local = {who for who in captains if who[0] == me[0]}
+    lead = who_hears.leads(world, me) if me in captains else None
+    check = lead if lead and lead[0] == me[0] else me
+    locations = words.places_of({me[1], check[1], *(who[1] for who in local)}, desk.HOOK_S)
+    own = locations.get(me[1])
+    if not own or own.gone or own.child or not own.project or not own.folder or os.path.realpath(own.folder) != os.path.realpath(folder):
+        return None
+    if not (parent := locations.get(check[1])) or parent.gone or parent.project != own.project:
+        return None
+    hidden = _inactive(world, captains)
+    hidden.update(captains.intersection(getattr(world, "children", ())))
+    for who in local:
+        place = locations.get(who[1])
+        if not place or place.gone and who in world.states:
+            return None
+        if place.child or place.project != own.project:
+            hidden.add(who)
+    if me in hidden:
+        return None
+    if not hidden:
+        return world
+    return replace(world, titles={who: data for who, data in world.titles.items() if who not in hidden}, known=None)
 
 
 def assigned(state: Path, me: Address, folder: str) -> str:
@@ -46,7 +85,7 @@ def assigned(state: Path, me: Address, folder: str) -> str:
     else:
         repos = leading.project(world, me)
         actor = me
-    if not _here(world, me, repos, folder):
+    if not (world := _visible(world, me, repos, folder)):
         return ""
     subject = who_hears.subject_name(title.partition(" · ")[2])
     role = leading.assignment(world, actor, repos, subject)
@@ -77,7 +116,7 @@ def request(state: Path, me: Address, prompt: str, message_id: str, folder: str)
         return ""
     world = desk.world(state, me[0], desk.HOOK_S)
     repos = leading.project(world, me)
-    if not _here(world, me, repos, folder):
+    if not (world := _visible(world, me, repos, folder)):
         return ""
     key = "work-" + desk.key("\t".join(me), message_id)
     with migration_view.opened(desk.store(state), desk.HOOK_S) as db:
@@ -92,15 +131,6 @@ def request(state: Path, me: Address, prompt: str, message_id: str, folder: str)
         subjects[role.captain] = who_hears.subject_name(world.titles[role.captain][0].partition(" · ")[2])
     if not (role := leading.assignment(world, me, repos, _SUBJECT)) or role.lead != me:
         return ""
-    local = [who for who in subjects if who[0] == me[0]]
-    if local:
-        places_ = words.places_of([me[1], *(who[1] for who in local)], desk.HOOK_S)
-        if not (own := places_.get(me[1])) or own.gone or own.child or not own.project:
-            return ""
-        for who in local:
-            place = places_.get(who[1])
-            if not place or place.child or place.gone or place.project != own.project:
-                del subjects[who]
     unclear = any(
         who not in subjects and title.casefold().startswith("captain · ") and not repos.isdisjoint(world.repos.get(who, ()))
         for who, (title, _) in world.titles.items()
@@ -186,7 +216,9 @@ def receipt(state: Path, me: Address, calls: Iterable[Row]) -> None:
         return
     world = desk.world(state, me[0], desk.HOOK_S)
     repos = leading.project(world, me)
-    if not repos:
+    for who in _inactive(world, set(captains)):
+        del captains[who]
+    if not repos or not captains:
         return
     first = next(iter(captains))
     subject = who_hears.subject_name(actual[first[1]][0].partition(" · ")[2])
