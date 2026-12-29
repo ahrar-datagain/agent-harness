@@ -29,7 +29,7 @@ owner has none.
 
 ## Which folder is the workspace
 
-Claims, locks, work items and these settings belong to a workspace. For a
+Claims, locks and these settings belong to a workspace. For a
 session in a repository that is one of two folders: the repository or the
 plain folder around it. The folder around it is the workspace if one of these
 holds:
@@ -87,11 +87,8 @@ repository too:
 | A claim on one of its files | seen, and released by whoever made it |
 | A lock | seen, refused to others, renewed and released by whoever has it |
 | A reserved migration number | seen, and closed by whoever has it |
-| An open work item about one of its files, or without files | shown, with the command to go on |
 
-A work item stays in the folder it was started for, because its files
-are named from there. Go on with it there:
-`harness work --workspace=FOLDER status`. A project with several repositories
+A project with several repositories
 was always a workspace of its own, so it sees only the claims.
 
 The other way round nothing is shown: a session in the folder around does not see
@@ -119,11 +116,8 @@ Until then:
 
 - **Whatever decides or writes by a setting stops** with
   `workspace_policy_unreadable` and exit status 3: `verify`, `land-check`,
-  `consult`, `gc --fix`, `migration next` and `give`, `work start`, `verify`,
-  `submit` and `done`.
-  `work start` stops with `--project` too, because an item started in doubt
-  may be saved where nobody finds it later. `work sync` and `config` stop only
-  where they need the project key from the file. With `--project` they go on.
+  `consult`, `gc --fix`, `migration next` and `give`. `work add` stops only where it needs the project key from the file. With
+  `--project` it goes on.
 - **Private names are checked** as with `private_names = "block"`, and one
   line says why. Project notes are given to nobody.
 - **What only shows something goes on** and says it: `doctor`, `brief`,
@@ -207,18 +201,18 @@ still be used. A missing reviewer suggestion stops no `land-check`.
 
 ## Pictures of a page
 
-`[ui]` accepts `require_visual_proof`, `require_visual_review` and
-`require_evaluator`. Each defaults to false. Review requires proof.
-`harness ui attach` hands the pictures in, and `route_specs` names the design page that belongs to each address. For
-separate repositories use `frontend_repo` and `backend_repo` to identify their workspace keys.
+`[ui]` accepts `require_visual_proof` and `require_visual_review`. Each defaults to false. Review requires proof.
+`harness ui attach` hands the pictures in, and `route_specs` names the design page that belongs to each address.
 
-**Some settings do nothing any more:** `require_walkthrough`, `assertions`, `storage_state`, `spec_storage_state`,
+**Some settings do nothing any more:** `[land]`, `enforce` in `[parity]`, and in `[ui]` `require_evaluator`, `version_url`,
+`allowed_origins`, `frontend_repo` and `backend_repo`. They were about the close of a work item, which is gone since December 2026.
+Neither do `[candidate]` and `[handoff]`, and in `[ui]` `require_walkthrough`, `assertions`, `storage_state`, `spec_storage_state`,
 `frontend_sha_field`, `backend_sha_field`, `deployment_id_field`, `wait_ms`, `max_console_errors` and
 `auth_path_patterns`. They belonged to a browser that the harness drove itself until December 2026. A file that still has them is
 in order, and `harness doctor` names those it finds. A walk goes out with [`harness ui publish`](walks.md).
 
 A malformed file, an unknown option in a recognized table or an invalid
-value stops submission, completion, `land-check`, consultation and UI commands
+value stops `land-check`, consultation and UI commands
 with exit 1. Correct the reported key or line and retry. A newer top-level
 table produces a warning so different harness versions can coexist.
 Whoever leads the project has it on their desk once, and `harness brief` and radar name it. An agent hears it from the command that refuses.

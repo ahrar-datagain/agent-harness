@@ -145,7 +145,7 @@ and not if it waits for a person. If you answer with an ordinary message, whoeve
 **The number of a question works as soon as its message is with you.** T3 brings a message to another machine at once, and the desk follows when the machines meet, which takes minutes while one of
 them is busy. A number that isn't on the desk yet is looked up in the messages that agents have sent you within a day. The first one that names it counts, and T3 says who has sent it.
 
-**`harness work done`, `harness run --on` and `harness handed run --on` name an open don't and go on.**
+**`harness run --on` and `harness handed run --on` name an open don't and go on.**
 Nothing is blocked. If it can't be read whether there is one, they say that. It doesn't have to be your own desk: they name
 what lies with you or with a lead above you, and what anybody has said who works in the same repository. So whoever puts
 versions together hears it too, and a person at a shell.

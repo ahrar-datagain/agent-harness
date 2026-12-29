@@ -28,7 +28,7 @@ when the walk is finished and 3 when it is not. `--json` gives the same as data.
 `harness ui status --receipt walk-SUBJECT` shows the last result and when it was proven. Files may have changed since
 then. For a fresh list of files you may delete, run `harness ui publish` again **without `--shows` or `--ran`**.
 Repeating `--shows` can move a pin someone chose by hand. An unchanged folder needs no upload. A changed folder
-publishes a new version. An item points to a walk with `harness work submit ITEM --note "walk-SUBJECT"`.
+publishes a new version.
 
 ## Which outcome the walk shows
 

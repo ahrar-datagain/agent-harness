@@ -18,8 +18,8 @@ harness numbers count                           # count now (each night does it 
 The nightly count follows a ticket through two steps. Each ticket counts once per step, even if several agents worked on it or the
 same evidence arrived from several machines.
 
-1. **Accepted** means the work passed its technical checks and an independent review of the same revisions. A desk hand-in can also
-   supply that proof when the agent skipped `harness work submit`. The changed paths must match the complete claim and the writer
+1. **Accepted** means the work passed its technical checks and an independent review of the same revisions. The hand-in at the desk
+   supplies that proof. The changed paths must match the complete claim and the writer
    must have explicitly said `nothing`, `none` or `no` for `--not-done`. A changed hand-in, contract or file list needs fresh proof.
    The result counts in the week of technical acceptance.
 2. **Verified live** also needs a successful live check for every required revision. Delivery counts in the week when both steps were complete.

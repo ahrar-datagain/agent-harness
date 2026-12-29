@@ -189,7 +189,6 @@ class Pending:
     previous_identity: Identity | None = None
     aborting: bool = False
     quarantine: str | None = None
-    # "creating", "retiring": a checkout link before it has its place and after it left it.
     phase: str = ""
 
     def document(self) -> dict[str, files.JSON]:

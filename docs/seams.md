@@ -86,8 +86,7 @@ kind of places too, in 36 seconds, but there is no reading to compare them with.
 
 ## For a program
 
-`seams.look(repo, start, end, lists)` says if a reading is needed (`needed`, `why`) and has the lists. `seams.order(…)` gives the text and
-refuses with `seams_nothing_meets` where there is nothing to read. `lists` are the texts of the files. With `quick=True` `look` only says
-who meets whom, in a fraction of a second. The lists take about ten seconds in this repository. Whoever gets a refusal or no
-answer counts it as "needed". The order has neither the number of the reading nor how the verdict is written: that belongs to
+`seams.look(repo, start, end, lists)` says if a reading is needed (`needed`, `why`) and has the lists. `seams.text(found)` makes the order
+for the reader out of its answer. `lists` are the texts of the files. With `quick=True` `look` only says who meets whom,
+in a fraction of a second. The lists take about ten seconds in this repository. Whoever gets a refusal or no answer counts it as "needed". The order has neither the number of the reading nor how the verdict is written: that belongs to
 [the readings](readings.md).

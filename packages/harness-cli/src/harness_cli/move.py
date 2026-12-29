@@ -328,7 +328,7 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
         )
     left = record.get("left", [])
     said += _few([one for one in left if one.endswith(move.GOES_ALONG)], record)
-    said += record.get("unseen", []) + record.get("items", [])
+    said += record.get("unseen", [])
     said += [one for one in left if not one.endswith(move.GOES_ALONG)]
     for key in ("stashes", "used", "newer", "unread"):
         said += record.get(key, [])
@@ -345,7 +345,6 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
             said.append(
                 f"{one['other']} file(s) of {one['from']} are different there. Yours lie in {one['beside']}"
             )
-    # Also what an older version has noted.
     return [printable(one) for one in said]
 
 

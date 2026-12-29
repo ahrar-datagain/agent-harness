@@ -16,7 +16,7 @@ from typing import Any
 
 from harness_core import catalog, files, paths, selection_facts, t3_runs
 from harness_core.errors import HarnessError
-from harness_core.roster_contract import KINDS, REASONS, WRITING_KINDS
+from harness_core.roster_contract import KINDS, REASONS
 
 DAY = 86400
 STOP_DAYS = 14
@@ -456,47 +456,6 @@ def _unrecorded(db: sqlite3.Connection, start: float, end: float) -> int:
       SELECT thread_id FROM runs WHERE parent_thread_id IS NOT NULL AND stop_class IS NOT NULL
         AND completed_at BETWEEN ? AND ? GROUP BY thread_id
         HAVING count(kind)=0 AND count(clean)=0 AND count(verdict)=0)""",
-        (start, end),
-    ).fetchone()[0]
-
-
-# Which hand-ins count, the same for those that are there and for those that are missing.
-# T3 can begin a running run anew on another model. So one belongs to the attempt that it
-# was joined to. Its time has whole seconds, so in the second in which an attempt began
-# nobody can tell whose it was.
-_HANDED = """f.signal='submit' AND f.attempt IS o.attempt
-  AND f.stamp>CAST(o.started_at AS INTEGER) AND f.stamp BETWEEN ?1 AND ?2"""
-
-
-def _first_hand_ins(
-    db: sqlite3.Connection, start: float, end: float
-) -> list[dict[str, Any]]:
-    """What came of the first hand-in of each unit, by model line. It stands beside the marks of the lead."""
-    if "attempt" not in selection_facts.columns(db):
-        return []
-    rows = db.execute(
-        f"""SELECT o.instance,o.line,o.kind,count(*) FILTER(WHERE f.ok=1) accepted,
-          count(*) FILTER(WHERE f.ok=0) returned,count(*) FILTER(WHERE f.ok IS NULL) unknown,
-          group_concat(DISTINCT f.verdict) FILTER(WHERE f.ok IS NOT 1) reasons
-          FROM run_facts f JOIN runs o USING(run_id) WHERE {_HANDED}
-          GROUP BY o.instance,o.line,o.kind ORDER BY o.instance,o.line,o.kind""",
-        (start, end),
-    )
-    return [dict(row) for row in rows]
-
-
-def _without_hand_in(db: sqlite3.Connection, start: float, end: float) -> int:
-    """Threads that were given writing and handed nothing in, so that a small number above is seen as small."""
-    handed = (
-        "AND NOT EXISTS(SELECT 1 FROM run_facts f JOIN runs o USING(run_id) "
-        f"WHERE o.thread_id=r.thread_id AND {_HANDED})"
-        if "attempt" in selection_facts.columns(db)
-        else ""
-    )
-    kinds = ",".join(f"'{kind}'" for kind in WRITING_KINDS)
-    return db.execute(
-        f"""SELECT count(DISTINCT thread_id) FROM runs r
-          WHERE completed_at BETWEEN ?1 AND ?2 AND status='completed' AND kind IN ({kinds}) {handed}""",
         (start, end),
     ).fetchone()[0]
 
@@ -950,8 +909,6 @@ def report(*, days: int = 7) -> dict[str, Any]:
             days=days,
             rows_not_accepted=dict(state).get("rows_not_accepted", 0),
             lines=lines,
-            first_hand_ins=_first_hand_ins(db, start, end),
-            without_hand_in=_without_hand_in(db, start, end),
             uncredited=db.execute(
                 """SELECT count(*) FROM runs WHERE completed_at BETWEEN ? AND ?
                   AND executed_model IS NOT NULL AND line IS NULL""",

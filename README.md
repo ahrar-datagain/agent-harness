@@ -57,32 +57,25 @@ flowchart LR
     E -- install --> F[Lead lands it]
     F --> G[Whole check,<br/>release]
     G --> H[Walk through the<br/>running product]
-    H --> I[Close]
 ```
 
 1. **Look first.** `harness work place "Totals in the export" --files app/export.py` says who already changes
    that file, which machine has room, and prints the finished call to start a thread. It starts nothing itself.
-2. **Start.** `harness work start` makes a work item and its ticket. What has to be true at the end stands on the
+2. **Start.** The work gets its ticket in Colophon and a thread of its own. What has to be true at the end stands on the
    ticket, before anybody writes code.
 3. **Write.** The writer usually works in a Git worktree, a second folder of the same repository with a branch of its
    own. Nobody shares files that are half done.
 4. **Check.** `harness verify-changed app/export.py` runs only the checks that belong to the changed files. The result is
    tied to the exact content, so nobody has to run it twice for the same files, and it counts for nothing else.
-5. **Hand in.** `harness work submit` names the commit that is meant.
-6. **Review.** `harness consult` picks a reviewer from another provider and writes the brief for it. What the
+5. **Hand in.** `harness desk say "…" --ready` names the commit that is meant, how it was tried and what is not done.
+6. **Review.** The hand-in brings a reviewer from another provider by itself. What the
    reviewer finds goes back to the same writer.
 7. **Land.** Only the lead does this, one change at a time. `harness land-check PATH…` says what the change would break
    and whose files it meets, and `git merge --ff-only BRANCH` [brings it onto the line](docs/parity.md#onto-the-line).
 8. **Release.** All that landed is checked together, on exactly the commit that goes out.
 9. **Walk through it.** For anything a person can see, an agent goes through the running product in a real browser
    and checks the promised results. `harness ui publish` turns the recording into a page.
-10. **Close.** `harness work done` prints one of three words:
-
-| Word | What it means |
-| --- | --- |
-| `CERTIFIED` | An older version closed it on a recorded walk through the running product, and that still holds. |
-| `VERIFIED, not certified` | The close is in order. What is missing for more has a name: the answer says which part, and how to supply it where that can be done. |
-| `CLOSED-UNVERIFIED` | Closed on purpose without it, with a written reason. Nobody can take it for checked later. |
+10. **Close.** Once it is seen running, its ticket says so by itself and closes if nothing else is open there.
 
 ### How agents hear of each other
 
@@ -121,7 +114,7 @@ More: [room for heavy commands](docs/room.md) · [moving](docs/move.md)
 | Question | Command | What it holds |
 | --- | --- | --- |
 | Where does everything stand? | `harness brief` | Ten lines at the start of a session |
-| What is open, and who has it? | `harness work status` | Work items and their tickets |
+| What is open, and who has it? | `harness work status` | The open tickets of the project |
 | What did we decide, and why? | `harness memory find "export format"` | Short dated notes, and which of them still hold |
 | Who said what, word for word? | `harness history find "export format"` | Every conversation as plain text, one file per day, with secrets removed. With `--owner`: what the owner typed on any of the machines |
 | Who leads now? | `harness desk take-over project` | Said once by whoever leads all of it. What is about the whole project comes to them, from every machine |
@@ -168,7 +161,6 @@ nothing by itself. More: [release check](docs/release-check.md).
 | --- | --- |
 | **Thread** | One conversation with one agent in T3 Code. |
 | **Worktree** | A second folder of the same Git repository, on another branch. |
-| **Work item** | One piece of work with its ticket, its promised results and its proofs. |
 | **The line** | The published branch, usually `main`. |
 | **Landing** | Putting a finished change onto the line. |
 | **Receipt** | The record that a check ran, on exactly which content, and how it ended. |
@@ -203,12 +195,9 @@ and never keep an agent from working.
 | --- | --- |
 | `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
 | `harness work add FILE` | What was found goes into the list of the ticket where it belongs. It shows up to eight for each finding, and you choose |
-| `harness work start` | One work item, bound to its ticket, its thread and its branch. Works without a connection too, and catches up later |
 | `harness work show TICKET` | The ticket itself: what is wanted, what is done, who has it |
 | `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet. With only the number of a ticket, the ticket |
-| `harness work submit` | Hands in an exact commit and its checks |
-| `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
-| `harness work status` · `sync` | What is open · sends what waited for a connection |
+| `harness work status` | Which tickets of the project are open |
 
 ### Checking code
 
@@ -290,8 +279,7 @@ and never keep an agent from working.
 | Saving the state before a long conversation is shortened | yes | no | no |
 
 **You can use a part of it.** The skills work alone. The checks (`verify`, `sensors`, `leak`) need only Git. Messages
-between threads, `move` and the list of all threads need T3 Code. Tickets and published pages need Colophon, and
-without it work items stay on your machine.
+between threads, `move` and the list of all threads need T3 Code. Tickets and published pages need Colophon.
 
 **What it is not.** It writes no code itself and decides nothing that is yours. It doesn't replace your own tests: it
 picks them, runs them and remembers the result. It is no wall against somebody who wants to get around it.

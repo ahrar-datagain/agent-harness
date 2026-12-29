@@ -3,22 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import os
-import shlex
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, cast
 
 from harness_core import (
     colophon_tickets,
     consult,
     context_pack,
-    desk,
     leak,
     locks,
     migration_giver,
@@ -32,7 +29,6 @@ from harness_core import (
     screen,
     ui_proof,
     walks,
-    watchdog,
     work,
     workspace_policy,
 )
@@ -370,72 +366,6 @@ def run_migration(argv: Sequence[str]) -> int:
     return code
 
 
-def _print_settings_warning(result: Mapping[str, Any]) -> None:
-    if notice := result.get("settings_warning"):
-        print(f"  [warning] {notice}")
-
-
-def _print_closed(action: str, res: Mapping[str, Any]) -> None:
-    """An item that was closed, and what the close is worth."""
-    rel = res["released"]
-    tr = f", transition={res['transitioned_to']}" if res.get("transitioned_to") else ""
-    # What the close is worth: certified, verified
-    # with the first part it lacks, or closed without verification, with what was not.
-    lacks: list[str] = []
-    if res.get("unverified_close"):
-        cert_s = " [CLOSED-UNVERIFIED]"
-        lacks = list(cast(list[str], res["reasons"]))
-    elif res.get("certified"):
-        cert_s = " [CERTIFIED]"
-        stated = cast(dict[str, Any], res["decision"]["certification"])
-        lacks = [*stated["reasons"]]
-    else:
-        dec = cast(dict[str, Any], res.get("decision") or {})
-        stated = cast(dict[str, Any], dec.get("certification") or {})
-        lacks = list(cast(list[str], stated.get("reasons", [])))
-        first = lacks[0].split(":", 1)[0] if lacks else "not_stated"
-        cert_s = f" [VERIFIED, not certified: {first}]"
-    print(
-        f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
-        f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
-    )
-    for issue in res.get("decision", {}).get("parity", {}).get("warnings", []):
-        if issue["code"] in {"parity_item_unchanged", "parity_work_elsewhere"}:
-            print(f"  [warning] {issue['code']}: {issue['message']}")
-    _print_settings_warning(res)
-    if res.get("ticket_delivery"):
-        print(f"  {res['ticket_delivery']}")
-    judged_at = res.get("decision", {}).get("judged_at", "")
-    for reason in dict.fromkeys([judged_at, *lacks] if judged_at else lacks):
-        print(f"  - {reason}")
-    for issue in res.get("decision", {}).get("parity", {}).get("warnings", []):
-        if issue["code"] in {
-            "parity_source_retained",
-            "parity_item_changed_since",
-        }:
-            print(f"  [warning] {parity.describe(issue, full=True)}")
-
-
-# What a close is worth, as `work done` prints it.
-_CLOSE_STATES = (
-    " The close prints CERTIFIED (every required criterion rests on machine evidence,"
-    " an independent evaluator passed the item's files on that tree), VERIFIED with the"
-    " part it lacks, or CLOSED-UNVERIFIED."
-)
-
-
-def _defaults_without_workspace(project: str, command: str) -> str:
-    """What `work config` and `work start` both say about create defaults that no create uses.
-
-    One sentence with the command to run for that project. It holds none of the defaults' values, so it can
-    be pasted into a ticket or a hand-off.
-    """
-    return (
-        f"The create defaults saved for {project} have no Colophon workspace on them, so no create uses "
-        f"them. Save them again while signed in to Colophon (`colophon login`): {command}"
-    )
-
-
 def _ticket_answer(
     exc: colophon_tickets.TicketCallError, ruleset: leak.Ruleset | None
 ) -> str:
@@ -496,183 +426,32 @@ def _print_ticket_warnings(res: dict[str, Any]) -> None:
         )
 
 
-# The work actions that act on a named item and take `--allow-cross-thread`.
-_OVERRIDE_ACTIONS: Final = (
-    "start",
-    "verify",
-    "submit",
-    "done",
-)
-
-
-def _override_command(action: str, work_id: str) -> str:
-    """The command that repeats a refused work action under the override: its action and its item only.
-
-    The action is the one that was parsed, never a word found among what was typed: the value of an option
-    can be the name of an action. Nothing else that was typed is repeated either. A command line can hold a
-    person's address or private text, and a refusal is not the place to show it again.
-    """
-    if action not in _OVERRIDE_ACTIONS or not work_id:
-        return ""
-    named = f"--work {work_id}" if action == "start" else work_id
-    return f"harness work {action} {named} --allow-cross-thread"
-
-
-def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
-    """What a person can do at a closed work item: the sentence, then each way on with its command.
-
-    The commands carry the item's own ID and ticket key and nothing that was typed. Each is one that
-    works for the item as it is: an item is started again from its ticket, so one whose ticket was never
-    made is told how to give it the ticket first, and only an item with neither is told to start a new one.
-    """
-    work_id = str(exc.detail.get("work_id", ""))
-    ticket = str(exc.detail.get("ticket", ""))
-    ways: list[tuple[str, str]] = []
-    if ticket:
-        ways.append(
-            (
-                "To work on it again (this reopens it and makes you its owner)",
-                f"harness work start --ticket {ticket}",
-            )
-        )
-    elif exc.detail.get("pending_create"):
-        ways += [
-            (
-                "Its ticket was never made. To work on it again, first give it the key of a ticket "
-                "that exists",
-                f"harness work start --work {work_id} --ticket KEY",
-            ),
-            (
-                "then start from that ticket (this reopens it and makes you its owner)",
-                "harness work start --ticket KEY",
-            ),
-        ]
-    else:
-        ways.append(
-            (
-                "It has no ticket to reopen it from. For more work, start a new item",
-                'harness work start "TITLE"',
-            )
-        )
-    return "This work item is closed, so the command did not run.", ways
-
-
-def _print_proof(res: Mapping[str, Any]) -> None:
-    """What a rejected review was given.
-
-    These lines can name paths of this checkout. They are printed here and are in no
-    reason, record or ticket: a decision carries them only for the command that asks
-    with `on_screen` (`work.FOR_THE_SCREEN`).
-    """
-    decision = cast(dict[str, Any], res.get("decision") or {})
-    held = cast(dict[str, dict[str, Any]], decision.get("rejected_reviews") or {})
-    for review_id, row in held.items():
-        given = ", ".join(row["given"]) or "paths it did not record"
-        said = " ".join(row["summary"].split())
-        print(
-            f"    {review_id} was given {given}."
-            f" Asked for by thread {row['asked_for_by'] or 'unknown'}."
-            + (f" The reviewer: {said}" if said else "")
-        )
-
-
-def _close_there(
-    opts: argparse.Namespace, work_id: str, main: Mapping[str, str]
-) -> str:
-    """The close that was asked for, from the folder that can judge the whole item.
-
-    Work that is only here is named by its commit: `done` would judge what is checked
-    out there. Every option that was given goes along.
-    """
-    sha = str(getattr(opts, "landed_sha", "")) or main.get("commit", "")
-    options = {field.name for field in dataclasses.fields(work.Close)}
-    typed: dict[str, Any] = {k: v for k, v in vars(opts).items() if k in options}
-    typed |= {"landed_sha": sha, "work_id": work_id}
-    return (
-        f"{work.Close(**typed).command()} {shlex.quote('--workspace=' + main['path'])}"
-    )
-
-
-def _refusal_object(code: str, hint: str, **commands: object) -> str:
-    """A refusal for `--json`: `ok`, `code` and `hint` whatever the action, and the way on as a
-    command or commands where there is one to give."""
-    return json.dumps({"ok": False, "code": code, "hint": hint, **commands}, indent=2)
+def _refusal_object(code: str, hint: str) -> str:
+    return json.dumps({"ok": False, "code": code, "hint": hint}, indent=2)
 
 
 @private_list.with_report
 def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
-    """`harness work`. A refusal because the item is another thread's, or is closed, says how to go on."""
     parsed: dict[str, Any] = {}
-
-    def here[T](said: T) -> T:
-        ws = cast(Path | None, parsed.get("workspace"))
-        return said if ws is None else radar_cli.typed_here(said, ws, paths.resolve())
-
     try:
         return _run_work(scan, argv, parsed)
     except HarnessError as exc:
-        # What is printed comes from what was parsed, never from scanning the typed words.
-        action, as_json = str(parsed.get("action", "")), bool(parsed.get("json"))
-        if exc.code == "work_item_closed":
-            closed, ways = _closed_item_ways(exc)
-            ways = [(how, here(run)) for how, run in ways]
-            if as_json:
-                said = " ".join([closed, *(f"{how}: `{run}`." for how, run in ways)])
-                print(
-                    _refusal_object(
-                        exc.code, said, commands=[run for _how, run in ways]
-                    )
-                )
-            else:
-                print(closed)
-                for how, run in ways:
-                    print(f"  {how}:")
-                    print(f"    {run}")
-        elif exc.code == "work_item_thread_mismatch":
-            command = here(
-                _override_command(action, str(exc.detail.get("work_id", "")))
-            )
-            hint = (
-                "This work item belongs to another thread. To act on it on purpose, "
-                "run the same command with --allow-cross-thread."
-            )
-            if as_json:
-                print(_refusal_object(exc.code, hint, command=command))
-            else:
-                print(hint)
-                if command:
-                    print(f"  {command}")
-                    print("  Keep the other options of the command you ran.")
-        elif exc.code == "work_item_not_found" and (
-            told := _kept_around(parsed.get("workspace"))
-        ):
-            print(_refusal_object(exc.code, told) if as_json else told)
-        elif isinstance(exc, work.LocalRefusal):
-            # Its sentence can name paths of this checkout: it is printed, never recorded.
-            told = here(exc.said)
-            print(_refusal_object(exc.code, told) if as_json else told)
+        told = exc.code == "work_item_not_found" and _kept_around(parsed.get("workspace"))  # fmt: skip
+        if told:
+            print(_refusal_object(exc.code, told) if parsed.get("json") else told)
         raise
 
 
-def _kept_around(ws: Path | None, owner: radar.Actor | None = None) -> str:
-    """That open items about this workspace are kept for the folder around it, and how to go on with them there."""
+def _kept_around(ws: Path | None) -> str:
+    """That open items about this workspace are kept for the folder around it, and how to see them."""
     config = paths.resolve()
     folder, items = work.items_around(config, ws) if ws else (ws, [])
-    if owner:
-        items = [row for row in items if radar.owns_thread(owner, row["thread_id"])]
     if not folder or not items:
         return ""
     names = ", ".join(row["id"] for row in items[:5])
     more = f" and {len(items) - 5} more" if len(items) > 5 else ""
     run = radar_cli.typed_here("harness work status", folder, config)
-    return f"Kept for {folder}: {names}{more}. Go on there: `{run}`"
-
-
-def _say_unrecorded(res: dict[str, Any]) -> None:
-    if not res["hand_in_recorded"]:
-        print(
-            "  The hand-in is not recorded: this session could not write the harness state."
-        )
+    return f"Kept for {folder}: {names}{more}. `{run}` shows them."
 
 
 def _ticket_to_show(
@@ -696,28 +475,6 @@ def _ticket_to_show(
     return str(item["colophon_key"])
 
 
-def _older_comments(
-    status: colophon_tickets.ColophonStatus, ticket: str, cursor: str
-) -> Iterator[dict[str, Any]]:
-    from harness_core import ticket_older
-
-    try:
-        policy = dict(
-            tenant=status.workspace_subdomain,
-            **ticket_older.selected(Path(status.binary)),
-        )
-        with ticket_older.process(paths.resolve(), policy) as child:
-            reader = ticket_older.Client(child, time.monotonic() + 12)
-            if reader.call("whoami")["workspace"]["id"] != status.workspace_id:
-                raise HarnessError("colophon_workspace_mismatch")
-            while cursor:
-                page = reader.comments(ticket, cursor)
-                yield from page["comments"]
-                cursor = page["next"]
-    except KeyError, ValueError, OSError, TypeError:
-        raise HarnessError("work_ticket_check_history") from None
-
-
 def _run_work(
     scan: private_list.WorkspaceScan, argv: Sequence[str], parsed: dict[str, Any]
 ) -> int:
@@ -736,7 +493,7 @@ def _run_work(
        harness work place "WHAT IT IS" --files PATH ...    before a thread is opened: who has it already, and which machine has room
        harness work add FILE                         put what was found into the ticket where it belongs
        harness work [-h] [--workspace WORKSPACE] [--project PROJECT] [--json] COMMAND ...""",
-        description="Unified work-item lifecycle backed by Colophon (with offline local cache & leak gating).",
+        description="Tickets in Colophon: look, find, add what was found, and see who already holds something.",
     )
     cli.add_argument("--workspace", type=Path, default=None)
     cli.add_argument("--json", action="store_true", default=False)
@@ -756,7 +513,7 @@ def _run_work(
         "status",
         aliases=("list",),
         parents=[sub_common],
-        help="Show Colophon connectivity, local active work, and remote open issues.",
+        help="Whether Colophon answers, and the open tickets of the project.",
     )
     st_p.add_argument(
         "--local-only",
@@ -772,108 +529,9 @@ def _run_work(
     )
     show_p.add_argument(
         "target",
-        nargs="?",
-        default="",
         metavar="TICKET",
-        help="Its number, such as EX-12, or a work item. Without one, the ticket of your own item.",
+        help="Its number, such as EX-12, or that of an old work item.",
     )
-
-    start_p = sub.add_parser(
-        "start",
-        parents=[sub_common],
-        help="Create or bind a Colophon ticket and associate current thread/worktree/branch.",
-    )
-    start_p.add_argument("title", nargs="?", default="", help="Ticket summary/title.")
-    start_p.add_argument(
-        "--ticket",
-        default="",
-        help="Existing Colophon ticket key to bind (e.g. PROJ-42).",
-    )
-    start_p.add_argument("--type", dest="issue_type", default="")
-    start_p.add_argument("--priority", default="")
-    start_p.add_argument("--description", default="")
-    start_p.add_argument(
-        "--parent", default="", help="Parent issue key, for a type that requires one."
-    )
-    start_p.add_argument("--assignee", default="", help="Assignee: me or an email.")
-    start_p.add_argument("--labels", action="append", help="Labels, comma-separated.")
-    start_p.add_argument(
-        "--field",
-        action="append",
-        metavar="ID=VALUE",
-        help="A custom field the issue type requires (repeatable).",
-    )
-    start_p.add_argument(
-        "--work",
-        dest="resume_work",
-        default="",
-        metavar="WORK_ID",
-        help="Change the pending create of this work item instead of starting a new one; "
-        "with --ticket, bind it to a ticket that already exists.",
-    )
-    start_p.add_argument(
-        "--new-ticket",
-        action="store_true",
-        help="With --work: confirm a new create under a new key, for a create Colophon may have forgotten.",
-    )
-    start_p.add_argument(
-        "--allow-cross-thread",
-        action="store_true",
-        help="With --work: change a work item that another thread owns, on purpose.",
-    )
-    start_p.add_argument(
-        "--take-over",
-        action="store_true",
-        help="With --ticket: go on, although the ticket is done, or another item or thread has it. That work is given up.",
-    )
-    start_p.add_argument(
-        "--files", action="append", help="Target paths to claim in Radar."
-    )
-    start_p.add_argument(
-        "--offline",
-        action="store_true",
-        help="Create locally without contacting Colophon.",
-    )
-
-    ver_p = sub.add_parser(
-        "verify",
-        parents=[sub_common],
-        help="Run Tree-SHA verified checks and link the receipt to the active work item.",
-    )
-    ver_p.add_argument("work_id", nargs="?", default="")
-    ver_p.add_argument("--files", action="append", help="Paths to verify.")
-    ver_p.add_argument("--no-tests", action="store_true")
-    ver_p.add_argument("--no-cache", action="store_true")
-    ver_p.add_argument("--fix", action="store_true")
-    ver_p.add_argument(
-        "--allow-cross-thread",
-        action="store_true",
-        help="Verify a named work item that another thread owns, on purpose.",
-    )
-
-    subm_p = sub.add_parser(
-        "submit",
-        parents=[sub_common],
-        help="Run pre-landing check with receipt reuse and post leak-screened receipt/review ref to Colophon.",
-    )
-    subm_p.add_argument("work_id", nargs="?", default="")
-    subm_p.add_argument("--files", action="append")
-    subm_p.add_argument("--review-ref", default="")
-    subm_p.add_argument(
-        "--reviewer-provider",
-        default="",
-        help="Rejected on author submit (self_review_rejected): a verdict comes from the reader that `harness desk say --ready` brings.",
-    )
-    subm_p.add_argument(
-        "--reviewer-model",
-        default="",
-        help="Rejected on author submit (self_review_rejected): a verdict comes from the reader that `harness desk say --ready` brings.",
-    )
-    subm_p.add_argument("--note", default="")
-    subm_p.add_argument("--strict", action="store_true")
-    subm_p.add_argument("--require-evaluator", action="store_true")
-    subm_p.add_argument("--allow-cross-thread", action="store_true")
-    subm_p.add_argument("--no-comment", action="store_true")
 
     ctx_p = sub.add_parser(
         "context",
@@ -896,82 +554,6 @@ def _run_work(
         "--full",
         action="store_true",
         help="Emit extended text budget instead of compact ~2k-token summary.",
-    )
-
-    done_p = sub.add_parser(
-        "done",
-        parents=[sub_common],
-        help="Close the item, by a commit with --sha, and release its claims, locks and migration numbers."
-        + _CLOSE_STATES,
-    )
-    done_p.add_argument("work_id", nargs="?", default="")
-    done_p.add_argument(
-        "--sha",
-        dest="landed_sha",
-        default="",
-        help="Close it by this commit: its ID, full or short. A branch or tag name is refused.",
-    )
-    done_p.add_argument(
-        "--repo",
-        dest="landed_repo",
-        default=None,
-        help="With --sha: the repository it landed in, where several of the item's have that commit.",
-    )
-    done_p.add_argument("--transition", default="")
-    done_p.add_argument("--note", default="")
-    done_p.add_argument("--keep-resources", action="store_true")
-    done_p.add_argument("--require-evaluator", action="store_true")
-    done_p.add_argument(
-        "--unverified-close",
-        action="store_true",
-        help="Explicitly close without certification (marks status=closed_unverified, certified=0; requires --reason).",
-    )
-    done_p.add_argument("--reason", dest="unverified_reason", default="")
-    done_p.add_argument("--allow-cross-thread", action="store_true")
-
-    sync = sub.add_parser(
-        "sync",
-        parents=[sub_common],
-        help="Flush offline-queued Colophon items/comments and refresh remote ticket statuses.",
-    )
-
-    sync.add_argument(
-        "--settle",
-        metavar="REF",
-        help="Stop retrying one checked close without sending it.",
-    )
-    sync.add_argument("--note", help="Record why that close needs no more retries.")
-    sync.add_argument(
-        "--allow-cross-thread",
-        action="store_true",
-        help="Settle another thread's close and record the override.",
-    )
-
-    cfg_p = sub.add_parser(
-        "config",
-        parents=[sub_common],
-        help="View or save workspace work settings (project key, default landing transition).",
-    )
-    cfg_p.add_argument("--land-transition", default=None)
-    cfg_p.add_argument("--default-type", default="")
-    cfg_p.add_argument("--default-parent", default="")
-    cfg_p.add_argument("--default-assignee", default="")
-    cfg_p.add_argument("--default-labels", action="append")
-    cfg_p.add_argument(
-        "--default-field",
-        action="append",
-        metavar="ID=VALUE",
-        help="A custom field every create in the project carries unless a flag says otherwise (repeatable).",
-    )
-    cfg_p.add_argument(
-        "--clear-defaults",
-        action="store_true",
-        help="Remove the project's saved create defaults before applying any given here.",
-    )
-    cfg_p.add_argument(
-        "--drop-store-rules",
-        action="store_true",
-        help="Before going back to an older version: take out of this workspace's stores the rules that hold older builds to today's order and closes. Takes no other setting.",
     )
 
     opts = cli.parse_args(list(argv))
@@ -1013,255 +595,7 @@ def _run_work(
         )
         print(text.rstrip("\n"))
         return 0
-    if action in ("start", "submit", "done", "sync"):
-        work.acting(config, ws)
-    if action in ("submit", "done"):
-        workspace_policy.validate(
-            ws, purpose="inspect" if action == "submit" else "environment"
-        )
-    if action in ("start", "submit", "done"):
-        workspace_policy.settled(ws)
-    ruleset = (
-        scan.ruleset(ws)
-        if action
-        in (
-            "start",
-            "submit",
-            "done",
-            "sync",
-            "status",
-            "list",
-            "config",
-        )
-        else None
-    )
-
-    if action == "config" and opts.drop_store_rules:
-        others = (
-            opts.land_transition is not None,
-            opts.default_type,
-            opts.default_parent,
-            opts.default_assignee,
-            opts.default_labels,
-            opts.default_field,
-            opts.clear_defaults,
-            project_key,
-        )
-        if any(others):
-            cli.error("--drop-store-rules takes no other setting.")
-        dropped = work.drop_store_rules(config, ws)
-        if as_json:
-            print(json.dumps({"workspace": str(ws), "dropped": dropped}, indent=2))
-        else:
-            print(f"work config ({ws.name}): dropped {', '.join(dropped) or 'none'}")
-            print("  The next command of this version that writes puts them in again.")
-        return 0
-
-    if action == "config":
-        defaults = colophon_tickets.create_fields(
-            issue_type=opts.default_type,
-            parent=opts.default_parent,
-            assignee=opts.default_assignee,
-            labels=_split_csv(opts.default_labels),
-            fields=colophon_tickets.parse_field_pairs(opts.default_field or ()),
-        )
-        saved = work.configure(
-            config,
-            ws,
-            project_key=project_key if project_key else None,
-            land_transition=opts.land_transition,
-            create_defaults=(
-                defaults if defaults != colophon_tickets.CreateFields() else None
-            ),
-            clear_create_defaults=opts.clear_defaults,
-            ruleset=ruleset,
-        )
-        if as_json:
-            print(json.dumps({"workspace": str(ws), "settings": saved}, indent=2))
-        else:
-            print(f"work config ({ws.name}): {saved or '(defaults)'}")
-            for name, there in cast(
-                dict[str, str], saved.get(work.DEFAULTS_MOVED) or {}
-            ).items():
-                print(
-                    f"  The create defaults of {name} are now saved for Colophon workspace {there} "
-                    "and are used for creates there."
-                )
-            for name, command in cast(
-                dict[str, str], saved.get(work.DEFAULTS_NOT_USED) or {}
-            ).items():
-                print(f"  ! {_defaults_without_workspace(name, command)}")
-        return 0
-
-    if action == "start" and opts.take_over and not opts.ticket:
-        cli.error("--take-over goes with --ticket KEY.")
-
-    if action == "start" and opts.resume_work:
-        not_taken = [
-            name
-            for name, given in (
-                ("a title", opts.title),
-                ("--files", opts.files),
-                ("--offline", opts.offline),
-            )
-            if given
-        ]
-        if not_taken:
-            cli.error(
-                f"--work changes a pending create and does not take {' or '.join(not_taken)}. It takes "
-                "--type, --priority, --parent, --assignee, --labels, --field, --description, --ticket, "
-                "--new-ticket and --allow-cross-thread, and --project for an item saved without one."
-            )
-        res = _ticket_call(
-            action,
-            as_json,
-            ruleset,
-            lambda: work.complete_pending_create(
-                config,
-                ws,
-                actor,
-                work_id=opts.resume_work,
-                issue_type=opts.issue_type,
-                priority=opts.priority,
-                parent=opts.parent,
-                assignee=opts.assignee,
-                labels=_split_csv(opts.labels),
-                fields=colophon_tickets.parse_field_pairs(opts.field or ()),
-                description=opts.description,
-                project_key=project_key,
-                ticket_key=opts.ticket,
-                new_ticket=opts.new_ticket,
-                take_over=opts.take_over,
-                allow_cross_thread=opts.allow_cross_thread,
-                ruleset=ruleset,
-            ),
-        )
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            it = res["item"]
-            did = {
-                "bound": f"bound to {res['ticket']}",
-                "new_key": "will be sent as a new create under a new key",
-                "updated": "pending create updated; its key is unchanged",
-            }[res["action"]]
-            print(f"work start ({it['id']}): {did}")
-            if res.get("warning"):
-                print(f"  note: {res['warning']}")
-            if res.get("next"):
-                print(f"  next: {res['next']}")
-        return 0
-
-    if action == "start":
-        if opts.new_ticket or opts.allow_cross_thread:
-            cli.error("--new-ticket and --allow-cross-thread go with --work WORK_ID.")
-        res = _ticket_call(
-            action,
-            as_json,
-            ruleset,
-            lambda: work.start_work(
-                config,
-                ws,
-                actor,
-                title=opts.title,
-                ticket_key=opts.ticket,
-                project_key=project_key,
-                raw_files=radar_cli.names_typed(ws, _split_csv(opts.files), named),
-                issue_type=opts.issue_type,
-                priority=opts.priority,
-                description=opts.description,
-                parent=opts.parent,
-                assignee=opts.assignee,
-                labels=_split_csv(opts.labels),
-                fields=colophon_tickets.parse_field_pairs(opts.field or ()),
-                offline=opts.offline,
-                take_over=opts.take_over,
-                ruleset=ruleset,
-            ),
-        )
-        if res.get("not_started"):
-            if as_json:
-                print(json.dumps(res, indent=2))
-            else:
-                print(f"work start ({res['item']['id']}): {res['warning']}")
-            if res["ok"]:
-                return 0
-            print("error code=work_item_taken_over", file=sys.stderr)
-            return 1
-        failure = cast(dict[str, Any] | None, res.get("create_failure"))
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            it = res["item"]
-            sync_tag = "synced" if it["synced"] else "local/pending-sync"
-            print(
-                f"Started work {it['id']} [{sync_tag}] on {it['checkout']} ({it['branch'] or 'no-branch'}): {it['title']}"
-            )
-            if res.get("warning"):
-                print(f"  note: {res['warning']}")
-            passed_over = cast(dict[str, str], res.get("defaults_not_applied") or {})
-            if passed_over.get("reason") == "saved_without_workspace":
-                print(
-                    "  note: "
-                    + _defaults_without_workspace(
-                        passed_over["project"], passed_over["command"]
-                    )
-                )
-            elif passed_over:
-                print(
-                    f"  note: The create defaults saved for {passed_over['project']} were not applied: "
-                    "they belong to another Colophon workspace than the one this create goes to."
-                )
-            checked = cast(dict[str, str], res.get("field_check") or {})
-            if checked.get("state") == "skipped":
-                print(
-                    f"  note: required fields were not checked before the create ({checked['reason']})."
-                )
-            if failure is not None:
-                print(f"  ! Colophon refused the create ({failure['code']})")
-                print(f"    reason: {failure['reason'] or '(Colophon gave none)'}")
-                for hint in cast(list[str], failure["hints"]):
-                    print(f"    {hint}")
-            _print_ticket_warnings(res)
-            for col in res.get("radar_collisions", []):
-                print(f"  ! radar collision: {col['path']} held by {col['thread_id']}")
-        if failure is not None:
-            print(f"error code={failure['code']}", file=sys.stderr)
-            return 1
-        return 3 if res.get("radar_collisions") else 0
-
-    if action == "verify":
-        res = work.verify_work(
-            config,
-            ws,
-            actor,
-            work_id=opts.work_id,
-            raw_paths=radar_cli.names_typed(ws, _split_csv(opts.files), named),
-            run_tests=not opts.no_tests,
-            fix_format=opts.fix,
-            use_cache=not opts.no_cache,
-            allow_cross_thread=opts.allow_cross_thread,
-        )
-        watchdog.remember_target(config, ws, actor)
-        res = radar_cli.typed_here(res, ws, config)
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            v = res["verify"]
-            tag = "OK" if res["ok"] else "FAILED"
-            cache_s = " [cached]" if v.get("cached") else ""
-            print(
-                f"work verify ({res['work_id'] or ws.name}): {tag}{cache_s} "
-                f"receipt={v.get('receipt_id')} ({v['duration_ms']}ms)"
-            )
-            for fw in cast(list[str], v.get("flaky_warnings", [])):
-                print(f"  [FLAKY] {fw}")
-            proof = v.get("verification_proof")
-            if res["ok"] and proof and proof["grade"] is None:
-                radar_cli.print_unproved(proof)
-            if not res["work_id"] and (told := _kept_around(ws, actor)):
-                print(f"  For no work item. {told}")
-        return 0 if res["ok"] else 3
+    ruleset = None if action == "context" else scan.ruleset(ws)
 
     if action == "context":
         ctx = context_pack.build_work_context(
@@ -1284,175 +618,6 @@ def _run_work(
                 )
             )
         return 0
-
-    if action == "submit":
-        res = _ticket_call(
-            action,
-            as_json,
-            ruleset,
-            lambda: work.submit_work(
-                config,
-                ws,
-                actor,
-                work_id=opts.work_id,
-                raw_paths=radar_cli.names_typed(ws, _split_csv(opts.files), named),
-                review_ref=opts.review_ref,
-                reviewer_provider=opts.reviewer_provider,
-                reviewer_model=opts.reviewer_model,
-                note=opts.note,
-                strict=opts.strict,
-                require_evaluator=opts.require_evaluator,
-                allow_cross_thread=opts.allow_cross_thread,
-                publish_comment=not opts.no_comment,
-                ruleset=ruleset,
-            ),
-        )
-        if not opts.strict or res["ok"]:
-            watchdog.remember_target(config, ws, actor)
-        res = radar_cli.typed_here(res, ws, config)
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            if res["ok"]:
-                posted = (
-                    "comment posted"
-                    if res.get("comment_posted")
-                    else ("queued for sync" if res.get("queued_sync") else "local")
-                )
-                print(f"work submit ({res['work_id']}): OK ({posted})")
-                _say_unrecorded(res)
-                for line in ("deployment_pending", "not_judged_here"):
-                    if res.get(line):
-                        print(f"  - {res[line]}")
-                if opts.strict:
-                    radar_cli.print_strict_evidence(res["land_check"])
-                if res.get("same_provider_review_warning"):
-                    print(f"  [warning] {res['same_provider_review_warning']}")
-                if res.get("high_risk_paths") and not (
-                    res.get("review_receipt")
-                    and res["review_receipt"].get("cross_provider")
-                ):
-                    ct = cast(dict[str, Any] | None, res.get("consult_target"))
-                    if ct:
-                        print(
-                            f"  [consult] High-risk paths touched. Run harness consult ({ct['reviewer_provider']}/{ct['reviewer_model']})."
-                        )
-                    else:
-                        print(
-                            "  [consult] No target suggested. Check --author-provider and review.allowed_models."
-                        )
-            else:
-                print(f"work submit ({res['work_id']}): BLOCKED")
-                _say_unrecorded(res)
-                radar_cli.print_strict_evidence(res["land_check"])
-                for fail in [
-                    f
-                    for f in res["land_check"].get("actionable_failures", [])
-                    if not f["rule"].startswith("strict.")
-                ][:8]:
-                    print(
-                        f"  [{fail['rule']}] {fail['path']}:{fail['line']} — {fail['message']}\n"
-                        f"    fix: {fail['fix']}"
-                    )
-                cd = cast(dict[str, Any] | None, res.get("decision"))
-                if cd is not None:
-                    for reason in cast(list[str], cd.get("reasons", [])):
-                        print(f"  [proof] {reason}")
-            _print_settings_warning(res)
-        return 0 if res["ok"] else 3
-
-    if action == "done":
-        kwargs: dict[str, Any] = {
-            "work_id": opts.work_id,
-            "landed_sha": opts.landed_sha,
-            "landed_repo": opts.landed_repo,
-            "note": opts.note,
-            "transition": opts.transition,
-            "release_resources": not opts.keep_resources,
-            "require_evaluator": opts.require_evaluator,
-            "unverified_close": opts.unverified_close,
-            "unverified_reason": opts.unverified_reason,
-            "allow_cross_thread": opts.allow_cross_thread,
-            "on_screen": True,
-            "older": _older_comments,
-            "ruleset": ruleset,
-        }
-        donts = desk.donts(config.state, actor.thread_id, ws)
-        for told in donts if not as_json else ():
-            print(f"  [don't] {told}", flush=True)
-        res = _ticket_call(
-            action,
-            as_json,
-            ruleset,
-            lambda: work.done_work(config, ws, actor, **kwargs),
-        )
-        res["donts"] = donts
-        watchdog.remember_target(config, ws, actor)
-        decided = cast(dict[str, Any], res.get("decision") or {})
-        main = cast(dict[str, str], decided.get("main_folder") or {})
-        if main:
-            res["next_command"] = _close_there(opts, str(res["work_id"]), main)
-        res = radar_cli.typed_here(res, ws, config)
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            if not res.get("ok", True):
-                print(f"work {action} ({res.get('work_id', '')}): BLOCKED")
-                blk_reasons = list(cast(list[str], res.get("reasons", [])))
-                if not blk_reasons:
-                    dec = cast(dict[str, Any], res.get("decision") or {})
-                    blk_reasons = list(cast(list[str], dec.get("reasons", [])))
-                for reason in blk_reasons:
-                    print(f"  - {reason}")
-                if main:
-                    print(f"    Run: `{res['next_command']}`.")
-                    if "uncommitted" in main:
-                        print(
-                            f"    Work in {main['uncommitted']} here is in no commit, and"
-                            " that close does not see it. Commit it first."
-                        )
-                _print_settings_warning(res)
-                _print_proof(res)
-            else:
-                _print_closed(action, res)
-                _print_proof(res)
-                _print_ticket_warnings(res)
-        return 0 if res.get("ok", True) else 3
-
-    if action == "sync":
-        res = work.sync_work(
-            config,
-            ws,
-            actor,
-            project_key=project_key,
-            ruleset=ruleset,
-            older=_older_comments,
-            settle=opts.settle,
-            allow_cross_thread=opts.allow_cross_thread,
-            note=opts.note,
-        )
-        if as_json:
-            print(json.dumps(res, indent=2))
-        elif res.get("settled"):
-            print(f"Stopped retries for {res['settled']}. Nothing sent.")
-        else:
-            if not res.get("connected"):
-                print(f"work sync: OFFLINE ({res.get('reason')})")
-            else:
-                print(
-                    f"work sync: {'OK' if res['ok'] else 'PARTIAL'} "
-                    f"(synced={res['synced_items']}, refreshed={res['refreshed']})"
-                )
-                details = cast(list[dict[str, Any]], res.get("error_details") or [])
-                for idx, err in enumerate(res.get("errors", [])):
-                    print(f"  ! {err}")
-                    detail = details[idx] if idx < len(details) else {}
-                    if detail.get("reason"):
-                        print(f"    reason: {detail['reason']}")
-                    for hint in cast(list[str], detail.get("hints") or []):
-                        print(f"    {hint}")
-                _print_ticket_warnings(res)
-        return 0 if res["ok"] else 3
 
     with workspace_policy.only_shows():
         res = work.status_work(
@@ -1481,23 +646,17 @@ def _run_work(
         print(f"Work ({ws.name}): Colophon {conn_s} | project={proj_s}")
         local_items = cast(list[dict[str, Any]], res["local_items"])
         if local_items:
-            print(f"  Active local work ({len(local_items)}):")
+            print(f"  Old work items, never closed ({len(local_items)}):")
             for it in local_items[:10]:
-                sync_s = "" if it["synced"] else " [pending-sync]"
+                sync_s = "" if it["synced"] else " [its ticket was never told]"
                 rcpt_s = (
                     f" rcpt={it['last_receipt_id']}" if it["last_receipt_id"] else ""
                 )
                 print(
                     f"    * {it['id']} [{it['status']}]{sync_s}{rcpt_s} ({it['branch'] or it['checkout']}) — {it['title']}"
                 )
-                if it.get("goes_on_with"):
-                    print(f"      its ticket goes on with {it['goes_on_with']}")
             if any("kept_for" in it for it in local_items):
                 print(f"  {_kept_around(ws)}")
-        else:
-            print("  Active local work: none")
-        for notice in res.get("waiting_tickets", []):
-            print(f"  {notice}")
         for closed in res["closed_unverified"]:
             print(
                 f"  {closed['id']} [closed_unverified] {closed['updated_at']} — {closed['reason']}"
@@ -1528,7 +687,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "paths",
         nargs="*",
-        help="Optional target paths (default: the files of the item you name, else this thread's active Radar claims).",
+        help="Optional target paths (default: this thread's active Radar claims).",
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(
@@ -1584,11 +743,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         help="Specific Visual Proof Receipt ID (vis-...) to attach to the multimodal review brief.",
     )
     cli.add_argument(
-        "--work-id",
-        default="",
-        help="Optional work item ID that the review is about.",
-    )
-    cli.add_argument(
         "--screenshots",
         action="append",
         help="Additional PNG screenshot path(s) to include in the multimodal review brief (repeatable or comma-separated).",
@@ -1630,7 +784,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             author_model=opts.author_model,
             prefer_provider=opts.prefer_provider,
             visual_receipt_id=opts.visual_receipt,
-            work_id=opts.work_id,
             include_visual=True,
             force_visual=opts.visual,
             screenshot_paths=_split_csv(opts.screenshots),
@@ -1683,9 +836,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(f"  [warning] {sel['warning']}")
         if packet["high_risk_paths"]:
             print(f"  High-risk paths: {', '.join(packet['high_risk_paths'][:6])}")
-        if ctx.get("active_work"):
-            aw = cast(dict[str, Any], ctx["active_work"])
-            print(f"  Work context: {aw['id']} [{aw['status']}] — {aw['title']}")
         docs_list = cast(list[str], ctx.get("architecture_docs", []))
         if docs_list:
             print(f"  Architecture docs ({len(docs_list)}): {', '.join(docs_list[:5])}")
@@ -1925,7 +1075,7 @@ def run_ui(argv: Sequence[str]) -> int:
     config = paths.resolve()
     named = getattr(opts, "sub_workspace", None) or opts.workspace
     ws = _resolve_ws(named, config)
-    workspace_policy.validate(ws, purpose="environment")
+    workspace_policy.validate(ws)
     repo_rel = str(getattr(opts, "sub_repo", "") or opts.repo or "")
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     actor = radar.current_actor()

@@ -11,7 +11,7 @@ Sealed, ``leak-denylist.sealed`` (S10, with its header line)::
     # agent-harness leak-denylist.sealed v3 salt-id=<16 hex> q=<n> entries=<n> regex-local-only=<n>
     hmac-sha256:<64 hex>:<token count>:<char length>:<8 hex prefix fingerprint>:<join tags>
 
-- Each entry line is ``HMAC-SHA256(salt, utf8(normal form))``, the normal form being `text.fold` of the entry.
+- Each entry line is ``HMAC-SHA256(salt, utf8(normal form))``, the normal form being ``fold(entry)`` (`text`).
 - Join tags are sorted, dot-separated HMACs of the entry MAC and each punctuation join at its folded offset,
   or a permitted open edge, keyed separately from entry and prefix matching. A dash means no joins. Neither punctuation nor offsets appear.
   Different spellings of the same folded text can have different sets of tags.

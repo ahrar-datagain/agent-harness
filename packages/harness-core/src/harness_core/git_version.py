@@ -18,7 +18,6 @@ from harness_core.leak.repository import offline
 # The smallest version with which everything works. What needs the newest ones:
 #   2.54  a check of commits that is set up in Git's configuration, and `git hook list -z`
 #   2.51  %(objectmode) of `git cat-file`: which files a proof stands for
-#   2.45  trees in place of commits for `git merge-tree`: what a close compares
 NEEDED = "2.54.0"
 # The README and the prompt that sets a machine up name the same commands. A test compares them.
 ON_MACOS = "brew install git"
