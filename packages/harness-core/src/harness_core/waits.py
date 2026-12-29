@@ -7,6 +7,8 @@ from collections.abc import Callable
 def until[T](check: Callable[[], T], limit: float, pause: float = 0.1) -> T:
     """What `check` says as soon as that is something, or its last answer once `limit` seconds are over. It asks often at first, and then
     every `pause` seconds."""
+    if pause <= 0:
+        raise ValueError("a pause of more than 0 seconds")
     over, step = time.monotonic() + limit, pause / 32
     while not (said := check()) and (left := over - time.monotonic()) > 0:
         time.sleep(min(step, left))

@@ -20,7 +20,7 @@ rule: {pattern: time.sleep($S)}
 
 - `message` says what is wrong, and `note` says in one sentence what to do instead. People see both, with file and line.
 - Every rule in these folders is red, whatever its `severity` says. A hit counts if one of its lines is new or changed,
-  or if a line is gone from its middle.
+  or if a line is gone from its middle or from the end of its block.
 - One rule is for one language. For another one write it again below `---`, with the same `id`. TypeScript and TSX are two languages.
 - `files` and `ignores` count from the top of the repository.
 - An `id` that begins with `part.` is no fault. It tells the harness what a file consists of.
@@ -59,7 +59,7 @@ it was proven. Commit it with the repair. If it holds for every project, say so 
 
 **Some mistakes have no form.** Of 12 waits of a fixed length outside a loop 5 could have waited for the event, and no pattern can tell which. So
 the harness has one name for each kind, and `bare-sleep` only lets these two pass: `waits.until(check, limit)`, and `waits.apart(seconds)` for
-two readings or a second try. A file that stands alone, without the harness's other modules, may sleep.
+two readings or a second try. The rule leaves out the files that run without the harness's other modules.
 
 Whoever hands in a repair with a line `Mends: ID` is asked once whether a program could have seen the fault. No answer is fine.
 
