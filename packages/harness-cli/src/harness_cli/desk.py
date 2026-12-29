@@ -272,8 +272,7 @@ def _beside(opts: argparse.Namespace, state: Path, mine: Address, now: float, wo
         if not branch or not tip or tip in others:
             continue
         with suppress(HarnessError, OSError, ValueError):
-            made_here = own_changes.read_log(parity.ref_moves(repo, "HEAD")).made
-            if tip in made_here:
+            if own_changes.made_here(repo, branch, tip):
                 base, _, first = own_changes.began(repo, branch, tip)
                 if base and 0 < own[1] <= first:
                     picked[repo] = branch, tip
