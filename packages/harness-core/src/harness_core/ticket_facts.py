@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from harness_core import (
+    board,
     desk,
     goes_on,
     neighbours,
@@ -151,8 +152,12 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
         for key, versions in told.get("walks", {}).items():
             for version, page in versions.items():
                 declarations[key].update((version, outcome, at) for outcome, (_, _, at) in page["shows"].items())
+    from harness_core import change_follow
+
+    changes = kept.get(change_follow.KEY, {})
+    comparisons = change_follow.comparisons(state, world, changes)
     found: dict[str, Facts] = {}
-    runs, asked = running.All(state), dict[str, Row]()
+    runs, asked = running.All(state, kept.get(RUNS)), dict[str, Row]()
     for key, its in on.items():
         pause = pauses.get(key.rpartition("-")[0])
         who: list[Who] = []
@@ -196,6 +201,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
             pages[key] = {**dict.fromkeys(_LINK.findall(handed.seen), handed.when), **pages[key]}
         at, version = _live(runs, world, handed, memory, kept.get(RUNS, {}), asked) if handed else (0.0, "")
         hide = machines | units - {one.name for one in who}
+        tip = handed.tip if handed and at else ""
         found[key] = Facts(
             key=key,
             who=who,
@@ -205,6 +211,8 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
             read=sorted(seen, key=lambda one: one.when),
             live=at,
             version=version,
+            change=change_follow.link(changes, tip, key.rpartition("-")[0]),
+            comparison=comparisons.get(tip[: board.SHORT], ""),
             steps=steps,
             pages=[*pages[key].items()],
             declarations=sorted(declarations[key]),
@@ -262,9 +270,13 @@ def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row, 
     no = said in (desk.LANDED, desk.BACK)
     for repo in repos if handed.tip else ():
         with suppress(HarnessError, OSError, ValueError):
-            if not (one := runs.of(repo)) or (said and mark.seen != mark.over and mark.seen > running.looked(one)):
+            if not (one := runs.of(repo)):
                 continue
             place = f"{repo} {handed.tip}"
+            history = one.history_only or known.get(place, {}).get("history_only", False)
+            no = no or history
+            if said and not (history and said == desk.LIVE) and mark.seen != mark.over and mark.seen > running.looked(one):
+                continue
             seen, asked[place] = running.asked(one, handed.tip, before, known.get(place, {}))
             if seen and seen[0]:
                 return seen[0], seen[1][:9]

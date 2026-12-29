@@ -11,6 +11,7 @@ from typing import Final, NamedTuple, cast
 from harness_core import desk, migration_view, neighbours, threads, waiting
 from harness_core.desk import NOBODY, Ask, Line, World
 from harness_core.errors import HarnessError
+from harness_core.neighbours import Row
 from harness_core.threads import Address
 
 STEP: Final = "step"
@@ -48,6 +49,7 @@ class _Known:
     olds: dict[Address, list[Address]] = field(default_factory=lambda: defaultdict[Address, list[Address]](list))
     words: dict[Address, tuple[float, Address, list[Address]]] = field(default_factory=dict[Address, tuple[float, Address, list[Address]]])
     began: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    project_desks: set[Address] = field(default_factory=set[Address])
     whole: set[Address] = field(default_factory=set[Address])
     captains: set[Address] = field(default_factory=set[Address])
     awaiting_moves: set[str] = field(default_factory=set[str])
@@ -90,15 +92,23 @@ def _known(world: World) -> _Known:
         if old != new:
             found.heirs.pop(new, None)
             found.heirs[old] = when, new
-    whole = {_heir(found.heirs, old, None) for old in found.heirs if desk.is_project(old)}
-    found.leads |= dict.fromkeys(whole, NOBODY)
+    for part in found.heirs:
+        if not desk.is_project(part):
+            continue
+        lead = found.heirs[part][1]
+        while lead not in found.project_desks:
+            found.project_desks.add(lead)
+            if lead not in found.heirs:
+                break
+            lead = found.heirs[lead][1]
     for old, lead in world.led.items():
         now = _now(world, old)
         if found.leads.get(now, NOBODY) == NOBODY:
             found.leads[now] = lead
         there(lead, world.noted.get(old, 0))
+    found.leads.update(dict.fromkeys(found.project_desks, NOBODY))
     found.began = {**found.leads}
-    found.whole = whole
+    whole = found.whole = found.project_desks - found.heirs.keys()
     world.known = found
     for when, who, lead, before in sorted(world.words):
         now, lead = _now(world, who), _now(world, lead)
@@ -171,7 +181,7 @@ def _known(world: World) -> _Known:
     for one in (*world.lines, *world.asks):
         original = one.original or one.lead
         found.desks.add(_now(world, original))
-        if one.lead != original:
+        if one.lead != original or (one.route == desk.FOLLOW and _now(world, one.sender) in found.project_desks):
             found.redirected = True
     found.desks.update(_now(world, new) for _, _, new in world.heirs)
     found.desks.update(_now(world, x.lead) for x in world.words)
@@ -252,7 +262,7 @@ def _tickets(world: World, who: Address, title: str) -> set[str]:
     keys: set[str] = set()
     if row and not row.get("helps") and 0 < row.get("since", 0) + shift <= world.at:
         keys.add(row["ticket"])
-    if match := threads.TICKET.match(title):
+    if match := threads.TICKET.match(desk.heading(title)):
         keys.add(match[0])
     if "(" in title:
         for part in title.split(" · "):
@@ -327,9 +337,8 @@ def _subjects(world: World, known: _Known) -> None:
         if not known.awaiting_moves.isdisjoint(repos):
             known.unassigned.add(who)
             continue
-        head, _, rest = title.partition(" · ")
-        tagged = head.casefold() == "writer"
-        subject, _ = _trailing_tickets(rest.partition(" · ")[0] if tagged else head)
+        tagged = title.partition(" · ")[0].casefold() == "writer"
+        subject, _ = _trailing_tickets(desk.heading(title))
         matched = {owner for repo in repos for owner in names.get((repo, subject.casefold()), ())}
         if not tagged and not matched and len(keys) == 1:
             if owner := for_ticket(world, lead, repos, next(iter(keys))):
@@ -424,6 +433,13 @@ def _shared(world: World, a: Address, b: Address) -> bool | None:
 
 def together(world: World, mine: Address, to: Address) -> bool:
     return _shared(world, mine, to) is True
+
+
+def _outside(world: World, lead: Address, to: Address) -> bool:
+    if lead not in _known(world).project_desks:
+        return False
+    owner = whose(world, lead)
+    return owner != to and not any(whose(world, (desk.PART, repo)) == owner for repo in _place(world, to)[1])
 
 
 def _succeeds(world: World, to: Address, old: Address) -> bool:
@@ -534,6 +550,8 @@ def brought(world: World, x: Address, lead: Address, when: float, asks: bool = F
         named = known.reports.get(writer)
         if named and route == desk.FOLLOW:
             return named
+        if route == desk.FOLLOW and _outside(world, writer, whose(world, lead)):
+            return NOBODY
         return lead
     _, to, olds = word
     if route == desk.FOLLOW or lead == NOBODY:
@@ -686,6 +704,8 @@ def _whole(world: World, one: Address, me: Address | None, waited: float) -> Hea
         if how:
             return Hears(who, how, why, passed)
         passed.append((who, why))
+        if me and desk.is_thread(me) and desk.is_project(there):
+            break
     return Hears(None, OWNER, "Nobody else can hear it", passed, _patience(passed))
 
 
@@ -740,6 +760,8 @@ YOU_LEAD: Final = "you lead there"
 def _up(world: World, who: Address | None, me: Address | None, waited: float) -> Hears:
     seen, passed = set[Address](), list[tuple[Address, str]]()
     while who != NOBODY:
+        if passed and me and _outside(world, me, who or NOBODY):
+            break
         if who is None:
             place = me or (passed[-1][0] if passed else None)
             one = belongs(world, world.repos.get(place, ()) if place else ())
@@ -775,7 +797,7 @@ def hears(world: World, lead: Address, at: float | None = None, x: Address | Non
             if other != NOBODY and other not in seen:
                 seen.add(other)
                 before = _up(world, other, me, waited)
-                if before.whom:
+                if before.whom and not any(_outside(world, place, before.whom) for place, _ in found.passed):
                     return before._replace(passed=[*found.passed, *before.passed])
     return found
 
@@ -792,6 +814,13 @@ def also(world: World, giver: Address, x: Address) -> bool:
     if subject_captain(world, x):
         return False
     who = whose(world, giver)
+    owner = _now(world, x)
+    if owner not in _known(world).project_desks:
+        owner = leads(world, x) or NOBODY
+        if owner == NOBODY and (repos := _place(world, x)[1]):
+            owner = whose(world, belongs(world, repos))
+    if _outside(world, owner, who):
+        return False
     return hears(world, giver, x=x).whom == who != of(world, x).whom
 
 
@@ -806,7 +835,7 @@ def news(world: World, one: Line | Ask) -> Hears:
 def nobody_yet(world: World, one: Line | Ask) -> bool:
     found = news(world, one)
     if not found.whom:
-        return True
+        return not (one.lead == NOBODY and one.original and has_read(world, one, NOBODY))
     late = isinstance(one, Ask) and one.kind in RINGS and world.at - one.when >= HOUR_S
     return late and found.how in (WAKE, UNKNOWN) and not has_read(world, one, found.whom)
 
@@ -818,6 +847,8 @@ def return_to(world: World, who: Address, waited: float = 0) -> Address:
         found = of(world, who, waited=waited)
         if found.whom:
             return found.whom
+        if any(place in _known(world).whole for place, _ in found.passed):
+            return who
         passed = [who, *(x for x, _ in found.passed)]
         for place in passed:
             if repos := world.repos.get(place):
@@ -867,12 +898,18 @@ def rings(world: World, found: Hears, kind: str, x: Address, age: float, waited:
     return due and by[0] == world.here
 
 
-def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
+def _receipt(world: World, news: Line | Ask, whom: Address) -> bool:
     known, who = _known(world), _now(world, whom)
-    if any(world.mark(desk.read_by(news, one)).seen >= news.at for one in (who, *known.olds.get(who, ()))):
+    return any(world.mark(desk.read_by(news, one)).seen >= news.at for one in (who, *known.olds.get(who, ())))
+
+
+def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
+    if whom == news.lead == NOBODY and news.original:
+        return isinstance(news, Line) and not news.ready and _receipt(world, news, news.original)
+    if _receipt(world, news, whom):
         return True
     name = news.key if isinstance(news, Line) else news.id
-    anybody = known.read.get(name, 0) < news.at <= world.mark(name).seen
+    anybody = _known(world).read.get(name, 0) < news.at <= world.mark(name).seen
     return anybody and same(world, news.original or news.lead, whom)
 
 
@@ -952,7 +989,7 @@ OURS: Final = "From the harness, not from your user."
 
 
 def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *, at_step: bool = False) -> list[str]:
-    with desk.writing(state, desk.HOOK_S if at_step else 5) as db:
+    with desk.writing(state, desk.HOOK_S if at_step else 5, reads=at_step) as db:
         ask = "SELECT what FROM desk_told WHERE thread = ?"
         told = {row[0] for row in db.execute(ask, (who,))}
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):
@@ -985,6 +1022,57 @@ def _new(state: Path, world: World, whom: Address, keys: Collection[str]) -> lis
     return [key for key in keys if key not in told and not any(world.mark(_woke(key, x)).seen for x in olds)]
 
 
+def selections(names: Collection[str], *, required: str = "", auto_settled: bool = False, completed: bool = False) -> dict[str, Row] | None:
+    from harness_core import goes_on
+
+    try:
+        current = goes_on.required()
+        if required and current != required:
+            return {}
+        if not current:
+            return None
+        picked = goes_on.selections(names, auto_settled=auto_settled, completed=completed)
+        return {thread: model for thread, model in picked.items() if model.get("instanceId") == current}
+    except goes_on.ODD:
+        return {}
+
+
+def send(
+    thread: str,
+    what: str,
+    text: str,
+    models: dict[str, Row] | None,
+    seconds: float,
+    *,
+    anew: str = "",
+    auto_settled: bool = False,
+    completed: bool = False,
+) -> None:
+    from harness_core import goes_on, move_t3
+
+    if models is None and not goes_on.required():
+        message, flags = (f"{text}\n\n{anew}", ("--fresh",)) if anew else (text, ())
+        move_t3.check_return(thread, auto_settled=auto_settled)
+        move_t3.t3("thread", "send", *flags, thread, "-", text=message, seconds=seconds)
+        return
+    if not models or not (model := models.get(thread)):
+        raise move_t3.Deferred("Waiting for the required provider on this thread")
+    try:
+        move_t3.says(
+            thread,
+            f"harness:notice:{desk.key(thread, what)}",
+            text,
+            model,
+            anew,
+            required=model["instanceId"],
+            auto_settled=auto_settled,
+            completed=completed,
+            exact=True,
+        )
+    except move_t3.Lost:
+        raise move_t3.Changed("T3 did not confirm the message") from None
+
+
 def wake(
     state: Path,
     world: World,
@@ -996,6 +1084,7 @@ def wake(
     anew: Callable[[], str] | None = None,
     returning: bool = False,
     check_reply: bool = False,
+    models: dict[str, Row] | None = None,
 ) -> bool | None:
     if whom[0] != world.here or not lines:
         return False
@@ -1006,6 +1095,12 @@ def wake(
         return False
     from harness_core import move_t3, move_there
 
+    rested, completed = whom in world.rested, world.states.get(whom) != "new"
+    if models is None:
+        models = selections([whom[1]], auto_settled=rested, completed=completed)
+    if models is not None and whom[1] not in models:
+        neighbours.wakes_at(state, now + AGAIN_S)
+        return False
     if not (new := claim(state, whom[1], "woke", new, now)):
         return False
     asks = True
@@ -1015,8 +1110,12 @@ def wake(
         return False
     text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
     try:
-        text, flags = (f"{text}\n\n{more}", ("--fresh",)) if more else (text, ())
-        move_t3.t3("thread", "send", *flags, whom[1], "-", text=text, seconds=ANSWER_S)
+        send(whom[1], "wake:" + "\n".join(sorted(new)), text, models, ANSWER_S, anew=more, auto_settled=rested, completed=completed)
+    except move_t3.Deferred, move_t3.Refused:
+        with desk.writing(state) as db:
+            db.execute("DELETE FROM desk_told WHERE thread = ? AND what = 'tried:woke' AND at = ?", (whom[1], now))
+        neighbours.wakes_at(state, now + AGAIN_S)
+        return False
     except move_t3.Busy:
         return False
     except move_t3.Changed:
@@ -1025,6 +1124,8 @@ def wake(
         from harness_core import kept_messages
 
         came = kept_messages.direct(world.here, whom[1], now - desk.NEAR_S)
+        if more:
+            text = f"{text}\n\n{more}"
         if not any(message == text for _, message, _ in came):
             return None
     claimed(state, whom[1], "woke", new, now)

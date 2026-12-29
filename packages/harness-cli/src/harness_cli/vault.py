@@ -25,16 +25,15 @@ from harness_core.vault_rules import as_typed
 from .creds import split
 
 SAYS: Final[dict[str, str]] = {
-    "vault_not_for_you": "The vault is not open to {agent} here. Who may use it stands in `users` in vault.toml. Ask your lead to do this step.",
+    "vault_not_for_you": "The vault denies access to {agent} here. In vault.toml, `users` lists allowed callers and `never` takes precedence. Stop and report the refusal.",
     "vault_unknown": "The vault has nothing under this name.{near} `harness vault` shows what it has. If it isn't there under another"
     " name, ask the person once, and give it to the vault.",
-    "vault_name_taken": "Another project has something under this name. Take another name.",
-    "vault_other_project": "This belongs to other projects, not to {project}. The person who gave it can add the project. If this is a"
-    " folder with several repositories that belong together, an empty .harness.toml in it makes one project of them.",
-    "vault_broken": "It didn't work the last time it was used, so nobody gets it, and no account is locked. Tell the person once that it has to be given anew.",
-    "vault_not_ready": "This vault isn't safe enough yet for something of the kind {kind}. Nothing was kept.",
-    "vault_loosened": "It would be open to more than before, or than this project. Only a person at a terminal may do that.",
-    "vault_name": "A name has up to 60 small letters, digits, dots and hyphens, such as shop-admin.",
+    "vault_name_taken": "This name belongs to another project. Stop and report the conflict.",
+    "vault_other_project": "This entry is not available to project {project}. Stop and report the refusal.",
+    "vault_broken": "This entry failed the last time it was used. The vault has blocked it. Stop and report the failure.",
+    "vault_not_ready": "This vault does not support entries of kind {kind} yet. Stop and report the refusal.",
+    "vault_loosened": "Only a person may widen access to this entry. Stop and report the refusal.",
+    "vault_name": "A name has up to 60 small letters, digits, dots and hyphens.",
     "vault_kind": "Say of which kind it is, with --kind: `harness vault give --help` has them.",
     "vault_field": "A field has small letters, digits, - and _, such as password, and each one that is named has to be given.",
     "vault_field_taken": "It has a field {field} already, or you give a text of that name. The hidden value needs a name of its own.",
@@ -60,19 +59,17 @@ SAYS: Final[dict[str, str]] = {
     "vault_no_older": "The server has no older value of it.",
     "vault_nothing_to_read": "All of it is hidden. Use it with `harness vault run`.",
     "vault_no_such_field": "It has no field of that name.",
-    "vault_which_field": "It has several fields. Say which one: --env NAME=FIELD.",
-    "vault_command": "Say which command gets it: harness vault run NAME --env VARIABLE -- COMMAND",
+    "vault_which_field": "For a command, select a field with --file VARIABLE=FIELD or --env VARIABLE=FIELD.",
+    "vault_command": "Use harness vault run NAME --file VARIABLE[=FIELD] -- COMMAND or use --env VARIABLE[=FIELD] for the value.",
     "vault_settings": "vault.toml is not right: {key}. It takes `users` and `never`, lists of claude, codex, antigravity, and for users"
     " also shell or any; and `take`, a list of card and chat.",
-    "vault_nowhere": "This machine has no sign-in to the vault. `harness vault up` on the machine with the server gives it one.",
-    "vault_sign_in_file": "keys/vault-server.json, beside vault.toml, is not a whole file that only you can read. `harness vault up` on the"
-    " machine with the server writes it anew.",
+    "vault_nowhere": "This machine has no vault sign-in. Stop and report the missing sign-in.",
+    "vault_sign_in_file": "This machine's vault sign-in file, keys/vault-server.json, is invalid or has unsafe permissions. Stop and report the problem.",
     "vault_open_line": "The address of the vault is not encrypted, and leads neither to this machine nor to one of Tailscale. It has to begin"
     " with https://. Nothing was sent.",
     "vault_silent": "The vault does not answer. Nobody gets anything from it until it does. What was to go in just now has to be given again, if the list doesn't show it then.",
-    "vault_machine_shut": "The vault does not let this machine in. On the machine with the server `harness vault up` gives it a new sign-in, if"
-    " it is meant to have one.",
-    "vault_refused": "The vault has refused this: {why}",
+    "vault_machine_shut": "The vault refused access from this machine. Stop and report the refusal.",
+    "vault_refused": "The vault refused the request ({why}). Stop and report the refusal.",
     "vault_busy": "Others change the same entry just now. Do the same again.",
     "vault_not_over": "{name} is not in the vault on the server as it is here, so nothing was taken away here.",
     "vault_not_set_up": "The vault is not set up to its end. `harness vault up` on the machine with the server goes on.",
@@ -147,7 +144,7 @@ def _place(file: bool) -> Any:
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="harness vault",
-        description="What a person has given once: passwords, keys and facts, used by name on every machine and never shown. Without a command: the list.",
+        description="Store passwords, keys and facts by name. Access depends on the caller, machine and project. Without a command, list available entries.",
         allow_abbrev=False,
     )
     root.add_argument("--json", action="store_true")
@@ -160,19 +157,37 @@ def parser() -> argparse.ArgumentParser:
         return one
 
     add("list", "What is in it, what for, who used it last, and whether it works.", named=False)
-    give = add("give", "Keep something under a name. The value of before can be brought back, and what you don't name stays as it is.")
+    give = add(
+        "give",
+        "Store or update a named entry. For an SSH identity file already approved as a service key for this project,"
+        ' use --kind service-key --for "WHAT" --project . --file FIELD=PATH.',
+    )
     kinds = "; ".join(f"{k}: {v.means}" for k, v in vault.KINDS.items() if v.ready)
     give.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)
     give.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")
     give.add_argument("--page", help="Where to sign in with it.")
-    give.add_argument("--project", action="append", default=[], help="Who may use it. This project, if none is named, or with a dot.")
+    give.add_argument("--project", action="append", default=[], help="A dot means this project, the default for a new project-bound entry.")
     give.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")
-    give.add_argument("--file", type=_pair, action="append", default=[], metavar="FIELD=PATH", help="Something hidden, from a file.")
+    give.add_argument(
+        "--file",
+        type=_pair,
+        action="append",
+        default=[],
+        metavar="FIELD=PATH",
+        help="Read the text at PATH into a hidden field. The source file stays in place.",
+    )
     give.add_argument("--stdin", metavar="FIELD", help="Something hidden, from the input.")
     give.add_argument("--from-chat", action="store_true", help="It was typed into a conversation, where it still stands.")
-    use = add("run", "Give it to one command: harness vault run NAME --env VARIABLE -- COMMAND")
-    use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]")
-    use.add_argument("--file", type=_place(True), action="append", default=[], metavar="VARIABLE[=FIELD]", help="The variable gets the path of a file.")
+    use = add("run", "Give one trusted command a named entry with harness vault run NAME --file VARIABLE[=FIELD] -- COMMAND or use --env for the value.")
+    use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]", help="Set VARIABLE to the field value.")
+    use.add_argument(
+        "--file",
+        type=_place(True),
+        action="append",
+        default=[],
+        metavar="VARIABLE[=FIELD]",
+        help="Set VARIABLE in the child to the path of a temporary file containing FIELD. Omit =FIELD for a single hidden field. The file is removed when the command ends.",
+    )
     use.add_argument("--limit", type=float, default=600, help="Seconds.")
     enter = add(
         "sign-in", "Sign in to its page, and get a file with the signed-in session. The password is typed only on the address that the vault has for it."
@@ -184,10 +199,7 @@ def parser() -> argparse.ArgumentParser:
     after = enter.add_mutually_exclusive_group()
     after.add_argument("--refused", action="store_true", help="Of the last sign-in whose end was not clear: the site said that the password is wrong.")
     after.add_argument("--not-judged", action="store_true", help="Of the same: the site never looked at the password.")
-    page = add(
-        "page",
-        "Let its password be typed at one more address too, such as the company's own sign-in behind the page. Only a person can: at a terminal, or on the card that this names.",
-    )
+    page = add("page", "Allow its password to be typed at one more address. Only a person can: at a terminal, or on the card that this names.")
     page.add_argument("address")
     page.add_argument("--remove", action="store_true", help="No longer at this one.")
     trust = add(

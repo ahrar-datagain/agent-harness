@@ -312,7 +312,13 @@ def _twice(source: Source) -> Iterator[Finding]:
                 continue
             goes, stays, whole = (first, later, its) if later.theirs and not first.theirs else (later, first, there)
             all_ = all(any(_alike(a, b) for b in whole) for a in _sentences(goes))
-            yield Finding(TWICE, goes, f"says the same as {_quoted(stays)}", stays.name, all_)
+            yield Finding(
+                TWICE,
+                goes,
+                f"says the same as {_quoted(stays)}",
+                stays.name,
+                all_ and goes.events == stays.events,
+            )
 
 
 _QUESTION: Final = """You check a set of standing rules that an AI coding agent gets at every step. Your only job: find pairs of rules that contradict each other, and pairs that say the same twice.

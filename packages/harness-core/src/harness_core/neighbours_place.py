@@ -206,6 +206,7 @@ def offer(
         "providers": ready,
         "links": links,
         "cores": os.cpu_count() or 1,
+        "agent_cores": machine_sample.agent_cores(),
         "fresh": roster_advice.placement_targets(catalog),
         **_taken(config),
         **listener_cost.pressure(config.state),
@@ -350,6 +351,7 @@ def _machines(
     now: float,
     *,
     model: Row | None = None,
+    writers: Mapping[str, Row] | None = None,
     excluded: Mapping[str, str] | None = None,
     pending: Collection[Row] = (),
 ) -> list[Row]:
@@ -367,16 +369,18 @@ def _machines(
         if not why and id_ != here and not said.get("takes"):
             why = "it takes no agents of others"
         pressure = places.load(said, counts[id_])
-        options = (
-            [(model.get("instanceId", ""), model.get("model", ""))]
-            if model
-            else [(provider, slug) for provider, models in said.get("capacity", {}).items() for slug in models]
-        )
+        selected = writers.get(id_) if writers is not None else model
+        if selected:
+            options = [(selected.get("instanceId", ""), selected.get("model", ""))]
+        elif writers is None:
+            options = [(provider, slug) for provider, models in said.get("capacity", {}).items() for slug in models]
+        else:
+            options = []
         able = {
             (provider, slug): amount for provider, slug in options if (amount := places.used(said, provider, slug, now)) is not None and amount < places.FULL
         }
         if not why and not able:
-            why = places.account(said, *options[0], now) if model else "no model has a current limit with room"
+            why = places.account(said, *options[0], now) if selected else "no model has a current limit with room"
         rating = ratings.get(id_, {})
         state = rating.get("state", "away")
         if not why:
@@ -418,6 +422,7 @@ def place(
     silent: Sequence[str],
     *,
     model: Row | None = None,
+    writers: Mapping[str, Row] | None = None,
     excluded: Mapping[str, str] | None = None,
     pending: Collection[Row] = (),
 ) -> Row:
@@ -434,7 +439,9 @@ def place(
         return row["finished"], not same, -weight, -row["last"]
 
     lacks = [
-        f"{name} was last heard {neighbours.since(now - heard)} ago" for id_, (name, _, heard) in all_.machines.items() if id_ != here and now - heard > FRESH_S
+        f"{name} was last heard {neighbours.since(now - heard)} ago" if heard else f"{name} has not sent an offer yet"
+        for id_, (name, _, heard) in all_.machines.items()
+        if id_ != here and now - heard > FRESH_S
     ]
     for id_, of in all_.unread.items():
         lacks += [f"{_machine(all_, id_)[0]}: {why}" for why in of if not _is_apart(why, all_.whose.get((id_, why)), ids)]
@@ -451,7 +458,7 @@ def place(
         "held": [_who(all_, who, held[who]) for who in sorted(held, key=near)[:MOST]],
         "more": max(0, len(held) - MOST),
         "near": [],
-        "machines": _machines(all_, here, ids, now, model=model, excluded=excluded, pending=pending),
+        "machines": _machines(all_, here, ids, now, model=model, writers=writers, excluded=excluded, pending=pending),
         "start": {},
     }
     if call == "unknown":
@@ -562,7 +569,9 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     }
     excluded: dict[str, str] = {}
     places.current(config, all_, here)
-    peers = machines.load(config)
+    from harness_core import places_linked
+
+    peers = places_linked.routes(config, all_, ways)
     for machine in all_.machines.keys() - {here}:
         peer = peers.get(ways.get(machine, ""))
         if not peer:
@@ -575,6 +584,17 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     wish = start_provider.read(config, now)
     wish = start_provider.for_call(wish, {"title": plain["what"]})
     active = wish.covers(ids)
+    writers: dict[str, Row] | None = None
+    if wish.all_projects:
+        writers = {}
+        if here in all_.offers:
+            all_.offers[here] = all_.offers[here] | places.local_limits(config, writers=True)
+        for machine in all_.machines:
+            target = places.writer(all_.offers.get(machine, {}), wish.provider, now, required=True)
+            if target:
+                writers[machine] = start_provider.model(target)
+            else:
+                excluded.setdefault(machine, f"waiting for an eligible {wish.provider} writer")
     answer = place(
         all_,
         here,
@@ -583,10 +603,17 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         now,
         silent,
         model=None if active else model,
+        writers=writers,
         excluded=excluded,
         pending=pending.values(),
     )
     if active and (start := answer["start"]):
+        if writers is not None:
+            destination = start["environmentId"]
+            if destination == AUTO:
+                destination = next(row["id"] for row in answer["machines"] if not row["not"])
+            start["modelSelection"] = writers[destination]
+            return answer
         offer_ = all_.offers.get(start["environmentId"], {})
         project = project_of(offer_, ids)
         if project and wish.covers(project["repos"]) and (target := places.writer(offer_, wish.provider, now, required=wish.required)):

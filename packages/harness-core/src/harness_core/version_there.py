@@ -195,7 +195,7 @@ def pretend(home: Path, real: Path = HOME, all_: bool = False) -> Path:
     program = data(home) / "runtime/program"
     program.mkdir(parents=True)
     (program / "release.json").write_text(json.dumps({"installed_revision": NOWHERE, "previous_revision": ""}))
-    git = ["git", "-c", "user.name=a", "-c", "user.email=a@example.org"]
+    git = ["git", "-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "maintenance.auto=false"]
     for words in (["init", "-qb", "main"], ["add", "."], ["commit", "-qm", "First"]):
         run([*git, *words], shop, home)
     return shop
@@ -748,13 +748,20 @@ def main(words: list[str], package: BinaryIO) -> int:
         fcntl.flock(lock, fcntl.LOCK_EX)
         for one in (HOME / ".cache").glob("harness-look-*"):
             gone(one)
-        if what == "take":
-            word, bad, open_ = take(more[0], "".join(more[1:2]) or sys.executable, package)
-            if bad:
-                refused(more[0], bad[0])
+        if what in ("take", "take-if"):
+            expected = more.pop(0) if what == "take-if" else None
+            current = has(base / "runtime") if expected is not None else ""
+            if expected is not None and current == more[0]:
+                word = "has it"
+            elif expected is not None and (not expected or current != expected or held(expected, more[0])):
+                word, bad = "not taken", ["The installed version changed or a hold prevents this retry."]
             else:
-                for checkout in {HOME / one for one in more[2:]}:
-                    forward(checkout, more[0])
+                word, bad, open_ = take(more[0], "".join(more[1:2]) or sys.executable, package)
+                if bad:
+                    refused(more[0], bad[0])
+                else:
+                    for checkout in {HOME / one for one in more[2:]}:
+                        forward(checkout, more[0])
         elif what == "look":
             bad, open_ = looks(all_=time.time() - note().get("at", 0) > AGAIN_S)
         elif what == "back":
@@ -767,6 +774,33 @@ def main(words: list[str], package: BinaryIO) -> int:
     with contextlib.suppress(OSError):
         print(json.dumps({"word": word, "has": has(base / "runtime"), "bad": bad, "steps": open_}), flush=True)
     return 1 if bad else 0
+
+
+def held(old: str, commit: str) -> bool:
+    folder_ = state() / "pair-updater"
+    try:
+        if f"runtime-before-{commit[:8]}" in os.listdir(data()):
+            return True
+        try:
+            came: dict[str, Any] = json.loads(_note().read_bytes())
+        except FileNotFoundError:
+            came = {}
+        if type(came) is not dict or came.get("commit", old) != old or came.get("old") == commit:
+            return True
+        try:
+            notes = os.listdir(folder_)
+        except FileNotFoundError:
+            return False
+        for name in notes:
+            if name.endswith(".last.json"):
+                note: dict[str, Any] = json.loads((folder_ / name).read_bytes())
+                if type(note) is not dict or type(note.get("hold")) is not bool:
+                    return True
+                if note["hold"] and (note.get("old", old) == old or note.get("rev", commit) == commit):
+                    return True
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 if __name__ == "__main__":

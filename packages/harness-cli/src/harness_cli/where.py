@@ -33,7 +33,7 @@ def run(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--show",
         metavar="FILE:NAME",
-        help="one place whole, with everything that uses it. :NAME looks in all files",
+        help="one place whole, with everything that uses it. :NAME looks in all files. FILE: opens a file-level step by exact path",
     )
     parser.add_argument(
         "--parts",
@@ -46,16 +46,24 @@ def run(argv: Sequence[str]) -> int:
         help="the ways through the program, step by step, with the data that each step reads and changes",
     )
     parser.add_argument("--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout")
+    parser.add_argument("--files", action="store_true", help="list files with their descriptions")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if bool(args.words) + bool(args.show) + args.parts + args.ways != 1:
-        parser.error('say one of these: "a few words", --show FILE:NAME, --parts, --ways')
+    if bool(args.words) + bool(args.show) + args.parts + args.ways + args.files != 1:
+        parser.error('say one of these: "a few words", --show FILE:NAME, --parts, --ways, --files')
     root = args.repo.resolve()
     try:
         if not needs.fits("harness where", root):
             print(f"{needs.lacks('harness where', root)} Search with `git grep`.", file=sys.stderr)
             return 1
-        if args.ways:
+        if args.files:
+            from harness_core import where_picture
+
+            with where.opened(root) as maps:
+                lines = {f"{one.repo.name}/{p}" if len(maps) > 1 else p: line for one in maps for p, line in where_picture.descriptions(one, note=True).items()}
+                data = {"files": lines}
+                text = "\n".join(screen.name(p) + (f" — {line}" if line else "") for p, line in lines.items())
+        elif args.ways:
             from harness_core import ways_found
 
             data, text = (ways_found.data(root), "") if args.json else ({}, ways_found.told(root))

@@ -9,15 +9,16 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
-from dataclasses import asdict, dataclass, field
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from dataclasses import asdict, dataclass, field, replace
 from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from harness_core import (
     calm_git,
@@ -44,6 +45,9 @@ from harness_core.leak.repository import Repository
 from harness_core.run_service import Stop
 from harness_core.threads import Address
 
+if TYPE_CHECKING:
+    from harness_core import landing
+
 type Row = dict[str, Any]
 
 SECTION: Final = "live"
@@ -68,6 +72,8 @@ SURE_S: Final = 10
 COUNTS_S: Final = 2
 KEPT: Final = 400
 _LOOKED, _NEXT_LOCK = "looked.json", "next.lock"
+_RELEASE_PUT: Final = "harness release put $COMMIT $PLACE"
+_RETRY_PUT: Final = "harness release put --if-still $LIVE $COMMIT $PLACE"
 
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
 _HEX: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -100,6 +106,10 @@ class Plan(NamedTuple):
     line: str = ""
     limit_s: int = 1800
     aside: tuple[str, ...] = ()
+    staging: str | Literal[True] = ""
+    repositories: tuple[str, ...] = ()
+    promotion: str = "manual"
+    via: str = ""
 
 
 class Unseen(HarnessError):
@@ -136,6 +146,9 @@ class Run:
     was: dict[str, str] = field(default_factory=dict[str, str])
     had: list[str] = field(default_factory=list[str])
     missed: list[str] = field(default_factory=list[str])
+    outstanding: list[str] = field(default_factory=list[str])
+    diverged: list[str] = field(default_factory=list[str])
+    retry_at: float = 0
     decision: str = ""
     told: list[str] = field(default_factory=list[str])
 
@@ -165,9 +178,12 @@ def read(table: Mapping[str, Any]) -> Plan:
         "on",
         "line",
         "limit",
+        "staging",
+        "promotion",
+        "via",
     )
     for key, value in table.items():
-        if key == "aside":
+        if key in ("aside", "repositories"):
             if not isinstance(value, list) or not all(isinstance(x, str) and x for x in cast(list[object], value)):
                 raise _wrong(key, "expected_a_list_of_paths")
         elif key not in texts:
@@ -182,7 +198,20 @@ def read(table: Mapping[str, Any]) -> Plan:
         raise _wrong("limit", "expected_a_time_such_as_30m")
     said = {key: str(table[key]) for key in texts if key in table and key != "limit"}
     seconds = int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
-    return Plan(**{**said, "yes": yes}, limit_s=seconds, aside=tuple(table.get("aside", ())))
+    how = Plan(**{**said, "yes": yes}, limit_s=seconds, aside=tuple(table.get("aside", ())), repositories=tuple(table.get("repositories", ())))
+    if how.repositories and not how.staging:
+        if len(how.repositories) < 2:
+            raise _wrong("repositories", "expected_a_multi_repository_hand_in_or_staging_file")
+        how = how._replace(staging=True)
+    if "promotion" in table and not how.staging or how.promotion not in ("manual", "predict", "automatic"):
+        raise _wrong("promotion", "expected_manual_predict_or_automatic_with_staging")
+    if bool(how.staging) != bool(how.repositories) or how.staging and not all((how.put, how.seen, how.back, how.look, how.check, how.line)):
+        raise _wrong("staging", "expected_repositories_line_check_put_seen_back_look")
+    if how.promotion == "automatic" and how.yes != NOBODY:
+        raise _wrong("yes", "automatic_promotion_requires_nobody")
+    if how.via and (how.staging or how.put or how.seen or not how.line):
+        raise _wrong("via", "expected_only_a_line_and_no_deployment")
+    return how
 
 
 def plan(root: Path) -> Plan:
@@ -205,14 +234,16 @@ def call(
     *,
     leaves: bool = False,
     stop: Stop | None = None,
+    starting: AbstractContextManager[None] | None = None,
 ) -> Said:
     env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}
     began = time.monotonic()
     with log.open("ab") as out:
         start = out.tell()
-        its = subprocess.Popen(
-            ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
-        )
+        with starting or nullcontext():
+            its = subprocess.Popen(
+                ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+            )
         if stop:
             stop.then(partial(_leave, its))
         code: int | None = None
@@ -263,8 +294,8 @@ class Seen(NamedTuple):
 
     @property
     def commit(self) -> str:
-        all_ = [*self.places.values()]
-        return max(all_, key=all_.count) if all_ else ""
+        counts = Counter(self.places.values())
+        return max(counts, key=counts.__getitem__) if counts else ""
 
 
 def places(root: Path, how: Plan, log: Path) -> Seen:
@@ -276,17 +307,31 @@ def places(root: Path, how: Plan, log: Path) -> Seen:
     found, away = dict[str, str](), dict[str, str]()
     for line in filter(None, map(str.strip, said.text.splitlines())):
         if one := _PLACE.fullmatch(line):
-            found[one[1]] = _commit(root, one[2]) or one[2]
+            found[one[1]] = one[2]
         elif one := _AWAY.fullmatch(line):
             away[one[1]] = one[2] or "it doesn't answer"
         elif at := next(filter(None, (_commit(root, x) for x in _HEX.findall(line))), ""):
             found.setdefault("", at)
     if not found:
         raise Unseen("live_names_no_commit", f"`seen` names no commit: {said.last}")
+    if names := [name for name in found if name]:
+        full = who_has.commits_of(root, [found[name] for name in names])
+        found.update({name: at for name, at in zip(names, full, strict=True) if at})
     return Seen(found, away)
 
 
 def seen(root: Path) -> str:
+    from harness_core import live_release, live_setup
+
+    how = plan(root)
+    if not live_setup.permitted(paths.resolve(), root, how):
+        raise Unseen("live_setup", live_setup.WAIT)
+    if how.staging or how.via:
+        primary, index = live_release.member(root, how)
+        project = live_release.Project(Go(primary, ""))
+        full, _, status, _ = project.seen("production")
+        live_release.require(status == "ok", "Production is not confirmed.")
+        return full.commits[index]
     folder = store(paths.resolve(), root).parent
     log = folder / f"asked-{token_hex(3)}.log"
     try:
@@ -305,7 +350,70 @@ def store(config: paths.HarnessPaths, root: Path) -> Path:
 def runs(config: paths.HarnessPaths, root: Path) -> list[Run]:
     kept = cast(Row, files.read_state(store(config, root), default={"runs": []}))
     known = {*Run.__dataclass_fields__}
-    return [Run(**{k: v for k, v in one.items() if k in known}) for one in kept["runs"]]
+    all_ = [Run(**{k: v for k, v in one.items() if k in known}) for one in kept["runs"]]
+    if one := _current(all_):
+        _outstanding(one, one.places)
+    return all_
+
+
+def _current(all_: Sequence[Run]) -> Run | None:
+    last = next((one for one in reversed(all_) if one.state in (LIVE, BACK, NO_WAY)), None)
+    return last if last and last.state == LIVE else None
+
+
+def _status_runs(all_: Sequence[Run]) -> tuple[Run | None, Run | None]:
+    current = _current(all_)
+    going = next((one for one in reversed(all_) if one is current or one.state in OPEN), None)
+    return current, None if going is current else going
+
+
+def _outstanding(one: Run, places: Mapping[str, str]) -> None:
+    left, changed = set(one.outstanding), set(one.diverged)
+    for name, at in places.items():
+        if at == one.new:
+            left.discard(name)
+        elif name:
+            left.add(name)
+            if at not in (one.old, one.was.get(name)):
+                changed.add(name)
+    one.outstanding, one.diverged = sorted(left), sorted(changed)
+    if one.state in (WATCHED, LIVE) and (not one.why or one.why.startswith("It isn't on ")):
+        one.why = f"It isn't on {', '.join(one.outstanding)} yet." if left else ""
+
+
+def _sees(one: Run, now: Seen) -> None:
+    one.places, one.away = now.places, now.away
+    one.had = sorted({*one.had} | {name for name, at in now.places.items() if at == one.new})
+    if one.state == LIVE or one.new in now.places.values():
+        _outstanding(one, now.places)
+
+
+def _observe(
+    config: paths.HarnessPaths, root: Path, how: Plan, one: Run, now: Seen, *, locked: bool = False, going: Run | None = None, covered: Collection[str] = ()
+) -> None:
+    if covered:
+        now = Seen({name: at for name, at in now.places.items() if name not in covered}, now.away)
+    if not now.places:
+        return
+    before = replace(one)
+    if how.put == _RELEASE_PUT:
+        one.missed = [name for name in one.missed if name not in now.places]
+    _sees(one, now)
+    if covered:
+        one.places.update((name, before.places[name]) for name in covered if name in before.places)
+        one.away = now.away | {name: before.away[name] for name in covered if name in before.away}
+    if (before.outstanding, before.diverged, before.had, before.missed) == (one.outstanding, one.diverged, one.had, one.missed):
+        return
+    if locked:
+        _keep(config, root, one)
+    elif mine(config, how):
+        try:
+            with files.exclusive_lock(store(config, root).with_name("one.lock"), timeout_s=0):
+                if _status_runs(runs(config, root)) == (before, going):
+                    _keep(config, root, one)
+        except HarnessError as exc:
+            if exc.code not in ("state_lock_busy", "state_lock_reentrant"):
+                raise
 
 
 @contextmanager
@@ -428,27 +536,90 @@ def _said(
     answers = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=its.reads.answered())
     if how.line and not how.line.startswith(REMOTE):
         lands = landing.Lands(config, root)
-        pieces = lands.joins(tip)
-        answers |= lands.refused(its, tip, pieces)
-        removed = {x for piece in pieces if piece.back for x in piece.commits if x in since}
-        for join in removed:
-            for x in _under(join, since) - _under(since[join].parents[0], since):
-                answers[x] = who_read.Answer(who_read.YES, "taken off", [])
-        returned = {x.tip for x in pieces if x.commit in lands.checked and (read := its.reads.of(x.tip)) and read.state == readings.FIX}
-        for x in (lands.checked | returned) & answers.keys():
-            if answers[x].state == who_read.NOBODY:
-                answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
+        joined(lands, its, tip, since, answers)
     return answers, [why for why, _ in its.silent.values()]
+
+
+def joined(lands: landing.Lands, its: landing.Said, tip: str, since: Mapping[str, _Commit], answers: dict[str, who_read.Answer]) -> None:
+    pieces = lands.joins(tip)
+    answers |= lands.refused(its, tip, pieces)
+    removed = {x for piece in pieces if piece.back for x in piece.commits if x in since}
+    for join in removed:
+        for x in _under(join, since) - _under(since[join].parents[0], since):
+            answers[x] = who_read.Answer(who_read.YES, "taken off", [])
+    returned = {x.tip for x in pieces if x.commit in lands.checked and (read := its.reads.of(x.tip)) and read.state == readings.FIX}
+    for x in (lands.checked | returned) & answers.keys():
+        if answers[x].state == who_read.NOBODY:
+            answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
     found = list[tuple[Run, str]]()
     for one in reversed(all_):
         command = {LIVE: how.put, BACK: how.back}.get(one.state, "")
-        found += [(one, place) for place in one.missed if "PLACE" in command]
+        if "PLACE" in command:
+            names = one.missed
+            if command == _RELEASE_PUT and one.state == LIVE:
+                if one is not _current(all_):
+                    break
+                names = [*names, *one.outstanding]
+            found += [(one, place) for place in dict.fromkeys(names)]
         if one.state in (LIVE, NO_WAY):
             break
     return found
+
+
+def _late(config: paths.HarnessPaths, one: Run) -> set[str]:
+    last = config.state / "releases" / "last.json"
+    try:
+        if not one.at or last.stat().st_mtime < one.at:
+            return set()
+        receipt = cast(Row, files.read_state(last))
+        if receipt["commit"] != one.new or receipt["was"] != one.old:
+            return set()
+        if not any(result["has"] == one.new and result["word"] in ("took it", "has it") for result in receipt["said"].values()):
+            return set()
+        return {
+            name
+            for name, result in receipt["said"].items()
+            if result["word"] in ("late", "away") and result["has"] == "" and type(result["bad"]) is list and result["bad"] and result["steps"] == []
+        }
+    except OSError, HarnessError, AttributeError, KeyError, TypeError:
+        return set()
+
+
+def may_retry(config: paths.HarnessPaths, root: Path, old: str, new: str, place: str) -> bool:
+    from harness_core import landing, live_setup
+
+    how = plan(root)
+    if (how.put, how.seen, how.look) != (_RELEASE_PUT, "harness release seen", "harness release look") or how.staging:
+        return False
+    if not (all_ := runs(config, root)) or (one := all_[-1]).state != LIVE or (one.old, one.new) != (old, new):
+        return False
+    if not one.seen_at or how.yes != NOBODY or not mine(config, how) or _line(root, how) != new or _commit(root, "refs/remotes/origin/main") != new:
+        return False
+    if place not in one.outstanding or place in one.had or not one.was or one.was.get(place, old) != old or place not in _late(config, one):
+        return False
+    if place in one.diverged or any(note.startswith(_WENT) for note in one.notes):
+        return False
+    who_read.hears(config.state, now := time.time())
+    found = ready(config, root, how, old, now)
+    if found.commit != new:
+        return False
+    facts = landing.said(config.state, now, found.commits)
+    world = facts.world
+    commits = set(found.commits)
+    lines = [x for x in world.lines if x.ready and x.tip in commits]
+    if not live_setup.permitted(config, root, how, world) or landing.Lands(config, root).held(facts, landing.Piece(new, lines)):
+        return False
+    units = {w.unit for w in facts.words if any(x.rpartition("..")[2] in commits for x in w.ids)}
+    lead = world.now((desk.PART, own_changes.identity(root)))
+    return not any(
+        ask.kind == desk.DONT
+        and world.open(ask)
+        and (ask.unit in units or ask.unit == "LIVE" and (not desk.is_thread(lead) or lead in (world.now(ask.sender), world.now(ask.lead))))
+        for ask in world.asks
+    )
 
 
 def _barred(config: paths.HarnessPaths, root: Path, old: str, commit: str, since: Mapping[str, _Commit]) -> Run | None:
@@ -530,9 +701,9 @@ def _there(command: str, at: Path) -> bool:
     return asked.returncode == 0
 
 
-def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
+def first(root: Path, how: Plan, old: str, new: str, log: Path, *, source_only: bool = False) -> list[str]:
     wrong = list[str]()
-    for name in ("put", "seen", "back", "check"):
+    for name in () if source_only or how.via else ("put", "seen", "back", "check"):
         command = getattr(how, name)
         if not command and name in ("put", "seen"):
             wrong.append(f"`{name}` is missing in [live].")
@@ -655,6 +826,12 @@ class Go:
         self.stop = Stop()
 
     def all(self) -> list[Run]:
+        from harness_core import live_setup
+
+        if self.how.staging or self.how.via:
+            raise Unseen("live_staging", "Use the complete release at its staging repository.")
+        if not live_setup.permitted(self.config, self.root, self.how):
+            raise Unseen("live_setup", live_setup.WAIT)
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
@@ -676,6 +853,8 @@ class Go:
             if one.state in OPEN - {ASKS}:
                 now = self._now_live(one)
                 there = now and one.new in now.places.values()
+                if now and there:
+                    _sees(one, now)
                 one.why = "It broke off in the middle" + (", and it runs." if there else ", and it doesn't run.")
                 self._end(one, LIVE if there else NOT_OUT)
                 self._drops()
@@ -757,7 +936,8 @@ class Go:
                 all_[:] = [x for x in all_ if x.state not in NEXT or but and x.id == but.id]
 
     def one(self) -> Run | None:
-        asked = next((x for x in reversed(runs(self.config, self.root)) if x.state == ASKS), None)
+        all_ = runs(self.config, self.root)
+        asked = next((x for x in reversed(all_) if x.state == ASKS), None)
         log = self.folder / "seen.log"
         log.unlink(missing_ok=True)
         try:
@@ -773,6 +953,9 @@ class Go:
             raise
         who_hears.matter(self.config.state, f"live.seen.{self.folder.name}", "", "")
         self.now, now = old, time.time()
+        current = _current(all_)
+        if current:
+            _observe(self.config, self.root, self.how, current, old, locked=True)
         if self._later(now):
             self.now = None
             return None
@@ -787,6 +970,8 @@ class Go:
             found = found._replace(commit=ahead.new)
             (self.folder / _LOOKED).unlink(missing_ok=True)
         if not found.commit:
+            return None
+        if current and found.commit == current.new and (current.new in old.places.values() or self.how.put == _RELEASE_PUT):
             return None
         if asked and asked.new != found.commit:
             asked.why = f"{found.commit[:9]} goes in its place."
@@ -925,11 +1110,6 @@ class Go:
     def _env(self, one: Run, place: str = "") -> dict[str, str]:
         return {"COMMIT": one.new, "LIVE": one.old, "PLACE": place}
 
-    @staticmethod
-    def _sees(one: Run, now: Seen) -> None:
-        one.places, one.away = now.places, now.away
-        one.had = sorted({*one.had} | {name for name, at in now.places.items() if at == one.new})
-
     def _by_hand(self, one: Run, now: Seen) -> dict[str, str]:
         found = {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name))}
         if found.keys() <= one.was.keys():
@@ -1008,7 +1188,7 @@ class Go:
     def _there(self, one: Run) -> bool:
         if not (now := self._now_live(one)):
             return False
-        self._sees(one, now)
+        _sees(one, now)
         return one.new in now.places.values()
 
     def _watches(self, one: Run, before: Look) -> None:
@@ -1019,9 +1199,7 @@ class Go:
             if worse and not self._place_by_place(one, worse):
                 self._goes_back(one, [*worse.values()])
                 return
-        said = " ".join(one.notes)
-        stays = [name for name, at in one.places.items() if at != one.new and f" on {name}," not in said]
-        one.why = f"It isn't on {', '.join(stays)}, which answers." if stays else ""
+        _outstanding(one, one.places)
         self._end(one, LIVE)
         self._quiet(one)
         its = [x for x in one.notes if not x.startswith(_WENT)]
@@ -1042,7 +1220,7 @@ class Go:
         bad = dict[str, str]()
         if one.new not in now.places.values():
             bad["gone"] = f"It doesn't run any more: {now.commit[:9]} does."
-        self._sees(one, now)
+        _sees(one, now)
         its = _looks(self.root, self.how, one, self._log(one))
         one.steps = its.steps
         hand = self._by_hand(one, now)
@@ -1072,6 +1250,7 @@ class Go:
 
     def _goes_back(self, one: Run, why: Sequence[str]) -> None:
         one.why = " ".join(why)
+        one.outstanding = []
         self._drops()
         now = self._now_live(one)
         its = [name for name, at in now.places.items() if at == one.new] if now else []
@@ -1117,12 +1296,20 @@ class Go:
             self._says(one, f"WORSE, AND IT COULD NOT GO BACK: `back` {self._how(said)}: {said.last} {bars} Seen: {one.why}")
 
     def _come_back(self, now: Seen) -> None:
-        for one, place in _owed(self.how, runs(self.config, self.root)):
+        all_ = runs(self.config, self.root)
+        latest = _current(all_)
+        late = _late(self.config, latest) if latest and self.how.put == _RELEASE_PUT and (latest.missed or latest.outstanding) else set[str]()
+        due = latest and time.time() >= max(latest.ended, latest.retry_at) + AWAY_S
+        for one, place in _owed(self.how, all_):
             if place not in now.places:
                 continue
             forward = one.state == LIVE
             command, want = (self.how.put, one.new) if forward else (self.how.back, one.old)
-            one = next(x for x in runs(self.config, self.root) if x.id == one.id)
+            guarded = forward and command == _RELEASE_PUT
+            if guarded and now.places[place] != want:
+                if one is not latest or not due or place not in late or place in one.had or now.places[place] != one.old or place in now.away:
+                    continue
+                command = _RETRY_PUT
             others = {name: at for name, at in now.places.items() if name not in one.missed}
             hand = self._by_hand(one, now) if forward else {}
             if forward and others and want not in others.values():
@@ -1130,23 +1317,40 @@ class Go:
             if forward:
                 hand |= {name: at for name, at in others.items() if name in one.had and at == one.old}
             if hand and now.places[place] != want:
+                if guarded:
+                    continue
                 its = "that" if place in hand else f"another one to {', '.join(hand)}"
                 said = f"{self.root.name}: {place} was away, answers again and has {now.places[place][:9]}, not {want[:9]}. Somebody has sent {its} by hand, so {place} stays as it is until the next version goes out."
                 who_hears.matter(self.config.state, f"{self._part(one)}.{place}", "LIVE", threads.one_line(said, desk.LETTERS), folder=self.root)
             elif forward and now.places[place] != want or not forward and now.places[place] == one.new:
                 before = _looks(self.root, self.how, one, self._log(one))
+                if guarded:
+                    if before.unsure or before.bad.keys() - set(one.known) or any(x.startswith(f"{place}: ") or ": " not in x for x in before.steps):
+                        continue
+                    fresh = self._now_live(one)
+                    if fresh and fresh != now:
+                        _observe(self.config, self.root, self.how, one, fresh, locked=True)
+                        return
+                    if not fresh or want not in fresh.places.values() or not may_retry(self.config, self.root, one.old, want, place):
+                        continue
+                    one.retry_at = time.time()
+                    if not self._keeps(one):
+                        return
                 said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)
                 there = self._now_live(one)
-                if not there or place in there.away:
+                if not there or place not in there.places or place in there.away:
                     continue
-                now.places[place] = there.places.get(place, "")
+                now = there
                 if now.places[place] != want:
-                    self._says(one, f"{place} was away, answers again, and still has {now.places[place][:9]}: {said.last}")
+                    self._says(one, f"{place} still has {now.places[place][:9]}: {said.last}")
                 elif forward:
-                    self._sees(one, there)
+                    _sees(one, there)
                     worse, _ = self._bad_twice(one, before)
                     self._place_by_place(one, {x: said for x, said in worse.items() if _of_place(said, one.places) == place})
+                    now = Seen(one.places, one.away)
             one.missed = [x for x in one.missed if x != place]
+            if forward and now.places.get(place) != want:
+                _sees(one, now)
             self._keeps(one)
 
     def _part(self, one: Run) -> str:
@@ -1233,13 +1437,16 @@ def mine(config: paths.HarnessPaths, how: Plan) -> bool:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    from harness_core import landing, older
+    from harness_core import landing, live_pair, live_setup, older
 
-    config = paths.resolve()
-    for root in {*older.repositories(state).values()}:
+    config, roots = paths.resolve(), older.repositories(state)
+    live_setup.look(config, world, roots, now)
+    ids = {root: repo for repo, root in roots.items()}
+    for root in ids:
         with suppress(HarnessError, OSError):
-            if how := _goes_live(root):
-                landing.begins(config, root, now)
+            if (how := _goes_live(root)) and live_setup.permitted(config, root, how, world):
+                since = live_pair.since(root, how, ids, world, now) if how.staging is True or how.via else now
+                landing.begins(config, root, since)
                 if mine(config, how):
                     if how.put:
                         due(config, root, how, world, now)
@@ -1247,7 +1454,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
 
 
 def hears(state: Path, now: float) -> None:
-    from harness_core import landing, neighbours_list, older, readings
+    from harness_core import landing, live_setup, neighbours_list, older, readings
 
     broken = (*neighbours.broken(), LookupError, TypeError)
     config, roots = paths.resolve(), set[Path]()
@@ -1262,13 +1469,13 @@ def hears(state: Path, now: float) -> None:
             roots = {*older.repositories(state).values()}
     for root in roots:
         with suppress(*broken):
-            if (how := _goes_live(root)) and mine(config, how):
+            if (how := _goes_live(root)) and mine(config, how) and live_setup.permitted(config, root, how):
                 # harness: allow-loop-io the few projects that go live by themselves, once for each yes
                 landing.due(config, root, now)
 
 
 def goes_by_itself(how: Plan) -> bool:
-    return bool(how.put and how.seen) or how.line.startswith(REMOTE)
+    return bool(how.put and how.seen or how.via) or how.line.startswith(REMOTE)
 
 
 def _goes_live(root: Path) -> Plan | None:
@@ -1280,23 +1487,27 @@ def _goes_live(root: Path) -> Plan | None:
 
 
 def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, now: float) -> None:
+    if how.staging:
+        from harness_core import staging
+
+        staging.due(config, root, how, now)
+        return
     last = store(config, root).with_name(_LOOKED)
     before = cast(Row, files.read_state(last, default={}))
     for one in runs(config, root):
         if one.state == ASKS and not one.yes:
             _hears(config, root, world, one)
-    open_ = [one for one in runs(config, root) if one.state in OPEN]
+    all_ = runs(config, root)
+    open_ = [one for one in all_ if one.state in OPEN]
     signs = {
         "tip": _line(root, how),
         "words": max((w.at for w in who_read.known(config.state, now)[0]), default=0),
         "yes": [one.id for one in open_ if one.yes],
     }
     stuck = [one for one in open_ if one.state != ASKS and now - one.at > LATE_S]
-    later = any(
-        one.state == LIVE and one.later < len(LATER_S) and now - one.seen_at >= LATER_S[one.later] for one in [x for x in runs(config, root) if x.seen_at][-1:]
-    )
-    unsure = any(one.state == NOT_OUT and one.unsure for one in runs(config, root)[-1:])
-    asks_s = AWAY_S if unsure or _owed(how, runs(config, root)) else 3600
+    later = any(one.state == LIVE and one.later < len(LATER_S) and now - one.seen_at >= LATER_S[one.later] for one in [x for x in all_ if x.seen_at][-1:])
+    unsure = any(one.state == NOT_OUT and one.unsure for one in all_[-1:])
+    asks_s = AWAY_S if unsure or _owed(how, all_) else 3600
     if before.get("signs") == signs and not stuck and not later and now - before.get("at", 0) < asks_s:
         return
     if busy(last.with_name("one.lock")):
@@ -1317,8 +1528,10 @@ def busy(lock: Path) -> bool:
         return True
 
 
-def begin(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
+def begin(root: Path, *, ahead: bool = False, lands: bool = False, visit: str = "") -> None:
     call_ = [sys.executable, "-m", "harness_cli", "live", "--workspace", str(root), "go", "--by-itself", *["--ahead"] * ahead, *["--lands"] * lands]
+    if visit:
+        call_.extend(["--visit", visit])
     if manager := shutil.which("systemd-run"):
         names = [
             f"--setenv={k}={v}"
@@ -1418,7 +1631,7 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
     from harness_core import landing
 
     how = plan(root)
-    all_ = runs(config, root)
+    before = _status_runs(runs(config, root))
     log = store(config, root).with_name(f"asked-{token_hex(3)}.log")
     try:
         its = places(root, how, log)
@@ -1427,14 +1640,25 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         its, trouble = Seen({}, {}), exc.said
     finally:
         log.unlink(missing_ok=True)
+    all_ = runs(config, root)
+    current, going = _status_runs(all_)
     old = its.commit
     since = next((one for one in reversed(all_) if one.new == old and one.seen_at), None)
     title = since.title if since else ""
     if not title and _commit(root, old):
         title = calm_git.look(root, "log", "-1", "--no-merges", "--format=%s", old, missing=True).decode(errors="replace").strip()
     found = ready(config, root, how, old, now)
-    found = found._replace(waits=(*landing.Lands(config, root).kept.get("waits", ()), *found.waits))
-    going = next((one for one in reversed(all_) if one.state in OPEN), None)
+    outstanding = dict[str, str]()
+    waits = list[str]()
+    if current:
+        incoming = going.new if going and going.state in (GOES, WATCHED) and going.new != current.new else ""
+        covered = {name for name, at in its.places.items() if at == incoming} if incoming else set[str]()
+        if before == (current, going):
+            _observe(config, root, how, current, its, going=going, covered=covered)
+        outstanding = {name: current.new for name in current.outstanding if name not in covered}
+        if outstanding:
+            waits.append(f"Still waiting for {current.new[:9]} on {', '.join(outstanding)}.")
+    found = found._replace(waits=(*waits, *landing.Lands(config, root).kept.get("waits", ()), *found.waits))
     follows = next((one for one in reversed(all_) if one.state in NEXT and one.old == (going.new if going else old)), None)
     way = [one for one in (going, follows) if one]
     back = next((one for one in reversed(all_) if one.state in (BACK, NO_WAY, NOT_OUT)), None)
@@ -1470,6 +1694,7 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         "live": old,
         "places": its.places,
         "away": its.away,
+        "outstanding": outstanding,
         "ready": found._asdict(),
         "runs": [asdict(one) for one in all_[-20:]],
     }, lines

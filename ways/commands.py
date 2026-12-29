@@ -23,7 +23,16 @@ STEPS = {
         "leak scan --tree",
     ),
     "locks": ("lock acquire deploy", "lock status", "lock release deploy --force", "lock status", "migration status"),
-    "map": ("where the prices", "where --parts", "where --ways", "where --show src/prices.py:price", "reach HEAD~1..HEAD", "ui routes src/prices.py"),
+    "map": (
+        "where the prices",
+        "where --files",
+        "where --parts",
+        "where --ways",
+        "where --show src/prices.py:price",
+        "where --show src/app.py:",
+        "reach HEAD~1..HEAD",
+        "ui routes src/prices.py",
+    ),
     "desk": ("desk", "desk open", "handed", "older", "readings --days 1", "tickets", "numbers", "bench label"),
     "machine": ("machines", "disk", "move", "gc", "copies status", "history status", "compact status", "listener texts", "live"),
     "people": ("rules", "roster", "vault list", "creds list", "memory status", "ways", "ways last", "hooks loss status", "doctor"),
@@ -37,6 +46,11 @@ app = FastAPI()
 @app.get("/prices")
 def prices() -> list[int]:
     return [1]
+
+
+if __name__ == "__main__":
+    from uvicorn import run
+    run(app)
 """
 
 shop()
@@ -116,7 +130,11 @@ harness("numbers", "numbers", "count")
 harness("numbers", "numbers")
 harness("numbers", "numbers", "--json")
 
-history.with_name("rules.md").write_text("# General rules\n\n## Work\n\n- Work by path.\n  <!-- why: shared files | whose: the owner -->\n\n<!-- end -->\n")
+history.with_name("rules.md").write_text(
+    "# General rules\n\n## Work\n\n- Work by path.\n  <!-- why: shared files | whose: the owner -->\n\n"
+    "- Check which files the other writer owns.\n  <!-- why: overlapping changes | whose: the lead | when: delegate, edit -->\n\n<!-- end -->\n"
+)
 history.with_name("starts.toml").write_text(f'provider = "codex"\nuntil = 2099-01-01T00:00:00+05:30\n[repos]\n"{own_changes.identity(SHOP)}" = "Shop"\n')
 harness("rules", "rules", "show", "--for", "codex")
 harness("rules", "rules", "show", "--for", "leads")
+harness("rules", "rules", "why", "other writer")

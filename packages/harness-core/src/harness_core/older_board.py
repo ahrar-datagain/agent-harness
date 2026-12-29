@@ -265,6 +265,11 @@ class _Board:
             for key, word in words
             if (its := took.get(key)) is not None and bad.isdisjoint(its) and (later.isdisjoint(its) or word.kind in (FOUND, GROUP))
         }
+        separate = self.row.setdefault("separate", {})
+        for key, word in words:
+            if key in had and word.kind == FOUND:
+                repo = word.repo if older.separate(word) else ""
+                separate[word.id] = repo if separate.get(word.id, repo) == repo else ""
         self.saves()
         return not again
 
@@ -641,6 +646,11 @@ class _Board:
             for ticket, one in open_
         }
         row["who"] = {key: [*who[-1]] for key in {ticket.key for ticket, _ in open_} if (who := self.who.get(key))}
+        current = {number for _, one in open_ for number in one.numbers}
+        row["separate"] = {number: repo for number, repo in row.get("separate", {}).items() if number in current}
+        for _, one in open_:
+            if (repo := row["names"].get(one.repo, ("",))[0]) and older.separate(one._replace(repo=repo)):
+                row["separate"].setdefault(one.id, repo)
         alone: Collection[str] = self.run.place.get("alone", ())
         for key, who in row["who"].items():
             if key.rpartition("-")[0] in alone and self.row["tickets"][key]["group"]:
@@ -679,8 +689,7 @@ def _idle_tickets(its: Mapping[str, str]) -> str:
     if not its:
         return ""
     head = (
-        f"Grave faults on {len(its)} idle ticket{'s' if len(its) > 1 else ''} (`harness older`). "
-        "Send each to its captain. Without captains, one writer per ticket."
+        f"Grave faults on {len(its)} idle ticket{'s' if len(its) > 1 else ''} (`harness older`). Send each to its captain. If none, assign a visible one first."
     )
     first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
     shown = [f"{key} {its[key]}" for key in first[:8]]

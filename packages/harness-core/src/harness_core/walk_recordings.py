@@ -116,7 +116,7 @@ class Recordings:
             raise
 
     def prove(self) -> None:
-        self.ends()
+        self.check_access()
         for name, file in self.known.items():
             path = f"storage/files/{file['id']}/content?version_id={file['version_id']}"
             sent, site = self.sent[name], file["site_id"]
@@ -124,8 +124,7 @@ class Recordings:
                 raise Stop(f"Not the same as here: {name}")
             self._service.door(file["url"], name, sent, site, self._access == "unlisted")
 
-    def ends(self) -> str | None:
-        ends: list[str] = []
+    def check_access(self) -> None:
         for name, file in self.known.items():
             path = f"storage/files/{file['id']}?version_id={file['version_id']}"
             now = self._service.json(path).get("file", {})
@@ -138,8 +137,6 @@ class Recordings:
                     f"walk is {self._access}. Have this address checked now: {file['url'] or file['slug']}"
                 )
             self.known[name] = now
-            ends += [site["expires_at"]] if site["expires_at"] else []
-        return min(ends, default=None)
 
     def write(self, copy: Path) -> tuple[int, str]:
         lines = "".join(f"/{name} {file['url']} 302\n" for name, file in sorted(self.known.items())).encode()

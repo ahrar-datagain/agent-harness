@@ -52,6 +52,9 @@ NEW: Final = (
     "on which ticket a hand-in and its reading stand",
     "the writer targets each machine offers for new work",
     "which models and efforts a caller can keep for new work",
+    "the before and after comparisons a reviewer gives for a change",
+    "the share of the processor available to agents",
+    "orders and findings behind a return to a linked reader",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -208,6 +211,10 @@ def _thread(said: Row) -> Row:
         "began": _time(said.get("began", 0)),
         **({"no_start": True} if said.get("no_start") is True else {}),
         **({"asked": _time(said["asked"])} if said.get("asked") else {}),
+        **({"ended": _time(said["ended"])} if said.get("ended") else {}),
+        **({"typed": _time(said["typed"])} if said.get("typed") else {}),
+        **({"created": _time(said["created"])} if said.get("created") else {}),
+        **({"helper": True} if said.get("helper") is True else {}),
         **{key: bool(said[key]) for key in ("finished", "own")},
         "parent": _id_or_none(said["parent"]),
         "repos": _ids(said["repos"]),
@@ -260,6 +267,7 @@ def _offer(said: Any) -> Row:
             "projects": _list(said["projects"], project),
             **{key: _ids(said[key]) for key in ("providers", "links")},
             "cores": _number(said.get("cores", 0)),
+            **({"agent_cores": _time(said["agent_cores"])} if "agent_cores" in said else {}),
             **{k: _time(said[k]) for k in ("t3_main", "t3_at") if k in said},
             **({"t3_wal": _number(said["t3_wal"])} if "t3_wal" in said else {}),
             **{key: bool(said.get(key)) for key in ("takes", "last")},
@@ -479,10 +487,15 @@ def _readings(said: Any) -> Row:
             **{
                 "ended": _time(row.get("ended", 0)),
                 "handed": _time(row.get("handed", 0)),
+                "also": _ids(row.get("also", [])),
                 "ticket": _texts(30)(row.get("ticket")),
                 "target": target_from(row.get("target", {})),
             },
         }
+
+    def returned(row: Row) -> Row:
+        links = _list(row["mends"], lambda link: _list(link, _id_or_none))
+        return one(row) | {"mends": [[number, reading, weight] for number, reading, weight in links]}
 
     def plan(row: Row) -> Row:
         from harness_core.readings import target_from
@@ -502,14 +515,28 @@ def _readings(said: Any) -> Row:
     def repository(row: Row) -> Row:
         return {
             **{key: _id(row[key]) for key in ("thread", "tip", "repo")},
+            "base": _id_or_none(row.get("base", "")),
             "unit": _texts(160)(row["unit"]),
             "lead": _addresses(row["lead"]),
             "said": _time(row["said"]),
         }
 
+    def successor(row: Row) -> Row:
+        from harness_core.readings import target_from
+
+        return {
+            **{key: _id(row[key]) for key in ("lead", "repo", "fix", "source", "base", "tip", "from", "id", "command")},
+            **{key: _addresses(row[key]) for key in ("captain", "writer", "reader")},
+            "unit": _texts(60)(row["unit"]),
+            "said": _time(row["said"]),
+            "target": target_from(row["target"]),
+        }
+
     with suppress(*ODD):
         return {
             "readings": _those(said["readings"], one),
+            "returns": _those(said["returns"], returned) if isinstance(said.get("returns"), list) else [],
+            "successors": _those(said.get("successors", []), successor),
             "plans": _those(said["plans"], plan),
             "stops": _those(said["stops"], stop),
             "waits": _those(said.get("waits", []), wait),
@@ -982,6 +1009,7 @@ class World:
     changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]])
     ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]])
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
+    routes: dict[str, tuple[str, bool, str]] = field(default_factory=dict[str, tuple[str, bool, str]])
     pulls: dict[str, Row] = field(default_factory=dict[str, Row])
     linked: dict[str, list[list[str]]] = field(default_factory=dict[str, list[list[str]]])
     over: dict[str, float] = field(default_factory=dict[str, float])
@@ -1049,7 +1077,11 @@ def _by_now(row: Row, shift: float, now: float) -> Row:
     return {**row, "last": last, "state": state}
 
 
-def placement(db: Any) -> World:
+def received_offer(offer: Row, shift: float) -> Row:
+    return _by_our_clock(_offer(offer), shift)
+
+
+def placement(db: Any, *, connected: bool = True) -> World:
     rows = db.execute("SELECT id, name, first, heard FROM machines")
     known = World({m: (name, first, heard) for m, name, first, heard in rows})
     reports, bad = _read(db, THREADS)
@@ -1059,6 +1091,10 @@ def placement(db: Any) -> World:
         if part.machine in known.machines:
             known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
             known.people.update(((part.machine, who), _by_now(row, part.shift, now)) for who, row in part.said["threads"].items())
+    if connected:
+        from harness_core import places_linked
+
+        places_linked.expand(db, known)
     return known
 
 
@@ -1100,6 +1136,9 @@ def world(db: Any, here: str) -> tuple[World, Found]:
     for machine, of in bad.items():
         why = f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
         all_.unread.setdefault(machine, []).append(why)
+    from harness_core import places_linked
+
+    places_linked.expand(db, all_)
     return all_, found
 
 

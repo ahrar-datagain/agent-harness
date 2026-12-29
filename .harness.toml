@@ -81,4 +81,4 @@ version = ["packages/harness-core/src/harness_core/version_there.py"]
 "harness_results.py: pytest" = "it runs inside the project's own pytest"
 
 [neighbours]
-ignore = [".lane/*", "docs/plan-background.md#Learned while building"]
+ignore = [".lane/*"]

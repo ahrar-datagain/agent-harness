@@ -3,15 +3,17 @@ import os
 import re
 import stat
 import time
-from collections.abc import Generator, Iterable, Mapping, Set
+from collections.abc import Callable, Generator, Iterable, Mapping, Set
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, host, migration_view, neighbours, paths, start_provider
+from harness_core import files, host, migration_view, neighbours, paths
 from harness_core.errors import HarnessError
+from harness_core.memory.folders import Signature, signature
 
 NAME: Final = "rules.md"
 ARCHIVE: Final = "rules-archive.md"
@@ -19,7 +21,9 @@ END: Final = "<!-- end -->"
 CLAUDE, CODEX, ANTIGRAVITY, LEADS = "claude", "codex", "antigravity", "leads"
 PROVIDERS: Final = (CLAUDE, CODEX, ANTIGRAVITY)
 WHY, WHOSE, FOR, ON, BUT, UNTIL, STAYS = "why", "whose", "for", "on", "but", "until", "stays"
-WORDS: Final = (WHY, WHOSE, "seen by", UNTIL, FOR, ON, BUT, STAYS, "corrected")
+WHEN: Final = "when"
+EVENTS: Final = ("routed", "delegate", "edit")
+WORDS: Final = (WHY, WHOSE, "seen by", UNTIL, FOR, ON, BUT, WHEN, STAYS, "corrected")
 OF_ALL: Final = (FOR, ON, BUT)
 ALL: Final = "all"
 NEW: Final = "New"
@@ -49,11 +53,17 @@ class Rule:
     def readers(self) -> frozenset[str]:
         return frozenset(_names(self.note.get(FOR, "")) or PROVIDERS)
 
+    @cached_property
+    def events(self) -> frozenset[str]:
+        return frozenset(_names(self.note.get(WHEN, "")))
+
     def here(self, machine: str) -> bool:
         on, but = _names(self.note.get(ON, "")), _names(self.note.get(BUT, ""))
         return machine not in but and (not on or machine in on)
 
     def meets(self, other: Rule) -> bool:
+        if self.events and other.events and self.events.isdisjoint(other.events):
+            return False
         together = self.readers & other.readers
         led = LEADS in self.readers | other.readers
         mine, its = _names(self.note.get(ON, "")), _names(other.note.get(ON, ""))
@@ -61,6 +71,9 @@ class Rule:
         away = {*mine} and {*mine} <= {*_names(other.note.get(BUT, ""))}
         away = away or {*its} and {*its} <= {*_names(self.note.get(BUT, ""))}
         return (bool(together) or led) and same and not away
+
+
+type Groups = dict[tuple[str, str | None], tuple[Rule, ...]]
 
 
 @dataclass(frozen=True)
@@ -72,6 +85,30 @@ class Source:
 
     def get(self, name: str) -> Rule | None:
         return next((one for one in self.rules if one.name == name), None)
+
+    @cached_property
+    def _groups(self) -> Callable[[str], Groups]:
+        rules = self.rules
+
+        @lru_cache(maxsize=1)
+        def on(machine: str) -> Groups:
+            groups = dict[tuple[str, str | None], list[Rule]]()
+            for rule in rules:
+                if not rule.here(machine):
+                    continue
+                for reader in rule.readers:
+                    for event in rule.events or (None,):
+                        groups.setdefault((reader, event), []).append(rule)
+            return {key: tuple(group) for key, group in groups.items()}
+
+        return on
+
+    def matching(self, reader: str, machine: str, event: str | None = None) -> tuple[Rule, ...]:
+        if reader not in (*PROVIDERS, LEADS):
+            raise Wrong(f"unknown reader {reader!r}")
+        if event is not None and event not in EVENTS:
+            raise Wrong(f"unknown event {event!r}")
+        return self._groups(machine).get((reader, event), ())
 
 
 def _names(text: str) -> list[str]:
@@ -95,10 +132,31 @@ def _note(comment: str, number: int) -> dict[str, str]:
         raise Wrong(f"line {number}: nobody is called {min(odd)!r}. A rule is for {', '.join(PROVIDERS)} or {LEADS}")
     if LEADS in _names(said.get(FOR, "")) and len(_names(said[FOR])) > 1:
         raise Wrong(f"line {number}: whoever leads reads the file of their provider too, so a rule is for {LEADS} or for providers")
+    if WHEN in said:
+        events = [one.strip() for one in said[WHEN].split(",")]
+        if len(set(events)) != len(events) or not set(events) <= set(EVENTS):
+            raise Wrong(f"line {number}: {WHEN} needs one or more of {', '.join(EVENTS)}, each once. Got {said[WHEN]!r}")
     return said
 
 
 def read(raw: str) -> Source:
+    from harness_core import leak, shared_prose
+    from harness_core.leak.builtins import AGENTS
+
+    source = parse(raw)
+    visible = _NOTE.sub(lambda m: "\n" * m[0].count("\n"), raw)
+    if lines := sorted(set(shared_prose.lines(visible))):
+        where = ", ".join(f"line {line}" for line in lines)
+        raise Wrong(f"{where}: {shared_prose.MESSAGE} {shared_prose.FIX}")
+    if private := leak.Denylist.load_optional(paths.resolve().leak_denylist):
+        rules = leak.Ruleset.local(private, classes=AGENTS)
+        for hit in leak.scan_text(rules, visible).hits:
+            if hit.is_denylist:
+                raise Wrong(f"line {hit.line}: a private name in a shared rule. {shared_prose.FIX}")
+    return source
+
+
+def parse(raw: str) -> Source:
     lines = raw.rstrip().split("\n")
     if lines[-1].strip() != END:
         raise Wrong(f"it isn't whole, because its last line is not {END}")
@@ -193,14 +251,15 @@ def current(config: paths.HarnessPaths | None, text: str) -> str:
 
 
 def written(source: Source, reader: str, machine: str, leads: Path) -> str:
-    mine = [one for one in source.rules if reader in one.readers and one.here(machine)]
-    if not mine:
+    mine = source.matching(reader, machine)
+    directs = reader != LEADS and source.matching(LEADS, machine)
+    if not mine and not (directs and any(source.matching(reader, machine, event) for event in EVENTS)):
         return ""
     if reader == LEADS:
         head = ["# The rules for whoever leads others", "", "They come on top of the general rules, which you have read already."]
     else:
         head = [f"# {source.title}", "", _HEADER]
-        if any(LEADS in one.readers and one.here(machine) for one in source.rules):
+        if directs:
             head[-1] += (
                 f" If a person talks to you or you start agents, T3 supplies the rules for leads. If missing, read `{leads}` first. Receiving them grants no project role."
             )
@@ -226,17 +285,55 @@ def me(config: paths.HarnessPaths) -> str:
     return neighbours.name_here(config.state) or os.uname().nodename.split(".")[0]
 
 
-def load(config: paths.HarnessPaths) -> Source | None:
-    raw = host.read(place(config))
-    return None if raw is None else read(raw.decode("utf-8"))
+_loaded: tuple[Path, Signature, Source] | None = None
 
 
-def stamp(config: paths.HarnessPaths) -> tuple[int, int] | None:
+def _read(file: Path) -> Source | None:
+    global _loaded
     try:
-        info = place(config).stat()
+        stamp = signature(file.lstat())
+    except FileNotFoundError:
+        return None
+    cached = _loaded
+    if cached and cached[:2] == (file, stamp):
+        return cached[2]
+    try:
+        raw = host.read(file)
+    except HarnessError:
+        now = signature(file.lstat())
+        if stamp == now:
+            raise
+        stamp, raw = now, host.read(file)
+    if raw is None:
+        return None
+    one = read(raw.decode())
+    _loaded = file, stamp, one
+    return one
+
+
+def load(config: paths.HarnessPaths) -> Source | None:
+    return _read(place(config))
+
+
+def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
+    if one := load(config):
+        return one, me(config)
+    here = files.read_state(config.state / "rules/here.json")
+    if not isinstance(here, dict):
+        raise Wrong("the receipt for the general rules is invalid")
+    if not (copy := received(config, here)):
+        return None
+    name = here.get("name")
+    if not isinstance(name, str) or not name or not (one := _read(copy)):
+        raise Wrong("the received rules or the name of this machine are missing")
+    return one, name
+
+
+def stamp(config: paths.HarnessPaths) -> Signature | None:
+    try:
+        return signature(place(config).lstat())
     except OSError:
         return None
-    return info.st_mtime_ns, info.st_size
 
 
 def day(at: float | None = None) -> str:
@@ -283,6 +380,11 @@ def put(source: Source, part: str, text: str, note: Mapping[str, str], replaces:
     old = [one for name in replaces if (one := source.get(name))]
     names = {one.name for one in old}
     given = {word: said for word, said in note.items() if said != ALL or word not in (FOR, ON)}
+    if old and WHEN not in given:
+        if any(one.events != old[0].events for one in old):
+            raise Wrong("these rules apply at different times. Replace them separately")
+        if old[0].events:
+            given[WHEN] = old[0].note[WHEN]
     if old and old[0].part == part:
         anew = {one for some in ({FOR}, {ON, BUT}) if some & note.keys() for one in some}
         kept = {word: said for word, said in own(old[0], source).items() if word in OF_ALL and word not in anew}
@@ -332,30 +434,31 @@ def keep(config: paths.HarnessPaths, new: Source, gone: Mapping[str, str] | None
     if old := load(config):
         left, gone = _left(old, new), gone or {}
         left += [one for name in gone if (one := old.get(name)) and one not in left and one != new.get(name)]
-        _archive(config, old, left, new, gone)
+        _archive(config, left, new, gone)
     config.ensure_config_dir(config.config)
     files.atomic_write(place(config), new.raw.encode())
 
 
 def _left(old: Source, new: Source) -> list[Rule]:
-    there = {one.text for one in new.rules}
-    return [one for one in old.rules if one.text not in there]
+    there = {(one.text, one.events) for one in new.rules}
+    return [one for one in old.rules if (one.text, one.events) not in there]
 
 
 def vanished(config: paths.HarnessPaths, before: Source, now: Source) -> list[str]:
-    kept = (host.read(config.config / ARCHIVE) or b"").decode()
-    new = [one for one in _left(before, now) if one.text not in kept]
-    _archive(config, before, new, now, {})
+    kept = archived(config)
+    new = [one for one in _left(before, now) if one.name not in kept or "\n".join(lines_of(one.text, one.note)) not in kept[one.name][1]]
+    _archive(config, new, now, {})
     return [one.name for one in new]
 
 
-def _archive(config: paths.HarnessPaths, source: Source, out: Iterable[Rule], new: Source, why: Mapping[str, str]) -> None:
+def _archive(config: paths.HarnessPaths, out: Iterable[Rule], new: Source, why: Mapping[str, str]) -> None:
     file = config.config / ARCHIVE
     text = (host.read(file) or b"").decode()
+    names = {one.name for one in new.rules}
     more = ""
     for one in out:
-        block = "\n".join(lines_of(one.text, own(one, source)))
-        usual = "it has other words now" if new.get(one.name) else "taken out by hand"
+        block = "\n".join(lines_of(one.text, one.note))
+        usual = "the rule changed" if one.name in names else "taken out by hand"
         reason = re.sub(r"\s+", " ", why.get(one.name, usual))
         more += f"\n## {one.name}\n\nOut since {day()}: {reason}\nFrom: {one.part}\n\n{block}\n"
     if more:
@@ -380,7 +483,7 @@ def back(config: paths.HarnessPaths, name: str) -> Source:
     part = block.split("\nFrom: ", 1)[1].split("\n")[0] or NEW
     body = block.split("\n\n", 2)[2].rstrip("\n")
     note = {**_note(_NOTE.findall(body)[0], 1), STAYS: f"brought back on {day()}"}
-    new = with_rule(without(source, {name}), part, _NOTE.sub("", body), note)
+    new = with_rule(source, part, _NOTE.sub("", body), note, {name})
     keep(config, new, {name: "its older words are back"})
     file = config.config / ARCHIVE
     text = (host.read(file) or b"").decode()
@@ -422,13 +525,11 @@ def again(row: Mapping[str, Any], now: float) -> bool:
 
 @dataclass(frozen=True)
 class Watch:
-    source: tuple[int, int] | None
-    start: start_provider.Preference | None
+    source: Signature | None
 
 
 def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
-    source = stamp(config)
-    now = Watch(source, start_provider.read(config, time.time()) if source else None)
+    now = Watch(stamp(config))
     if now == was and not full:
         return now
     here = said(config, "here")
@@ -447,20 +548,54 @@ def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
 def _behind(config: paths.HarnessPaths) -> bool:
     known = said(config, "brought")
 
-    def other(name: str, at: float) -> bool:
+    def other(name: str, at: float | None) -> bool:
         try:
             return Path(name).stat().st_mtime != at
         except OSError:
-            return True
+            return at is not None
 
     return any(other(*one) for one in known.get("stamps", {}).items()) or any(again(row, time.time()) for row in known.get("to", {}).values())
 
 
 CLAUDE_FILES: Final = ("CLAUDE.md", "CLAUDE.local.md")
-INSTRUCTIONS: Final = (*CLAUDE_FILES, "AGENTS.md", "GEMINI.md")
+GUIDE, DOCS = "AGENTS.md", "docs/*.md"
+INSTRUCTIONS: Final = (*CLAUDE_FILES, GUIDE, "GEMINI.md")
 ANTIGRAVITY_READS: Final = 24_000
 AGENTS_BYTES: Final = 28 * 1024
 CONTINUATION: Final = ".agents/rules/agents-md-continued.md"
+
+
+def _over(path: str, count: int, unit: str, limit: int, fix: str) -> dict[str, Any]:
+    return {
+        "path": path,
+        unit: count,
+        f"recommended_max_{unit}": limit,
+        "message": f"`{path}` has {count:,} {unit}, over the limit of {limit:,} {unit}.",
+        "next": fix,
+    }
+
+
+def budget(path: str) -> str:
+    if path == GUIDE:
+        return GUIDE
+    return DOCS if path.startswith("docs/") and path.endswith(".md") and path.count("/") == 1 else ""
+
+
+def _sizes(root: Path, tree: str) -> dict[str, int]:
+    from harness_core.leak.repository import git
+
+    sizes = {GUIDE: 0, DOCS: 0}
+    for row in git(root, "ls-tree", "-lz", tree, "--", GUIDE, "docs/").split(b"\0"):
+        header, _, path = row.partition(b"\t")
+        if header.startswith(b"100") and (group := budget(os.fsdecode(path))):
+            sizes[group] += int(header.split()[-1])
+    return sizes
+
+
+def growth(root: Path, base: str, tree: str) -> list[dict[str, Any]]:
+    before, after = _sizes(root, base), _sizes(root, tree)
+    fix = "Remove at least as many bytes as you add in the same change."
+    return [_over(path, size, "bytes", before[path], fix) for path, size in after.items() if size > before[path]]
 
 
 def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
@@ -471,29 +606,22 @@ def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
         if not stat.S_ISREG(info.st_mode):
             return None
         size = info.st_size
+        counts = {"bytes": size}
         unit, limit = "bytes", ANTIGRAVITY_READS
-        fix = "Move reference material out of the instructions."
+        fix = "Shorten it."
         if file.name in CLAUDE_FILES:
             unit, limit = "lines", 200
+            with file.open("rb") as lines:
+                counts["lines"] = sum(1 for _ in lines)
         elif file.name == "AGENTS.md" and size > limit:
             if size > AGENTS_BYTES or (file.parent / CONTINUATION).is_file():
                 limit = AGENTS_BYTES
             else:
                 fix = f"Shorten it or generate `{CONTINUATION}` beside it for Antigravity."
-        counts = {"bytes": size}
-        if unit == "lines" or (root and size > limit):
-            with file.open("rb") as lines:
-                counts["lines"] = sum(1 for _ in lines)
         if (count := counts[unit]) <= limit:
             return None
         path = file.relative_to(root) if root else file
-        return {
-            "path": str(path),
-            **counts,
-            f"recommended_max_{unit}": limit,
-            "message": f"`{path}` has {count:,} {unit}, over the limit of {limit:,} {unit}.",
-            "next": fix,
-        }
+        return _over(str(path), count, unit, limit, fix) | counts
     except OSError, ValueError:
         return None
 

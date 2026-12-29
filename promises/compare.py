@@ -32,7 +32,7 @@ def compare(folder: Path, anew: dict[str, str]) -> list[str]:
         return [f"{exc}. A function has another name now, or takes something else. Enter that in {asks}, line {at.lineno}."]
     wrong = [f"{what} The model says {a}, the program says {b}." for what, a, b in asked if a != b]
     print(f"{folder.name}: {len(asked)} questions, {len(wrong)} answers differ")
-    return wrong[:5] + ["What to do then stands in docs/promises.md."] * bool(wrong)
+    return wrong[:5] + ["Fix the program unless the rule changed. If it did, update the model in the same change."] * bool(wrong)
 
 
 name = "".join(sys.argv[1:])

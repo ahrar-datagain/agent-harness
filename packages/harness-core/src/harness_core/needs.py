@@ -60,10 +60,9 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     "same file": NOTHING,
     "rules": NOTHING,
     "faults": NOTHING,
-    "scale": NOTHING,
     "checks": NOTHING,
     **dict.fromkeys(
-        "began begins captains clock commands commits compact dear improve kept known leads leftovers lessons notices others places"
+        "began begins captains clock commands commits compact dear improve kept known leads leftovers notices others places"
         " released sent starts tickets unheard unread waiting".split(),
         NOTHING,
     ),

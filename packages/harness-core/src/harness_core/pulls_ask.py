@@ -11,11 +11,12 @@ from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
-from harness_core import migration_view, neighbours, own_changes, paths, pulls
+from harness_core import calm_git, migration_view, neighbours, own_changes, paths, pulls, threads
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
+from harness_core.leak.review import WorkspaceScan
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import keep
 
@@ -87,29 +88,68 @@ def fetched(at: Path, branch: str) -> bool:
     return _says(at, "git", "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}") is not None
 
 
-def into(at: Path, branch: str) -> dict[str, Row] | None:
-    said = _says(
-        at,
-        "gh",
-        "pr",
-        "list",
-        "--state",
-        "all",
-        "--author",
-        "@me",
-        "--base",
-        branch,
-        "--json",
-        "number,state,headRefOid,mergeable,mergeCommit,statusCheckRollup",
-    )
-    return None if said is None else {one["headRefOid"]: one for one in reversed(json.loads(said))}
+def into(at: Path, branch: str, expected: Iterable[str] = ()) -> dict[str, Row] | None:
+    page = 30
+    fields = "number,state,headRefOid,headRefName,isCrossRepository,mergeable,mergeCommit,statusCheckRollup"
+
+    def listed(state: str, *extra: str) -> list[Row]:
+        said = _says(at, "gh", "pr", "list", "--state", state, "--author", "@me", "--base", branch, "--json", fields, "--limit", str(page), *extra)
+        if not said or not isinstance(rows := json.loads(said), list):
+            raise ValueError
+        return cast(list[Row], rows)
+
+    with suppress(ValueError, TypeError, KeyError):
+        rows = listed("all")
+        if len(rows) == page:
+            seen = {one.get("headRefName") for one in rows}
+            head = next((name for name in expected if name not in seen), "")
+            rows = (listed("all", "--head", head) if head else listed("open")) + rows
+        return {one["headRefOid"]: one for one in reversed(rows)}
+    return None
+
+
+def publish(at: Path, live: str, commit: str, base: str, branch: str, previous: str = "", approved: Callable[[], bool] | None = None) -> tuple[str, bool]:
+    span = f"{live}..{commit}"
+    if hits := WorkspaceScan().range_hits(repository.Repository.at(at), span):
+        return f"the leak scan found {hits[0].render()}", True
+    if previous and calm_git.look(at, "merge-base", previous, commit, missing=True).decode().strip() != previous:
+        return "its pull request can only move forward", False
+    log = calm_git.look(at, "log", "--reverse", "--no-merges", "--format=%s%x00%b%x01", span)
+    if not log:
+        log = calm_git.look(at, "log", "-1", "--format=%s%x00%b%x01", commit)
+    its = [one.strip("\n").partition("\0") for one in log.decode(errors="replace").split("\1") if one.strip()]
+    title = its[-1][0] + (f", and {len(its) - 1} more" if len(its) > 1 else "") if its else commit[:12]
+    text = "\n\n".join(f"### {title_}\n\n{body.strip()}" for title_, _, body in its)
+    if approved and not approved():
+        return "its approval has changed", False
+    ref = f"refs/heads/{branch}"
+    push = ["git", "push", "-q", "--no-follow-tags", "--recurse-submodules=no", f"--force-with-lease={ref}:{previous}", "origin", f"{commit}:{ref}"]
+    if _says(at, *push) is None:
+        return "Git didn't push the pull request branch", False
+    if previous:
+        return "", False
+    opens = ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title[:250], "--body", text[:60_000]]
+    try:
+        done = subprocess.run(opens, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        if done.returncode and "already exists" not in done.stderr:
+            return threads.one_line((done.stderr or done.stdout).strip().split("\n")[-1], 200) or "GitHub doesn't answer", False
+    except OSError, subprocess.SubprocessError:
+        return "GitHub doesn't answer", False
+    return "", False
 
 
 def checks(at: Path, pull: Row) -> tuple[list[str], bool]:
-    said = {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}
-    red = [name for name, its in said.items() if its not in (*_GREEN, *_AT_WORK)]
-    if red or not said or not _GREEN.issuperset(said.values()):
-        return red, False
+    rows = pull["statusCheckRollup"]
+    green, red = bool(rows), dict[str, None]()
+    for one in rows:
+        name = one.get("name") or one.get("context")
+        result = one.get("conclusion") or one.get("state") or ""
+        if not name or result not in _GREEN or one.get("status", "COMPLETED") != "COMPLETED":
+            green = False
+        if result not in _GREEN and result not in _AT_WORK:
+            red[name or "unnamed check"] = None
+    if not green:
+        return list(red), False
     ask = '[.check_suites[] | select(.app.slug == "github-actions") | .status == "completed"] | all'
     return [], (_says(at, "gh", "api", f"repos/{{owner}}/{{repo}}/commits/{pull['headRefOid']}/check-suites", "--jq", ask) or "").strip() == "true"
 

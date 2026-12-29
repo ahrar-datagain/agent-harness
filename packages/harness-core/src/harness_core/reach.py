@@ -50,7 +50,7 @@ _CALL: Final = re.compile(
 )
 _PYTHON: Final = re.compile(r"\s*(?:async +def|def|class) +(\w+)")
 _BLOCK: Final = re.compile(r"(?:if|elif|else|try|except|finally|with|for|while|match|async)\b")
-_VALUE: Final = re.compile(r"([A-Za-z_]\w*) *(?::[^=]+)?=(?!=)")
+_VALUE: Final = re.compile(r"([A-Za-z_]\w*) *[:=](?!=)")
 _SCRIPT: Final = re.compile(
     r"(?:export +)?(?:default +)?(?:declare +)?(?:abstract +)?(?:async +)?"
     r"(?:function\*?|class|interface|type|enum|const|let|var|namespace) +([A-Za-z_$][\w$]*)"
@@ -175,6 +175,81 @@ def bare(path: str, text: str) -> str:
         return kept + blank(said[at:])
 
     return (_PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT).sub(without, text)
+
+
+def _python_remarks(text: str) -> Iterator[tuple[int, int]]:
+    import io
+    import tokenize
+
+    offsets = [0, 0, *(m.end() for m in re.finditer("\n", text))]
+    start = end = 0
+    literal = True
+    try:
+        for kind, _, (line, column), (last, stop), _ in tokenize.generate_tokens(io.StringIO(text).readline):
+            if kind == tokenize.COMMENT:
+                yield offsets[line] + column, offsets[last] + stop
+                continue
+            if kind in (
+                tokenize.NL,
+                tokenize.INDENT,
+                tokenize.DEDENT,
+                tokenize.ENDMARKER,
+            ):
+                continue
+            if kind == tokenize.NEWLINE:
+                if literal and end:
+                    yield start, end
+                literal, end = True, 0
+            elif literal and kind == tokenize.STRING:
+                if not end:
+                    start = offsets[line] + column
+                end = offsets[last] + stop
+            else:
+                literal = False
+    except tokenize.TokenError, IndentationError:
+        for part in _PLAIN_PYTHON.finditer(text):
+            if part[0].startswith("#"):
+                yield part.span()
+
+
+def _script_remarks(path: str, text: str) -> Iterator[tuple[int, int]]:
+    from ast_grep_py import Rule, SgRoot
+
+    language = "javascript"
+    if path.lower().endswith((".ts", ".cts", ".mts")):
+        language = "typescript"
+    elif path.lower().endswith(".tsx"):
+        language = "tsx"
+    literals: list[Rule] = [{"kind": "string"}, {"kind": "template_string"}]
+    rules: list[Rule] = [
+        {"kind": "comment"},
+        {"kind": "hash_bang_line"},
+        {"kind": "expression_statement", "has": {"any": literals}},
+    ]
+    for node in SgRoot(text, language).root().find_all(any=rules):
+        if node.kind() == "expression_statement":
+            if node.text()[1:].startswith("use ") or node.find(kind="template_substitution"):
+                continue
+        span = node.range()
+        yield span.start.index, span.end.index
+
+
+def uncommented(path: str, text: str) -> str:
+    text = text.removeprefix("\ufeff")
+    spans = _python_remarks(text) if _is_python(path) else _script_remarks(path, text)
+    kept: list[str] = []
+    at = 0
+    for a, b in sorted(spans):
+        if a < at:
+            continue
+        kept.append(text[at:a])
+        if lines := text.count("\n", a, b):
+            kept.append("\n" * lines)
+        elif a and b < len(text) and not text[a - 1].isspace() and not text[b].isspace():
+            kept.append(" ")
+        at = b
+    kept.append(text[at:])
+    return "".join(kept)
 
 
 def _brackets(line: str) -> int:

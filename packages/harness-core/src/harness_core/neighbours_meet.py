@@ -376,6 +376,8 @@ class Teller:
         self.open: dict[str, _Line] = {}
         self.new, self.back = threading.Event(), threading.Event()
         self.next = 0.0
+        self.discovery: Future[None] | None = None
+        self.discover_at = 0.0
         self.token = token_hex(16)
         with neighbours.writing(self.state) as db:
             keep(db, time.time(), token=self.token)
@@ -388,6 +390,12 @@ class Teller:
         return max(0.0, self.next - time.monotonic())
 
     def go(self) -> None:
+        from harness_core import places_linked
+
+        if time.monotonic() >= self.discover_at and (not self.discovery or self.discovery.done()):
+            self.discovery = self.pool.submit(places_linked.refresh, self.config)
+            self.discover_at = time.monotonic() + _REFRESH
+            neighbours.wakes_at(self.state, time.time() + _REFRESH)
         self.back.clear()
         self.under_way = {n: f for n, f in self.under_way.items() if not f.done()}
         others = _others(self.config)
@@ -498,6 +506,12 @@ def _hands_on(state: Path) -> None:
 def serve(argv: Sequence[str] = ()) -> int:
     quietly(LIMIT_S)
     config = paths.resolve()
+    if list(argv) == ["--offer"]:
+        from harness_core import places_linked
+
+        _look_again(config)
+        print(text(places_linked.answer(config)))
+        return 0
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     began, used, late = time.monotonic(), cpu(), False
     with suppress(BrokenPipeError, _Silent):
@@ -567,9 +581,8 @@ def _answer(
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
     if not touched():
-        from harness_core import handed, live, stopped
+        from harness_core import handed, live
 
-        stopped.tells(state, time.time())
         handed.at_look(state)
         if new:
             live.hears(state, time.time())

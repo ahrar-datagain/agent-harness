@@ -172,6 +172,7 @@ class Graph:
     old: list[str] = field(default_factory=list[str])
     trouble: list[str] = field(default_factory=list[str])
     titles: dict[str, str] = field(default_factory=dict[str, str])
+    live_tips: dict[str, str] = field(default_factory=dict[str, str])
 
 
 class _Hand(NamedTuple):
@@ -195,7 +196,6 @@ class Look:
         self.its = {who for who in world.projects if self._ours(who)}
         self.lead = self._lead()
         self.lands = min((x["since"] for x in landing.by_itself(state, self.repos).values()), default=float("inf"))
-        self.names = task_names.names(world, self.its)
         self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}
         self.rests = {(machine, id_): (shift, one) for machine, (shift, said) in world.tickets.items() for id_, one in said.get("rests", {}).items()}
@@ -210,7 +210,12 @@ class Look:
         self.fixes: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
         self.asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
         self._collect()
+        self.reports: defaultdict[Address, list[desk.Line]] = defaultdict(list)
+        for key, line in self.lines.items():
+            if line.ready or key not in self.hands or not world.dropped(line):
+                self.reports[key[0]].append(line)
         self.builds = {who for who, _ in self.hands}
+        self.names = task_names.names(world, (who for who in self.its if not self._only_reads(who)))
         self.files = _files(state)
         self.holds = {
             threads.follow(world.moves, who) for (id_, _), by in (self.files.changes if self.files else {}).items() if id_ in self.repos for who in by
@@ -477,7 +482,11 @@ class Look:
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):
             return came, _UNSEEN if hand.tip in self.unseen else desk.LIVE
-        return self.world.dealt(line) if line and line.ready else 0.0, ""
+        if line and line.ready:
+            return self.world.dealt(line), ""
+        writer, unit = key
+        stopped = self.world.halted.get((self.world.now(writer), unit), 0.0)
+        return stopped if stopped >= hand.when else 0.0, ""
 
     def _goes(self, key: tuple[Address, str]) -> bool:
         line, hand = self.lines.get(key), self.hands[key]
@@ -502,7 +511,7 @@ class Look:
                 found.append(self._handed(who, unit, hand, open_))
         if not open_ or any(one.state in (REPAIR, STUCK) for one in found):
             return found
-        lines = [line for (one, unit), line in self.lines.items() if one == address and unit not in waiting]
+        lines = (line for line in self.reports[address] if line.unit not in waiting)
         line = max(lines, key=lambda one: one.when, default=None)
         handed = max((hand.when for hand in mine.values()), default=0.0)
         began = max(self.world.began.get(address, 0.0), who.last - QUIET_S)
@@ -547,7 +556,7 @@ class Look:
         its = self.tickets.get(address)
         own, titled = (next((one for one in threads.TICKET.findall(text) if one.rpartition("-")[0] in self.keys), "") for text in (unit, title))
         name = self.names.get(address, "")
-        if name != unit and not threads.TICKET.fullmatch(unit) and not _COMMIT.fullmatch(unit):
+        if name != unit and unit.casefold() not in desk.ROLES and not threads.TICKET.fullmatch(unit) and not _COMMIT.fullmatch(unit):
             name = ""
         return name or task_names.plain(unit), own or (its["ticket"] if its else "") or titled
 
@@ -594,7 +603,7 @@ class Look:
         steps = its["steps"] if its and not its["helps"] else ()
         if ahead := next((text for text, done in steps if not done), ""):
             return threads.one_line(ahead, _LETTERS)
-        said = [(line.when, line.text) for (who, _), line in self.lines.items() if who == address]
+        said = [(line.when, line.text) for line in self.reports[address]]
         said += [one for (who, _), one in self.says.items() if who == address]
         return threads.one_line(max(said, default=(0.0, ""))[1], _LETTERS)
 
@@ -700,10 +709,9 @@ class Look:
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")
-            elif not plan and not read and not self.reads.why_waits(who.address, hand.tip) and (who.address, hand.tip) not in self.unconfirmed:
-                one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)
+            elif not (plan or read or stop or self.reads.queued(who.address, hand.tip)) and (who.address, hand.tip) not in self.unconfirmed:
+                one.state, one.next, one.by = WAITS, "is taken in", self.called(whom)
                 one.why = "it is handed in"
-                self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")
             elif joined and not stop:
                 one.state, one.next, one.by = WAITS, f"is read with {joined}", "the harness"
             else:
@@ -1075,6 +1083,7 @@ def look(
             if when >= told.get(key[1], 0.0):
                 told[key[1]] = when
                 graph.titles[key[1]] = its.sentence(key)
+                graph.live_tips[key[1]] = its.hands[key].tip
         elif how and world.at - when < OLD_S * 4:
             (graph.unseen if how == _UNSEEN else graph.back).append((key[1], when))
     graph.before = sorted(told.items(), key=lambda one: -one[1])
@@ -1599,8 +1608,13 @@ def live(state: Path, graph: Graph, first: Collection[str] = ()) -> Row:
         for what, its in (("unseen", graph.unseen), ("back", graph.back))
         if its
     }
+    from harness_core import change_follow, ticket_writer
+
+    changes: Row = ticket_writer.kept(state, change_follow.KEY).get(change_follow.KEY, {}) if graph.live_tips else {}
     found["before"] = [
-        {"name": fine[name], "at": round(at)} | ({"says": says} if (says := fine.get(graph.titles.get(name, ""))) else {})
+        {"name": fine[name], "at": round(at)}
+        | ({"says": says} if (says := fine.get(graph.titles.get(name, ""))) else {})
+        | ({"url": url} if says and (url := change_follow.link(changes, graph.live_tips.get(name, ""))) else {})
         for name, at in graph.before
         if name in fine
     ][:_BEFORE]

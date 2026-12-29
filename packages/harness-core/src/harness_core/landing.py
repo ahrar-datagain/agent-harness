@@ -1,26 +1,35 @@
 import json
+import re
 import subprocess
 import time
-from collections.abc import Collection, Iterable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import cached_property
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     calm_git,
     desk,
     files,
+    goes_on,
     live,
     migration_view,
     neighbours,
     neighbours_list,
     older,
     older_git,
+    own_changes,
     parity,
     paths,
+    places,
+    places_linked,
     pulls_ask,
     readings,
+    rules_source,
     threads,
     waits,
     who_has,
@@ -28,17 +37,24 @@ from harness_core import (
     who_read,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import is_harness
+from harness_core.places_files import Stays
 
 type Row = dict[str, Any]
+type _Marks = tuple[tuple[str, tuple[str, ...]], ...]
+type _Approval = tuple[desk.Line, str, str, threads.Address, str]
 
 _KEPT, _LOOKED, _LOCK = "landing.json", "landing-looked.json", "landing.lock"
 _TRIES: Final = 5
 ON_WAY_S: Final = 3600
 _PAUSE_S, _MERGED = 30, 200
 _RED, _CLASH, _ALONG = "red", "clash", "along"
+_GITHUB_RED: Final = "github-red"
+_RETURNED: Final = (_CLASH, _RED, _GITHUB_RED)
 _ANEW: Final = "commit, and hand it in once more"
 _DOES: Final = {
     _RED: f"Repair it, {_ANEW}",
+    _GITHUB_RED: f"If the checks pass on a rerun, it goes by itself. Otherwise repair it, {_ANEW}",
     _CLASH: f"Merge the main line into your branch, {_ANEW}",
     _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}",
 }
@@ -49,6 +65,8 @@ class Said(NamedTuple):
     reads: readings.Known
     words: list[who_read.Word]
     silent: dict[str, tuple[str, bool]]
+    linked: Mapping[_Approval, _Marks] = MappingProxyType({})
+    missing_returns: frozenset[str] = frozenset()
 
     def verdicts(self, direct: Collection[str] = ()) -> list[who_read.Word]:
         return [
@@ -69,6 +87,8 @@ class Said(NamedTuple):
             {(name, bool(why)) for name, why in world.machines.items()},
             bool(world.trouble),
             {(name, itself) for name, (_, itself) in self.silent.items()},
+            self.linked,
+            self.missing_returns,
         )
 
 
@@ -96,10 +116,148 @@ class Piece(NamedTuple):
     why: str = ""
     kind: str = ""
     prior: Join | None = None
+    guides: bool = False
 
     @property
     def name(self) -> str:
         return f"{self.lines[-1].unit if self.lines else self.title} {self.tip[:9]}"
+
+
+def _offered(r: readings.Reading, offer: Row, required: str, now: float) -> bool:
+    provider, _, model = r.model.partition("/")
+    if (required and provider != required) or (provider, model) != (r.target.get("providerInstanceId"), r.target.get("model")):
+        return False
+    if r.target.get("environmentId", r.reader[0]) != r.reader[0] or places.used(offer, provider, model, now) is None:
+        return False
+    if not any(r.repo in p["repos"] and p["id"] == r.target.get("projectId", p["id"]) for p in offer["projects"]):
+        return False
+    models = offer["fresh"].get("readers") or offer["fresh"].get("review", ())
+    return any((a["providerInstanceId"], a["model"]) == (provider, model) for a in models)
+
+
+def _returns(
+    reads: readings.Known, words: Sequence[who_read.Word], current: neighbours_list.World, required: str, pending: set[tuple[str, str]]
+) -> dict[tuple[str, str], _Marks]:
+    world = reads.world
+    raw = defaultdict[str, set[who_read.Word]](set)
+    for w in words:
+        if w.place.startswith("reading ") and w.at > 0:
+            raw[w.place].add(w._replace(at=0))
+    seen = {r.id: r for r in reads.readings}
+    reported = Counter(r.id for r in reads.readings)
+    result = dict[tuple[str, str], _Marks]()
+    for writer, (shift, data) in world.readings.items():
+        previous = dict[threads.Address, readings.Reading]()
+        proven = dict[str, readings.Reading]()
+        marks = defaultdict[threads.Address, list[tuple[str, tuple[str, ...]]]](list)
+        copies = Counter(row["id"] for row in data.get("returns", ()))
+        unnamed = {row["id"] for row in data.get("readings", ()) if not row.get("target")}
+        for row in sorted(data.get("returns", ()), key=lambda one: one["at"]):
+            order = readings.reported(writer, row, shift)
+            old = previous.get(order.reader)
+            previous[order.reader] = order
+            known = seen.get(order.id)
+            if known and order._replace(found=known.found, why=known.why, ticket=known.ticket) != known:
+                continue
+            name = "" if writer == world.here else world.told[writer][0]
+            word = who_read.verdict(order.id, 0, order.unit, order.state, order.base, order.tip, order.reader, order.model, order.also)
+            if (
+                copies[order.id] != 1
+                or reported[order.id] > 1
+                or order.id in unnamed
+                or order.state not in (readings.GO, readings.FIX)
+                or not re.fullmatch("[0-9a-f]{8}", order.id)
+                or not 0 < order.handed <= order.when <= order.ended <= world.at
+                or order.began <= 0
+                or not order.base
+                or not row["target"]
+                or order.reader[0] not in current.offers
+                or not _offered(order, current.offers[order.reader[0]], required, world.at)
+                or raw[word.place] != {word._replace(machine=name)}
+                or world.now(order.reader) != order.reader
+                or world.now(order.writer) != order.writer
+                or order.reader == order.writer
+            ):
+                continue
+            links = row["mends"]
+            if old is None:
+                if order.reader[1] != readings.OURS + order.id or order.round != 1 or any(weight and weight != "LOW" for _, _, weight in links):
+                    continue
+            else:
+                if (
+                    old.id not in proven
+                    or old.ended > order.handed
+                    or (old.repo, old.unit, old.lead, old.writer) != (order.repo, order.unit, order.lead, order.writer)
+                    or order.round != readings.rounds(old) + 1
+                ):
+                    continue
+                if old.state == readings.GO and not any(weight != "LOW" for _, _, weight in links):
+                    continue
+                if any(not (source := proven.get(id_)) or source.reader != order.reader or weight not in readings.ALL_WEIGHTS for _, id_, weight in links):
+                    continue
+                if links:
+                    marks[order.reader].append((order.tip, tuple(number for number, _, _ in links)))
+            proven[order.id] = order
+            if (writer, order.id) in pending and order.state == readings.GO and marks[order.reader]:
+                result[writer, order.id] = tuple(marks[order.reader])
+    return result
+
+
+def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], silent: Collection[str]) -> dict[_Approval, _Marks]:
+    world = reads.world
+    missing = world.unread | world.unseen | world.lost.keys() | set(silent)
+    known = world.machines.keys() | world.listed.keys() | world.told.keys() | missing
+    pending = [(x, r) for x in world.lines if x.ready and (r := reads.of(x.tip)) and r.state == readings.GO and r.reader[0] not in known]
+    if not pending:
+        return {}
+    with suppress(*readings.broken(), Stays, AttributeError):
+        with neighbours.opened(state) as db:
+            if db is None:
+                return {}
+            current = neighbours_list.placement(db)
+        ways = dict[str, str]()
+        peers = places_linked.routes(paths.resolve(), current, ways)
+        required = goes_on.required()
+        reported = {(m, row["id"], row["tip"]) for m, (_, data) in world.readings.items() for row in data.get("readings", ()) if row.get("target")}
+        heard = {w._replace(at=0) for w in words if w.place.startswith("reading ") and w.at > 0}
+        by_id = {r.id: r for r in reads.readings}
+        prior = dict[str, list[readings.Reading]]()
+        for no, go in reads.answered():
+            prior.setdefault(go, []).append(by_id[no])
+
+        def confirmed(r: readings.Reading) -> bool:
+            writer = r.writer[0]
+            if not (r.handed > 0 and r.began > 0 and r.ended > 0 and r.base and re.fullmatch("[0-9a-f]{8}", r.id)):
+                return False
+            name = "" if writer == world.here else world.told[writer][0]
+            word = who_read.verdict(r.id, 0, r.unit, r.state, r.base, r.tip, r.reader, r.model, r.also)
+            return (writer, r.id, r.tip) in reported and word._replace(machine=name) in heard
+
+        returns = _returns(reads, words, current, required, {(r.writer[0], r.id) for _, r in pending})
+        marked = {(m, row["id"]) for m, (_, data) in world.readings.items() for row in data.get("returns", ()) if row["mends"]}
+        found = dict[_Approval, _Marks]()
+        for x, r in pending:
+            machine, thread = r.reader
+            writer = x.sender[0]
+            if machine in current.unread or machine not in current.routes or not peers.get(ways.get(machine, ""), {}).get("limited"):
+                continue
+            if (r.writer, r.lead, r.unit, r.repo) != (x.sender, x.lead, x.unit, desk.repo_of(world, x)) or {writer, x.lead[0]} & missing:
+                continue
+            if not 0 <= world.at - world.listed.get(writer, 0) < neighbours.SILENT_S:
+                continue
+            before = prior.get(r.id, [])
+            original = min(before, key=lambda old: old.when, default=r)
+            marks = returns.get((writer, r.id), ())
+            if not marks and (thread != readings.OURS + original.id or (writer, original.id) in marked):
+                continue
+            if r.round != len(before) + 1 or not confirmed(r):
+                continue
+            if any(old.reader != r.reader or old.writer != r.writer or old.state != readings.FIX or not confirmed(old) for old in before):
+                continue
+            if _offered(r, current.offers[machine], required, world.at):
+                found[x, r.repo, r.id, r.reader, r.model] = marks
+        return found
+    return {}
 
 
 def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
@@ -108,7 +266,47 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
     reads = readings.known(state, world, now, refused | {*tips} | {x.tip for x in world.lines if x.ready and x.tip})
     silent = {x.machine: (x.why, x.itself) for x in unheard} | {name: (why, True) for name, why in world.lost.items()}
-    return Said(world, reads, who_read.with_verdicts(words, reads), silent)
+    missing = frozenset(
+        tip
+        for w in words
+        if w.yes and w.ids and w.place.startswith("reading ") and w.who[0] not in world.machines
+        if w.who[1].startswith(readings.OURS) and w.who[1] != readings.OURS + w.place.removeprefix("reading ")
+        for tip in [w.ids[0].rpartition("..")[2]]
+        if not (r := reads.of(tip)) or r.reader != w.who or w.place != f"reading {r.id}"
+    )
+    return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent), missing)
+
+
+def to_read(
+    state: Path, reads: readings.Known, piece: readings.Piece, *, mends: dict[str, list[str]] | None = None
+) -> tuple[dict[str, tuple[str, ...]], set[str]]:
+    root, now = piece.folder, reads.world.at
+    new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}
+    words, _ = who_read.known(state, now)
+    its = Said(reads.world, reads, who_read.with_verdicts(words, reads), {})
+    answers = who_read.answers(state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.answered())
+    needed = {
+        x: tuple(part.files) if len(part.parents) == 2 else ()
+        for x, part in new.items()
+        if answers[x].state in (who_read.NO, who_read.LOOK)
+        or answers[x].state == who_read.NOBODY
+        and not (len(part.parents) == 2 and live.needs_nobody(live.Plan(), part))
+    }
+    if mends is not None:
+        mends.update({oid: older_git.mended(new[oid].text) for oid in needed if new[oid].files or len(new[oid].parents) != 1})
+    if not needed:
+        if live.plan(root).line.startswith(live.REMOTE) and (not (read := reads.of(piece.tip)) or read.state != readings.GO):
+            return {piece.tip: ()}, set()
+        desk.note(state, [f"covered.{piece.tip}"], now)
+    merged, at = set(needed), piece.tip
+    while at in new:
+        merged.discard(at)
+        at = next(iter(new[at].parents), "")
+    return needed, merged
+
+
+def approved(world: desk.World, tip: str) -> bool:
+    return world.verdicts.get(tip) == readings.GO or tip not in world.verdicts and bool(world.mark(f"covered.{tip}").seen)
 
 
 def _some(names: Sequence[str]) -> str:
@@ -123,6 +321,10 @@ class Lands:
         self.check = self.how.check if live.names_commit(self.how.check) else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
         self.out, self.checked = dict[str, Join](), set[str]()
+        self._last: Said | None = None
+        self._allowed = set[_Approval]()
+        self.replaced = set[str]()
+        self.earlier = set[str]()
 
     def keeps(self, **new: object) -> None:
         self.kept |= new
@@ -139,11 +341,54 @@ class Lands:
         for tip, one in zip(who_has.commits_of(self.root, [x.tip for x in lines]), lines, strict=True):
             found.setdefault(tip, []).append(one)
         found.pop("", None)
+        latest = set(found)
         open_ = parity.outside(self.root, found, [line]) if found else {}
         there = [x for tip in found.keys() - open_ - self.out.keys() for x in found[tip]]
-        desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)
+        desk.landed(self.state, [x for x in there if approved(world, x.tip)], world.at)
+        self.replaced.clear()
+        returned = {tip for tip, (_, why) in self.kept.get("back", {}).items() if why in _RETURNED}
+        returned.update(self.kept.get("replaced", ()))
+        yes = (r for r in its.reads.readings if r.state == readings.GO and r.handed >= since and r.tip in open_)
+        earlier_yes = {(world.now(r.writer), r.unit, world.now(r.lead)): r for r in sorted(yes, key=lambda r: r.handed)}
+        for x in lines:
+            old = earlier_yes.get((world.now(x.sender), x.unit, world.now(x.lead)))
+            if not old or old.tip == x.tip or old.handed >= x.said:
+                continue
+            seen, todo = set[str](), [x.tip]
+            while todo and old.tip not in seen:
+                if (part := todo.pop()) in open_ and part not in seen:
+                    seen.add(part)
+                    todo.extend(open_[part])
+            earlier = x._replace(tip=old.tip, said=old.handed, when=old.handed, at=old.at - (old.when - old.handed))
+            if old.tip in returned:
+                self.replaced.add(old.tip)
+            elif old.tip in seen and not world.dealt(earlier):
+                found.setdefault(old.tip, []).append(earlier)
         prior = {x.unit: self.out[x.tip] for x in (*its.reads.readings, *(x for x in world.lines if x.ready)) if x.tip in self.out}
+        self.earlier = found.keys() - latest
         return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].unit)) for tip, lines in found.items() if tip in open_ or tip in self.out]
+
+    @cached_property
+    def _repo(self) -> str:
+        return own_changes.identity(self.root)
+
+    def _proved(self, its: Said) -> set[_Approval]:
+        if self._last is not its:
+            self._last = its
+            self._allowed = {key for key, marks in its.linked.items() if not marks}
+            repairs = {key: marks for key, marks in its.linked.items() if marks and key[1] == self._repo}
+            wanted = {oid for marks in repairs.values() for oid, _ in marks if re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", oid)}
+            if wanted:
+                with suppress(*readings.broken()):
+                    here = own_changes.here(self.root, wanted)
+                    if here:
+                        raw = parity.read(
+                            self.root, "log", "--stdin", "--no-walk=unsorted", "--no-show-signature", "-z", "--format=%H%x00%B", data="\n".join(here).encode()
+                        )
+                        parts = raw.decode(errors="replace").split("\0")
+                        actual = {oid: tuple(older_git.mended(body)) for oid, body in zip(parts[::2], parts[1::2], strict=False)}
+                        self._allowed.update(key for key, marks in repairs.items() if all(actual.get(oid) == numbers for oid, numbers in marks))
+        return self._allowed
 
     def held(self, its: Said, one: Piece) -> str:
         world, reads, read = its.world, its.reads, its.reads.of(one.tip)
@@ -153,7 +398,13 @@ class Lands:
         for ask in world.asks:
             if ask.kind == desk.DONT and world.open(ask) and (ask.unit in units or writers & {world.now(ask.sender), world.now(ask.lead)}):
                 return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
-        who = {*writers, *(world.now(x.lead) for x in one.lines), *([read.reader] if read else [])}
+        if one.tip in its.missing_returns:
+            return readings.UNKNOWN
+        who = {*writers, *(world.now(x.lead) for x in one.lines)}
+        if read and not (
+            its.linked and one.lines and all(x.tip == one.tip and (x, self._repo, read.id, read.reader, read.model) in self._proved(its) for x in one.lines)
+        ):
+            who.add(read.reader)
         its_own = {x[0] for x in who} - {"", desk.PART}
         for machine in sorted(its_own | {x for x, (_, itself) in its.silent.items() if itself}):
             why, _ = its.silent.get(machine, ("", False))
@@ -173,23 +424,43 @@ class Lands:
         return on
 
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
+        ours = bool(some) and is_harness(self.root)
         found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line) if some else {}
+        remote = self.how.line.startswith(live.REMOTE)
+        picked = set[str]()
         for one in some:
+            if all(x.key in picked for x in one.lines):
+                continue
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
             plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
             nobody = all(x and not x.target and not x.joined for x in plans)
             if one.prior and one.tip != one.prior.tip and self._git("merge-base", one.tip, one.prior.tip) != one.prior.tip:
                 one = one._replace(prior=None)
-            if (
-                not one.prior
-                and state != readings.GO
-                and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values()))
-            ):
+            if not one.prior and state in (readings.OPEN, readings.FIX):
                 continue
             mine = {(its.world.now(x.lead), x.unit) for x in one.lines}
             above = {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}
             others = {x: {who: why for who, (_, why) in on.get(x, {}).items() if who[:2] not in mine and who not in above} for x in new}
+            parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)
+            answers = who_read.answers(
+                self.state,
+                self.root,
+                parts,
+                [base],
+                its.verdicts(),
+                time.time(),
+                lets_in=not (one.prior and one.tip == one.prior.tip and state == readings.FIX),
+                answered=answered,
+            )
+            no = [x[:9] for x, a in answers.items() if a.state in (who_read.NO, who_read.LOOK)]
+            unread = [
+                x[:9] for x in new if answers[x].state == who_read.NOBODY and (not nobody or others[x]) and (remote or not live.needs_nobody(self.how, new[x]))
+            ]
+            if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):
+                continue
+            if state != readings.GO and (no or unread or remote and not nobody):
+                continue
             who, stuck = next(((who, why) for its_ in others.values() for who, why in its_.items() if why), (None, ""))
             if who:
                 title = threads.one_line(its.world.titles.get(who[0], ("", 0))[0], 60)
@@ -197,25 +468,6 @@ class Lands:
                 stuck = f"it shares commits with {who[1]}{of}: {stuck}"
             kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
-                parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)
-                answers = who_read.answers(
-                    self.state,
-                    self.root,
-                    parts,
-                    [base],
-                    its.verdicts(),
-                    time.time(),
-                    lets_in=not (one.prior and one.tip == one.prior.tip and state == readings.FIX),
-                    answered=answered,
-                )
-                if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):
-                    continue
-                no = [x[:9] for x, its_ in answers.items() if its_.state in (who_read.NO, who_read.LOOK)]
-                unread = [
-                    x[:9]
-                    for x, its_ in answers.items()
-                    if x in new and its_.state == who_read.NOBODY and (not nobody or others[x]) and not live.needs_nobody(self.how, new[x])
-                ]
                 why = (
                     f"a reader has said no to {_some(no)} in it"
                     if no
@@ -225,6 +477,8 @@ class Lands:
                 )
                 kind = _ALONG if why else ""
             title = live.titled(new) or one.name
+            if ours and (one.prior or any(rules_source.budget(path) for x in new.values() for path in x.files)):
+                one = one._replace(guides=True)
             if not why and (prior := one.prior) and self._git("merge-base", one.tip, prior.back) == prior.back:
                 one = one._replace(prior=None)
                 if any(prior.back in older_git.reverts(x.text) for x in new.values()):
@@ -232,6 +486,8 @@ class Lands:
                 else:
                     kind, why = _RED, f"the piece is missing. Run `git revert {prior.back}` or record `This reverts commit {prior.back}.` if restored by hand"
             found.append(one._replace(title=title, why=why, kind=kind))
+            if not why:
+                picked.update(x.key for x in one.lines)
         return found
 
     def all(self) -> None:
@@ -255,7 +511,7 @@ class Lands:
         handed, back = self.handed(its, line), cast(Row, self.kept.get("back", {}))
         for tip in back.keys() - {x.tip for x in handed}:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
-        self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back})
+        self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back}, replaced=sorted(self.replaced))
         red = [x for x in handed if (was := back.get(x.tip)) and was == [_at(x), _RED]]
         found = self.judged(its, line, [x for x in handed if x not in red])
         good = [x for x in found if not x.why]
@@ -265,7 +521,7 @@ class Lands:
         held = [x for x in found if x.why] + clashes
         for one in held:
             self._returns(one)
-        waits = [f"{x.name}: {x.why}." for x in held] + [f"{x.name}: it was red." for x in red]
+        waits = [f"{x.name}: {x.why}." for x in held if x.tip not in self.replaced] + [f"{x.name}: it was red." for x in red]
         if self.blocked and picked and not self.blocked.difference(refusals(self.state, self.root, new, its, self.blocked, self.kept["watch"])):
             self.keeps(waits=[f"{x.name} waits for the refused piece to come off the main line." for x in picked] + waits)
             return False
@@ -374,6 +630,11 @@ class Lands:
                 continue
             tree, *stuck = self._restore(at, one.prior.back, one.tip) if one.prior else self._merged(at, one.tip)
             if not stuck and (one.prior or not (stuck := self._undone(before, at, one.tip, tree))):
+                if one.guides and (growth := rules_source.growth(self.root, at, tree)):
+                    if at == line:
+                        why = " ".join(hit["message"] for hit in growth) + " " + growth[0]["next"]
+                        clashes.append(one._replace(kind=_RED, why=why.rstrip(".")))
+                    continue
                 at = self._commits(tree, at, one)
                 picked.append(one)
             elif at == line:
@@ -474,6 +735,10 @@ class Lands:
         return next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")
 
     def _returns(self, one: Piece) -> None:
+        if one.tip in self.earlier and one.kind in _RETURNED:
+            self.replaced.add(one.tip)
+            self.keeps(replaced=sorted(self.replaced))
+            return
         back = cast(Row, self.kept["back"])
         if one.kind and (one.kind == _RED or back.get(one.tip, ["", ""])[1] != one.kind):
             what, last = _DOES[one.kind], one.lines[-1]
@@ -488,6 +753,8 @@ class Pulls(Lands):
         self.ref, self.branch = f"refs/remotes/{self.how.line}", self.how.line.removeprefix(live.REMOTE)
         self.pulls, self.at_work = dict[str, Row](), False
         self.rejected: set[str] = set()
+        self.reviewed_units: dict[str, str] = {}
+        self.again: dict[str, float] = {}
 
     def one(self) -> bool:
         self.at_work = False
@@ -501,6 +768,7 @@ class Pulls(Lands):
         return self.at_work
 
     def handed(self, its: Said, line: str) -> list[Piece]:
+        self.reviewed_units = {x.tip: desk.key(x.lead[1], x.unit) for x in its.reads.readings}
         return [x for x in super().handed(its, line) if x.tip not in self.kept.get("merged", []) and x.tip not in self.rejected]
 
     def _remove(self, its: Said, line: str) -> bool:
@@ -518,17 +786,34 @@ class Pulls(Lands):
         return False
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:
-        found = pulls_ask.into(self.root, self.branch) if pieces else {}
+        keys = self.reviewed_units | {x.tip: desk.key(x.lead[1], x.unit) for one in pieces for x in one.lines}
+        now = time.monotonic()
+        saved: dict[str, str] = self.kept.get("branches", {})
+        expected = (saved[keys[x.tip]] for x in pieces if keys[x.tip] in saved and now >= self.again.get(x.tip, 0))
+        found = pulls_ask.into(self.root, self.branch, expected) if pieces else {}
         self.pulls, later = found or {}, list[Piece]()
+        heads = {p["headRefName"]: p for p in self.pulls.values() if p["state"] == "OPEN" and p.get("headRefName")}
+        closed = {p.get("headRefName") for p in self.pulls.values()} - heads.keys()
+        branches = {key: name for key, name in saved.items() if name not in closed}
+        branches.update({keys[tip]: name for name, p in heads.items() if (tip := p["headRefOid"]) in keys})
         merged = [x.tip for x in pieces if self.pulls.get(x.tip, {}).get("state") == "MERGED"]
         came = cast(dict[str, str], self.kept.get("came_as", {})) | {x: str(cast(Row, self.pulls[x].get("mergeCommit") or {}).get("oid", "")) for x in merged}
-        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:], came_as=dict([*came.items()][-_MERGED:]))
+        self.keeps(branches=branches, merged=[*self.kept.get("merged", []), *merged][-_MERGED:], came_as=dict([*came.items()][-_MERGED:]))
         desk.landed(self.state, [x for one in pieces if one.tip in merged for x in one.lines], time.time())
+        waiting = list[Piece]()
         for one in (x for x in pieces if x.tip not in merged):
             pull = self.pulls.get(one.tip)
             why, kind = "its checks at GitHub are at work", ""
-            if not pull or pull["state"] != "OPEN":
-                why = "GitHub doesn't answer" if found is None else "no open pull request of ours ends with it"
+            if found is None:
+                why = "GitHub doesn't answer"
+            elif not pull or pull["state"] != "OPEN":
+                if self.kept.get("back", {}).get(one.tip) == [_at(one), _GITHUB_RED]:
+                    why = "its pull request is no longer open at this commit"
+                elif now >= self.again.get(one.tip, 0):
+                    waiting.append(one)
+                    continue
+                else:
+                    why = "it waits for GitHub to open its pull request"
             elif pull["mergeable"] == "CONFLICTING":
                 why, kind = "its pull request clashes with today's main line", _CLASH
             else:
@@ -536,23 +821,47 @@ class Pulls(Lands):
                 if done:
                     return one.tip, [one], later
                 if red:
-                    why, kind = f"red at GitHub: {_some(red)}", _RED
+                    why, kind = f"red at GitHub: {_some(red)}", _GITHUB_RED
                 self.at_work |= not red
             later.append(one._replace(why=why, kind=kind))
+        if waiting:
+            one, *rest = waiting
+            branch = branches.setdefault(keys[one.tip], f"change/{one.tip[:12]}")
+            self.keeps(branches=branches)
+            prior = heads.get(branch, {})
+            trouble, blocked = "the pull request needs a branch of its own here", False
+            if not prior.get("isCrossRepository") and branch != self.branch:
+                try:
+                    trouble, blocked = pulls_ask.publish(
+                        self.root, line, one.tip, self.branch, branch, prior.get("headRefOid", ""), lambda: self._still(line, one.tip)
+                    )
+                except HarnessError as exc:
+                    trouble = f"couldn't prepare the pull request: {exc}"
+            self.again[one.tip] = time.monotonic() + (live.AWAY_S if trouble else _PAUSE_S)
+            self.at_work |= not trouble or bool(rest)
+            later.append(one._replace(why=trouble or "its checks at GitHub are at work", kind=_RED if blocked else ""))
+            later.extend(x._replace(why="its pull request is next") for x in rest)
         return line, [], later
 
     def _checked(self, old: str, new: str) -> tuple[str, str]:
         return "", ""
 
-    def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
+    def _still(self, line: str, new: str) -> bool:
         who_read.hears(self.state, now := time.time())
         its = said(self.state, now)
-        if not any(not x.why for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip == new])):
+        return any(not x.why for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip == new]))
+
+    def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
+        if not self._still(line, new):
             return True, ""
         done = pulls_ask.squash(self.root, self.pulls[new])
         if done:
             numbers = self.kept.get("numbers", {}) | {new: self.pulls[new]["number"]}
             self.keeps(numbers=dict([*numbers.items()][-_MERGED:]))
+            back = cast(Row, self.kept.get("back", {}))
+            if new in back and back[new][1] == _GITHUB_RED and who_hears.matter(self.state, f"{desk.LANDS}{new}", "", ""):
+                del back[new]
+                self.keeps(back=back)
         return done, "" if done else "GitHub doesn't merge its pull request"
 
 
@@ -594,7 +903,7 @@ def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[s
     for one, repo in ready.items():
         if not (main := mains.get(repo)):
             continue
-        if world.verdicts.get(one.tip) != readings.GO:
+        if not approved(world, one.tip):
             found[one.key] = ""
             continue
         stops = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))

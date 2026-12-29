@@ -32,8 +32,9 @@ def _thread() -> tuple[str, float]:
     if type(pid) is not int or pid <= 0:
         raise ValueError("missing T3 pid")
     proc = Path("/proc") / str(pid)
-    cmd = (proc / "cmdline").read_bytes().split(b"\0")
-    if Path(os.fsdecode(cmd[0])).name != "t3" or b"serve" not in cmd:
+    cmd = (proc / "cmdline").read_bytes().removesuffix(b"\0").split(b"\0")
+    bootstrap = len(cmd) == 3 and cmd[1] == b"--bootstrap-fd" and cmd[2].isdigit()
+    if Path(os.fsdecode(cmd[0])).name != "t3" or not (bootstrap or b"serve" in cmd):
         raise ValueError("not the T3 server")
     row = (proc / "task" / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()
     return f"{pid}:{int(row[19])}", (int(row[11]) + int(row[12])) / os.sysconf("SC_CLK_TCK")
@@ -63,7 +64,7 @@ def measured(old: Row) -> Row:
     now = time.monotonic()
     points: list[list[float]] = []
     with suppress(TypeError, ValueError, LookupError):
-        if old.get("id") == identity and 0 < now - old["ticks"][-1][0] <= 120:
+        if old.get("id") == identity and 0 < now - old["ticks"][-1][0] <= 120 and old["ticks"][-1][1] <= seconds:
             points = [[at, used] for at, used in old["ticks"] if 0 < now - at <= T3_WINDOW and 0 <= used <= seconds]
     points.append([now, seconds])
     result: Row = {"id": identity, "ticks": points, "at": time.time()}

@@ -5,6 +5,8 @@ import json
 import os
 import re
 import shlex
+import sqlite3
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
@@ -23,6 +25,7 @@ from harness_core import (
     verify,
     workspace_policy,
 )
+from harness_core.errors import HarnessError, render
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -161,10 +164,10 @@ def run_radar(argv: Sequence[str]) -> int:
         help="Our own open pull requests of this project that somebody has forgotten.",
     )
     pulls_sub = pulls_p.add_subparsers(dest="pulls_action")
-    leave_p = pulls_sub.add_parser("leave", help="Say nothing more of these. It is kept here and not on GitHub.")
+    leave_p = pulls_sub.add_parser("leave", help="Silence reminders on all machines.", description="Silence reminders on all machines without changing GitHub.")
     leave_p.add_argument("urls", nargs="+", metavar="URL")
     until = leave_p.add_mutually_exclusive_group(required=True)
-    until.add_argument("--until", metavar="YYYY-MM-DD", help="To the end of that day.")
+    until.add_argument("--until", metavar="YYYY-MM-DD", help="Through the end of that day in UTC.")
     until.add_argument("--for-good", action="store_true")
     again_p = pulls_sub.add_parser("again", help="Speak of these again.")
     again_p.add_argument("urls", nargs="+", metavar="URL")
@@ -665,6 +668,8 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
         require_visual=opts.require_visual,
     )
     if opts.review_packet:
+        from harness_core import readings
+
         print_strict_evidence(report)
         if not report["targets"]:
             print(
@@ -677,6 +682,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             return 3
         try:
             print(radar.build_review_packet(ws, report, rules=scan.for_agents(ws)))
+            print(readings.READY_LINE)
         except change_shown.Held as exc:
             print("Refusing to emit review packet while leak hits are present. Fix leaks first:")
             for hit in exc.hits[:10]:
@@ -872,9 +878,10 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         use_cache=not opts.no_cache,
         retry_flaky=not opts.no_flaky_retry,
     )
-    from harness_core import watchdog
-
-    watchdog.remember_target(config, ws, actor)
+    try:
+        radar.remember_message_target(config, ws, actor)
+    except (OSError, sqlite3.Error, HarnessError) as exc:
+        print("warning radar " + render(exc), file=sys.stderr)
     if opts.json:
         print(_json(report))
     else:

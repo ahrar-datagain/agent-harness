@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import clash_left, loops, workspace_policy
+from harness_core import clash_left, loops, shared_prose, workspace_policy
 from harness_core.loops import last_name
 
 ALL_RULES: Final[tuple[str, ...]] = (
@@ -21,13 +21,13 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.raw_thread_equality",
     "arch.alembic_multi_head",
     "arch.alembic_untracked_parent",
-    "arch.hardcoded_customer_branch",
     "arch.hardcoded_model_version",
     "arch.broad_git_stage",
     "arch.conflict_marks",
     "arch.comment",
     "arch.idle_mark",
     "arch.travels_without",
+    shared_prose.RULE,
 )
 
 IDLE: Final = "arch.idle_mark"
@@ -37,7 +37,6 @@ _ALLOWS: Final[Mapping[str, str]] = {
     "loop-io": "arch.n_plus_one_loop",
     "raw-thread-equality": "arch.raw_thread_equality",
     "silent-except": "arch.silent_except",
-    "tenant-branch": "arch.hardcoded_customer_branch",
     "broad-git": "arch.broad_git_stage",
 }
 
@@ -87,25 +86,6 @@ _IO_HTTP_METHODS: Final[frozenset[str]] = frozenset(
         "hset",
     }
 )
-_TENANT_VAR_RE: Final = re.compile(
-    r"(?:^|_)(?:tenant|customer|client|subclient|org|organization|company|account)(?:_?(?:id|name|slug|code|key))?$",
-    re.I,
-)
-_IGNORE_TENANT_LITERALS: Final[frozenset[str]] = frozenset(
-    {
-        "",
-        "default",
-        "global",
-        "system",
-        "admin",
-        "internal",
-        "public",
-        "none",
-        "null",
-        "unknown",
-        "test",
-    }
-)
 _BROAD_GIT_RE: Final = re.compile(r"\bgit\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|reset\s+--hard|checkout\s+--\s+\.|restore\s+\.(?:\s|$)|clean\s+-[a-zA-Z]*f)")
 
 
@@ -148,6 +128,10 @@ class SensorConfig:
     disabled_rules: frozenset[str] = frozenset()
     ignore_globs: tuple[str, ...] = ()
     check_tests: bool = False
+    check_shared_prose: bool = False
+
+    def shared_text(self, path: str) -> bool:
+        return self.check_shared_prose and (path == "team/rules.md" or path.startswith("skills/") and path.lower().endswith((".md", ".txt")))
 
     def without(self, rule: str) -> SensorConfig:
         return replace(self, disabled_rules=self.disabled_rules | {rule})
@@ -168,6 +152,10 @@ def clash_finding(path: str, line: int) -> SensorFinding:
         "The marks of a clash that nobody has solved are still in this file.",
         f"Solve it and take the marks out. If they belong there, name the file in ignore_globs of {CONFIG}.",
     )
+
+
+def _policy(path: str, line: int) -> SensorFinding:
+    return SensorFinding(shared_prose.RULE, path, line, shared_prose.MESSAGE, shared_prose.FIX)
 
 
 def load_config(workspace: Path) -> SensorConfig:
@@ -286,6 +274,7 @@ def _scan_python(
         return findings
 
     in_test = _is_test_path(rel)
+    check_prose = cfg.check_shared_prose and not in_test and (rel.startswith("skills/") or rel.startswith("packages/") and "/src/" in rel)
     check_model = (
         "arch.hardcoded_model_version" not in cfg.disabled_rules
         and not in_test
@@ -294,7 +283,6 @@ def _scan_python(
     )
     check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
     check_silent = "arch.silent_except" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
-    check_tenant = "arch.hardcoded_customer_branch" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
     check_thread = "arch.raw_thread_equality" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
 
     class Visitor(ast.NodeVisitor):
@@ -311,6 +299,10 @@ def _scan_python(
                 self.generic_visit(node)
 
         def visit_Constant(self, node: ast.Constant) -> None:
+            if check_prose and isinstance(node.value, str):
+                for offset in set(shared_prose.lines(node.value)):
+                    line = min(node.lineno + offset - 1, node.end_lineno or node.lineno)
+                    findings.append(_policy(rel, line))
             if check_model and isinstance(node.value, str) and node.lineno not in self.reported_model_lines and _MODEL_VERSION.search(node.value):
                 self.reported_model_lines.add(node.lineno)
                 findings.append(
@@ -456,35 +448,6 @@ def _scan_python(
                         ),
                     )
                 )
-            self.generic_visit(node)
-
-        def visit_If(self, node: ast.If) -> None:
-            if check_tenant and isinstance(node.test, ast.Compare):
-                cmp = node.test
-                if len(cmp.ops) == 1 and isinstance(cmp.ops[0], (ast.Eq, ast.NotEq, ast.In)):
-                    lhs_name = last_name(cmp.left)
-                    if lhs_name and _TENANT_VAR_RE.search(lhs_name):
-                        rhs = cmp.comparators[0]
-                        literals: list[str] = []
-                        if isinstance(rhs, ast.Constant) and isinstance(rhs.value, str):
-                            literals.append(rhs.value)
-                        elif isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
-                            for elt in rhs.elts:
-                                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                                    literals.append(elt.value)
-                        suspicious = [lit for lit in literals if lit.strip().lower() not in _IGNORE_TENANT_LITERALS]
-                        if suspicious and not _has_inline_allow(lines, node.lineno, "harness: allow-tenant-branch"):
-                            findings.append(
-                                SensorFinding(
-                                    rule="arch.hardcoded_customer_branch",
-                                    path=rel,
-                                    line=node.lineno,
-                                    message=f"Hardcoded customer/tenant comparison on '{lhs_name}'.",
-                                    fix=(
-                                        "Replace customer-specific branches with a validated, database-backed setting applied through shared code in its scope."
-                                    ),
-                                )
-                            )
             self.generic_visit(node)
 
     Visitor().visit(tree)
@@ -870,13 +833,21 @@ def scan_paths(
             with contextlib.suppress(OSError):
                 left = clash_left.clashes(full.read_bytes())
                 findings.extend(clash_finding(rel, line) for line, _ in left)
-        if full.suffix.lower() not in (".py", ".sh", ".bash"):
+        prose = cfg.shared_text(rel)
+        if not prose and full.suffix.lower() not in (".py", ".sh", ".bash"):
             continue
         try:
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        findings.extend(_scan(rel, text, cfg))
+        if prose:
+            from harness_core import markdown
+
+            fields = re.sub(r"(?<!`)`([^\W_]+_\w+)`(?!`)", r"\1", text)
+            plain = markdown.mask_code(fields)
+            findings.extend(_policy(rel, i) for i in set(shared_prose.lines(plain)))
+        else:
+            findings.extend(_scan(rel, text, cfg))
 
     if alembic_dirs:
         findings.extend(

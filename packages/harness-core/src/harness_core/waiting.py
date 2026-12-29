@@ -763,6 +763,12 @@ def at_event(
         mine, told = "", list[str]()
         try:
             with unsaid.noted("messages"):
+                if begins:
+                    from harness_core import goes_on
+
+                    with suppress(*goes_on.ODD):
+                        if hint := goes_on.first_reply(me):
+                            told.append(hint)
                 mine = _look(state, me, room, time.time(), always, begins, told, later, cut)
                 _sets(payload, state, me, event)
         except migration_view.Late:

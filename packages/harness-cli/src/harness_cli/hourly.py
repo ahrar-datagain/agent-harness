@@ -26,7 +26,6 @@ from harness_core import (
     threads,
     version_there,
     versions,
-    ways_pictures,
     ways_try,
     who_hears,
 )
@@ -86,7 +85,6 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
                 told[one.code] = one.text
     at = now - SOON_S + SETTLED_S if slept else now
     files.atomic_write(file, json.dumps({"at": at, "told": told, "noticed": why}).encode())
-    ways_pictures.expire(config, now)
     ways_try.clear(config)
     if slept:
         for one in (file, listener_cost.folder(config.state) / "hour"):

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from invented import HOME, SHOP, git, harness, note, put, shop, t3
 
-from harness_core import fresh_readers, move_t3, neighbours_look, paths, readings
+from harness_core import desk, fresh_readers, move_t3, neighbours_look, paths, readings, t3_list, threads
 
 ABOUT = "A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph."
 
@@ -280,6 +280,7 @@ harness("9-rests", "desk", me=lead)
 harness("9-rests", "desk", "graph", "--waits", me=lead)
 with sqlite3.connect(HOME / ".t3/userdata/statev2.sqlite") as db:
     db.execute(f"UPDATE {table}runs SET status = 'failed' WHERE thread_id = 'mcp:stock'")
+neighbours_look.look(config, asked=())
 harness("subject", "desk", "take-over", "project", me=lead)
 harness("subject", "desk", "say", "--word", "Who chooses the boxes?", "--until-then", "I count them", me="mcp:boxes")
 harness("subject", "desk", "say", "I have the order list.", "--word", "Print the shop name?", "--until-then", "I lay out the labels", me="mcp:labels")
@@ -288,3 +289,31 @@ harness("subject", "desk", me=lead)
 number = re.search(r"harness desk answer (\w+)", question)
 harness("subject", "desk", "answer", number[1] if number else "none", "Yes, on every label.", me=dispatch)
 harness("subject", "desk", me="mcp:labels")
+
+view = desk.glimpse(config.state, threads.machine())
+places, _ = t3_list.places(view, view.at, t3_list.activity(config.state))
+for thread, (group, key) in sorted(places.items(), key=lambda item: item[1][1]):
+    if group:
+        note("subject", f"{group['name']} · {view.titles[view.here, thread][0]}")
+
+(SHOP / "orders.html").write_text("<h1>Orders</h1><button>Export CSV</button>")
+git("add", "--", "orders.html")
+git("commit", "-qm", "Export the orders")
+harness(
+    "orders",
+    "desk",
+    "say",
+    "The orders have an export button.",
+    "--ready",
+    "--asked",
+    "Build the orders page like the approved mockup.",
+    "--seen",
+    "Export CSV above the list.",
+    "--not-done",
+    "nothing",
+    "--different",
+    "nothing",
+    "--people",
+    "You can download your orders.",
+    me=helper,
+)

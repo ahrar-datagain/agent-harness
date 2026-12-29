@@ -1,0 +1,28 @@
+promise = """
+One approved hand-in stages once, with exactly its two landed commits, even when
+another change lands first. A recorded squash keeps the original verdict. A later
+refusal removes that release from both targets when the return is safe."""
+harm = """
+On 29 December two approved joins started no release. PR 7 needed a second approval
+on an identical squash. A refused release remained on staging after production returned."""
+describes = [
+  "packages/harness-core/src/harness_core/live_pair.py:record",
+  "packages/harness-core/src/harness_core/live_pair.py:select",
+  "packages/harness-core/src/harness_core/live_pair.py:choose",
+  "packages/harness-core/src/harness_core/live_pair.py:squashes",
+  "packages/harness-core/src/harness_core/live_release.py:Project.votes",
+  "packages/harness-core/src/harness_core/live_rollout.py:Rollout.reconcile",
+  "packages/harness-core/src/harness_core/staging.py:Stages.work",
+]
+leaves_out = """
+512 choices cover 4 hand-in shapes, 4 landing histories per repository, each
+approval and whether the release was already used. Six disposable runs compare
+both targets and all switches at 6 points each. A has an unrelated newer commit.
+B lands through a merge or recorded squash. A no comes while waiting or after
+promotion, or the tips belong to different hand-ins.
+The runs start at the pairing record. They supply the setup approval, reviewer
+answers and pull request response locally. They advance two clocks by 901 seconds
+and interrupt the worker once after the staging switch. They do not exercise the
+desk CLI, timer service, hosting provider, network, build integrity or real sites.
+A safe prior version is available. Other interruption orders and irreversible
+changes belong to staging-to-production."""

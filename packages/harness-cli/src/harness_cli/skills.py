@@ -124,7 +124,7 @@ _MESSAGES = {
     ),
     "entry": (
         "After a long conversation an agent may keep only the first part of this file.",
-        "Move details into linked files.",
+        "Shorten SKILL.md.",
     ),
     "tree": (
         "This skill is large.",
@@ -140,7 +140,7 @@ _MESSAGES = {
     ),
     "skill_tool_reference": (
         "This tool reference may work in only one agent{more}.",
-        "Describe the action in plain words or move tool details to references/hosts/NAME.md.",
+        "Describe the action in plain words.",
     ),
     "skill_leak": ("Private content matched rule {rule}.", "{hint}"),
     "skill_manifest_missing": (
@@ -178,7 +178,7 @@ _MESSAGES = {
     ),
     "skill_over_budget": (
         "Skill size reaches the limit{sizes}.",
-        "Shorten SKILL.md or split the skill.",
+        "Shorten the skill.",
     ),
     "leak_denylist_missing": (
         "The required private-terms list is missing.",
@@ -295,7 +295,7 @@ _MESSAGES = {
     ),
     "skill_release_only": (
         "This machine has an installed release, so skills come from it and never from a checkout.",
-        "Remove --release-root. To try an unreleased skill, use a scratch home (docs/adding-a-skill.md).",
+        "Remove --release-root. To try an unreleased skill, use a temporary HOME with XDG_STATE_HOME unset.",
     ),
     "skill_bundle_writable": (
         "The write permission could not be taken from the installed release's bundle, so nothing was placed. "
@@ -834,7 +834,7 @@ def release_blocked(found: bundle.Reference) -> Refusal:
     if found.state == "no_bundle":
         return Refusal(
             f"The installed release {revision[:12]} carries no skill bundle.",
-            "Install a release that carries its skills (docs/release-check.md).",
+            "Install a release that carries its skills.",
             found.reason or "skill_bundle_unrecorded",
         )
     if found.state == "bundle_invalid":
@@ -849,7 +849,7 @@ def release_blocked(found: bundle.Reference) -> Refusal:
     why = _NO_RELEASE.get(code, "")
     return Refusal(
         "The record of the installed release cannot be read.",
-        (f"{why} " if why else "") + "Install the release again (docs/release-check.md).",
+        (f"{why} " if why else "") + "Install the release again.",
         code,
     )
 
