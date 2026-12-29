@@ -337,7 +337,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out += [one.replace("your lead answers, or ", "") for one in close]
     elif asks:
         details = desk.claims(asked, seen, unchecked, different)
-        line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now), details) if text else ""  # fmt: skip
+        place = unit + desk.NOTE * (given is not None and not naming and not opts.ready)
+        line = desk.brings(place, opts.ready, text, desk.short(*mine, place, now), details) if text else ""  # fmt: skip
         said = [
             f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
             for id_, (kind, (what, until)) in zip(ids, asks.items(), strict=True)

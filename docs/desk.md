@@ -66,6 +66,7 @@ harness desk                                                      # what your le
   If both sides have known repositories and none match, matching project titles do not establish a relationship.
 - An addressed question or warning stays with its recipient, even when they used to lead you. A report to one of
   your writers, including those several levels below you, or to another project is for that recipient alone.
+  It lies on their desk as "ORDERS (note)", beside what you have said of ORDERS itself, and neither replaces the other.
   In JSON, `names_lead` says whether a report with `--to` named your lead.
 - For an earlier report the harness checks the original recipient's project, even after they close their thread.
   A handover transfers their desk. It cannot turn a note from another project into an assignment. If the project

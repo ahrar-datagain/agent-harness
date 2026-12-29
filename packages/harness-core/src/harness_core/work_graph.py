@@ -332,7 +332,7 @@ class Look:
         world = self.world
         for line in world.lines:
             who = threads.follow(world.moves, line.sender)
-            if line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
+            if line.note or line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
                 continue
             key = who, line.unit
             if key not in self.lines or self.lines[key].when < line.when:

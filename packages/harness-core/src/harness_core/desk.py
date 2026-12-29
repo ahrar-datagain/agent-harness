@@ -48,6 +48,9 @@ PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and th
 """What of the harness itself can have a lead of its own. `take_over` keeps who that is, as if the part were a thread before
 them. So it reaches every machine, and goes along with a move and a hand-over."""
 ONCE: Final = "once"
+NOTE: Final = " (note)"
+"""What the name of a piece ends with where somebody was only told something about it, once. So the note and the state of the piece stand side
+by side, and neither takes the place of the other."""
 FOLLOW: Final = "follow"
 """A directed message stays with its addressee. An ordinary one follows the writer. Older messages have neither mark."""
 LED: Final = "led:"
@@ -264,6 +267,11 @@ class Line(NamedTuple):
     route: str = ""
     original: Address | None = None
     said: float = 0.0
+
+    @property
+    def note(self) -> bool:
+        """Said once to somebody. It says nothing of how the piece stands, or what its writer is at."""
+        return self.route == ONCE and not self.ready
 
     @property
     def key(self) -> str:
@@ -546,7 +554,7 @@ class World:
             )
         newest: dict[str, Line] = {}
         for line in self.lines:
-            if line.sender[1].startswith(NOTICED):
+            if line.note or line.sender[1].startswith(NOTICED):
                 continue
             writer = threads.follow(self.moves, line.sender)
             if writer not in self.projects and writer not in self.repos:
@@ -857,7 +865,7 @@ def _pieces(state: Path, world: World, wait: float) -> None:
     from harness_core import readings, who_hears
 
     world.newest = {(world.now(line.sender), line.unit): line for line in world.latest()}  # fmt: skip
-    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].said)}  # fmt: skip
+    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].said) if not line.note}  # fmt: skip
     ready = [line for line in world.newest.values() if line.ready and line.tip]
     with suppress(*readings.broken()):
         its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)  # fmt: skip
@@ -1477,6 +1485,7 @@ def say(
     ids: list[str] = []
     route = "" if directed is None else ONCE if directed else FOLLOW
     report = FOLLOW if naming else route
+    place = unit + NOTE * (report == ONCE and not ready)
     with writing(state, wait) as db:
         if naming:
             leads_now(db, naming, naming.now(lead), [mine], now)
@@ -1493,7 +1502,7 @@ def say(
                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     thread,
-                    unit,
+                    place,
                     to,
                     int(ready),
                     text,
@@ -1516,11 +1525,11 @@ def say(
                 "INSERT INTO desk_asks VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 (id_, thread, unit, to, kind, what, meanwhile, now),
             )
-        kinds = [report or ("ready" if ready else "report")] if text else []
-        kinds += [f"{route}:{id_}" for id_ in ids] if route else list(asks or {})
+        kinds = [(place, report or ("ready" if ready else "report"))] if text else []
+        kinds += [(unit, f"{route}:{id_}") for id_ in ids] if route else [(unit, kind) for kind in asks or {}]  # fmt: skip
         db.executemany(
             "INSERT INTO desk_past VALUES(?, ?, ?, ?, ?)",
-            [(now, thread, unit, to, kind) for kind in kinds],
+            [(now, thread, about, to, kind) for about, kind in kinds],
         )
         db.execute(
             "DELETE FROM desk_past WHERE at < ? AND (at < ? OR instr(kind, ':') = 0)",

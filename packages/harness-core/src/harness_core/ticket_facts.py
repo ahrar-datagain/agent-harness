@@ -231,7 +231,7 @@ def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: 
     """What whoever leads this work has said last about it on the desk, to its agent or about its unit, or as an answer. It counts until
     something is done here again. A last turn right after it only tidies up."""
     its = {one.address for one in who}
-    names = {key, *(one.name for one in who)} - {""}
+    names = {name + end for name in {key, *(one.name for one in who)} - {""} for end in ("", desk.NOTE)}  # fmt: skip
     above = {lead for one in its for lead in leads.of(one)} - its
     after = max(one.last for one in who) - QUIET_S
     said: list[Said] = []
