@@ -244,7 +244,10 @@ def routes(config: paths.HarnessPaths, world: neighbours_list.World, ways: dict[
         configured = peers.keys() | helpers.keys()
         for key, (name, auto, route) in world.routes.items():
             if auto and name not in configured:
-                peers[name] = _limited(name, aliases.get(name, ""), bool(world.offers[key].get("via_wsl")))
+                peer = _limited(name)
+                if neighbours_list.digest(peer) != route:
+                    peer = _limited(name, aliases.get(name, ""), bool(world.offers[key].get("via_wsl")))
+                peers[name] = peer
             elif world.offers[key].get("native"):
                 if not peers.get(name, {}).get("shell"):
                     continue
