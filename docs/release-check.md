@@ -52,7 +52,8 @@ nothing to release. The command never pushes.
 The rest of the way out, from the full set of checks to all machines and back, is one command: [`harness live go`](live.md#the-harness-itself). This check is a
 part of it.
 
-The check runs on our own machines: lock, format, lint, types and skills, beside the [main ways](ways.md) on the old and the new version.
+The check runs on our own machines: lock, format, lint, types, skills, and whether the program still answers like its [models](promises.md), beside the
+[main ways](ways.md) on the old and the new version.
 [The workflow](../.github/workflows/ci.yml) lists the same. GitHub starts none of this by itself. The workflow is only there to be
 started by hand, and that uses paid minutes, so ask the owner first.
 
