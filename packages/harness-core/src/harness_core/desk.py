@@ -671,10 +671,10 @@ def store(state: Path) -> Path:
 
 @contextmanager
 def writing(
-    state: Path, wait: float = 5, also: str = ""
+    state: Path, wait: float = 5, also: str = "", reads: bool = False
 ) -> Generator[sqlite3.Connection]:
     """`also` are tables that another file keeps here. Whoever comes first makes all of them, or the next one finds half."""
-    with migration_view.writing(state, store(state), wait, also=_DDL + also) as db:
+    with migration_view.writing(state, store(state), wait, _DDL + also, reads) as db:
         yield db
 
 
@@ -2004,17 +2004,17 @@ class _Shown:
     def tell(self, thread: str, what: Collection[str]) -> None:
         self.told += [(thread, one) for one in what]
 
-    def write(self, state: Path, now: float, wait: float = 5) -> None:
+    def write(self, state: Path, now: float, wait: float = 5, text: str = "") -> None:
         """What is noted has to come out as text, even if the time is up in this moment."""
         if not self.rows and not self.told:
             return
-        with writing(state, wait) as db:
+        with writing(state, wait, reads=bool(text)) as db:
             if self.rows:
                 _put(db, self.rows)
                 add = "INSERT OR IGNORE INTO desk_began(thread, at) VALUES(?, ?)"
                 db.executemany(add, [(lead, now) for lead in self.began])
             _tell(db, self.told, now)
-        if self.rows:
+        if self.rows and not (text and migration_view.later is not None):
             with suppress(migration_view.Late):
                 spread(state, now)
 
@@ -2407,6 +2407,20 @@ def message(world_: World, to: Address, text: str) -> str:
     return f'`t3_thread_send({there}threadId="{to[1]}", mode="auto", message={json.dumps(text, ensure_ascii=False)})`'
 
 
+def answer_comes(world_: World, ask: Ask, text: str) -> str:
+    from harness_core import who_hears
+
+    to = world_.now(ask.sender)
+    if why := held(world_, to):
+        return f"{ask.unit} {why}"
+    if state_of(world_, to) in WORKS:
+        return f"{ask.unit} reads it at their next step."
+    if who_hears.reach(world_, to, returning=True).how == who_hears.WAKE:
+        return f"{ask.unit} rests and gets it as a message now. Send nothing."
+    call = message(world_, to, f'To "{ask.text}": {text}')
+    return f"{ask.unit} rests. This brings it to them: {call}"
+
+
 def lead_of(state: Path, world_: World, mine: Address) -> tuple[str, Address | None]:
     """What this thread is called, and who leads it, including what was known before a move. A partial picture can lack the
     history that a full one already has."""
@@ -2675,29 +2689,36 @@ def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float)
     db.execute("DELETE FROM desk_told WHERE at < ?", (now - PAST_S - KEPT_S,))
 
 
-def _for_sender(
-    state: Path, world_: World, mine: Address, room: int, done: _Shown
-) -> list[str]:
-    """What became of my questions. The lead's own machine takes care of unread hand-ins."""
+ANSWERED: Final = "answered:"
+
+
+def unread_answers(state: Path, world_: World, mine: Address) -> list[tuple[str, str]]:
+    from harness_core import who_hears
+
     _, asks = world_.said_by(mine)
     if not asks:
         return []
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT what FROM desk_told WHERE thread = ?"
-        told = {row[0] for row in db.execute(ask, (mine[1],))} if db else set[str]()
-    texts: list[tuple[str, str]] = []
+        ask = "SELECT what, at FROM desk_told WHERE thread = ?"
+        told: dict[str, float] = dict(db.execute(ask, (mine[1],))) if db else {}
+    now = time.time()
+    if now - told.get("tried:woke", 0) < who_hears.AGAIN_S:
+        return []
+    texts: dict[str, tuple[str, float]] = {}
     for one in asks:
         mark = world_.mark(one.id)
         wrote = world_.heard.get((mine[1], world_.now(one.lead)), 0) > one.when
         if mark.over >= one.at:
             said = f'Your lead has answered "{one.text}": {mark.said or "settled"}'
-            texts.append((f"answered:{one.id}", said))
+            texts[ANSWERED + one.id] = said, one.when
         elif wrote and world_.open(one):
             said = f'Your lead has written to you since you said "{one.text}". If that settles it: `harness desk close {one.id}`.'
-            texts.append((f"wrote:{one.id}", said))
-    out, names = _fits([one for one in texts if one[0] not in told], room)
-    done.tell(mine[1], names)
-    return out
+            texts[f"wrote:{one.id}"] = said, one.when
+    new = {x: texts[x] for x in texts if x not in told and f"woke:{x}" not in told}
+    if had := came(mine[1], dict(new.values())):
+        keys = [key for key, (said, _) in new.items() if said in had]
+        who_hears.claimed(state, mine[1], "woke", keys, now)
+    return [(key, said) for key, (said, _) in new.items() if said not in had]
 
 
 def brings(
@@ -2780,12 +2801,14 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     else:
         out = _for_lead(state, found, mine, now, begins, room, done)
         left = room - sum(len(text) + 1 for text in out)
-        out += _for_sender(state, found, mine, left, done)
+        mine_, names = _fits(unread_answers(state, found, mine), left)
+        done.tell(thread, names)
+        out += mine_
         if begins:
             left = room - sum(len(text) + 1 for text in out)
             out += _blind(state, found, mine, now, left, done)
-    done.write(state, now, HOOK_S)
-    return "\n".join(out)
+    done.write(state, now, HOOK_S, text := "\n".join(out))
+    return text
 
 
 def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
@@ -2834,5 +2857,5 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     } - told
     done.tell(thread, [*names, *looked])
     with suppress(sqlite3.Error, OSError, HarnessError):
-        done.write(state, now, HOOK_S)
+        done.write(state, now, HOOK_S, "\n".join(said))
     return "\n".join(said)

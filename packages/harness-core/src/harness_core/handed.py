@@ -209,10 +209,6 @@ class World:
     )
     """The same of those that it has asked directly, by the name that they have here."""
 
-    received: dict[tuple[str, Address], float] = field(
-        default_factory=dict[tuple[str, Address], float]
-    )
-
     @property
     def here(self) -> str:
         return self.board.here
@@ -252,7 +248,7 @@ class World:
 
     def news(self, mine: Address) -> list[Job]:
         """What has ended and this one has not read yet, the oldest first."""
-        new = [job for job in self.of(mine) if job.ended and not self.has_read(job.id, mine)]  # fmt: skip
+        new = [job for job in self.of(mine) if job.ended and not self.has_read(job.id, mine) and _GOES + job.id not in self.read]  # fmt: skip
         return sorted(new, key=lambda job: job.when)
 
 
@@ -276,8 +272,8 @@ HOOK_S: Final = 0.1
 
 
 @contextmanager
-def writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
-    with migration_view.writing(state, store(state), wait, also=_DDL) as db:
+def writing(state: Path, wait: float = 5, reads: bool = False) -> Generator[sqlite3.Connection]:  # fmt: skip
+    with migration_view.writing(state, store(state), wait, also=_DDL, reads=reads) as db:  # fmt: skip
         yield db
 
 
@@ -429,7 +425,6 @@ def _reads(found: World, read: Read) -> None:
     for id_, thread, at in read:
         if thread:
             found.read[id_].add((found.here, thread))
-            found.received[id_, (found.here, thread)] = at
         else:
             found.noted[id_] = at
 
@@ -443,25 +438,18 @@ def read_here(state: Path, here: str, now: float) -> list[list[str]]:
     return sorted(rows, key=lambda row: (-found.jobs[row[0]].when, row))
 
 
-def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: float = 5, *, once: Collection[str] = ()) -> set[str]:  # fmt: skip
-    """This thread has read it. Without one, this machine has noted it for itself. Only one person stands in for the giver. The
-    giver's own step has a receipt of its own, even after the lead has heard the result."""
-    if not ids:
-        return set()
-    packed = json.dumps([*ids])
-    with writing(state, wait) as db:
-        if thread:
-            db.execute(
-                "DELETE FROM handed_read WHERE id IN (SELECT 'sending:' || value FROM json_each(?))",
-                (packed,),
-            )
-        rows = db.execute(
-            """INSERT OR IGNORE INTO handed_read(id, thread, at) SELECT value, ?, ? FROM json_each(?)
-               WHERE value NOT IN (SELECT id FROM handed_read WHERE id IN (SELECT value FROM json_each(?)))
-               RETURNING id""",
-            (thread, now, packed, json.dumps([*once])),
-        )
-        return {row[0] for row in rows}
+def seen(state: Path, ids: Collection[str], now: float, thread: str, wait: float = 5, *, goes: Collection[str] = (), reads: bool = False) -> None:  # fmt: skip
+    if not ids and not goes:
+        return
+    with writing(state, wait, reads) as db:
+        db.execute(_UNSENT, (json.dumps([*ids]),))
+        rows = json.dumps([*ids, *(_GOES + id_ for id_ in goes)])
+        add = "INSERT OR IGNORE INTO handed_read(id, thread, at) SELECT value, ?, ? FROM json_each(?)"
+        db.execute(add, (thread, now, rows))
+
+
+_GOES: Final = "sending:"
+_UNSENT: Final = f"DELETE FROM handed_read WHERE id IN (SELECT '{_GOES}' || value FROM json_each(?))"  # fmt: skip
 
 
 def pending(state: Path) -> set[str]:
@@ -1309,28 +1297,8 @@ def between(state: Path, thread: str, now: float, room: int) -> str:
     news, shown, ids = _step(found, mine, now, room)
     if not ids:
         return ""
-    files.ensure_private_dir(store(state).parent, base=state)
-    try:
-        with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
-            _received(state, found, now, ids)
-            ends = [
-                one.ids[0]
-                for one in news[:shown]
-                if not one.waits and one.ids[0] in found.jobs
-            ]
-            substitutes = [
-                key for key in ends if found.now(found.jobs[key].giver) != mine
-            ]
-            new = seen(state, ids, now, thread, HOOK_S, once=substitutes)
-    except HarnessError as exc:
-        if exc.code in ("state_lock_busy", "state_lock_reentrant"):
-            return ""
-        raise
-    if not new:
-        return ""
-    said = [f"- {one.text}" for one in news[:shown] if new.intersection(one.ids)]
-    if not said:
-        return ""
+    seen(state, ids, now, thread, HOOK_S, reads=True)
+    said = [f"- {one.text}" for one in news[:shown]]
     if more := len(news) - shown:
         said.append(f"{more} more: `harness handed`.")
     return "\n".join([HEAD, *said, said_once.once(_ALL)])
@@ -1340,31 +1308,30 @@ _BEGINS: Final = f"{who_hears.OURS} What you handed out"
 WAKES: Final = f"{_BEGINS} has come back:"
 
 
-def _received(
-    state: Path, found: World, now: float, only: Collection[str] | None = None
-) -> None:
-    """Whether a message that nobody confirmed has come all the same: look into the inbox of whoever it was for."""
+def _settles(state: Path, here: str, now: float) -> list[float]:
     from harness_core import kept_messages
 
-    attempts: dict[str, dict[str, float]] = defaultdict(dict)
-    for marker, (machine, thread) in found.received:
-        id_ = marker.removeprefix("sending:")
-        if marker == id_ or machine != found.here or found.told(id_):
-            continue
-        if (job := found.jobs.get(id_)) and (only is None or id_ in only):
-            attempts[thread][id_] = job.when
-    for thread, when in attempts.items():
-        messages = kept_messages.direct(found.here, thread, min(when.values()) - desk.NEAR_S)  # fmt: skip
-        came_ = {
-            id_
-            for _, text, _ in messages
-            if text.startswith(_BEGINS)
-            for id_ in re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", text)
-        }
-        received = sorted(when.keys() & came_)
-        seen(state, received, now, thread, HOOK_S)
-        for id_ in received:
-            found.read[id_].add((found.here, thread))
+    going: dict[str, dict[str, float]] = defaultdict(dict)
+    with reading(state) as db:
+        ask = f"SELECT thread, substr(id, {len(_GOES) + 1}), at FROM handed_read WHERE id GLOB '{_GOES}*'"
+        for thread, id_, at in db.execute(ask) if db else ():
+            going[thread][id_] = at
+    waits: list[float] = []
+    for thread, sent in going.items():
+        inbox = kept_messages.direct(here, thread, min(sent.values()) - desk.NEAR_S)
+        texts = "\n".join(text for _, text, _ in inbox if text.startswith(_BEGINS))
+        came_ = sent.keys() & {*re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", texts)}
+        seen(state, came_, now, thread)
+        left = {id_: at + AGAIN_S - now for id_, at in sent.items() if id_ not in came_}
+        _unsent(state, [id_ for id_, wait in left.items() if wait <= 0])
+        waits += [wait for wait in left.values() if wait > 0]
+    return waits
+
+
+def _unsent(state: Path, ids: Collection[str]) -> None:
+    if ids:
+        with writing(state) as db:
+            db.execute(_UNSENT, (json.dumps([*ids]),))
 
 
 def tells(state: Path, now: float) -> float:
@@ -1382,11 +1349,11 @@ def tells(state: Path, now: float) -> float:
     if leads:
         files.ensure_private_dir(store(state).parent, base=state)
         with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
+            going = _settles(state, here, now)
             found = world(state, here, now)
             if who_hears.fresh(found.board):
-                _received(state, found, now)
                 leads, waits = _leads(found, now)
-                waits += _wake(state, found, leads, now)
+                waits += going + _wake(state, found, leads, now)
             else:
                 waits.append(AGAIN_S)
     return min(waits, default=0.0)
@@ -1482,7 +1449,6 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
 
 def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:  # fmt: skip
     waits: list[float] = []
-    declined: list[tuple[str, str]] = []
     for lead in leads:
         if who_hears.reach(found.board, lead, returning=True).how != who_hears.WAKE:
             continue
@@ -1507,8 +1473,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             continue
         ends = [one.ids[0] for one in news[:SHOWN] if one.ids[0] in found.jobs]
         lines = {f"handed:{(id_ := one.ids[0])}": f"[handed:{id_}] " * (id_ in ends) + one.text for one in news[:SHOWN]}  # fmt: skip
-        markers = ["sending:" + id_ for id_ in ends]
-        started = seen(state, markers, now, lead[1])
+        seen(state, (), now, lead[1], goes=ends)
         sent = who_hears.wake(
             state,
             found.board,
@@ -1517,7 +1482,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             now,
             WAKES,
             returning=returning,
-            check_reply=bool(markers),
+            check_reply=bool(ends),
         )
         if sent:
             seen(
@@ -1530,14 +1495,8 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
                 waits.append(TOGETHER_S + 1)
         else:
             if sent is False:
-                declined.extend((marker, lead[1]) for marker in started)
+                _unsent(state, ends)
             waits.append(AGAIN_S)
-    if declined:
-        with writing(state) as db:
-            db.execute(
-                "DELETE FROM handed_read WHERE (id, thread) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))",
-                (json.dumps(declined),),
-            )
     return waits
 
 

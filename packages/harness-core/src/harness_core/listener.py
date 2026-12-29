@@ -39,6 +39,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
+from harness_core.migration_view import Reads
 
 type Row = dict[str, Any]
 
@@ -60,6 +61,7 @@ STEP: Final = "PostToolBatch"
 
 _NAMED_S: Final = 0.1
 """How long to identify the captains at a prompt, or the edited files when a finished check is waiting."""
+ANEW_S: Final = 0.8
 _GONE_S: Final = 0.22
 """By then it has its answer. The small program that asks for some providers goes on after 250 ms, and what comes later is lost."""
 
@@ -167,6 +169,7 @@ _SOCKET: Final = "HARNESS_LISTENER_SOCKET"
 _SOURCE: Final = re.compile(rb'"source"\s*:\s*"(\w+)"')
 """Why a session starts. Only after `resume` the agent still has what it was told. Gemini gives no reason, and there a new
 conversation has a new name."""
+_GEMINI_BEGINS: Final = re.compile(rb'"invocationNum"\s*:\s*0\b')
 _WHO: Final = re.compile(
     rb'"(session_id|agent_id|conversationId)"\s*:\s*"([A-Za-z0-9_-]{1,128})"'
 )
@@ -235,6 +238,8 @@ class Asked:
     """What this step may show of the text that is being tried (`improve`)."""
     gone: Callable[[], bool] = bool
     """Whether whoever asked has given up meanwhile."""
+    news: tuple[str, Reads] = "", []
+    went_out: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class Worker(NamedTuple):
@@ -253,6 +258,7 @@ class Front:
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.routed = set[tuple[str, str]]()
+        self.news = dict[tuple[str, str], tuple[str, Reads]]()
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
         self.last = dict[tuple[str, str], float]()
@@ -323,6 +329,12 @@ class Front:
                     if "cut" in row:
                         self.costs.cut(row["cut"])
                         continue
+                    if "went" in row:
+                        asked.ready.set()
+                        await asked.went_out.wait()
+                        worker.writes.write(json.dumps(asked.news[1]).encode() + b"\n")
+                        asked.news = "", []
+                        continue
                     if "end" in row:
                         asked.ready.set()
                         asked.looked.set()
@@ -369,6 +381,13 @@ class Front:
                             ):
                                 asked.checked.append(work)
                         asked.looked.set()
+                    for said, reads in row.get("found", ()):
+                        if not asked.answered:
+                            asked.news = said, reads
+                        elif reads:
+                            self.news[asked.who] = said, reads
+                        else:
+                            self.late[asked.who].append((time.time(), came, said))
                     if "said" not in row:
                         continue
                     if (
@@ -414,6 +433,13 @@ class Front:
             self.told.begins(who)
         known = LIMITS if provider == "claude" and event in LIMITS else ASKS.get(provider, {})  # fmt: skip
         limit = known.get(event, Limit())
+        begins = event == "UserPromptSubmit" or bool(
+            _GEMINI_BEGINS.search(body, 0, 4096)
+        )
+        news = self.news.pop(who, None) if limit.late or begins else None
+        soon = ANEW_S if begins and news else limit.soon
+        if begins or self.waiting >= CROWD:
+            news = None
         head: Row = dict(
             event=event,
             provider=provider,
@@ -421,13 +447,14 @@ class Front:
             n=len(body),
             since=since,
             goes_on=who in self.told.of,
-            deadline=began + (0.8 * DECIDES_S if limit.holds else limit.soon),
+            deadline=began + (0.8 * DECIDES_S if limit.holds else soon),
             reads=self.reading < READ_AT_ONCE,
+            news=bool(news),
         )
         window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
         if window:
             head["looks"] = self.said.trial
-        asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body, gone=gone, thread=env.get("T3CODE_THREAD_ID") or identity, window=window)  # fmt: skip
+        asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body, gone=gone, thread=env.get("T3CODE_THREAD_ID") or identity, window=window, news=news or ("", []))  # fmt: skip
         late = True
         checked = ""
         says_checks = limit.says and event not in _APART
@@ -437,9 +464,9 @@ class Front:
                 with suppress(TimeoutError):
                     async with asyncio.timeout(DECIDES_S):
                         await asked.decided.wait()
-            elif limit.soon:
+            elif soon:
                 with suppress(TimeoutError):
-                    async with asyncio.timeout(limit.soon):
+                    async with asyncio.timeout(soon):
                         await asked.ready.wait()
                         late = False
             if late and event in ("UserPromptSubmit", "PreInvocation") and "routed" not in asked.more and not asked.looked.is_set():  # fmt: skip
@@ -473,7 +500,9 @@ class Front:
             hour["steps"] += 1
             hour["late"] += late
         self.last[who] = time.monotonic()
-        return self.reply(asked, checked)
+        said = self.reply(asked, checked)
+        asked.went_out.set()
+        return said
 
     def reply(self, asked: Asked, checked: str = "") -> bytes:
         """The one way out for everything that a hook says, on every provider."""
@@ -502,6 +531,8 @@ class Front:
                 ]
             texts = [(part, text) for _, part, text in late] + texts
         texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]  # fmt: skip
+        if asked.news[0]:
+            texts = [("notices", asked.news[0]), *texts]
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
             self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
             texts = []
@@ -512,8 +543,9 @@ class Front:
                 if not asked.limit.says:
                     return b""
                 now = time.time()
-                unread = [(now, *one) for one in texts if one[0] != said_once.CLOCK]
+                unread = [(now, *one) for one in texts if one[0] != said_once.CLOCK and one[1] != asked.news[0]]  # fmt: skip
                 self.late[asked.who] = unread + self.late[asked.who]
+                asked.news = "", []
                 return b""
             turn = asked.event == "UserPromptSubmit"
             now, room = time.time(), LETTERS if asked.who[0] else float("inf")
@@ -658,6 +690,7 @@ class Front:
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
             self.routed.discard(who)
+            self.news.pop(who, None)
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)
 

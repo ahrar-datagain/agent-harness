@@ -1186,7 +1186,7 @@ def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *,
     """Those of these keys that this process is to tell somebody now. None, if another one is just doing it or it went wrong a
     moment ago. A step has its text ready. Count it as read in the same write, or a busy store between writes would
     leave a claim for a question nobody heard. Whoever claimed it a moment ago may have read the clock after this one."""
-    with desk.writing(state, desk.HOOK_S if at_step else 5) as db:
+    with desk.writing(state, desk.HOOK_S if at_step else 5, reads=at_step) as db:
         ask = "SELECT what FROM desk_told WHERE thread = ?"
         told = {row[0] for row in db.execute(ask, (who,))}
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):

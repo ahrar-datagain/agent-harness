@@ -189,14 +189,15 @@ def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:  # fmt: skip
     units = _units(opts.units)
     readings.says(state, mine, units, stops, now)
-    desk.spread(state, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
+    answered = [] if stops else _answered(state, its, mine, units, now)
+    desk.spread(state, now)
     whose = "" if mine[1] else ", whoever leads it"
     named = ", ".join(units) or ("every unit" if whose else "all your units")
     if not stops:
         still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]  # fmt: skip
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
-        out += _answered(state, its, mine, units, now)
+        out += answered
         if not units and (left := its.dropped_by(mine)):
             out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")  # fmt: skip
         if still:
@@ -228,17 +229,14 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
 
 def _answered(state: Path, its: readings.Known, lead: Address, units: Collection[str], now: float) -> list[str]:  # fmt: skip
     """Whoever lets a piece go on has answered that it got no further. Its writer hears that like every answer."""
-    said, out = "Go on, with new rounds", list[str]()
+    out = list[str]()
     for ask in its.world.of(lead)[1] if lead[1] else ():
         about = ask.kind == desk.STUCK and ask.text.startswith(readings.STOOD)
         if about and (ask.unit in units or not units):
+            said = f"Go on, with new rounds. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`."
             desk.answer(state, its.world, lead, ask.id, said, now)
-            to = its.world.now(ask.sender)
-            if held := desk.held(its.world, to):
-                out.append(f"{ask.unit} {held}")
-            elif desk.state_of(its.world, to) not in desk.WORKS:
-                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`.')  # fmt: skip
-                out.append(f"{ask.unit} rests. This wakes them: {wakes}")
+            if desk.state_of(its.world, its.world.now(ask.sender)) not in desk.WORKS:
+                out.append(desk.answer_comes(its.world, ask, said))
     return out
 
 

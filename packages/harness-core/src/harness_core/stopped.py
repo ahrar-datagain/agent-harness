@@ -335,6 +335,7 @@ def tells(state: Path, now: float) -> None:
             cannot = _tells(state, world, now)
         else:
             cannot = "Nobody can be woken from here: T3 can't be read."
+        _answers(state, world, now)
         try:
             promised = words.wake(state, world, now)
         except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
@@ -356,6 +357,14 @@ def tells(state: Path, now: float) -> None:
             _blind(state, "look", f"Nobody can be woken from here right now ({type(exc).__name__}).", now)  # fmt: skip
         with suppress(OSError, HarnessError):
             wakes_at(state, now + EACH_S)
+
+
+def _answers(state: Path, world: World, now: float) -> None:
+    asked = {world.now(ask.sender) for ask in world.asks if world.mark(ask.id).said and world.at - world.mark(ask.id).first < who_hears.OLD_S}  # fmt: skip
+    for who in asked:
+        if who[0] == world.here and who_hears.reach(world, who, returning=True).how == who_hears.WAKE:  # fmt: skip
+            lines = {key: text for key, text in desk.unread_answers(state, world, who) if key.startswith(desk.ANSWERED)}  # fmt: skip
+            who_hears.wake(state, world, who, lines, now, returning=True)
 
 
 def _goes_on(state: Path, world: World, now: float) -> float:

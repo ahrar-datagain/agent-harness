@@ -33,8 +33,9 @@ Read the last day's job details with `harness handed --recent`.
   Reading the details as a successor also clears the earlier summary for you. A recap alone leaves it pending.
   A successful write and flush counts as delivery even when a pipe filters the output. A failed write or flush
   leaves those results unread.
-- **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken
-  by one message. What ends within two minutes after that comes with the next one.
+- **At work** you read it at your next step, each end once and all that came meanwhile together. It counts as read once that step has said
+  it, so if no step comes any more, you get it as a message. **If you rest,** you are woken by one message. What ends within two minutes after
+  that comes with the next one.
 - **A helper may end its turn while the command runs.** If its turn completed normally, the result starts another turn
   for it. A late notice alone never starts one. If the helper stopped, failed or disappeared, its lead gets the result once.
   A stopped lead is skipped. A lead whose turn failed has an hour to resume before the result goes up
@@ -81,8 +82,9 @@ rests and owes you an answer, and nothing will wake it, [you hear that once](des
 | The exchange | [The one that all machines have](neighbours.md) brings it to whoever handed it out. Between two machines at rest it took 4 seconds |
 | A clock at whoever handed it out | As long as something is out, that machine asks every ten minutes, also directly over SSH. So it also holds if the other machine can't reach this one, if nobody works anywhere, or if T3 is broken there |
 
-**Nothing of it needs T3, except to wake a thread that rests.** If T3 does not answer then, the end stays unread, it is tried
-again after ten minutes, and it is read at the next turn in any case.
+**Nothing of it needs T3, except to wake a thread that rests.** If T3 refuses the message, it is tried again after ten minutes. If T3 doesn't
+answer, nobody knows whether it has taken it. So until then no step says it either, and after ten minutes the inbox decides: what stands there
+has come, and the rest is said again.
 
 ## When T3 itself settles a thread
 

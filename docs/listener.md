@@ -224,7 +224,8 @@ Give its text a line in `texts.py`: what it is for, and what would show that it 
 Use the requesting agent's environment (`PASSES`) and keep per-session state outside the worker.
 New events need a deadline in `listener.LIMITS` (HTTP) or `ASKS` (Bash). List replaced entries in `harness_cli.listener.GONE`.
 A normal step waits up to 12 ms and a prompt up to 20 ms. If the desk is still looking up the captains at that point, the prompt
-allows up to 100 ms in total so the lead can forward the request immediately. Late text follows at the same agent's next step. Whether somebody else has the edited file open is
+allows up to 100 ms in total so the lead can forward the request immediately. If something still lay ready for this thread, the prompt
+allows up to 0.8 seconds for a new look. Late text follows at the same agent's next step. Whether somebody else has the edited file open is
 asked right after the clock: that takes up to 10 ms, and the messages 30. Stuck workers are replaced after ten seconds.
 Claude's `Stop` waits until a part has said that it needs more time (`Ask.holds`) or that nobody has to wait (`Ask.ready`), mostly a few
 milliseconds and at most 0.25 seconds. Five of them can be held for up to 20 seconds each. Others go on. Their waiting is counted apart,
@@ -347,6 +348,13 @@ once per hour per thread. The most specific project path supplies the suggested 
 At most every 20 seconds a step looks for all that waits for its thread. The [messages](waiting-messages.md) come first and stand in the answer.
 Everything else is read once the agent has its answer, and comes with the next step (`waiting.BESIDE`): what the owner has said, what could not be
 sent, what has come back from work that was handed out, readings, the desk, commits of others, shared memory.
+
+**It counts as read once it is out.** What a look has found lies in the listener together with the lines for the stores that note it
+(`migration_view.reads_later`). They are written after the answer of that next step, by its worker and before it looks again, so nothing comes
+twice. If no such step comes, because the turn is over, a person has stopped it or the listener begins anew, nothing was noted and the harness
+finds it again. A new turn throws away what still lies there, because a message may have brought it meanwhile. It looks anew, and its prompt
+waits for that, so a turn without any step hears it as well. Whoever writes a new note of that kind passes `reads=True`. What is written must
+fit a row that has changed since, because minutes can lie between.
 
 All of that has 4 seconds together, and nothing new begins after 2. **What had no turn comes first in the next look,** and what was cut off in the
 middle after that, so nothing that is dear keeps the others out for good. `harness listener` shows for each hour how many looks ran out of time and at

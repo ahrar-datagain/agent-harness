@@ -168,8 +168,8 @@ def _store(state: Path) -> Path:
 
 
 @contextmanager
-def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
-    with migration_view.writing(state, _store(state), wait, also=_DDL) as db:
+def _writing(state: Path, wait: float = 5, reads: bool = False) -> Generator[sqlite3.Connection]:  # fmt: skip
+    with migration_view.writing(state, _store(state), wait, _DDL, reads) as db:
         yield db
 
 
@@ -380,8 +380,8 @@ def _lines(rows: Collection[Kept], world: desk.World, now: float) -> list[tuple[
 
 def _told(state: Path, rows: Collection[Kept], now: float, wait: float = 5) -> None:
     levels = [(_level(row, now), row.id) for row in rows]
-    with _writing(state, wait) as db:
-        db.executemany("UPDATE kept_out SET told = ? WHERE id = ?", levels)
+    with _writing(state, wait, reads=True) as db:
+        db.executemany("UPDATE kept_out SET told = max(told, ?) WHERE id = ?", levels)
 
 
 def after_sent(calls: Iterable[Mapping[str, Any]], state: Path) -> str:
@@ -788,6 +788,6 @@ def _twice(state: Path, here: str, thread: str, now: float, room: int) -> str:
     )
     if not said or len(said) > room:
         return ""
-    with _writing(state, handed.HOOK_S) as db:
+    with _writing(state, handed.HOOK_S, reads=True) as db:
         db.executemany("UPDATE kept_given SET twice = ? WHERE id = ?", [(now, id_) for id_, _ in same])  # fmt: skip
     return said
