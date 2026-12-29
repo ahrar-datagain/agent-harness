@@ -74,49 +74,95 @@ def _joined(texts: Iterable[str]) -> str:
     return "\n\n".join(filter(None, texts))
 
 
+def _self_tag(ask: Ask, call: Row) -> bool:
+    from harness_core import threads
+
+    parent = call.get("delegatedFrom")
+    message = call.get("message")
+    key = call.get("clientRequestId", "")
+    if (
+        not isinstance(parent, dict)
+        or call.get("notifyOnCompletion") is not True
+        or not isinstance(message, str)
+        or not message.strip()
+        or "workflowRun" in call
+        or not isinstance(key, str)
+        or ("clientRequestId" in call and not key.strip())
+        or key.lstrip().startswith("delegate:")
+    ):
+        return False
+    parent = cast(Row, parent)
+    if parent.keys() != {"threadId", "environmentId", "title"} or not isinstance(parent["title"], str) or not parent["title"].strip():
+        return False
+    thread = _thread(ask)
+    if not thread.strip() or thread.startswith("thread:subagent:") or parent["threadId"] != thread:
+        return False
+    here = threads.machine()
+    return bool(here and parent["environmentId"] == here)
+
+
 def _places(ask: Ask) -> str | Row:
     from harness_core import paths, places, waiting
 
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     payload = ask.payload
     acp = ask.provider == "antigravity"
-    direct = False
-    wrapped = str(payload.get("tool_name", "")).endswith("__" + waiting.CALLS)
-    if acp or wrapped:
-        name, args = waiting.asked(payload)
-        if acp and name == f"mcp_t3-code_{places.DELEGATE}":
-            name, direct = places.DELEGATE, True
+    native = waiting.given(payload.get("toolCall")) if acp else {}
+    tool = str(native.get("name") if acp else payload.get("tool_name"))
+    args = native.get("args") if acp else payload.get("tool_input")
+    lazy = acp and tool == "call_mcp_tool"
+    proxy: Row | None = None
+    if lazy:
+        envelope = waiting.given(args)
+        if envelope.get("ServerName") != "t3-code" or envelope.get("ToolName") != waiting.CALLS or not isinstance(envelope.get("Arguments"), dict):
+            return ""
+        proxy = envelope["Arguments"]
+    elif (acp and tool == f"mcp_t3-code_{waiting.CALLS}") or (not acp and re.fullmatch(r"mcp__t3[-_]code__tool_call", tool)):
+        proxy = waiting.given(args)
+
+    if proxy is not None:
+        name = proxy.get("name")
         if name not in (places.LAUNCH, places.DELEGATE, places.BULK):
             return ""
-        payload = {**payload, "tool_name": name, "tool_input": args}
-    answer = places.decide(paths.resolve(), payload, thread, time.time(), ask.deadline)
-    if not answer:
+        args = proxy.get("arguments")
+        payload = {**payload, "tool_name": name, "tool_input": waiting.given(args)}
+    elif acp:
+        if tool != f"mcp_t3-code_{places.DELEGATE}":
+            return ""
+        name = places.DELEGATE
+        payload = {**payload, "tool_name": name, "tool_input": waiting.given(args)}
+    else:
+        name = tool.rsplit("__", 1)[-1] if re.fullmatch(places.MATCHER, tool) else ""
+    visible = name == places.LAUNCH and isinstance(args, dict) and _self_tag(ask, cast(Row, args))
+    if lazy and not visible:
         return ""
+    answer = places.decide(paths.resolve(), payload, thread, time.time(), ask.deadline)
+    if not answer and not visible:
+        return ""
+    answer = answer or {"hookSpecificOutput": {}}
     inside = answer["hookSpecificOutput"]
+    if visible:
+        updated = dict(inside.get("updatedInput", args))
+        updated.pop("delegatedFrom", None)
+        inside["updatedInput"] = updated
     if "updatedInput" in inside:
         if acp:
             updated = inside.pop("updatedInput")
-            if direct:
+            if proxy is None:
                 from harness_core import threads
 
                 target = updated.get("target", {})
                 if "environmentId" not in target and (here := threads.machine()):
                     updated = updated | {"target": target | {"environmentId": here}}
-            answer.update(
-                decision="allow",
-                overwrite=updated if direct else {"arguments": updated},
-            )
+                overwrite = updated
+            elif lazy:
+                overwrite = {"Arguments": proxy | {"arguments": updated}}
+            else:
+                overwrite = {"arguments": updated}
+            answer.update(decision="allow", overwrite=overwrite)
         else:
-            if wrapped:
-                outer: object = ask.payload.get("tool_input")
-                if isinstance(outer, str):
-                    outer = json.loads(outer)
-                if not isinstance(outer, dict):
-                    return ""
-                inside["updatedInput"] = {
-                    **cast(Row, outer),
-                    "arguments": inside["updatedInput"],
-                }
+            if proxy is not None:
+                inside["updatedInput"] = proxy | {"arguments": inside["updatedInput"]}
             if ask.provider == "codex":
                 inside["permissionDecision"] = "allow"
     return answer
