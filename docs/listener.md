@@ -11,14 +11,14 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | --- | --- | --- |
 | All | `SessionStart` | [The rules for whoever leads](shared-rules.md#whoever-leads-others), to them alone. Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | All | `PreToolUse` for `t3_thread_launch` and `delegate_task` | [Place a thread or helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
-| All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
+| All | `PreToolUse` for `t3_thread_send` only | Nothing is said about a message. The entry stays, because in Codex a person approves each one with its place. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands, leftovers and a picture of the program that came late |
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale, the local clock and a picture of the program that came late |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
 | T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
-| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). A reader that ends with `FIX` is held until its writer [has the findings](compact.md#a-piece-begins-with-a-small-conversation), mostly 2 to 3 seconds |
+| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 

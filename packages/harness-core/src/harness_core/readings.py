@@ -157,6 +157,11 @@ def mark(id_: str) -> str:
     return f"[reading {id_}]"
 
 
+def told_of(text: str) -> str:
+    """An order that another message only tells of. With its mark, that message would count as the order itself."""
+    return _MARK.sub(r"reading \1", text)
+
+
 def marked(text: str) -> str:
     """Which reading an order is about, or nothing."""
     found = _MARK.search(text)

@@ -335,6 +335,14 @@ def cleanup_worktrees_and_branches(
     except parity.UnsafeCheckout as exc:
         report["issues"].append(exc.issue())
         return report
+    unread, trees, branches = "", set[str](), set[str]()
+    if apply and os.path.lexists(t3 := paths.t3_home(home=cfg.home)):
+        try:
+            if not t3.samefile(paths.t3_home()):
+                raise HarnessError("t3_run_source_missing")
+            trees, branches = t3_runs.held()
+        except OSError, sqlite3.Error, HarnessError:
+            unread = "t3_unreadable"
     for repo in snap["repos"]:
         root = Path(repo["path"])
         candidate_trees = cast(list[dict[str, Any]], repo["worktrees"])
@@ -362,22 +370,13 @@ def cleanup_worktrees_and_branches(
         claims, _ = radar.active_claims(cfg, ws)
         unknown = any(not c.checkout for c in claims)
         claimed = {c.checkout for c in claims}
-        hold = ""
+        hold = unread
         if not snap["complete"]:
             hold = "inventory_incomplete"
         elif not parity.full_inventory(snap):
             hold = "topic_evidence_required"
         elif unknown or repo.get("unknown_claims"):
             hold = "unknown_claim"
-        its: dict[str, list[str]] = {}
-        if os.path.lexists(paths.t3_home(home=cfg.home)):
-            trees = [Path(wt["path"]) for wt in candidate_trees]
-            try:
-                its = t3_runs.working_in(
-                    {str(p) for t in trees for p in (t, t.parent)}, now=True
-                )
-            except OSError, sqlite3.Error, HarnessError:
-                hold = "t3_unreadable"
         unjudged = {
             b["branch"]
             for b in repo["branches"]
@@ -396,7 +395,7 @@ def cleanup_worktrees_and_branches(
                 or not wt["branch"]
                 or wt["owners"]
                 or str(path if root == ws else path.parent) in claimed
-                or not its.keys().isdisjoint((str(path), str(path.parent)))
+                or not trees.isdisjoint(map(os.path.realpath, (path, path.parent)))
             ):
                 reason = "protected_or_active_worktree"
             elif (
@@ -512,7 +511,11 @@ def cleanup_worktrees_and_branches(
                 reason = hold
             elif item["branch"] in unjudged:
                 reason = "patch_unavailable"
-            elif item["protected"] or item["owners"] or item["branch"] in occupied:
+            elif (
+                item["protected"]
+                or item["owners"]
+                or item["branch"] in occupied | branches
+            ):
                 reason = "protected_or_active_worktree"
             elif item["merge_kind"] != "merged":
                 reason = (

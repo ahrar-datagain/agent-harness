@@ -391,23 +391,14 @@ _MESSAGE: Final[Mapping[str, object]] = {
 }  # fmt: skip
 
 
-def says(thread: str, what: str, text: str, model: Mapping[str, object]) -> None:
+def says(
+    thread: str, what: str, text: str, model: Mapping[str, object], anew: str = ""
+) -> None:
     """Give a thread its next turn, with this model. It comes once, however often it is asked for: T3 keeps a receipt for each order, and
-    `what` is the number of this one. So whoever gets `Lost` asks again."""
-    with _orders("message.dispatch", _MESSAGE) as give:
+    `what` is the number of this one. So whoever gets `Lost` asks again. With `anew`, which goes along, its conversation begins anew."""
+    text, fresh = (f"{text}\n\n{anew}", {"freshContext": True}) if anew else (text, {})
+    with _orders("message.dispatch", {**_MESSAGE, **fresh}) as give:
         give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})  # fmt: skip
-
-
-@contextmanager
-def begins_anew() -> Generator[Callable[[str, str], None]]:
-    """Give threads a message with which each begins a new conversation. One that works gets it as its next turn. T3 writes a person's
-    name on whatever comes this way, so the source says that it came from a program, as with its own command (`words.TYPED`)."""
-    with _orders("message.dispatch", {**_MESSAGE, "freshContext": True}) as give:
-
-        def send(thread: str, text: str) -> None:
-            give(thread, {"text": text, "messageId": f"harness:{secrets.token_hex(12)}"})  # fmt: skip
-
-        yield send
 
 
 class New(NamedTuple):
