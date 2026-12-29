@@ -597,22 +597,19 @@ class Front:
                     tried = now + 60
 
     def hour_is_over(self) -> bool:
-        """Whether the last hourly look began an hour ago, and then this one begins now. The clock doesn't count: whoever began
-        anew just at the full hour, was away or slept would lose a look. The timer of the disk looks as well (`known.json`)."""
+        """Start a look an hour after the listener's last one. The disk timer runs only part of it.
+
+        The first mark starts the wait. If the disk is full, remember the start in this process."""
         now, mark = time.time(), folder(self.config.state) / "hour"
         last = [self.asked]
-        for file in (mark, self.config.state / "known.json"):
-            with suppress(OSError):
-                last.append(file.stat().st_mtime)
-        # One from after now is from a clock that was set back, and says nothing.
-        if now - max(one for one in (0.0, *last) if one <= now) < HOUR_S:
+        with suppress(OSError):
+            last.append(mark.stat().st_mtime)
+        if any(0 <= now - start < HOUR_S for start in last):
             return False
         try:
             mark.touch(0o600)
         except OSError:
-            # On a full disk this one still knows it, and the look comes all the same.
             self.asked = now
-        # Nobody has looked here yet, so nothing can be late. The first look comes in an hour.
         return any(last)
 
     def tidy(self) -> None:
