@@ -99,6 +99,23 @@ def _note(comment: str, number: int) -> dict[str, str]:
 
 
 def read(raw: str) -> Source:
+    from harness_core import leak, shared_prose
+    from harness_core.leak.builtins import AGENTS
+
+    source = parse(raw)
+    visible = _NOTE.sub(lambda m: "\n" * m[0].count("\n"), raw)
+    if lines := sorted(set(shared_prose.lines(visible))):
+        where = ", ".join(f"line {line}" for line in lines)
+        raise Wrong(f"{where}: {shared_prose.MESSAGE} {shared_prose.FIX}")
+    if private := leak.Denylist.load_optional(paths.resolve().leak_denylist):
+        rules = leak.Ruleset.local(private, classes=AGENTS)
+        for hit in leak.scan_text(rules, visible).hits:
+            if hit.is_denylist:
+                raise Wrong(f"line {hit.line}: a private name in a shared rule. {shared_prose.FIX}")
+    return source
+
+
+def parse(raw: str) -> Source:
     lines = raw.rstrip().split("\n")
     if lines[-1].strip() != END:
         raise Wrong(f"it isn't whole, because its last line is not {END}")
