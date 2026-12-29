@@ -6,7 +6,7 @@ import shlex
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from contextlib import chdir, suppress
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -91,9 +91,8 @@ READY: tuple[Next, ...] = (
 )
 
 
-def _branch() -> tuple[str, str]:
+def _branch(here: Path) -> tuple[str, str]:
     with suppress(HarnessError, OSError):
-        here = Path.cwd()
         name = parity.read(here, "branch", "--show-current").decode()
         return threads.one_line(name), parity.read(here, "rev-parse", "HEAD").decode().strip()
     return "", ""
@@ -213,7 +212,10 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
     return answers
 
 
-def _outputs(opts: argparse.Namespace, texts: _Texts) -> tuple[str, str, list[str]]:
+type Outputs = tuple[str, str, list[str]]
+
+
+def _outputs(opts: argparse.Namespace, texts: _Texts) -> Outputs:
     word, colon, reason = opts.before.partition(":")
     if colon and word.strip().casefold() == board.NOTHING and not opts.now:
         why = texts(reason, "why it can't be shown", board.WIDTH)
@@ -255,10 +257,53 @@ def _question(state: Path, tip: str, people: str, named: str, now: float) -> str
     return f'You used {", ".join(found)}. What can a person who uses the program do or see now that they couldn’t before? Say it in their words with `harness desk say --people "…"{named}`. If only agents notice it, say "nothing".'
 
 
-def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+def _beside(opts: argparse.Namespace, state: Path, mine: Address, now: float, world: desk.World, unit: str, repos: list[Path], outputs: Outputs) -> Said:
+    own = None
+    with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
+        own = threads.own_worktree(mine[1])
+    others = {line.tip for line in world.lines if world.now(line.sender) != world.now(mine)}
+    picked: dict[Path, tuple[str, str]] = {}
+    dirty, broken = parity.apart(repos, parity.dirty_entries)
+    left = [f"{repo.name}/{name}" for repo, rows in dirty.items() for name, _ in rows]
+    for repo in dirty:
+        if not own or own[0] != repo.parent or not (repo / ".git").is_file():
+            continue
+        branch, tip = _branch(repo)
+        if not branch or not tip or tip in others:
+            continue
+        with suppress(HarnessError, OSError, ValueError):
+            made_here = own_changes.read_log(parity.ref_moves(repo, "HEAD")).made
+            if tip in made_here:
+                base, _, first = own_changes.began(repo, branch, tip)
+                if base and 0 < own[1] <= first:
+                    picked[repo] = branch, tip
+    note = f" Uncommitted, left out: {', '.join(path if path.isprintable() else repr(path) for path in left)}." if left else ""
+    names: dict[Path, str] = {}
+    for repo in picked:
+        suffix = f" · {repo.name}" if len(picked) > 1 else ""
+        names[repo] = desk.clean(threads.one_line(unit, max(1, _UNIT - len(suffix))) + suffix, "the unit", _UNIT)
+    if not picked or broken or len(set(names.values())) != len(picked):
+        where = " or ".join(repo.name for repo in repos)
+        raise desk.No("desk_no_commit", f"Nothing handed in. Run `harness desk say --ready` inside the repository you changed ({where}).{note}")
+    results: dict[str, Any] = {}
+    lines: dict[str, list[str]] = {}
+    for repo, head in picked.items():
+        child = argparse.Namespace(**(vars(opts) | {"unit": names[repo], "file": str(Path("..") / opts.file) if opts.file else ""}))
+        with chdir(repo):
+            answer, more = _say(child, state, mine, now, expected=head, outputs=outputs)
+        results[repo.name] = answer | {"branch": head[0], "tip": head[1]}
+        for line in more:
+            lines.setdefault(line, []).append(repo.name)
+    taken = ", ".join(f"{repo.name} {tip[:12]}" for repo, (_, tip) in picked.items())
+    details = [line if len(in_) == len(picked) else f"{', '.join(in_)}: {line}" for line, in_ in lines.items()]
+    return {"ok": True, "repositories": results, "uncommitted": left}, [f"Handed in {taken}.{note}", *details]
+
+
+def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, expected: tuple[str, str] | None = None, outputs: Outputs | None = None) -> Said:
     texts = _Texts()
     claims = _hand_in(opts, texts)
-    people, (before, comes, cut) = claims.pop("people"), _outputs(opts, texts)
+    outputs = outputs or _outputs(opts, texts)
+    people, (before, comes, cut) = claims.pop("people"), outputs
     asked, seen = claims["asked"], claims["seen"]
     unchecked, different = claims["not_done"], claims["different"]
     asks: dict[str, tuple[str, str]] = {}
@@ -299,7 +344,12 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     title, lead = _lead(state, world, mine, given)
     missing = not given and who_hears.missing_subject(world, mine)
     unit = unit or desk.clean(desk.unit_of(title) or mine[1], "the unit", _UNIT)
-    branch, tip = _branch() if text else ("", "")
+    here = Path.cwd()
+    branch, tip = _branch(here) if text else ("", "")
+    if expected and expected != (branch, tip):
+        raise desk.No("desk_moved", f"{here.name} changed while handing in. Check it and try again.")
+    if opts.ready and not tip and not (here / ".git").exists() and (repos := parity.members(here)):
+        return _beside(opts, state, mine, now, world, unit, repos, outputs)
     its = board.Shown(people, before, comes)
     added = _ADDED if before else "People will see why this change can't be shown."
     if not opts.ready and (people or comes):
@@ -742,7 +792,11 @@ def run(argv: Sequence[str]) -> int:
     )
     say.add_argument("text", nargs="?", default="", help="what holds now, in one sentence")
     say.add_argument(
-        "--ready", action="store_true", help="Hand in the work. Start the commit title with the ticket key to put the hand-in and review on that ticket."
+        "--ready",
+        action="store_true",
+        help="From the folder containing your repositories, hand in your commits once. If several have work, each repository name follows the unit. "
+        "Uncommitted changes stay out. If ownership is unclear, run this inside the repository you changed. "
+        "Start the commit title with the ticket key to put the hand-in and review on that ticket.",
     )
     say.add_argument("--unit", default="", help=f"if not the name of this thread (at most {_UNIT} letters)")
     for name, what in _CLAIMS.items():
