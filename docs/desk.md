@@ -116,7 +116,7 @@ Add `--json` for the time and fields separately, including the number hidden. Th
 
 ```sh
 harness desk                      # what lies there: first what is open, then the lines
-harness desk answer ID "Yes"      # whoever asked reads it at their next step, or gets a message if they rest
+harness desk answer ID "Yes"      # whoever asked reads it at their next step
 harness desk take UNIT ...        # dealt with. The next line of that unit comes back by itself
 harness desk take-over project    # you lead all of this project: said once
 harness desk take-over THREAD     # you lead in the place of that thread now
@@ -169,12 +169,8 @@ Between two steps you read by yourself what is new:
 
 A line is short there: what is ready, how it was read, and what is missing or different. What was asked for and seen stands in
 `harness desk`. What doesn't fit comes at the next step. A turn begins with ten lines at most, the gravest first, and the number of the
-others.
-
-**An answer comes by itself,** also to an agent that rests, so send nothing after `harness desk answer` or `harness desk go-on`. They print
-the call for a message only if the harness can't wake that agent itself, because its machine can't say how it is or its last turn ended with
-an error. If somebody has closed or stopped it, or if it waits for a person, there is none. If you answer with an ordinary message, whoever
-asked is reminded once to close it.
+others. `harness desk answer` prints the call that wakes an agent only if a message may wake it: not if somebody has closed or stopped it,
+and not if it waits for a person. If you answer with an ordinary message, whoever asked is reminded once to close it.
 
 **The number of a question works as soon as its message is with you.** T3 brings a message to another machine at once, and the desk follows when the machines meet, which takes minutes while one of
 them is busy. A number that isn't on the desk yet is looked up in the messages that agents have sent you within a day. The first one that names it counts, and T3 says who has sent it.
@@ -327,12 +323,9 @@ machines. That an account is full is said by `account-helper` itself, and that a
 **All that no lead hears of** a person sees with `harness desk` at a shell, on any machine, and answers it there. That is what
 nobody leads, and what can't wait and could not reach its lead for an hour.
 
-**When nobody works anywhere,** no hook starts a look. So each look says at its end when the next thing is due, as the time of the file
-`desk/alarm`, and the listener starts one then. It asks for that time every two seconds, and while nothing is due that is all. When it starts a
-look it sets the time to 0. If that still stands there after 5 minutes, the look was ended on the way, and it is made again. The listener also
-starts one when it begins, so after a restart what was due meanwhile comes at once.
-What is due and could not be done, for whatever reason, is tried again after 5 minutes. Other parts can ask for a look too:
-`neighbours.wakes_at(state, at)`. Only a sooner time takes the place of another one.
+**When nobody works anywhere,** no hook starts a look. So as long as something is still to come, one process sleeps on each
+machine until then and starts it. What is due and could not be done, for whatever reason, is tried again after 5 minutes. Other
+parts can ask for a look too: `stopped.look_again(state, key, at)`.
 
 **What it can't see or tell, it says** in `harness desk`, and to each lead once a day: that T3 can't be read, that
 `account-helper` is missing, or that no phone has shown the line yet. If a machine can't read its own desk or readings, what it said

@@ -33,9 +33,8 @@ Read the last day's job details with `harness handed --recent`.
   Reading the details as a successor also clears the earlier summary for you. A recap alone leaves it pending.
   A successful write and flush counts as delivery even when a pipe filters the output. A failed write or flush
   leaves those results unread.
-- **At work** you read it at your next step, each end once and all that came meanwhile together. It counts as read once that step has said
-  it, so if no step comes any more, you get it as a message. **If you rest,** you are woken by one message. What ends within two minutes after
-  that comes with the next one.
+- **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken
+  by one message. What ends within two minutes after that comes with the next one.
 - **A helper may end its turn while the command runs.** If its turn completed normally, the result starts another turn
   for it. A late notice alone never starts one. If the helper stopped, failed or disappeared, its lead gets the result once.
   A stopped lead is skipped. A lead whose turn failed has an hour to resume before the result goes up
@@ -80,11 +79,10 @@ rests and owes you an answer, and nothing will wake it, [you hear that once](des
 | --- | --- |
 | The work itself | A command is a service of the user's systemd. That one runs a last line however it ended, and the line first writes a file and then tells it. No process waits meanwhile |
 | The exchange | [The one that all machines have](neighbours.md) brings it to whoever handed it out. Between two machines at rest it took 4 seconds |
-| [The clock](desk.md#seen-from-outside) at whoever handed it out | As long as something is out, that machine asks every ten minutes, also directly over SSH. So it also holds if the other machine can't reach this one, if nobody works anywhere, or if T3 is broken there |
+| A clock at whoever handed it out | As long as something is out, that machine asks every ten minutes, also directly over SSH. So it also holds if the other machine can't reach this one, if nobody works anywhere, or if T3 is broken there |
 
-**Nothing of it needs T3, except to wake a thread that rests.** If T3 refuses the message, it is tried again after ten minutes. If T3 doesn't
-answer, nobody knows whether it has taken it. So until then no step says it either, and after ten minutes the inbox decides: what stands there
-has come, and the rest is said again.
+**Nothing of it needs T3, except to wake a thread that rests.** If T3 does not answer then, the end stays unread, it is tried
+again after ten minutes, and it is read at the next turn in any case.
 
 ## When T3 itself settles a thread
 
@@ -120,7 +118,7 @@ times, and none of about 200 others. Nobody has closed those. If one had somethi
 | A person or an agent stopped or settled the helper, its account ran out, or its thread is gone | The lead hears how the command ended. If no lead is known the result stays on the list |
 | Whoever handed it out waits for a person | They read it at their next step. T3 would take a message for the answer |
 | Somebody else leads in their place (`harness desk take-over`) | That one hears of all that was out by then. What the first one starts later is its own. What had come back to the first one in the last day is one line: "12 ended earlier … and that went to whoever led until now", with the names. Nobody is woken for it. The same holds for whoever is above |
-| A Mac | It has no systemd, so nothing can be handed to it, and that is said. It can hand out |
+| A Mac | It has no systemd, so nothing can be handed to it, and that is said. It can hand out. Its clock is a shell that sleeps, which is gone after a restart until somebody works there again |
 | The day of the update | An older harness leaves this part of the list alone and doesn't hand it on. Its own list then names "1 parts of what it says cannot be read here" until it is updated. `--on` such a machine is refused with "too old" |
 
 ## What it doesn't do
