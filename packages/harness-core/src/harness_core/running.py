@@ -98,28 +98,29 @@ def _committed(repo: Path, version: str) -> float:
 
 def asked(runs: Runs, commit: str, before: tuple[float, str], known: Row) -> tuple[tuple[float, str] | None, Row]:  # fmt: skip
     """What `since` says, and what is worth keeping of it. To compare the lines of a piece takes six questions to Git, and nearly always the
-    answer is the one of the version before. `known` is what was kept then."""
-    if known and _holds(runs, commit, known):
+    answer is the one of the version before. `known` is what was kept then. Where somebody has seen the work run, "not here" is no answer."""
+    if known and (known["said"] or not before[0]) and _holds(runs, commit, known):
         return known["said"] and (*known["said"],), known | {"version": runs.tip}
     said = since(runs, commit, before)
-    if not runs.tip or not (said[0] if said else not before[0]):
-        return said, {}
-    [full] = [""] if said else who_has.commits_of(runs.repo, [commit])
-    names = _changes(runs.repo, full, runs.tip)[1] if full else ()
     row: Row = {"version": runs.tip, "said": said}
-    if said or full:
-        row["files"] = [*map(os.fsdecode, names)] if len(names) <= _MANY else []
-    return said, row
+    if said or before[0] or not runs.tip:
+        return said, row if said and said[0] else {}
+    [full] = who_has.commits_of(runs.repo, [commit])
+    names = _changes(runs.repo, full, runs.tip)[1] if full else ()
+    if 0 < len(names) <= _MANY:
+        row["files"] = [*map(os.fsdecode, names)]
+    return None, row
 
 
 def _holds(runs: Runs, commit: str, known: Row) -> bool:
     """Whether that is true of the version that runs now as well. Work that ran does so until something is taken back. Work that was in no
-    version is in none as long as neither its commit has come nor anything in its files. Of a piece with too many files only its commit counts,
-    as for `_in`, and a commit that isn't here can only be asked for anew."""
+    version is in none as long as neither its commit has come nor anything in its files. Without files nobody can say that: what stands on
+    the line already was taken back and can come again, and of too many files fewer are left once the line has caught up."""
     if known["version"] == runs.tip:
         return True
-    came = _between(runs.repo, known["version"], runs.tip) if runs.tip and "files" in known else None  # fmt: skip
-    if not came:
+    if not runs.tip or not known["said"] and "files" not in known:
+        return False
+    if not (came := _between(runs.repo, known["version"], runs.tip)):
         return False
     if known["said"]:
         return came[0].isdisjoint(_back(runs.repo, runs.tip)[1])
