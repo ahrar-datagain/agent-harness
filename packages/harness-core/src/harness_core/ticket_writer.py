@@ -242,21 +242,27 @@ class Run:
             mine["again"] = True
         self.starts.hears(change)
         if change.get("via") == ticket_back.SCREEN and issue and name not in self.kept.get(_WORDS, {}):  # fmt: skip
-            heard[name] = change
+            heard[name] = {**change, "late": colophon_tickets.ticket_time(change["at"]) + _READS_S}  # fmt: skip
 
     def reads(self) -> None:
-        """Ask Colophon what people have written in the changes that were heard. What it doesn't show now it is asked again with the next look.
-        After an hour whoever works there hears that there is something."""
+        """Ask Colophon what people have written in the changes that were heard. What it doesn't show is asked for again, one of these with
+        each look, the one with the fewest tries first. After an hour whoever works there hears that there is something."""
         heard: Row = self.kept.get(_HEARD, {})
         if not heard:
             return
         words: Row = self.kept.setdefault(_WORDS, {})
-        for name, change in [*heard.items()]:
-            with suppress(*BROKEN):
-                late = self.now - colophon_tickets.ticket_time(change["at"]) > _READS_S
-                if said := ticket_back.heard(change, self.projects(), self.place.get("user", ""), late=late):  # fmt: skip
-                    words[name] = said
-                del heard[name]
+        for name, change in sorted(heard.items(), key=lambda one: one[1].get("tries", 0)):  # fmt: skip
+            late = self.now > change["late"]
+            try:
+                said = ticket_back.heard(change, self.projects(), self.place.get("user", ""), late=late)  # fmt: skip
+            except BROKEN as exc:
+                change["tries"] = change.get("tries", 0) + 1
+                if unreachable(exc) or change["tries"] > 1:
+                    break
+                continue
+            if said:
+                words[name] = said
+            del heard[name]
         self.save(_HEARD, _WORDS)
 
     def working(self, facts: Mapping[str, Facts]) -> dict[str, list[Address]]:
