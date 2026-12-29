@@ -1276,12 +1276,12 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
 
 
 def serve(argv: Sequence[str] = ()) -> int:
-    """The other end of `there` and of `in_time.ask`, started over ssh by a machine of the same owner. It doesn't read to the
-    end: whoever waits for the answer keeps the way open and says more."""
+    """The other end of `there` and of `in_time.ask`, started over ssh by a machine of the same owner."""
     from harness_core import in_time
 
     said: Row
     try:
+        # Not to the end: whoever waits for the answer keeps the way open and says more.
         line = in_time.Line(sys.stdin.fileno(), sys.stdout.fileno())
         ask = cast(Row, json.loads(line.hears() or ""))
         if ask["do"] in in_time.DOES:
