@@ -12,7 +12,7 @@ You can describe what you're working on before you hand it in. Give the sentence
 [`--ready`](desk.md#as-an-agent). It belongs to that commit. A later `--people` corrects the last title you handed in
 under that name, even after the change goes out. Give the same `--unit NAME` if you used one. Give new work a new name.
 
-If people notice no change, say `--people nothing`. A repair after a request for changes keeps the original title when
+If only agents notice a change, say `--people nothing`. A repair after a request for changes keeps the original title when
 you say that with `--ready`. To remove a title, say `--people nothing` on its own.
 
 A sentence has at most 160 letters. Keep private names out. If your project lists words of its own in `.harness.toml`,
@@ -24,6 +24,10 @@ our_words = ["reader", "hand-in"]
 ```
 
 ## Show what changed
+
+The [reviewer](readings.md#the-verdict) can replace the title and show up to four comparisons with it.
+Each compares what they saw in the two versions. A picture can show the change instead.
+If the reviewer writes `For people: nothing`, the change has no page. Without a valid new title, the writer's words stay.
 
 Keep the output from the old and new versions. Add both with the hand-in or to the same change afterwards.
 

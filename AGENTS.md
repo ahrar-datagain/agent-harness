@@ -91,7 +91,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - How finished work goes live by itself, and back if it is worse: [docs/live.md](docs/live.md)
 - How our own Colophon goes live after a merge, and what waits for a person there: [docs/colophon-live.md](docs/colophon-live.md)
 - What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
-- The board for people, its page and what may stand there: [docs/board.md](docs/board.md)
+- The sentences and examples people see on the project page: [docs/board.md](docs/board.md)
 - Passwords, keys and facts that a person gives once: [docs/vault.md](docs/vault.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 - Every commit on one machine for all, what it is called there and who may take it: [docs/commits.md](docs/commits.md)

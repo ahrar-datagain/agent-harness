@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 WORD: Final = "word"
 STUCK: Final = "stuck"
+NO_READER: Final = "No reader has begun for an hour."
 DONT: Final = "dont"
 PART: Final = "part"
 PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and the settings of T3"}
@@ -382,6 +383,8 @@ class World:
         if ask.kind in _STILL:
             return self._wanted(ask)
         line = self.newest.get((self.now(ask.sender), ask.unit))
+        if ask.kind == STUCK and ask.text == NO_READER and line:
+            return line.ready and ask.at >= line.at and not self.dealt(line) and line.tip not in self.verdicts
         if not line or not line.ready or not (end := self.dealt(line)):
             return True
         if self.mark(line.key).said not in (LIVE, LANDED):
