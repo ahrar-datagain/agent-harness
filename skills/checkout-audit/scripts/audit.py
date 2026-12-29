@@ -1,5 +1,3 @@
-"""Inspect a trusted Git root without fetching or modifying its refs or index."""
-
 import argparse
 import json
 import os
@@ -14,15 +12,10 @@ try:
     from harness_core.errors import HarnessError
     from harness_core.leak.repository import Repository, lines, oid, overlooked
 except ImportError:
-    raise SystemExit(
-        "Use the harness environment or the manual checks in references/git.md."
-    ) from None
+    raise SystemExit("Use the harness environment or the manual checks in references/git.md.") from None
 
 
-def local_git(
-    repo: Repository, *args: str, missing: bool = False, data: bytes = b""
-) -> bytes:
-    """Ask Git without a lock, so nothing is written into the checkout."""
+def local_git(repo: Repository, *args: str, missing: bool = False, data: bytes = b"") -> bytes:
     quiet = "--no-optional-locks", "-c", "core.fsmonitor=false"
     return repo.run(*quiet, *args, missing=missing, data=data)
 
@@ -70,9 +63,7 @@ def snapshot(repo: Repository) -> tuple[bytes, ...]:
     )
 
 
-def working_files(
-    raw: bytes, index: bytes
-) -> tuple[dict[str, str], dict[str, list[str]]]:
+def working_files(raw: bytes, index: bytes) -> tuple[dict[str, str], dict[str, list[str]]]:
     header: dict[str, str] = {}
     groups: dict[str, list[str]] = defaultdict(list)
     for record in raw.split(b"\0"):
@@ -104,7 +95,6 @@ def working_files(
 
 
 def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
-    """What only one side has. Merges are left out of the matching of patches, so somebody has to look at them."""
     span = f"{target}...{head}"
     history = local_git(repo, "rev-list", "--left-right", "--parents", span, "--")
     behind: dict[str, list[str]] = {}
@@ -123,9 +113,7 @@ def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
     for patch in patches.splitlines():
         if patch[:1] not in (b"=", b"+"):
             raise ValueError("unknown patch mark")
-        (equivalent if patch.startswith(b"=") else unique).append(
-            oid(patch[1:].decode("ascii"))
-        )
+        (equivalent if patch.startswith(b"=") else unique).append(oid(patch[1:].decode("ascii")))
     if set(merges + equivalent + unique) != ahead.keys() - both:
         raise ValueError("incomplete patch comparison")
     return {
@@ -137,9 +125,7 @@ def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
     }
 
 
-def inspect_checkout(
-    against: str | None = None, *, paths: bool = False
-) -> dict[str, Any]:
+def inspect_checkout(against: str | None = None, *, paths: bool = False) -> dict[str, Any]:
     if any(
         k in os.environ
         for k in (
@@ -178,11 +164,7 @@ def inspect_checkout(
     for block in worktrees.split(b"\0\0"):
         if not block:
             continue
-        fields = {
-            os.fsdecode(k): os.fsdecode(v)
-            for line in block.split(b"\0")
-            for k, _, v in [line.partition(b" ")]
-        }
+        fields = {os.fsdecode(k): os.fsdecode(v) for line in block.split(b"\0") for k, _, v in [line.partition(b" ")]}
         rev = fields.get("HEAD")
         if rev and rev.strip("0"):
             local.add(oid(rev))
@@ -214,9 +196,7 @@ def inspect_checkout(
         gaps.append("unreadable_names")
     stashes: list[bytes] = []
     if "refs/stash" in tips:
-        stashes = local_git(
-            repo, "reflog", "show", "--format=%H", "refs/stash"
-        ).splitlines()
+        stashes = local_git(repo, "reflog", "show", "--format=%H", "refs/stash").splitlines()
         if not stashes:
             gaps.append("stash_history_unavailable")
     result: dict[str, Any] = {
@@ -259,11 +239,9 @@ def inspect_checkout(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Inspect a trusted Git root without fetching or modifying its refs or index.")
     parser.add_argument("--against", help="exact cached refs/remotes/... target")
-    parser.add_argument(
-        "--paths", action="store_true", help="include private relative paths"
-    )
+    parser.add_argument("--paths", action="store_true", help="include private relative paths")
     args = parser.parse_args()
     try:
         result = inspect_checkout(args.against, paths=args.paths)

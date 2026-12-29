@@ -1,14 +1,3 @@
-"""Deterministic Tree-SHA Verification Receipts and flake history.
-
-Keys verification receipts by `(canonical_workspace, repo, git_tree_sha, targets_hash,
-files_digest, policy_hash)` in SQLite WAL so `harness verify-changed` and `harness land-check` can:
-- Reuse a fresh passing receipt in milliseconds when the exact verified tree and
-  policy have not changed.
-- Track flaky steps (same tree SHA both passing and failing) and repeated failures.
-- Emit machine-actionable remediation entries for high-confidence AST sensor blocks,
-  leak hits, and peer collisions.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -29,7 +18,6 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from urllib.parse import unquote
 
 from harness_core import (
-    files,
     fs,
     paths,
     radar,
@@ -49,10 +37,6 @@ MAX_STEP_HISTORY: Final = 10_000
 MAX_VISUAL_RECEIPTS: Final = 500
 _PRUNE_STRIDE: Final = 100
 _PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
-_UNKNOWN_PROVIDERS: Final[frozenset[str]] = frozenset(
-    {"", "unknown", "none", "null", "local", "default"}
-)
-
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS receipts(
   receipt_id TEXT PRIMARY KEY,
@@ -172,7 +156,6 @@ RULES: Final = {
 
 
 def put_rules_in(conn: sqlite3.Connection, rules: Mapping[str, str]) -> None:
-    """Give a store its rules, in the caller's transaction."""
     for name, rule in rules.items():
         # harness: allow-loop-io a fixed, short list of schema statements
         conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {rule}")
@@ -181,20 +164,8 @@ def put_rules_in(conn: sqlite3.Connection, rules: Mapping[str, str]) -> None:
 @contextmanager
 def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> Any:
     path = db_path(config, workspace)
-    if not write and not path.is_file():
-        yield None
-        return
-    if write:
-        files.ensure_private_dir(path.parent, base=config.state)
-    conn = files.open_sqlite(path, write=write, timeout=5.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA busy_timeout=5000")
+    with radar.workspace_store(config.state, path, _DDL, write=write) as conn:
         if write:
-            files.share_sqlite(conn)
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.executescript(_DDL)
-            conn.execute("BEGIN IMMEDIATE")
             has = {r["name"] for r in conn.execute("PRAGMA table_info(receipts)")}
             for column, kind in (
                 ("unselected_importers", "INTEGER"),
@@ -204,22 +175,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 if column not in has:
                     conn.execute(f"ALTER TABLE receipts ADD COLUMN {column} {kind}")
             put_rules_in(conn, RULES)
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
         yield conn
-        if write:
-            conn.execute("COMMIT")
-    except BaseException:
-        if write:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-        raise
-    finally:
-        conn.close()
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -227,8 +183,6 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _policy_hash(workspace: Path) -> str:
-    """The first line keeps these keys apart from those of older readers, which know no signed plans. A file that is refused is
-    another state than none, so what was proven with either isn't taken for the other."""
     ws = workspace.resolve()
     h = hashlib.sha256()
     h.update(b"mapped-inputs-v2\n")
@@ -264,7 +218,6 @@ def _files_digest(workspace: Path, sorted_targets: Sequence[str]) -> str:
 
 
 def _git_tree_sha_for_paths(repo: Path, repo_paths: Sequence[str]) -> str | None:
-    """Compute a deterministic git tree SHA for HEAD + working-tree target paths without touching .git/index."""
     if not (repo / ".git").exists():
         return None
     with fs.temporary_area("harness-idx-", recursive=True) as scratch:
@@ -272,8 +225,6 @@ def _git_tree_sha_for_paths(repo: Path, repo_paths: Sequence[str]) -> str | None
 
 
 def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str | None:
-    """What is gone is taken out before the rest goes in with `--replace`. So a tracked folder can become a file or a link, also
-    one to a folder, without a clash in the index or "beyond a symbolic link" errors."""
     env = offline()
     env["GIT_INDEX_FILE"] = str(index)
     env["GIT_OPTIONAL_LOCKS"] = "0"
@@ -319,12 +270,7 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
                 else:
                     removals.append(p)
             if removals:
-                rem_payload = (
-                    b"\0".join(
-                        p.encode("utf-8", errors="surrogateescape") for p in removals
-                    )
-                    + b"\0"
-                )
+                rem_payload = b"\0".join(p.encode("utf-8", errors="surrogateescape") for p in removals) + b"\0"
                 upd_rem = subprocess.run(
                     [
                         "git",
@@ -344,12 +290,7 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
                 if upd_rem.returncode != 0:
                     return None
             if additions:
-                add_payload = (
-                    b"\0".join(
-                        p.encode("utf-8", errors="surrogateescape") for p in additions
-                    )
-                    + b"\0"
-                )
+                add_payload = b"\0".join(p.encode("utf-8", errors="surrogateescape") for p in additions) + b"\0"
                 upd_add = subprocess.run(
                     [
                         "git",
@@ -387,7 +328,6 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
 
 
 def _git_object_id(repo: Path, ref: str, kind: str) -> str | None:
-    """The ID of the commit or tree a ref names here. A ref is never read as an option."""
     try:
         proc = subprocess.run(
             [
@@ -413,38 +353,29 @@ def _git_object_id(repo: Path, ref: str, kind: str) -> str | None:
 
 
 def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:
-    """Read the exact git tree SHA of a committed ref (e.g. a branch or worktree HEAD)."""
     return _git_object_id(repo, ref, "tree")
 
 
 def targets_hash_for(targets: Sequence[str]) -> str:
-    """Deterministic target-selection digest shared by verification receipts and landing checks."""
     sorted_targets = sorted(set(targets))
-    return _sha256_bytes(
-        json.dumps(sorted_targets, separators=(",", ":")).encode("utf-8")
-    )[:32]
+    return _sha256_bytes(json.dumps(sorted_targets, separators=(",", ":")).encode("utf-8"))[:32]
 
 
 def canonical_repo_key(repo: Path, workspace: Path) -> str:
-    """Return a stable repository identifier shared across root checkouts and linked worktrees."""
     return radar.repo_key(repo, workspace)
 
 
 _FOLDERS_ON_A_LINE: Final = 100_000
-"""So much of a command line the folders may take. Beyond it Git lists the whole repository instead."""
 
 
 def _tracked_under(repo: Path, folders: Collection[str]) -> list[str]:
-    """The tracked files in these folders of a repository, by one command. None where Git does not say. A folder's name is a
-    name: `[id]` is no pattern."""
     if not (repo / ".git").exists():
         return []
     fits = sum(len(os.fsencode(name)) + 1 for name in folders) <= _FOLDERS_ON_A_LINE
     asked = sorted(folders) if fits else ["."]
     try:
         listed = subprocess.run(
-            ["git", "-C", str(repo), "--literal-pathspecs", "ls-files", "-z", "--"]
-            + asked,
+            ["git", "-C", str(repo), "--literal-pathspecs", "ls-files", "-z", "--"] + asked,
             capture_output=True,
             timeout=10,
             env=offline(),
@@ -471,13 +402,6 @@ def _expand_target_paths(
     raw_targets: Sequence[str],
     repos: Sequence[Path],
 ) -> list[str]:
-    """Expand any directory target into its regular files (+ tracked git files) so git update-index never fails.
-
-    Git runs once for each repository that has a folder among them, however many folders
-    there are. The repositories are different stores, so that part grows with them.
-    Behind a link the files are those of the folder that it leads to, and the links are entries too. Tracked files count also if
-    they are gone, so that a deletion in the folder shows.
-    """
     ws = workspace.resolve()
     expanded: set[str] = set()
     folders: dict[Path, set[str]] = {}
@@ -487,17 +411,9 @@ def _expand_target_paths(
             continue
         full = (ws / clean).resolve(strict=False)
         if full.is_dir() and not full.is_symlink():
-            expanded.update(
-                link.relative_to(ws).as_posix()
-                for link in _places(ws, clean)[:-1]
-                if link.is_relative_to(ws)
-            )
+            expanded.update(link.relative_to(ws).as_posix() for link in _places(ws, clean)[:-1] if link.is_relative_to(ws))
             for root_dir, dirnames, filenames in os.walk(full):
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d != ".git" and not (Path(root_dir) / d).is_symlink()
-                ]
+                dirnames[:] = [d for d in dirnames if d != ".git" and not (Path(root_dir) / d).is_symlink()]
                 for fname in filenames:
                     fp = Path(root_dir) / fname
                     if fp.is_symlink():
@@ -508,9 +424,7 @@ def _expand_target_paths(
                         continue
             for repo in repos:
                 if full.is_relative_to(repo):
-                    folders.setdefault(repo, set()).add(
-                        full.relative_to(repo).as_posix()
-                    )
+                    folders.setdefault(repo, set()).add(full.relative_to(repo).as_posix())
         else:
             expanded.add(clean)
     for repo, under in folders.items():
@@ -520,19 +434,15 @@ def _expand_target_paths(
 
 
 def tree_subject(repo_trees: dict[str, str]) -> tuple[str, str]:
-    """Canonical identity of a nonempty member vector."""
     if len(repo_trees) == 1:
         return next(iter(repo_trees.items()))
-    return ",".join(sorted(repo_trees)), _sha256_bytes(
-        json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode()
-    )[:40]
+    return ",".join(sorted(repo_trees)), _sha256_bytes(json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode())[:40]
 
 
 def compute_tree_fingerprint(
     workspace: Path,
     targets: Sequence[str],
 ) -> TreeFingerprint:
-    """Compute the deterministic git-tree + files-digest + policy fingerprint for target paths."""
     ws = workspace.resolve()
     repos = _by_depth(radar.discover_repos(ws))
     sorted_targets = _expand_target_paths(ws, targets, repos)
@@ -574,7 +484,6 @@ def compute_tree_fingerprint(
 
 
 def _owner(full: Path, repos_by_depth: Sequence[Path]) -> Path | None:
-    """The repository this path lies in: the deepest one above it."""
     return next((repo for repo in repos_by_depth if full.is_relative_to(repo)), None)
 
 
@@ -583,11 +492,6 @@ def _by_depth(repos: Iterable[Path]) -> list[Path]:
 
 
 def _places(ws: Path, rel: str) -> list[Path]:
-    """Where a path of the workspace lies: every link on the way to it, and where it leads.
-
-    A link is an entry of the repository its own name lies in, wherever it leads. A
-    commit there can replace it, and no tree of the other repository has it.
-    """
     at = Path(os.path.normpath(ws / rel))
     found: list[Path] = []
     while True:
@@ -600,10 +504,6 @@ def _places(ws: Path, rel: str) -> list[Path]:
 
 
 def paths_given(workspace: Path, raw: str) -> set[str]:
-    """One path as a review records it: where it leads, and every link on the way to it.
-
-    Empty for a path outside the workspace.
-    """
     ws = workspace.resolve()
     leads_to = radar.normalize_claim_path(ws, raw)
     if leads_to is None:
@@ -616,20 +516,13 @@ def paths_given(workspace: Path, raw: str) -> set[str]:
 
 
 def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list[str]]:
-    """These files by the key of the repository each lies in now. Git is asked nothing.
-
-    A file in no repository is under "", and so is a folder that holds one. A file with a link in its path lies in the repository of
-    each link and where it leads."""
     ws = workspace.resolve()
     root = str(ws)
-    keys = {
-        str(repo): canonical_repo_key(repo, ws) for repo in radar.discover_repos(ws)
-    }
+    keys = {str(repo): canonical_repo_key(repo, ws) for repo in radar.discover_repos(ws)}
     above_a_repository = {str(up) for repo in keys for up in Path(repo).parents}
 
     @functools.cache
     def owner_of(at: str) -> str:
-        """The repository this path lies in: the nearest one above it. Empty for none."""
         if at in keys:
             return at
         up = os.path.dirname(at)
@@ -637,7 +530,6 @@ def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list
 
     @functools.cache
     def links_to(at: str) -> tuple[str, ...]:
-        """Each link among the folders down to a path and the path itself."""
         up = os.path.dirname(at)
         before = () if at == root or up == at else links_to(up)
         return (*before, at) if os.path.islink(at) else before
@@ -660,42 +552,30 @@ def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list
     return by_repo
 
 
-# Everything recorded before the first row that still has days left, or everything.
 _PAST_ITS_DAYS: Final = """DELETE FROM {0} WHERE rowid < COALESCE(
   (SELECT rowid FROM {0} WHERE created_at >= ? ORDER BY rowid LIMIT 1),
   9223372036854775807)"""
 
 
 def _prune_conn(conn: sqlite3.Connection, *, now: int) -> None:
-    """Remove the runs that are past their days, oldest recorded first.
-
-    A run is judged in the order it was recorded, so it goes in that
-    order too: none goes while one recorded before it stays. After the clock has stepped
-    back, a failure carries an earlier time than the pass before it.
-    Removed by its time it would go first, and that pass would count again. A row whose
-    time does not fit its place is therefore kept longer, never less long.
-    """
     cutoff = now - RETENTION_DAYS * 86_400
     conn.execute(_PAST_ITS_DAYS.format("receipts"), (cutoff,))
     conn.execute("DELETE FROM step_history WHERE created_at < ?", (cutoff,))
     r_cnt = int(conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0])
     if r_cnt > MAX_RECEIPTS:
         conn.execute(
-            "DELETE FROM receipts WHERE rowid IN "
-            "(SELECT rowid FROM receipts ORDER BY rowid LIMIT ?)",
+            "DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts ORDER BY rowid LIMIT ?)",
             (r_cnt - MAX_RECEIPTS,),
         )
     s_cnt = int(conn.execute("SELECT COUNT(*) FROM step_history").fetchone()[0])
     if s_cnt > MAX_STEP_HISTORY:
         conn.execute(
-            "DELETE FROM step_history WHERE id IN "
-            "(SELECT id FROM step_history ORDER BY id ASC LIMIT ?)",
+            "DELETE FROM step_history WHERE id IN (SELECT id FROM step_history ORDER BY id ASC LIMIT ?)",
             (s_cnt - MAX_STEP_HISTORY,),
         )
 
 
 def _proof_fields(row: sqlite3.Row) -> dict[str, Any]:
-    """Older versions leave the column out, even if an upgrade has added it already."""
     if "proof_plan_json" not in row.keys() or row["proof_plan_json"] is None:
         return {"proof_plan": None}
     try:
@@ -708,7 +588,6 @@ def _proof_fields(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _stored_plan(plan: dict[str, Any]) -> dict[str, Any]:
-    """Only live diagnostics may name unrelated files. Also hide pre-upgrade samples."""
     if plan.get("scope") in ("local", "moved", "unknown") and "reason" not in plan:
         return plan | {"paths": [".harness.toml"] if plan.get("settings_issue") else []}
     return plan
@@ -743,9 +622,7 @@ def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
         "files_digest": str(row["files_digest"]),
         "policy_hash": str(row["policy_hash"]),
         "run_tests": bool(row["run_tests"]),
-        "unselected_importers": row["unselected_importers"]
-        if "unselected_importers" in row.keys()
-        else None,
+        "unselected_importers": row["unselected_importers"] if "unselected_importers" in row.keys() else None,
         "ok": bool(row["ok"]),
         "targets": _loads_list(row["targets_json"]),
         "sensor_findings": _loads_list(row["sensor_findings_json"]),
@@ -775,20 +652,13 @@ def save_receipt(
     failed_in: Collection[str] = (),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Persist a verification attempt and step history in one SQLite transaction. The fingerprint can come again, but each run
-    is a new attempt. One that came to no end, by a timeout or a missing runner, stays on the receipt and teaches nothing about
-    flaky tests. Receipts without steps are cleared by their own number, or they would grow for ever."""
     ts = int(time.time()) if now is None else now
     receipt_id = "rcpt-" + secrets.token_hex(8)
     targets_json = json.dumps(list(targets), separators=(",", ":"))
     sensors_json = json.dumps(list(sensor_findings), separators=(",", ":"))
     steps_json = json.dumps(list(steps), separators=(",", ":"))
     if not proof_plan or proof_plan.get("version") != 1:
-        proof_plan = (
-            {"version": 1, "scope": "untested"}
-            if ok and not run_tests
-            else {"version": 1, "reason": "unknown"}
-        )
+        proof_plan = {"version": 1, "scope": "untested"} if ok and not run_tests else {"version": 1, "reason": "unknown"}
     if failed_in:
         proof_plan = proof_plan | {"failed_in": sorted(failed_in)}
     plan_json = json.dumps(_stored_plan(proof_plan), separators=(",", ":"))
@@ -834,9 +704,7 @@ def save_receipt(
                     ts,
                     unselected_importers,
                     plan_json,
-                    json.dumps(fingerprint.repo_trees)
-                    if len(fingerprint.repo_trees) > 1
-                    else None,
+                    json.dumps(fingerprint.repo_trees) if len(fingerprint.repo_trees) > 1 else None,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -862,19 +730,15 @@ def save_receipt(
             rc_id = int(rc_row[0]) if (rc_row and rc_row[0] is not None) else 0
             if rc_id > 0 and (rc_id % _PRUNE_STRIDE == 0):
                 _prune_conn(conn, now=ts)
-        row = conn.execute(
-            "SELECT * FROM receipts WHERE receipt_id = ?", (receipt_id,)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM receipts WHERE receipt_id = ?", (receipt_id,)).fetchone()
         assert row is not None
         return _row_to_receipt(row)
 
 
-# The steps that run tests.
 _TESTERS: Final = frozenset({"pytest-mapped", "node-test"})
 
 
 def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
-    """Return True iff the receipt recorded at least one executed passing test step."""
     if rec.get("ok") is False or not rec.get("run_tests"):
         return False
     steps = cast(list[Any], rec.get("steps") or [])
@@ -890,9 +754,7 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
             continue
         if step.get("ok") is not True:
             return False
-        if name in _TESTERS and (
-            step.get("status") != "passed" or not step.get("plan_hash")
-        ):
+        if name in _TESTERS and (step.get("status") != "passed" or not step.get("plan_hash")):
             return False
         tested = True
     return tested
@@ -907,17 +769,6 @@ def receipt_refusal(
     tree_only: bool = False,
     local_steps: TreeFingerprint | None = None,
 ) -> str:
-    """Why a passing verification receipt does not count under today's settings. Empty when it counts.
-
-    A run with tests must have executed them, and the tests and the runner that today's
-    settings require for its paths must be the ones it ran. A run without tests counts
-    only where tests are not asked for. The strict lookups ask here: they decide which
-    run a new one may reuse. Whether a receipt is proof at a close is the proof
-    matcher's answer (`verify.proof_refusals`), which also reads what the run recorded
-    of its tree.
-    By now Git may be able to read a tree that it couldn't read then, so a new run can be worth more. A file outside the run may
-    lower the grade, but never turns off the check against the tests that are required now.
-    """
     if not rec["run_tests"]:
         return "no_executed_tests" if require_tests else ""
     if not receipt_has_executed_tests(rec):
@@ -936,17 +787,11 @@ def receipt_refusal(
     if not verify_plan.matches(rec["steps"], expected):
         return "test_plan_changed"
     if plan.get("scope") == "unbound":
-        if (
-            expected
-            and local_steps
-            and proof_plan.local_steps_match(workspace, rec, expected, local_steps)
-        ):
+        if expected and local_steps and proof_plan.local_steps_match(workspace, rec, expected, local_steps):
             return ""
         return proof_plan.UNBOUND
     if plan.get("members"):
-        answer = verify.proof_refusals(workspace, [(rec, True)])[
-            rec["receipt_id"], True
-        ]
+        answer = verify.proof_refusals(workspace, [(rec, True)])[rec["receipt_id"], True]
         return "" if answer == proof_plan.LOCAL else answer
 
     return ""
@@ -963,12 +808,6 @@ def lookup_fresh_receipt(
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
 ) -> dict[str, Any] | None:
-    """Return the latest receipt for this exact fingerprint iff it is fresh, passing, and satisfies `require_tests`.
-
-    Always selects the latest attempt across ALL modes first (never filtering on `ok = 1` or `run_tests = 1`
-    in SQL) so a newer failure — even from a `--no-tests` run — strictly invalidates any earlier passing receipt.
-    Local steps can answer what ran in this checkout. They cannot establish proof of the tree.
-    """
     ts = int(time.time()) if now is None else now
     cutoff = ts - max(0, max_age_s)
     with open_db(config, workspace, write=False) as conn:
@@ -1010,13 +849,11 @@ def lookup_fresh_receipt(
 
 
 def _above(path: str) -> list[str]:
-    """Every folder above this path, in the workspace's own form for a path."""
     parts = path.split("/")
     return ["/".join(parts[:depth]) for depth in range(1, len(parts))]
 
 
 def _stored(row: sqlite3.Row, column: str, kind: type[Any]) -> Any:
-    """What a run's row holds as JSON of this kind. None where it is absent or cannot be read."""
     try:
         found = json.loads(row[column] or "null") if column in row.keys() else None
     except ValueError, RecursionError:
@@ -1025,52 +862,23 @@ def _stored(row: sqlite3.Row, column: str, kind: type[Any]) -> Any:
 
 
 def _trees_of(row: sqlite3.Row) -> dict[str, str]:
-    """The tree of each repository a run was given files of, and the one name for all of them.
-
-    An older build kept those of several repositories in the plan of the run alone.
-    """
     trees = _stored(row, "trees_json", dict)
     if trees is None:
         plan: dict[str, Any] = _stored(row, "proof_plan_json", dict) or {}
         members: Any = plan.get("members")
         read = cast("list[Any]", members if isinstance(members, list) else [])
         kept = [cast("dict[str, Any]", one) for one in read if isinstance(one, dict)]
-        trees = {
-            str(one["repo"]): str(one["tree"])
-            for one in kept
-            if {"repo", "tree"} <= one.keys()
-        }
+        trees = {str(one["repo"]): str(one["tree"]) for one in kept if {"repo", "tree"} <= one.keys()}
     return {row["repo"]: row["tree_sha"], **trees}
 
 
-def _failed_later(
-    conn: sqlite3.Connection, workspace: Path, rows: Sequence[sqlite3.Row]
-) -> dict[str, str]:
-    """For each of these runs, the newest failed run that cancels it. A run that none cancels is absent.
-
-    A failure cancels every run recorded before it on the same tree of a repository
-    that was given one of the same files there, whatever the settings were when it ran.
-    A folder is every file under it. From then on the earlier run is no proof, whatever
-    was recorded after the failure: only a newer run can be. "Before" is the order the
-    store recorded the runs in, never the clock. A failure whose paths cannot be read
-    can have been given any of them, so it cancels every earlier run on its tree. One of
-    several repositories whose trees an older build did not keep can have been on any
-    tree, so it cancels every earlier run that shares a path with it.
-
-    `rows` are whole rows with their `rowid` as `n`. One statement, however many runs,
-    failures or files there are.
-    A store that no version with the newer columns has written to is read as it is. A run of several repositories has one name
-    for all of them, and under that one every file counts.
-    """
+def _failed_later(conn: sqlite3.Connection, workspace: Path, rows: Sequence[sqlite3.Row]) -> dict[str, str]:
     if not rows:
         return {}
     trees = "f.trees_json" if "trees_json" in rows[0].keys() else "NULL"
     plans = "f.proof_plan_json" if "proof_plan_json" in rows[0].keys() else "NULL"
     older = f"({trees} IS NULL AND instr(f.repo, ',') > 0)"
-    ours: list[tuple[int, str, dict[str, str], list[str]]] = [
-        (r["n"], r["receipt_id"], _trees_of(r), _stored(r, "targets_json", list) or [])
-        for r in rows
-    ]
+    ours: list[tuple[int, str, dict[str, str], list[str]]] = [(r["n"], r["receipt_id"], _trees_of(r), _stored(r, "targets_json", list) or []) for r in rows]
     asked = {pair for _, _, held, _ in ours for pair in held.items()}
     failures = conn.execute(
         f"""SELECT f.rowid AS n, f.receipt_id, f.repo, f.tree_sha, f.targets_json,
@@ -1091,12 +899,10 @@ def _failed_later(
 
     @functools.cache
     def shared(path: str) -> list[str]:
-        """Our paths that are this one, lie under it, or are a folder above it."""
         return [*named.intersection((path, *_above(path))), *below.get(path, ())]
 
     @functools.cache
     def one_repository(name: str) -> bool:
-        """Whether this is the name of one repository. A comma in it does not say."""
         repos = radar.discover_repos(workspace)
         return name in {canonical_repo_key(repo, workspace) for repo in repos}
 
@@ -1111,19 +917,11 @@ def _failed_later(
         if not pairs:
             continue
         paths_given = _stored(failed, "targets_json", list)
-        for mine in (
-            named
-            if paths_given is None
-            else {mine for path in paths_given for mine in shared(path)}
-        ):
+        for mine in named if paths_given is None else {mine for path in paths_given for mine in shared(path)}:
             newest.update(((repo, tree, mine), said) for repo, tree in pairs)
     if not newest:
         return {}
-    lies_in = (
-        files_by_repository(workspace, sorted(named))
-        if any(len(held) > 1 for _, _, held, _ in ours)
-        else {}
-    )
+    lies_in = files_by_repository(workspace, sorted(named)) if any(len(held) > 1 for _, _, held, _ in ours) else {}
     cancelled: dict[str, str] = {}
     for n, receipt_id, held, given in ours:
         whole = next(iter(held))
@@ -1131,11 +929,7 @@ def _failed_later(
             (
                 newest.get((repo, tree, path), (0, ""))
                 for repo, tree in held.items()
-                for path in (
-                    given
-                    if repo == whole
-                    else set(given).intersection(lies_in.get(repo, ()))
-                )
+                for path in (given if repo == whole else set(given).intersection(lies_in.get(repo, ())))
             ),
             default=(0, ""),
         )
@@ -1149,12 +943,7 @@ def latest_passing_ts(
     workspace: Path,
     thread_id: str | radar.Actor,
 ) -> int:
-    """Latest passing timestamp across co-present IDs. Accept legacy string callers."""
-    owners = (
-        radar.actor_ids(thread_id)
-        if isinstance(thread_id, radar.Actor)
-        else radar.owner_ids(thread_id)
-    )
+    owners = radar.actor_ids(thread_id) if isinstance(thread_id, radar.Actor) else radar.owner_ids(thread_id)
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return 0
@@ -1185,7 +974,6 @@ def record_step_attempt(
     duration_ms: float = 0.0,
     now: int | None = None,
 ) -> None:
-    """Append a single step execution attempt to `step_history` (e.g. initial failure before flaky retry)."""
     ts = int(time.time()) if now is None else now
     try:
         with open_db(config, workspace, write=True) as conn:
@@ -1215,7 +1003,6 @@ def flaky_summary(
     days: int = 14,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Detect flaky steps (same tree SHA pass+fail OR alternating consecutive pass/fail) and repeated failures."""
     ts = int(time.time()) if now is None else now
     cutoff = ts - max(1, days) * 86_400
     empty: dict[str, Any] = {"flaky_steps": [], "repeated_failures": []}
@@ -1320,158 +1107,8 @@ def known_flaky_steps(
     days: int = 14,
     now: int | None = None,
 ) -> set[tuple[str, str, str]]:
-    """Return `(repo, step_name, targets_hash)` keys currently identified as flaky in recent history."""
     summary = flaky_summary(config, workspace, days=days, now=now)
-    return {
-        (str(item["repo"]), str(item["step"]), str(item.get("targets_hash", "")))
-        for item in cast(list[dict[str, Any]], summary.get("flaky_steps", []))
-    }
-
-
-_SINGLE_FAMILY_PROVIDERS: Final[dict[str, str]] = {
-    "antigravity": "google",
-    "agy": "google",
-    "gemini": "google",
-    "google": "google",
-    "codex": "openai",
-    "openai": "openai",
-    "claudeagent": "anthropic",
-    "claude": "anthropic",
-    "claude-code": "anthropic",
-    "claude_code": "anthropic",
-    "anthropic": "anthropic",
-}
-_MULTI_MODEL_HOST_TOKENS: Final[tuple[str, ...]] = (
-    "copilot",
-    "fusion",
-    "openrouter",
-    "router",
-    "aggregator",
-)
-_MODEL_FAMILY_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
-    (
-        re.compile(
-            r"(?:claude|anthropic|mythos)|(?:^|[^a-z])(opus|sonnet|haiku|fable)(?:$|[^a-z])"
-        ),
-        "anthropic",
-    ),
-    (
-        re.compile(
-            r"(?:chatgpt|openai|codex)|(?:^|[^a-z])(gpt|astra)(?:$|[^a-z])|(?:^|[^a-z0-9])(o1|o3|o4|o5)(?:$|[^a-z0-9])"
-        ),
-        "openai",
-    ),
-    (
-        re.compile(
-            r"(?:gemini)|(?:^|[^a-z])(google|neon|carbon|helium|hydrogen)(?:$|[^a-z])"
-        ),
-        "google",
-    ),
-)
-_TWO_VENDOR_HOSTS: Final[dict[str, frozenset[str]]] = {
-    "antigravity": frozenset({"google", "anthropic"}),
-    "agy": frozenset({"google", "anthropic"}),
-}
-"""Only a known model of a vendor says which family a record there has. Without one it is unknown."""
-
-
-def _infer_families_from_model(model: str) -> frozenset[str]:
-    """Return all recognizable model families present in `model` (handles concatenated, digits, and `/` prefixes)."""
-    low = model.strip().lower()
-    if not low:
-        return frozenset()
-    matched: set[str] = set()
-    for pat, fam in _MODEL_FAMILY_PATTERNS:
-        if pat.search(low):
-            matched.add(fam)
-    return frozenset(matched)
-
-
-def _host_vendors(provider: str) -> frozenset[str] | None:
-    """The vendors a recognised host offers. None for a blank, unlisted or routing host."""
-    p = provider.strip().lower()
-    if p in _UNKNOWN_PROVIDERS or any(tok in p for tok in _MULTI_MODEL_HOST_TOKENS):
-        return None
-    family = _SINGLE_FAMILY_PROVIDERS.get(p)
-    if family is None:
-        return None
-    return _TWO_VENDOR_HOSTS.get(p, frozenset({family}))
-
-
-def resolve_model_families(
-    provider: str,
-    *,
-    model: str = "",
-    observed_families: Sequence[str] = (),
-) -> frozenset[str] | None:
-    """Resolve verified underlying model family set for independence checks.
-
-    Separates execution host from underlying model family:
-    - A host of one vendor (`gemini`/`google` -> `google`, `codex`/`openai` -> `openai`,
-      `claudeAgent`/`claude` -> `anthropic`) resolves to that family unless `model`
-      names a different or ambiguous one.
-    - A host of two vendors (`antigravity`/`agy`: Google and Anthropic) resolves only from
-      the model: a recognised model of a vendor it offers gives that vendor's family. An
-      empty, unknown or unrecognised model, or a model of a vendor it does not offer
-      (`gpt-*`), is `None`. The family is never taken from the host's name there.
-    - Multi-model routers (`acpRegistry_github_copilot`, Copilot `default` / Fusion) and unlisted
-      or unknown providers return `None` (advisory only) unless trusted run provenance explicitly
-      supplies `observed_families` containing only verified families.
-    """
-    if observed_families:
-        resolved: set[str] = set()
-        for raw_f in observed_families:
-            key = str(raw_f).strip().lower()
-            fam = _SINGLE_FAMILY_PROVIDERS.get(key)
-            if fam is None:
-                return None
-            resolved.add(fam)
-        return frozenset(resolved) if resolved else None
-
-    offered = _host_vendors(provider)
-    if offered is None:
-        return None
-    m = model.strip().lower()
-    if m in {"default", "auto"} or any(tok in m for tok in _MULTI_MODEL_HOST_TOKENS):
-        return None
-    named = _infer_families_from_model(m)
-    if len(offered) > 1:
-        return named if len(named) == 1 and named <= offered else None
-    return offered if named <= offered else None
-
-
-def is_known_provider(name: str) -> bool:
-    """Return True iff `name` is a recognised host (never blank/unknown/unlisted/multi-model router).
-
-    Its family can still depend on the model: see `resolve_model_families`.
-    """
-    return _host_vendors(name) is not None
-
-
-def is_cross_provider_pair(
-    author_provider: str,
-    reviewer_provider: str,
-    *,
-    author_model: str = "",
-    reviewer_model: str = "",
-    author_families: Sequence[str] = (),
-    reviewer_families: Sequence[str] = (),
-) -> bool:
-    """True strictly when BOTH sides resolve to verified, disjoint model families.
-
-    Rejects unknown/blank providers, unlisted providers, same-family aliases (e.g. `claude` vs
-    `claudeAgent`), and multi-model hosts (`acpRegistry_github_copilot`, Copilot `default`/Fusion)
-    unless trusted provenance proves strictly disjoint underlying model families.
-    """
-    af = resolve_model_families(
-        author_provider, model=author_model, observed_families=author_families
-    )
-    rf = resolve_model_families(
-        reviewer_provider, model=reviewer_model, observed_families=reviewer_families
-    )
-    if af is None or rf is None or not af or not rf:
-        return False
-    return af.isdisjoint(rf)
+    return {(str(item["repo"]), str(item["step"]), str(item.get("targets_hash", ""))) for item in cast(list[dict[str, Any]], summary.get("flaky_steps", []))}
 
 
 # harness: commands-about run
@@ -1484,14 +1121,9 @@ def format_actionable_failures(
     conflicts: Sequence[str] = (),
     visual_issues: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Build structured, machine-actionable remediation entries with exact file:line and fix commands."""
     items: list[dict[str, Any]] = []
     for col in collisions:
-        peers = [
-            str(p.get("thread_id", ""))
-            for p in cast(list[dict[str, Any]], col.get("peers", []))
-            if p.get("thread_id")
-        ]
+        peers = [str(p.get("thread_id", "")) for p in cast(list[dict[str, Any]], col.get("peers", [])) if p.get("thread_id")]
         items.append(
             {
                 "category": "collision",
@@ -1615,7 +1247,6 @@ _VIEWPORT_DIM_RE: Final = re.compile(r"^(\d{3,4})x(\d{3,4})$")
 
 
 def png_size(data: bytes) -> tuple[int, int] | None:
-    """Width and height out of the head of a PNG, or None for any other file."""
     if data[:8] != _PNG_SIGNATURE or data[12:16] != b"IHDR" or len(data) < 24:
         return None
     return int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
@@ -1630,13 +1261,8 @@ def fold_dims_match_viewport(width: int, height: int, viewport: str) -> bool:
 
 
 def pictures_gone(captures: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Which pictures of a receipt aren't on this disk any more, in words."""
     shots = [(c["route"], str(s["path"])) for c in captures for s in c["screenshots"]]
-    return [
-        f"The picture of {route} isn't there any more: {path}."
-        for route, path in shots
-        if not Path(path).is_file()
-    ]
+    return [f"The picture of {route} isn't there any more: {path}." for route, path in shots if not Path(path).is_file()]
 
 
 def _prune_visual_receipts(
@@ -1657,9 +1283,7 @@ def _prune_visual_receipts(
         )
     }
     if stale_ids:
-        _remove_artifacts(
-            config, visual_proof_dir(config, workspace), stale_ids, "vis-"
-        )
+        _remove_artifacts(config, visual_proof_dir(config, workspace), stale_ids, "vis-")
         conn.execute(
             "DELETE FROM visual_receipts WHERE visual_id IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(stale_ids)),),
@@ -1680,8 +1304,6 @@ def save_visual_receipt(
     author_provider: str,
     now: int,
 ) -> dict[str, Any]:
-    """Keep the pictures of the changed pages for this tree. The table still has the columns for a verdict on them, because an
-    older release that somebody goes back to makes an index of them."""
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         added = conn.execute(
@@ -1722,7 +1344,6 @@ def latest_visual_receipt(
     tree_sha: str = "",
     visual_id: str = "",
 ) -> dict[str, Any] | None:
-    """Return the most recent visual receipt matching `visual_id`, `(repo, tree_sha)`, or workspace."""
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return None
@@ -1764,9 +1385,6 @@ def latest_visual_receipt(
 
 
 def dynamic_template_matches(template: str, concrete: str) -> bool:
-    """True if concrete path `concrete` matches a Next.js dynamic route template like `/orders/[id]` or `/docs/[...slug]`. Up to
-    two rounds of percent-encoding are taken off, so neither `/accounts/%5Bid%5D` nor `%255Bid%255D` gets past: a real route
-    never has such brackets. `[[...slug]]` also fits nothing at all, and `[...slug]` needs one part at least."""
     t_norm = _normalize_visual_route(template)
     decoded = concrete
     for _ in range(2):
@@ -1812,13 +1430,10 @@ def lookup_fresh_visual_receipt(
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """The newest pictures of this tree if they show every page that is asked for, and else what is missing."""
     ts = int(time.time()) if now is None else now
     rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
     if rec is None:
-        return None, [
-            f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."
-        ]
+        return None, [f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."]
     receipt = f"Visual receipt {rec['visual_id']}"
     reasons: list[str] = []
     if ts - rec["created_at"] > max_age_s:
@@ -1842,26 +1457,13 @@ def lookup_fresh_visual_receipt(
             continue
         missing["sizes"] += [f"{route}@{size}" for size in sizes if size not in at]
         if route in specs:
-            missing["specs"] += [
-                f"{route}@{size}"
-                for size in sizes or sorted(at)
-                if size in at and "spec" not in at[size]
-            ]
-    for template in sorted(
-        {_normalize_visual_route(r) for r in required_dynamic_routes}
-    ):
-        there = {
-            size
-            for route, at in shown.items()
-            if dynamic_template_matches(template, route)
-            for size in at
-        }
+            missing["specs"] += [f"{route}@{size}" for size in sizes or sorted(at) if size in at and "spec" not in at[size]]
+    for template in sorted({_normalize_visual_route(r) for r in required_dynamic_routes}):
+        there = {size for route, at in shown.items() if dynamic_template_matches(template, route) for size in at}
         if not there:
             missing["routes"].append(template)
             continue
-        missing["sizes"] += [
-            f"{template}@{size}" for size in sizes if size not in there
-        ]
+        missing["sizes"] += [f"{template}@{size}" for size in sizes if size not in there]
     for what, said in (
         ("routes", "does not cover required route(s)"),
         ("sizes", "is missing required viewport capture(s)"),
@@ -1876,22 +1478,16 @@ def lookup_fresh_visual_receipt(
 
 
 def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result | None:
-    """Some old receipts point at a link. That link and what it leads to stay, and the record that has run out can still be
-    retired."""
     if not name.startswith(prefix) or "/" in name or "\\" in name or ".." in name:
         raise HarnessError("receipt_artifact_invalid")
     try:
         return area.info(name, directory=True)
     except HarnessError as exc:
-        warnings.warn(
-            f"Protected receipt directory {name!r} ({exc.code})", stacklevel=2
-        )
+        warnings.warn(f"Protected receipt directory {name!r} ({exc.code})", stacklevel=2)
         return None
 
 
-def _remove_artifacts(
-    config: paths.HarnessPaths, root: Path, stale_ids: set[str], prefix: str
-) -> None:
+def _remove_artifacts(config: paths.HarnessPaths, root: Path, stale_ids: set[str], prefix: str) -> None:
     if not os.path.lexists(root):
         return
     with fs.SafeDir.open(root, root=config.state) as area:
@@ -1908,7 +1504,6 @@ def save_walk(
     *,
     row: int | None = None,
 ) -> int:
-    """Record one walk sent to Colophon, before it is sent, and again in the same ``row`` once proven."""
     with open_db(config, workspace, write=True) as conn:
         return conn.execute(
             "INSERT INTO walks(id, subject, walk_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE"
@@ -1919,15 +1514,11 @@ def save_walk(
 
 
 def forget_walk(config: paths.HarnessPaths, workspace: Path, row: int) -> None:
-    """Drop the record of a walk that was never sent."""
     with open_db(config, workspace, write=True) as conn:
         conn.execute("DELETE FROM walks WHERE id = ?", (row,))
 
 
-def latest_walk(
-    config: paths.HarnessPaths, workspace: Path, subject: str
-) -> dict[str, Any] | None:
-    """The last walk recorded for this subject. A store from before walks were recorded has none."""
+def latest_walk(config: paths.HarnessPaths, workspace: Path, subject: str) -> dict[str, Any] | None:
     with open_db(config, workspace) as conn:
         if conn is None:
             return None
@@ -1949,7 +1540,6 @@ def walk_builds(
     site: str,
     version: str,
 ) -> set[tuple[str, str]]:
-    """All builds previously declared for these exact bytes, even across a retry without --ran."""
     with open_db(config, workspace) as conn:
         if conn is None:
             return set()
@@ -1972,7 +1562,6 @@ def walk_pins(
     site: str,
     version: str,
 ) -> dict[tuple[str, str], dict[str, tuple[bool, int]]]:
-    """Each pin used for a site and outcome, whether it showed this version, and its first ticket revision."""
     found: dict[tuple[str, str], dict[str, tuple[bool, int]]] = {}
     with open_db(config, workspace) as conn:
         if conn is not None:
@@ -1990,10 +1579,7 @@ def walk_pins(
     return found
 
 
-def share_walk_builds(
-    pages: Collection[dict[str, Any]], reported: Iterable[tuple[str, str]] = ()
-) -> None:
-    """Give each record of the same site version the full set of repository and build pairs."""
+def share_walk_builds(pages: Collection[dict[str, Any]], reported: Iterable[tuple[str, str]] = ()) -> None:
     builds = {(repo, oid) for repo, oid in reported}
     for page in pages:
         builds.update((repo, oid) for repo, oid in page.get("ran", ()))
@@ -2003,30 +1589,20 @@ def share_walk_builds(
             page["ran"] = ran
 
 
-def walks(
-    config: paths.HarnessPaths, workspace: Path
-) -> dict[str, list[dict[str, Any]]]:
-    """Every run of this project's walks that is recorded here, by subject, the oldest first."""
+def walks(config: paths.HarnessPaths, workspace: Path) -> dict[str, list[dict[str, Any]]]:
     found: dict[str, list[dict[str, Any]]] = {}
     with open_db(config, workspace) as conn:
         if conn is None:
             return found
         try:
-            rows = conn.execute(
-                "SELECT subject, walk_json FROM walks ORDER BY id"
-            ).fetchall()
+            rows = conn.execute("SELECT subject, walk_json FROM walks ORDER BY id").fetchall()
         except sqlite3.OperationalError:
             return found
         versions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for row in rows:
             walk = json.loads(row["walk_json"])
             found.setdefault(row["subject"], []).append(walk)
-            if (
-                walk.get("state") == "proven"
-                and walk.get("workspace")
-                and walk.get("site_id")
-                and walk.get("version_id")
-            ):
+            if walk.get("state") == "proven" and walk.get("workspace") and walk.get("site_id") and walk.get("version_id"):
                 key = walk["workspace"], walk["site_id"], walk["version_id"]
                 versions.setdefault(key, []).append(walk)
         for same in versions.values():

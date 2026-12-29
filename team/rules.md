@@ -1,10 +1,16 @@
 # Roles and effort
 
-The lead is the top-level session. A change of model leaves the role unchanged.
-Only the lead may push with the owner's authorization. Delegates return the
-commit and verification results to the lead. Keep project review rules in force.
+The project lead forwards the owner's words to the responsible captain
+immediately. The lead handles owner contact, decisions across subjects and
+issues captains cannot settle. The lead handles authorized releases.
+Only the lead may push with the owner's authorization. Changing models leaves roles unchanged.
 
-When benchmark results inform a role choice, the lead checks current public
+The captain owns subject decisions, analysis, writers, provider choices and
+verification. Writers return commits and results to the captain. Without
+captains the project lead keeps those duties. The guide below applies to
+whoever directs the subject.
+
+When benchmark results inform a role choice, check current public
 results directly on the web at decision time. Match the task, model version,
 agent software, effort and metric. Date and link the sources. Say where
 evidence is missing or results use different conditions. Keep private details
@@ -14,12 +20,12 @@ Run trials of agents or models, which cost quota, only when the owner
 explicitly requests one. The lead runs at max and is never delegated.
 For each child, choose a capability class for the role and an effort tier for the work.
 Record the tier and the reason in both the child's title and the ticket.
-For example: `Trace duplicate payments (max: risk of charging twice)`.
+For example: `Trace duplicate messages (max: cause unknown)`.
 
 ## Effort guide
 
 These tiers are a reference, not a fixed schedule.
-The lead judges how deep the analysis must go and how critical the flow is.
+Match depth to the risks in the work.
 A critical flow may justify max even on the first pass.
 
 ### High: a result you can check directly
@@ -43,10 +49,9 @@ Max is not the default for delegated work. Consider it when:
 - A HIGH finding remains open after review round three. Map the full problem before another fix attempt.
 - The first pass has not identified the root cause.
 
-## Business rules
+## Rules that can vary
 
-For a variable business rule, name in the brief who changes it in the
-product and which results should change or stay the same on one build.
+Name in the brief who changes such a rule and which results should change or stay the same on one build.
 
 ## Critical and core workflows
 
@@ -57,12 +62,12 @@ Each project names its critical and core workflows. Give each workflow a card th
 - Which rules must it preserve?
 - Which checks guard those rules?
 
-The tooling for this register is not built yet. Today the lead puts the card in the brief.
+Include the card in the brief.
 Anyone changing or reviewing the workflow reads the card first.
 Use the strongest available class for either the writer or the reviewer.
 
-For example, a small fix in a payment flow might need xhigh if the rules are clear.
-An overhaul of that flow calls for max. Even a small change may warrant max if it risks charging someone twice.
+For example, a small fix might need xhigh if the rules are clear.
+An overhaul calls for max. Even a small change may warrant max if it can lose work.
 
 ## Capability classes
 

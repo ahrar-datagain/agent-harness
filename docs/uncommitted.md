@@ -21,7 +21,7 @@ Use `git clean -ndfe -n` to preview that operation. Removing only ignored output
 If the same command would also delete unique untracked work, the check refuses it.
 A refusal names a sample of the lost copies, counts the rest and gives a read-only preview.
 Save the index and working tree as separate binary patches in a new private directory outside the checkout. Back up untracked and ignored files separately.
-Verify both copies. The guard still refuses the discard. Ask the lead for a separate T3 worktree if you need a clean base.
+Verify both copies. The guard still refuses the discard. Ask your captain or direct lead for a separate T3 worktree if you need a clean base.
 For changes of your own, inspect both layers and edit only your lines.
 The first unconditional literal Git operation can be checked even before another command, a pipe or standard output redirected to `/dev/null`.
 A literal read followed by a semicolon or newline leaves that proof intact, as in `git status; git reset --hard`.

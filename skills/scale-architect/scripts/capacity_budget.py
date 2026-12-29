@@ -1,5 +1,3 @@
-"""Calculate peak connection use, sustainable rates and catch-up time from supplied measurements."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,11 +22,7 @@ def calculate(budget: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
     pools = {}
     for kind, p in obj(inputs["pools"]).items():
         obj(p, "replicas overlap processes size overflow")
-        pools[label(kind)] = (
-            (count(p["replicas"], True) + count(p["overlap"]))
-            * count(p["processes"], True)
-            * (count(p["size"]) + count(p["overflow"]))
-        )
+        pools[label(kind)] = (count(p["replicas"], True) + count(p["overlap"])) * count(p["processes"], True) * (count(p["size"]) + count(p["overflow"]))
         require(pools[kind] > 0)
     if not pools and connections != 0:
         gaps.append("pools_unmeasured")
@@ -108,7 +102,7 @@ def calculate(budget: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(description="Calculate peak connection use, sustainable rates and catch-up time from supplied measurements.")
     cli.add_argument("--policy", type=Path, required=True)
     args = cli.parse_args()
     raise SystemExit(

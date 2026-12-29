@@ -1,35 +1,21 @@
-# Opt-in child choices. The lead runs separately on the provider chosen for the task.
-# Provider effort keys: codex uses reasoningEffort, claudeAgent uses effort, antigravity uses thought_level.
-# Astra is gpt-6.3-astra and Sol is gpt-6.2-sol, the latest of each.
-
 [models.classes]
 code-strong = [
-    # First choice for implementation across all three tiers.
     { provider = "codex", model = "gpt-6.3-astra", efforts = ["high", "xhigh", "max"] },
-    # Use only where the project allows Claude writers.
     { provider = "claudeAgent", model = "claude-opus-5-5", efforts = ["xhigh"] },
-    # Alternative for bounded edits and work within an understood design.
     { provider = "antigravity", model = "gemini-4-neon", efforts = ["high", "xhigh"] },
 ]
 
-# Exclude every model used by the group's writers before choosing a reviewer.
 review-max = [
-    # First choice for focused checks, group reviews and overhaul reviews.
     { provider = "codex", model = "gpt-6.3-astra", efforts = ["high", "xhigh", "max"] },
-    # Alternative for a deep review or full redesign review.
     { provider = "codex", model = "gpt-6.2-sol", efforts = ["max"] },
-    # Alternative for a use-case group review.
     { provider = "antigravity", model = "gemini-4-neon", efforts = ["xhigh"] },
 ]
 
 research = [
-    # Investigate a defined question, map a problem or explore a design.
     { provider = "codex", model = "gpt-6.3-astra", efforts = ["xhigh", "max"] },
 ]
 
 bounded = [
-    # First choice for directly checkable edits, probes and lookups.
     { provider = "codex", model = "gpt-6.3-astra", efforts = ["high"] },
-    # Alternative for the same bounded tasks.
     { provider = "antigravity", model = "gemini-4-neon", efforts = ["high"] },
 ]

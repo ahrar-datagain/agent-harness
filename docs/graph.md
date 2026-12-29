@@ -39,7 +39,7 @@ From the wish to live, EX-12:
   27 Dec 16:05 IST  asked for: “the list should open at once”
   28 Dec 14:36 IST  live after 22.5 h: EX-12 Open the list at once (1a3fcfc55)
       it only waited 0.2 h for the release, 3.1 h for a reader
-  29 Dec 04:20 IST  live after 36.3 h: EX-12 Show the shop for each delivery (d0b11bce3)
+  29 Dec 04:20 IST  live after 36.3 h: EX-12 Show the date of each entry (d0b11bce3)
       it only waited 6.2 h for the release, the yes came 5.6 h after the hand-in, and when that reader began isn't recorded
 ```
 
@@ -68,25 +68,24 @@ its lists come without the text. Each ticket has its `wish` (`at`, `from`, `word
 
 ## What stands still
 
-`harness desk graph --waits` is for a captain and for whoever leads the project. The cause that has cost the most hours stands first, and in it the
-piece that has waited the longest. **Behind each piece stands who can do something about it now.** That isn't always who gave the order: a question
-lies with whoever leads now, a ready commit that waits on the way to the main line with its lead, and a piece that needs another one first with whoever is at that
-one. The same stands in the data as `held` of each piece.
+`harness desk graph --waits` shows the costliest delay first, then the piece that has waited longest.
+Each piece names who can act now (`held` in the data). Without captains the project lead takes the captain's part below.
+With captains the lead handles owner contact, cross-subject decisions, escalations and authorized release.
 
 | Cause | It waits since | Who can do something |
 |---|---|---|
-| `reader` nobody reads it yet | the first word of this commit | its lead names another reader |
-| `verdict` it is being read | the reader began | the reader, or the lead if the reader isn't at work |
+| `reader` nobody reads it yet | the first word of this commit | the captain names another reader |
+| `verdict` it is being read | the reader began | the reader, or the captain if the reader isn't at work |
 | `needs` another piece comes first | it was ready itself. Colophon doesn't say since when a ticket waits | whoever can do something about that other piece |
-| `landing` ready, and not on the main line | the verdict | nobody has to: it goes [by itself](parity.md#onto-the-line). If it stays, `harness live` tells its lead why |
-| `live` on the main line, and doesn't run yet | it came there | its lead |
+| `landing` ready, and not on the main line | the verdict | it goes [by itself](parity.md#onto-the-line). The captain handles delays |
+| `live` on the main line, and doesn't run yet | it came there | the captain checks why and escalates any release decision |
 | `answer` it has asked whoever leads it, or says that it is stuck | the question | with whom the question lies now |
 | `person` a question or a click for the person | the question | the person, in its conversation |
-| `account` its account is empty | that was said | its lead gives it another provider |
-| `start` a requested turn has yet to begin after five minutes | the request | its lead checks why the turn hasn't begun |
-| `stopped` somebody has stopped it, or its readers | the stop | who stopped it if that was an agent, or else its lead |
-| `error` its last turn ended with an error | the error | its lead |
-| `silence` it rests and nobody has said why, or nobody is at a repair | its last step | its lead |
+| `account` its account is empty | that was said | the captain waits or chooses a permitted provider |
+| `start` a requested turn has yet to begin after five minutes | the request | the captain checks why |
+| `stopped` somebody has stopped it, or its readers | the stop | the agent who stopped it, otherwise the captain |
+| `error` its last turn ended with an error | the error | the captain |
+| `silence` it rests and nobody has said why, or nobody is at a repair | its last step | the captain |
 
 Who waits only for their own helpers at work stands still for nobody, and isn't in it. That a machine has no room can't be told: a run that waits
 for it says nowhere whose it is.
@@ -106,7 +105,7 @@ for it says nowhere whose it is.
 - **alive, quiet, stuck** describes the conversation. A running turn is alive. A requested turn stays quiet until it starts, with the request time in `who.now`. A failed turn or an interruption with no known stopper is stuck. A question on one piece leaves the writer's other pieces alone.
 - **When a person or an identified agent stops a thread**, it is quiet even if its last turn had already finished successfully.
   After a day its current piece leaves the project page. Open hand-ins stay visible. The graph for agents keeps the stopped piece
-  so its lead can write to the thread or settle it.
+  for the captain or direct lead.
 - **When a piece leaves the graph:** a lead has taken it or [dropped it](desk.md#as-a-lead), or its commit is on the live line, also if a lead
   has put it together anew. Then at least half of the lines that
   its own commits added stand there. Of 40 hand-ins of one day those that had landed had 63 % and more, all others 9 % and less.
@@ -144,9 +143,7 @@ The same graph goes to a page by itself, with the map of the program (`harness w
   map only what somebody has named belongs to a project: with `project = "KEY"` under `[work]` in the settings of the repository or of the folder
   around it (`.harness.toml`). That it lies beside one, or that a ticket of the project was once worked on there, isn't enough.
 - **Where to:** Colophon takes each body by itself (`colophon project view put KEY map|ways|work|live`), and the project's page there draws it.
-  As long as the program `colophon` on that machine doesn't know that call, all projects stand on one page of the workspace that is signed
-  in, `project-map`, and the machine that writes the tickets publishes it. It is private, always, and after each send it is opened once
-  signed out to see that it asks for the sign-in. The five newest versions stay.
+  If no project matches, or an earlier map matched the same project in this run, the harness names the map it skipped and sends nothing for it.
 - **What never goes out:** a word with a private name or a key in it. A machine without a list of private names sends nothing. On all but the one
   that sends, the last line of `harness desk graph` says which one that is.
 - **What Colophon doesn't know yet** (an older server answers 404 for a kind) is said once, tried again after six hours, and holds nothing else up.
@@ -171,3 +168,28 @@ What Git was asked about two commits is kept in `graph/` in the state folder of 
 compared every minute, and can be deleted at any time.
 
 `packages/harness-core/src/harness_core/work_graph.py` works it out, `project_views.py` sends it, `wish_to_live.py` adds up a ticket, and `harness_cli/graph.py` is the command.
+
+## The page of one change
+
+On the machine that saw the releases, in the repository, run
+`python -m harness_core.change_page PROJECT COMMIT` with the Python of the harness.
+Give the Colophon project key and one or more hand-in commits. It prints the HTML.
+Add `--publish` to send the pages privately to the workspace. For a separate release
+log use `--releases FILE` with its newest-first list `last`. Only entries marked
+`is live` count.
+
+The title is the sentence for people. A change with no sentence or with `nothing`
+has no page. The comparison comes from the [hand-in](desk.md), then the [main
+ways](ways.md). Each difference belongs to the smallest hand-in containing the
+commit the verdict names. A writer can explain why a change cannot be shown.
+If a machine is away, run the same command later to pick up its pictures.
+
+One site holds a project's month. Keep the generated folders under `changes/` in
+the publisher's state directory with that publisher. They hold the previous pages
+and their addresses. A correction to the title leaves the address alone. A second
+send with the same files creates no version. A new send checks the sign-in gate.
+
+For the comparison a picture pair takes precedence. Otherwise the reviewer
+supplies up to four rows about the title, each with a label and the two results.
+In their absence a writer's two texts count only if neither exceeds four lines.
+The rest stays on the ticket. A missing example says so on the page.

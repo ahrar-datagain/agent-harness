@@ -1,5 +1,3 @@
-"""Read-only, occurrence-based comparison for path checks, independent of release scans."""
-
 import ast
 import difflib
 import hashlib
@@ -51,17 +49,9 @@ class Comparison:
     errors: list[str] = field(default_factory=list[str])
     notes: list[str] = field(default_factory=list[str])
     leaks_now: list[Row] = field(default_factory=list[Row])
-    """What may not go out by the rules of its own repository, however old. Not what was accepted there."""
     unscanned: list[str] = field(default_factory=list[str])
-    """The repositories in which nobody could look for that."""
-    comments: dict[Path, dict[str, list[comments.Red]]] = field(
-        default_factory=dict[Path, dict[str, list[comments.Red]]]
-    )
-    """What `--fix` may take out, by repository and file."""
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
-        """The keys never go out. An earlier finding covers only one of now, even if a second one stands on the very same
-        line."""
         available = Counter(key for key, _ in before)
         for key, row in after:
             if row.get("severity") == "warn":
@@ -86,23 +76,14 @@ class Comparison:
             "unscanned": self.unscanned,
             "comparison_errors": self.errors,
             "comparison_notes": self.notes,
-            "comments_can_go": sum(len(x[3]) for x in comments.can_go(self.comments)),
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
-        """A pass that compares never counts as one of the whole tree, nor the other way round, also for readers that are older
-        than the comparison."""
-        payload = json.dumps(
-            [fp.policy_hash, self.bases, self.new, self.older], sort_keys=True
-        )
-        return replace(
-            fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest()
-        )
+        payload = json.dumps([fp.policy_hash, self.bases, self.new, self.older], sort_keys=True)
+        return replace(fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest())
 
 
 class CutHistory(ValueError):
-    """The history here was fetched in part, and ends before the common commit."""
-
     def __str__(self) -> str:
         return (
             "its history is cut (a shallow clone), so the commit it shares with the"
@@ -112,8 +93,6 @@ class CutHistory(ValueError):
 
 
 class Unreadable(ValueError):
-    """A program of this machine gave no answer that can be read here."""
-
     def __init__(self, tool: Sequence[str], root: Path, code: int) -> None:
         said = "answered something that this check cannot read"
         if code not in (0, 1):
@@ -131,7 +110,6 @@ class Unreadable(ValueError):
 
 
 def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
-    """Somebody may force colors, for example in a pipeline. `NO_COLOR` goes first."""
     with subprocess.Popen(
         cmd,
         cwd=root,
@@ -149,14 +127,9 @@ def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
 
 
 def base_of(repo: Path) -> str:
-    """The commit that counts as before: where the branch began, or in the main checkout its newest. A branch without a commit
-    has none, but missing history is an error. Of several common ancestors the one counts that landing takes. Unrelated
-    histories have no old findings to subtract, and Git answers the same where a cut history ends before the common commit."""
     if not (repo / ".git").exists():
         return ""
-    head = git(
-        repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True
-    ).strip()
+    head = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True).strip()
     if not head:
         ref = git(repo, "symbolic-ref", "HEAD").decode().strip()
         if git(repo, "for-each-ref", "--format=%(refname)", ref):
@@ -164,9 +137,7 @@ def base_of(repo: Path) -> str:
         return ""
     canonical = radar.canonical_workspace(repo)
     if canonical != repo:
-        target = oid(
-            git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-        )
+        target = oid(git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip())
         base = git(repo, "merge-base", target, head.decode(), missing=True)
         if not base:
             if parity.history_cut(repo):
@@ -177,8 +148,6 @@ def base_of(repo: Path) -> str:
 
 
 def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
-    """A private index shows renames that nobody has staged. A copy beside its original doesn't inherit what that one is
-    allowed."""
     if not base or not selected:
         return {}
     deleted = git(
@@ -197,9 +166,7 @@ def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
     missing = [os.fsdecode(p) for p in deleted.split(b"\0") if p]
     names = {p: p for p in selected}
     if missing:
-        tree = receipts.compute_tree_fingerprint(
-            repo, sorted(set(selected + missing))
-        ).tree_sha
+        tree = receipts.compute_tree_fingerprint(repo, sorted(set(selected + missing))).tree_sha
         if not tree:
             raise ValueError("missing candidate tree")
         raw = git(
@@ -263,7 +230,6 @@ def _sensor_rows(
     prefix: str,
     aliases: dict[str, str] | None = None,
 ) -> Iterable[Occurrence]:
-    """A file with the marks of a clash need not be Python, nor text that can be read."""
     sources: dict[str, list[str]] = {}
     nodes: dict[str, dict[int, list[str]]] = {}
     marked: dict[str, dict[int, bytes]] = {}
@@ -284,23 +250,13 @@ def _sensor_rows(
                     stack: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
                     while stack:
                         node, scope = stack.pop()
-                        if isinstance(
-                            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                        ):
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                             scope += "." + node.name
-                        if isinstance(
-                            node, (ast.Call, ast.ExceptHandler, ast.If, ast.Compare)
-                        ):
+                        if isinstance(node, (ast.Call, ast.ExceptHandler, ast.If, ast.Compare)):
                             body = node.test if isinstance(node, ast.If) else node
-                            nodes[path].setdefault(node.lineno, []).append(
-                                scope + ":" + ast.dump(body)
-                            )
-                        stack.extend(
-                            (child, scope) for child in ast.iter_child_nodes(node)
-                        )
-            signature = json.dumps(
-                nodes[path].get(finding.line) or sources[path][finding.line - 1].strip()
-            )
+                            nodes[path].setdefault(node.lineno, []).append(scope + ":" + ast.dump(body))
+                        stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+            signature = json.dumps(nodes[path].get(finding.line) or sources[path][finding.line - 1].strip())
         yield (
             ((aliases or {}).get(path, path), finding.rule, signature),
             {**finding.to_dict(), "path": prefix + path, "category": "sensor"},
@@ -308,8 +264,20 @@ def _sensor_rows(
 
 
 def _bare(text: str) -> str:
-    """Without line ends and indentation, so that it doesn't hang on how the lines were compared."""
     return "\n".join(line.strip() for line in text.split("\n"))
+
+
+def _previous_comments(root: Path, refs: dict[str, BlobRef], ours: bool) -> dict[str, Counter[str]]:
+    files = [ref.path for ref in refs.values()]
+    found = code_rules.scan(root, files, [code_rules.RULES / "parts.yml"])
+    found = comments.unhidden(root, files, found)
+    previous: dict[str, Counter[str]] = {}
+    for path, ref in refs.items():
+        if ref.path in found:
+            data = (root / ref.path).read_bytes()
+            notes = comments.faults(ref.path, data, found[ref.path], ours)
+            previous[path] = Counter(_bare(hit.text) for hit in notes)
+    return previous
 
 
 def _rule_rows(
@@ -317,39 +285,73 @@ def _rule_rows(
     repo: Path,
     prefix: str,
     found: dict[str, list[code_rules.Hit]],
-    before: dict[str, Path],
+    parent: Path,
+    prior: dict[str, BlobRef],
     cfg: sensors.SensorConfig,
+    notice: list[Row] | None = None,
 ) -> None:
+    if not found:
+        return
+    project = Repository.at(repo) if (repo / ".git").exists() else None
+    ours = bool(project and project.strict())
+    merge = project.gitdir / "MERGE_HEAD" if project else None
+    merging = bool(merge and merge.is_file())
+    if merge and merging:
+        parents = [oid(line) for line in merge.read_text("ascii").splitlines()]
+        previous: dict[str, Counter[str]] = {}
+        for commit in ("HEAD", *parents):
+            refs = _prior(repo, commit, list(found))
+            with tempfile.TemporaryDirectory(prefix="merge-") as folder:
+                _stage(Path(folder), refs, repo)
+                for path, notes in _previous_comments(Path(folder), refs, ours).items():
+                    previous.setdefault(path, Counter()).update(notes)
+    else:
+        previous = _previous_comments(parent, {p: r for p, r in prior.items() if p in found}, ours)
     for path, hits in sorted(found.items()):
         if cfg.ignores(path):
             continue
         data = (repo / path).read_bytes()
         text = data.decode("utf-8", "replace")
-        was = before[path].read_bytes().decode("utf-8", "replace") if path in before else None  # fmt: skip
+        was = (parent / prior[path].path).read_bytes().decode("utf-8", "replace") if path in prior else None
         where = code_rules.change(was, text)
-        stood = _bare(was or "")
-        said = [(one.first, one.text) for one in hits if one.rule == code_rules.PART + "comment"]  # fmt: skip
+        said = [(one.first, one.text) for one in hits if one.rule == code_rules.PART + "comment"]
         for row in sensors.idle_marks(path, text, said, cfg):
             if where.at & {row.line, row.line + 1}:
-                result.new.append({**row.to_dict(), "path": prefix + path, "category": "sensor"})  # fmt: skip
-        for hit in (
-            *code_rules.faults(hits, where),
-            *comments.faults(path, data, hits, where),
-        ):
+                result.new.append({**row.to_dict(), "path": prefix + path, "category": "sensor"})
+        near = ["", *text.split("\n"), ""] if notice is not None else []
+        old = previous.get(path, Counter[str]())
+        notes = comments.faults(path, data, hits, ours)
+
+        def touched(h: code_rules.Hit) -> bool:
+            return not where.lines.isdisjoint(range(h.first, h.last + 1)) or not where.gone.keys().isdisjoint(range(h.first, h.last))
+
+        for hit in (*code_rules.faults(hits, where), *sorted(notes, key=touched)):
             if hit.rule in cfg.disabled_rules:
                 continue
-            row = sensors.SensorFinding(
-                hit.rule, prefix + path, hit.first, hit.says, hit.fix
-            )
-            result.new.append({**row.to_dict(), "category": "sensor"})
             if hit.rule == comments.RULE:
-                old = _bare(hit.text) in stood
-                some = result.comments.setdefault(repo, {}).setdefault(path, [])
-                some.append(comments.Red(hit, old))
+                bare = _bare(hit.text)
+                if old[bare]:
+                    old[bare] -= 1
+                    continue
+                if not merging and not touched(hit):
+                    continue
+                if notice is not None:
+                    around = comments.flat(near[hit.first - 1 : hit.last + 2])
+                    notice.append(
+                        dict(
+                            path=path,
+                            line=hit.first,
+                            column=1,
+                            rule=hit.rule,
+                            message=hit.text,
+                            around=around,
+                        )
+                    )
+            row = sensors.SensorFinding(hit.rule, prefix + path, hit.first, hit.says, hit.fix)
+            result.new.append({**row.to_dict(), "category": "sensor"})
 
 
 REAL: Final = ("--select=E9,F63,F7,F82",)
-"""What of ruff's rules finds code that cannot run: no whole sentence, a name that is nowhere."""
 
 
 def _ruff[T](
@@ -359,11 +361,6 @@ def _ruff[T](
     ask: Sequence[str],
     read: Callable[[str], T],
 ) -> T:
-    """What `read` makes of the answer to one call for all files.
-
-    The program is the one of this machine, of any age. So nothing is asked for that it calls
-    unstable, and an answer that is not understood is never taken for a good one.
-    """
     code, answer = _run(root, [*tool, *ask, "--no-cache", "--", *files])
     try:
         if code not in (0, 1):
@@ -421,19 +418,10 @@ _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@\n")
 
 
 def _lines(text: str) -> list[str]:
-    """With their ends, and split only there. `splitlines` splits at a form feed too."""
     return list(io.StringIO(text, newline=""))
 
 
-def _formatted(
-    root: Path, files: set[str], answer: str
-) -> dict[str, tuple[list[str], list[str]]]:
-    """Each file that a diff of `ruff format --diff` changes: its lines now, and formatted.
-
-    What the diff says of the lines now has to be what they are, or it was misread.
-    A line that begins with a backslash says that the one before it has no line end. An empty line ends each file, and after a
-    bare carriage return it looks like a part of it.
-    """
+def _formatted(root: Path, files: set[str], answer: str) -> dict[str, tuple[list[str], list[str]]]:
     rows, at = _lines(answer), 0
     found: dict[str, tuple[list[str], list[str]]] = {}
     while at < len(rows):
@@ -494,8 +482,6 @@ def _format_rows(
     prefix: str,
     aliases: dict[str, str] | None = None,
 ) -> Iterable[Occurrence]:
-    """From a diff, because one replacement of `--output-format=json` may span many separate edits, and older versions answer
-    that unstable form in plain text."""
     if not files:
         return
 
@@ -504,9 +490,7 @@ def _format_rows(
 
     changed = _ruff(root, files, tool, ("format", "--diff"), read)
     for rel, (lines, target) in changed.items():
-        for tag, i, j, k, end in difflib.SequenceMatcher(
-            None, lines, target
-        ).get_opcodes():
+        for tag, i, j, k, end in difflib.SequenceMatcher(None, lines, target).get_opcodes():
             if tag != "equal":
                 key = (
                     (aliases or {}).get(rel, rel),
@@ -525,7 +509,6 @@ def _format_rows(
 
 
 def _configure(parent: Path, repo: Path, files: list[str]) -> None:
-    """The prior side gets the settings files that hold for these files, each in its folder."""
     directories = {d for f in files for d in Path(f).parents}
     for directory in directories:
         for config in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
@@ -548,14 +531,9 @@ def _leaks(
         return
     if prior:
         scan_git(review.rules, repo, blobs=list(prior.values()), evidence=before)
-    rename = {
-        after.token("path", path): before.token("path", ref.path)
-        for path, ref in prior.items()
-        if path != ref.path
-    }
+    rename = {after.token("path", path): before.token("path", ref.path) for path, ref in prior.items() if path != ref.path}
 
     def rows(matches: Sequence[Match], *, old: bool) -> Iterable[Occurrence]:
-        """A match without a value to compare is never taken for one that was there before."""
         for match in review.filter(matches):
             hit = match.hit
             if hit.pattern_id.startswith("scan."):
@@ -597,9 +575,7 @@ def compare(
         try:
             base = base_of(repo)
             result.bases.append(base)
-            selected = [
-                p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()
-            ]
+            selected = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
             prior = _prior(repo, base, selected)
             if (repo / ".git").exists():
                 review = review_for(Repository.at(repo))
@@ -623,11 +599,7 @@ def compare(
                         (result.older, extra.older),
                     ):
                         seen = {json.dumps(r, sort_keys=True) for r in dest}
-                        dest.extend(
-                            r
-                            for r in observations
-                            if json.dumps(r, sort_keys=True) not in seen
-                        )
+                        dest.extend(r for r in observations if json.dumps(r, sort_keys=True) not in seen)
             else:
                 scan = scan_tree(
                     ruleset or (local_rules(repo) if local_rules else Ruleset.local()),
@@ -651,42 +623,25 @@ def compare(
                 found = comments.unhidden(repo, selected, found)
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
-                marked = {
-                    p for p in selected if clash_left.clashes((repo / p).read_bytes())
-                }
+                marked = {p for p in selected if clash_left.clashes((repo / p).read_bytes())}
                 source_prior = {
                     name: ref
                     for name, ref in prior.items()
-                    if name in marked
-                    or name in found
-                    or name.endswith(
-                        (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
-                    )
+                    if name in marked or name in found or name.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"))
                 }
                 _stage(parent, source_prior, repo)
                 aliases = {ref.path: name for name, ref in source_prior.items()}
-                broken = {
-                    path
-                    for path in aliases
-                    if path.endswith(".py") and not _parses(parent / path)
-                }
+                broken = {path for path in aliases if path.endswith(".py") and not _parses(parent / path)}
                 if include_sensors:
                     result.add(
                         _sensor_rows(parent, list(aliases), cfg, prefix, aliases),
                         _sensor_rows(repo, selected, cfg, prefix),
                     )
-                    before = {name: parent / ref.path for name, ref in source_prior.items()}  # fmt: skip
-                    _rule_rows(result, repo, prefix, found, before, cfg)
+                    _rule_rows(result, repo, prefix, found, parent, source_prior, cfg)
                 py = [p for p in selected if p.endswith(".py")]
                 tool = tools(repo, "ruff") if py else None
                 if tool:
-                    old = [
-                        prior[p].path
-                        for p in py
-                        if p in prior
-                        and prior[p].path.endswith(".py")
-                        and prior[p].path not in broken
-                    ]
+                    old = [prior[p].path for p in py if p in prior and prior[p].path.endswith(".py") and prior[p].path not in broken]
                     _configure(parent, repo, old)
                     only = () if needs.fits("ruff", repo) else REAL
                     if not only:
@@ -699,8 +654,7 @@ def compare(
                         _lint_rows(repo, py, tool, prefix, only=only),
                     )
                 result.notes += [
-                    f"{prefix}{aliases[path]} could not be parsed before this change, "
-                    "so what ruff and the code sensors find in it counts as new"
+                    f"{prefix}{aliases[path]} could not be parsed before this change, so what ruff and the code sensors find in it counts as new"
                     for path in sorted(broken)
                 ]
             if base_of(repo) != base:
@@ -715,23 +669,16 @@ def compare(
             HarnessError,
             subprocess.SubprocessError,
         ) as exc:
-            why = (
-                f": {exc}."
-                if isinstance(exc, (CutHistory, Unreadable, code_rules.BrokenRule))
-                else ""
-            )
+            why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable, code_rules.BrokenRule)) else ""
             if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
                 why = f": {parity.unreadable(repo)}"
             if not scanned:
                 result.unscanned.append(prefix or repo.name)
-            result.errors.append(
-                f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
-            )
+            result.errors.append(f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}")
     return result
 
 
 def tell_comments() -> None:
-    """For the listener, in the form of a project's own check: which new comments of these files the rule refuses."""
     repo = Path.cwd()
     files = [one.removeprefix("./") for one in sys.argv[1:]]
     files = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
@@ -741,23 +688,9 @@ def tell_comments() -> None:
     result = Comparison()
     rows: list[Row] = []
     with tempfile.TemporaryDirectory(prefix="comments-") as folder:
-        before = {name: Path(folder) / ref.path for name, ref in prior.items()}
         _stage(Path(folder), prior, repo)
         cfg = sensors.load_config(radar.resolve_workspace(repo))
-        _rule_rows(result, repo, "", comments.unhidden(repo, files, found), before, cfg)
-        taken = {id(one) for *_, gone in comments.can_go(result.comments) for one in gone}  # fmt: skip
-        for path, red in result.comments.get(repo, {}).items():
-            stood = _bare(before[path].read_text("utf-8", "replace")) if path in before else ""  # fmt: skip
-            text = (repo / path).read_text("utf-8", "replace")
-            now, near = _bare(text), ["", *text.split("\n"), ""]
-            for one in red:
-                hit, bare = one.hit, _bare(one.hit.text)
-                if now.count(bare) <= stood.count(bare):
-                    continue
-                lines = enumerate(hit.text.split("\n"), hit.first)
-                line = next((n for n, words in lines if _bare(words) not in stood), hit.first)  # fmt: skip
-                rule = hit.rule if id(one) in taken else comments.STAYS
-                around = comments.flat(near[hit.first - 1 : hit.last + 2])
-                rows.append(dict(path=path, line=line, column=1, rule=rule, message=hit.text, around=around))  # fmt: skip
+        found = comments.unhidden(repo, files, found)
+        _rule_rows(result, repo, "", found, Path(folder), prior, cfg, rows)
     print(json.dumps({"tools": ["comments"], "findings": rows}))
     sys.exit(bool(rows))

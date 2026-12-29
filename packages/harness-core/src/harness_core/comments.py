@@ -1,28 +1,17 @@
-"""Which comments may stay, only by what a program can see of them, and how the others are taken out of a file."""
-
 import ast
 import re
-import shlex
 import tempfile
-import warnings
 from collections.abc import Iterable, Iterator, Sequence
+from itertools import accumulate
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Final
 
-from harness_core.code_rules import PART, Change, Hit, scan
+from harness_core.code_rules import PART, Hit, scan
+from harness_core.loops import last_name
 
 RULE: Final = "arch.comment"
-STAYS: Final = f"{RULE}, by hand"
-"""What the listener calls one that `--fix` can't take out."""
-LONGEST: Final = 100
-AT_ONCE: Final = 200
-"""More are only deleted if the call names their number, so that a fault of this check is seen before it's saved."""
-_SAYS: Final = f"This comment has no link and no tool reads it, nor is it one line of up to {LONGEST} characters right above a definition."  # fmt: skip
-_FIX: Final = "Does it say why? Then move that into a name, into the sentence at the top of the function, or behind a link to the ticket or page that explains it. Delete the rest: `harness verify-changed --fix PATH` does."  # fmt: skip
-KEEP: Final = f"Does it say why? Then move that first: into a name, into the sentence at the top of the function (in Python its docstring, else one line of up to {LONGEST} characters right above it), or behind a link to the ticket or page that explains it."  # fmt: skip
-BY_HAND: Final = (
-    "Take it out by hand. `--fix` can't, because the code beside it would change too."
-)
+KEEP: Final = "Use a clearer name, smaller function or type. Fix what the note excuses."
+_SAYS: Final = "Only licences, tool directives, verified external constraints with a source link and public interface contracts may stay."
 _LINK: Final = re.compile(r"https?://\w")
 _TOOL: Final = re.compile(
     r"""(?:^[\s#/*{!]*|\s(?:\#|//)\s*)(?:
@@ -40,17 +29,13 @@ _TOOL: Final = re.compile(
     | \A/\*\s*(?i:graphql|html|css|sql|glsl|wgsl)\s*\*/\Z""",
     re.M | re.X,
 )
-"""One line for a tool. What stands above or below it is another comment."""
 _GO: Final = re.compile(r"^//(?:go:|export |line |nolint|lint:|revive:)|^// \+build")
 _GO_WHOLE: Final = re.compile(
     r"^(?://\s*)?(?:(?:Unordered )?output:|Deprecated:|#\s*(?:include|cgo)\b)",
     re.I | re.M,
 )
-"""The lines below it are what a program has to print, or C."""
 _SHELL: Final = re.compile(r"\.(?:sh|bash|zsh|ksh|bats|command)$")
-_NO_SHELL: Final = re.compile(
-    r"\.(?:pyi?|[cm]?[jt]sx?|go|css|j2|jinja2?|tmpl|tpl|erb|in)$"
-)
+_NO_SHELL: Final = re.compile(r"\.(?:pyi?|[cm]?[jt]sx?|go|css|j2|jinja2?|tmpl|tpl|erb|in)$")
 _SHELL_FIRST: Final = re.compile(rb"#![^\n]*\b(?:ba|da|k|z)?sh\b")
 _C: Final = re.compile(rb'[ \t]*\r?\n[ \t]*(?:import\s+)?"C"')
 _WHOLE: Final = re.compile(
@@ -58,37 +43,10 @@ _WHOLE: Final = re.compile(
     r"|\A#\s///\s\w|\A### BEGIN INIT INFO|Code generated .*DO NOT EDIT",
     re.I,
 )
-"""A licence, or settings for a tool, with all lines that belong to it."""
-
-
-class Red(NamedTuple):
-    hit: Hit
-    old: bool
-    """These words stood in the file before the change already."""
 
 
 def flat(lines: Iterable[str]) -> str:
-    """Lines as one text in which a comment is found again together with the line before and the line after it."""
     return "".join(f"¶{' '.join(line.replace('¶', '').split())}¶" for line in lines)
-
-
-class TooMany(ValueError):
-    """So many comments would go at once, and nobody has named their number."""
-
-    def __init__(self, gone: Sequence[Red], files: int, named: int) -> None:
-        why = f"You named {named}." if named else f"More than {AT_ONCE} at once go only by their number."  # fmt: skip
-        super().__init__(
-            f"{len(gone)} comments in {files} files would go, {sum(one.old for one in gone)} of them old."
-            f" Nothing was changed. {why}"
-            f" Look at them first, then call `harness verify-changed --fix --comments {len(gone)}`."
-        )
-
-
-class _Comment(NamedTuple):
-    hit: Hit
-    column: int
-    """-1 if something else is on its lines."""
-    tool: bool
 
 
 def _shell(path: str, data: bytes) -> bool:
@@ -96,17 +54,14 @@ def _shell(path: str, data: bytes) -> bool:
     return bool(known or _SHELL_FIRST.match(data) and not _NO_SHELL.search(path))
 
 
-def unhidden(
-    root: Path, files: Iterable[str], found: dict[str, list[Hit]]
-) -> dict[str, list[Hit]]:
-    """`ast-grep-ignore` is for the rules. If it hid comments as well, every one of them could stay.
-
-    And ast-grep knows a shell script only by its ending. Many have none."""
+def unhidden(root: Path, files: Iterable[str], found: dict[str, list[Hit]]) -> dict[str, list[Hit]]:
     word, other = b"ast-grep-ignore", b"ast-grep-ign0re"
     some: dict[str, bytes] = {}
     names: dict[str, str] = {}
     for path in files:
         data = (root / path).read_bytes()
+        if path.endswith((".py", ".pyi")):
+            found.setdefault(path, [])
         script = _shell(path, data) and not _SHELL.search(path)
         if script or word in data:
             name = "script.sh" if script else Path(path).name
@@ -121,212 +76,84 @@ def unhidden(
         bare = scan(Path(folder), [*names.values()])
     for path in some:
         rules = [one for one in found.pop(path, []) if not one.rule.startswith(PART)]
-        parts = [
-            one._replace(text=one.text.replace(other.decode(), word.decode()))
-            for one in bare.get(names[path], [])
-            if one.rule.startswith(PART)
-        ]
-        if rules or parts:
+        parts = [one._replace(text=one.text.replace(other.decode(), word.decode())) for one in bare.get(names[path], []) if one.rule.startswith(PART)]
+        if rules or parts or path.endswith((".py", ".pyi")):
             found[path] = rules + parts
     return found
 
 
-def _whole(path: str, data: bytes, hits: Iterable[Hit]) -> list[_Comment]:
-    """As a reader sees them: lines right below each other are one comment, unless a tool reads one of them."""
+def _groups(path: str, data: bytes, hits: Sequence[Hit]) -> Iterator[list[Hit]]:
     go = path.endswith(".go")
-    found: list[_Comment] = []
-    parts = (one for one in hits if one.rule == PART + "comment")
-    for hit in sorted(parts, key=lambda one: (one.start, -one.end)):
-        last = found[-1] if found else None
-        if last and hit.end <= last.hit.end:
+    group: list[Hit] = []
+    parts = (h for h in hits if h.rule == PART + "comment")
+    end = 0
+    for hit in sorted(parts, key=lambda h: (h.start, -h.end)):
+        if hit.end <= end:
             continue
-        begin = data.rfind(b"\n", 0, hit.start) + 1
-        beside = data[begin : hit.start] + data[hit.end :].split(b"\n", 1)[0]
-        column = -1 if beside.strip(b"\xef\xbb\xbf \t\r") else hit.start - begin
-        tool = _TOOL.search(hit.text) or go and _GO.search(hit.text)
-        one = _Comment(hit, column, bool(tool))
-        if (
-            last
-            and one[1:] == last[1:] == (max(column, 0), False)
-            and hit.first == last.hit.last + 1
-            and (
-                go or all(some.text.startswith(("#", "//")) for some in (hit, last.hit))
-            )
-        ):
-            text = f"{last.hit.text}\n{hit.text}"
-            both = last.hit._replace(last=hit.last, end=hit.end, text=text)
-            found[-1] = last._replace(hit=both)
-        else:
-            found.append(one)
-    return found
+        tool = _TOOL.search(hit.text) or go and _GO.search(hit.text) or "SPDX-License-Identifier:" in hit.text
+        if group and (tool or hit.first != group[-1].last + 1 or data[end : hit.start].strip() or not go and not hit.text.startswith(("#", "//"))):
+            yield group
+            group = []
+        if not tool:
+            group.append(hit)
+        end = hit.end
+    if group:
+        yield group
 
 
-def _edited(functions: Sequence[Hit], where: Change) -> set[int]:
-    """The lines of each function that the change is in, and not those of the functions around it."""
-    inner: dict[int, Hit] = {}
-    for one in sorted(functions, key=lambda one: (one.start, -one.end)):
-        inner.update(dict.fromkeys(range(one.first + 1, one.last + 1), one))
-    heads = {one.first for one in functions} - where.lines
-    at = {line for line in where.at if line not in heads or line + 1 not in where.at}
-    edited = {inner[line] for line in at if line in inner}
-    edited.update(one for one in functions if one.first in where.lines)
-    return {line for one in edited for line in range(one.first, one.last + 1)}
-
-
-def _read_for_the_map(
-    path: str, text: str, hits: Sequence[Hit], whole: Sequence[_Comment]
-) -> set[int]:
-    """The map has neither Go nor CSS. There the same places count. A line for a tool may stand in between."""
-    from harness_core import reach, where_map
-
-    parts = (one.first - 1 for one in hits if one.rule == PART + "definition")
-    lines = where_map.reads(path, text) if reach.is_program(path) else {1, *parts}
-    for hit, column, tool in reversed(whole):
-        if tool and column >= 0 and hit.last in lines:
-            lines.add(hit.first - 1)
-    return lines
-
-
-def _usage(path: str, data: bytes, whole: Sequence[_Comment]) -> Hit | None:
-    """The first comment of a shell script says how to call it. Some scripts print it."""
-    at = 0
-    if _shell(path, data):
-        for hit, _, tool in whole:
-            if data[at : hit.start].strip():
-                break
-            if not tool:
-                return hit
-            at = hit.end
-    return None
-
-
-def _needed(path: str, data: bytes, hit: Hit) -> bool:
-    go = path.endswith(".go")
-    return bool(
-        _LINK.search(hit.text)
-        or _WHOLE.search(hit.text)
-        or go
-        and (_GO_WHOLE.search(hit.text) or _C.match(data, hit.end))
-    )
-
-
-def faults(path: str, data: bytes, hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
-    edited = _edited([one for one in hits if one.rule == PART + "function"], where)
-    whole = _whole(path, data, hits)
-    usage = _usage(path, data, whole)
-    read: set[int] | None = None
-    for hit, column, tool in whole:
-        lines = range(hit.first, hit.last + 1)
-        if where.lines.isdisjoint(lines) and edited.isdisjoint(lines):
-            continue
-        if tool or hit is usage or _needed(path, data, hit):
-            continue
-        if column >= 0 and len(lines) == 1 and len(hit.text) <= LONGEST:
-            if read is None:
-                text = data.decode("utf-8", "replace")
-                read = _read_for_the_map(path, text, hits, whole)
-            if hit.first in read:
+def _quoted(data: bytes) -> Iterator[Hit]:
+    try:
+        tree = ast.parse(data)
+    except SyntaxError:
+        return
+    public: set[str | None] = set()
+    docs: dict[ast.stmt, str] = {}
+    strings: list[ast.Expr] = []
+    owners = ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef
+    for node in ast.walk(tree):
+        if isinstance(node, owners) and ast.get_docstring(node) is not None:
+            name = "" if isinstance(node, ast.Module) else node.name
+            docs[node.body[0]] = name
+        match node:
+            case ast.Name(id="__doc__", ctx=ast.Load()):
+                public.add("")
+            case ast.Attribute(value=obj, attr="__doc__", ctx=ast.Load()):
+                public.add(last_name(obj))
+            case ast.Call(func=fn, args=[obj, *_]) if last_name(fn) == "getdoc":
+                public.add(last_name(obj))
+            case ast.Expr(value=value):
+                while isinstance(value, ast.BinOp):
+                    value = value.left
+                if isinstance(value, ast.Constant):
+                    value = value.value
+                if isinstance(value, (str, bytes, ast.JoinedStr, ast.TemplateStr)):
+                    strings.append(node)
+            case _:
                 continue
-        yield hit._replace(rule=RULE, says=_SAYS, fix=_FIX)
-
-
-def _without(data: bytes, red: Iterable[Red]) -> tuple[bytes, list[Red]]:
-    """What stays: JSX beside other code and between two texts, where people would see another blank. And in a shell
-    script what stands behind a backslash, which would join the next line."""
-    gone: list[Red] = []
-    for some in sorted(red, key=lambda some: some.hit.start, reverse=True):
-        one = some.hit
-        begin = data.rfind(b"\n", 0, one.start) + 1
-        stop = data.find(b"\n", one.end)
-        stop = len(data) if stop < 0 else stop
-        before, after = data[begin : one.start], data[one.end : stop]
-        texts = data[: one.start].rstrip()[-1:] not in b">}" and data[one.end :].lstrip()[:1] not in b"<{"  # fmt: skip
-        if one.text[0] == "{" and ((before + after).strip() or texts):
+    offsets = list(accumulate((len(line) + 1 for line in data.split(b"\n")), initial=0))
+    if data.startswith(b"\xef\xbb\xbf"):
+        offsets[0] = 3
+    for expr in strings:
+        first, last = expr.lineno, expr.end_lineno or expr.lineno
+        if expr in docs and docs[expr] in public:
             continue
-        if one.text[0] == "#" and data[: one.start].rstrip().endswith(b"\\"):
+        start = offsets[first - 1] + expr.col_offset
+        end = offsets[last - 1] + (expr.end_col_offset or 0)
+        raw = data[start:end].decode("utf-8", "replace")
+        yield Hit(RULE, first, last, start, end, raw, _SAYS, KEEP)
+
+
+def faults(path: str, data: bytes, hits: Sequence[Hit], ours: bool) -> Iterator[Hit]:
+    if ours and path.endswith((".py", ".pyi")):
+        for hit in _quoted(data):
+            if not (_WHOLE.search(hit.text) or _LINK.search(hit.text)):
+                yield hit
+    for group in _groups(path, data, hits):
+        text = "\n".join(hit.text for hit in group)
+        if _WHOLE.search(text):
             continue
-        if not (before + after).strip():
-            data = data[:begin] + data[stop + 1 :]
-        elif not after.strip():
-            data = data[:begin] + before.rstrip() + after + data[stop:]
-        else:
-            line = b"\n" if "\n" in one.text else b""
-            data = data[: one.start] + line + data[one.end :].removeprefix(b" ")
-        gone.append(some)
-    return data, gone
-
-
-def _code(path: str, data: bytes, hits: Iterable[Hit]) -> tuple[list[bytes], str]:
-    """What a file says without its comments, and for Python its syntax tree as well."""
-    left, at = b"", 0
-    for hit, *_ in _whole(path, data, hits):
-        left, at = left + data[at : hit.start] + b" ", hit.end
-    tree = ast.dump(ast.parse(data)) if path.endswith((".py", ".pyi")) else ""
-    return (left + data[at:]).split(), tree
-
-
-def command(files: Iterable[str], number: int = 0, *more: str) -> str:
-    """The call that takes them out, to be copied. Above `AT_ONCE` it needs their number."""
-    named = ("--comments", str(number)) if number > AT_ONCE else ()
-    call = shlex.join(("harness", "verify-changed", "--fix", *named, *more))
-    whole = f"{call} {shlex.join(files)}"
-    return (
-        f"`{whole}`"
-        if len(whole) < 1000
-        else f"`{call}` with the files that you have changed"
-    )
-
-
-def can_go(
-    red: dict[Path, dict[str, list[Red]]],
-) -> list[tuple[Path, bytes, bytes, list[Red]]]:
-    """Each file before and after, with what goes. One that would say something else without them stays as it is."""
-    ready: list[tuple[Path, bytes, bytes, list[Red]]] = []
-    for repo, files in red.items():
-        old = {path: (repo / path).read_bytes() for path in files}
-        new = {path: _without(old[path], some) for path, some in files.items()}
-        with tempfile.TemporaryDirectory(prefix="comments-") as folder:
-            sides = Path(folder) / "old", Path(folder) / "new"
-            for path, (data, _) in new.items():
-                for side, text in zip(sides, (old[path], data), strict=True):
-                    (side / path).parent.mkdir(parents=True, exist_ok=True)
-                    (side / path).write_bytes(text)
-            was, now = (unhidden(side, files, scan(side, [*files])) for side in sides)
-        for path, (data, gone) in new.items():
-            before, after = was.get(path, []), now.get(path, [])
-            there = {one.hit[3:6] for one in _whole(path, old[path], before)}
-            try:
-                with warnings.catch_warnings(action="ignore"):
-                    same = _code(path, old[path], before) == _code(path, data, after)
-            except SyntaxError:
-                continue
-            its = all(
-                old[path].startswith(
-                    one.hit.text.split("\n")[0].encode(), one.hit.start
-                )
-                for one in files[path]
-            )
-            if (
-                gone
-                and same
-                and its
-                and there.issuperset(one.hit[3:6] for one in files[path])
-            ):
-                ready.append((repo / path, old[path], data, gone))
-    return ready
-
-
-def delete(
-    red: dict[Path, dict[str, list[Red]]], named: int = 0
-) -> dict[Path, list[Red]]:
-    """Take these comments out and nothing else, and say which went from which file."""
-    ready = can_go(red)
-    every = [one for *_, gone in ready for one in gone]
-    if (named or len(every) > AT_ONCE) and named != len(every):
-        raise TooMany(every, len(ready), named)
-    went: dict[Path, list[Red]] = {}
-    for file, before, data, gone in ready:
-        if file.read_bytes() == before:
-            file.write_bytes(data)
-            went[file] = gone
-    return went
+        if path.endswith(".go") and (_GO_WHOLE.search(text) or _C.match(data, group[-1].end)):
+            continue
+        for hit in group:
+            if not _LINK.search(hit.text):
+                yield hit._replace(rule=RULE, says=_SAYS, fix=KEEP)

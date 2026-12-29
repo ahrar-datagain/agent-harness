@@ -1,4 +1,3 @@
-# What the harness needs to know of a file to judge its comments. None of it is a fault by itself: docs/code-rules.md.
 {id: part.comment, language: python, rule: {kind: comment}}
 ---
 {id: part.comment, language: go, rule: {kind: comment}}
@@ -12,21 +11,3 @@
 {id: part.comment, language: tsx, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*((//[^\n]*\n|/\*([^*]|\*+[^*/])*\*+/)\s*)+\}$'}]}}
 ---
 {id: part.comment, language: javascript, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*((//[^\n]*\n|/\*([^*]|\*+[^*/])*\*+/)\s*)+\}$'}]}}
----
-{id: part.function, language: python, rule: {kind: function_definition}}
----
-{id: part.function, language: go, rule: {any: [{kind: function_declaration}, {kind: method_declaration}, {kind: func_literal}]}}
----
-{id: part.function, language: bash, rule: {kind: function_definition}}
----
-{id: part.function, language: typescript, rule: {any: [{kind: function_declaration}, {kind: function_expression}, {kind: arrow_function}, {kind: method_definition}, {kind: generator_function}, {kind: generator_function_declaration}]}}
----
-{id: part.function, language: tsx, rule: {any: [{kind: function_declaration}, {kind: function_expression}, {kind: arrow_function}, {kind: method_definition}, {kind: generator_function}, {kind: generator_function_declaration}]}}
----
-{id: part.function, language: javascript, rule: {any: [{kind: function_declaration}, {kind: function_expression}, {kind: arrow_function}, {kind: method_definition}, {kind: generator_function}, {kind: generator_function_declaration}]}}
----
-{id: part.definition, language: go, rule: {any: [{kind: package_clause}, {kind: function_declaration}, {kind: method_declaration}, {kind: type_declaration}, {kind: type_spec}, {kind: const_declaration}, {kind: const_spec}, {kind: var_declaration}, {kind: var_spec}], not: {inside: {kind: block, stopBy: end}}}}
----
-{id: part.definition, language: bash, rule: {any: [{kind: function_definition}, {kind: variable_assignment}, {kind: declaration_command}], inside: {kind: program, stopBy: neighbor}}}
----
-{id: part.definition, language: css, rule: {any: [{kind: rule_set}, {kind: at_rule}, {kind: media_statement}, {kind: keyframes_statement}, {kind: supports_statement}]}}

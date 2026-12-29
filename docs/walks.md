@@ -18,8 +18,8 @@ One command takes the folder of a finished walk, publishes it as one page, reads
 may be deleted here.
 
 ```
-harness ui publish FOLDER --subject bill-automation-walk --check     # show everything, send nothing
-harness ui publish FOLDER --subject bill-automation-walk
+harness ui publish FOLDER --subject export-walk --check     # show everything, send nothing
+harness ui publish FOLDER --subject export-walk
 ```
 
 It prints the link, the version and the files that may be deleted. **It deletes nothing itself.** The exit code is 0
@@ -33,12 +33,12 @@ publishes a new version.
 ## Which outcome the walk shows
 
 ```
-harness ui publish FOLDER --subject bill-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd --check
-harness ui publish FOLDER --subject bill-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd
+harness ui publish FOLDER --subject export-walk --shows EX-5:9bd6d814 --ran 3fb5b39fd --check
+harness ui publish FOLDER --subject export-walk --shows EX-5:9bd6d814 --ran 3fb5b39fd
 ```
 
 Repeat `--shows` for each outcome. Take at least eight characters of its ID from
-`colophon work list SHOP-5 --kind criterion --json`. It must identify one current outcome of the ticket itself.
+`colophon work list EX-5 --kind criterion --json`. It must identify one current outcome of the ticket itself.
 Project defaults don't count. The ticket must belong to the program's configured project. The named tickets take
 precedence over the ticket of this thread. The check reads back their words before anything is sent.
 
@@ -61,7 +61,7 @@ A general link moves when a new walk version is first reported. Rechecking the s
 build leaves the general link where you put it. A pin never marks the outcome as met.
 
 The writer saves the ticket text first. If Colophon refuses a page, the other links still go through.
-Run `harness tickets show SHOP-5` on the writing machine to see what it couldn't link and why.
+Run `harness tickets show EX-5` on the writing machine to see what it couldn't link and why.
 After restoring a page, or to add an outcome, repeat the publish command with `--shows`. An unchanged folder
 needs no new upload. If no thread is known for the ticket, the last lines give the command to pin it by hand.
 
@@ -90,9 +90,9 @@ and the one after it finishes the walk.
 - **Stakeholders:** `unlisted`. Anyone with the link can open it. That needs three options, every time:
 
 ```
-harness ui publish FOLDER --subject bill-automation-stakeholders \
+harness ui publish FOLDER --subject export-stakeholders \
   --anyone-with-the-link-can-open-it \
-  --pictures-show-data-of "a made-up client" \
+  --pictures-show-data-of "an invented account" \
   --every-picture-looked-at-by "NAME"
 ```
 

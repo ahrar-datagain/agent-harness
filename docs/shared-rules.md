@@ -24,6 +24,7 @@ counts as no answer, and then the words go in as they are, under the part "New",
   ours, and it can't replace one of theirs. For words that were typed only a part of the time, `…` stands for what is left out.
 - `--rule TEXT`, `--in PART`, `--replaces NAME`, `--for WHOM`, `--on MACHINE`, `--why TEXT` and `--until DAY` say what you know better.
   With a text and a place no model is asked. `--dry-run` changes nothing.
+- `--until DAY` gives the nightly review the last day of a rule. It never removes the owner's words by itself.
 - **A rule that replaces another one** takes its place and is for whom that one was. `--for` and `--on` change that, and `all` behind them makes it
   one for everybody. With `--in` and another part it goes there, and is for whom that part is. If that is somebody else than before, it is said.
 
@@ -82,6 +83,11 @@ It may be edited by hand. Whatever is taken out or gets other words goes into `r
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `T3CODE_HOME` lead elsewhere if they are set. Only for a provider that is set up is anything written.
 Every agent of T3 inherits `T3CODE_HOME`. With a `HOME` that isn't the account's own, one outside of it is refused: a trial would reach the real T3.
 A person's own skills in `~/.agents/skills` are copied for Antigravity, because it reads none through a link.
+
+The machine name selects which rules apply. It stays out of the header.
+The launcher reads the [temporary provider choice](roster.md#a-temporary-provider-for-new-work) from
+`~/.config/agent-harness/starts.toml` at each start. Send it with [`same = true`](everywhere.md#a-row).
+The generated files omit that choice and its list of projects.
 
 **The whole file is ours.** Whoever changes it by hand is told where the source is. At the next writing it is as in the source again, and
 what stood in it lies in `~/.local/state/agent-harness/rules/kept/`. `harness doctor` names it for three days. That is also so the first

@@ -1,5 +1,3 @@
-"""Translate one reviewed context reminder. No provider settings are read or written."""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +24,7 @@ EDITS = {
 
 
 class Manual(Exception):
-    """Fixed explanations only. Never copy input or command text into an error."""
+    pass
 
 
 def unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -85,44 +83,27 @@ def source(provider: str, fragment: dict[str, Any]) -> tuple[str, int]:
         rule = group.get("matcher", "")
         if event == AFTER:
             if rule != matcher(provider):
-                raise Manual(
-                    "The edit matcher must be mapped explicitly without widening its scope."
-                )
+                raise Manual("The edit matcher must be mapped explicitly without widening its scope.")
         elif rule:
-            raise Manual(
-                "A filtered lifecycle event cannot become an unfiltered event."
-            )
+            raise Manual("A filtered lifecycle event cannot become an unfiltered event.")
         require(isinstance(group.get("hooks"), list))
         handler = one(group["hooks"])
     require(isinstance(handler, dict))
-    if (
-        set(handler) - {"type", "command", "timeout"}
-        or handler.get("type") != "command"
-    ):
-        raise Manual(
-            "Keep extra handler conditions, timing and side effects under manual review."
-        )
+    if set(handler) - {"type", "command", "timeout"} or handler.get("type") != "command":
+        raise Manual("Keep extra handler conditions, timing and side effects under manual review.")
     require(isinstance(handler.get("command"), str) and handler["command"].strip())
     timeout = handler.get("timeout")
     if type(timeout) is not int or timeout <= 0:
-        raise Manual(
-            "Supply the confirmed timeout in seconds. Provider defaults differ."
-        )
+        raise Manual("Supply the confirmed timeout in seconds. Provider defaults differ.")
     return event, timeout
 
 
-def registration(
-    name: str, provider: str, event: str, message: str, timeout: int, *, defer: bool
-) -> dict[str, Any]:
+def registration(name: str, provider: str, event: str, message: str, timeout: int, *, defer: bool) -> dict[str, Any]:
     acp = provider == "antigravity"
     if acp and event == SUBMIT:
-        raise Manual(
-            "A model invocation is different from a user prompt. Agree on a trigger first."
-        )
+        raise Manual("A model invocation is different from a user prompt. Agree on a trigger first.")
     if acp and event == AFTER and not defer:
-        raise Manual(
-            "This target can only deliver edit feedback at the next invocation. Review that delay first."
-        )
+        raise Manual("This target can only deliver edit feedback at the next invocation. Review that delay first.")
     timing = "next_invocation" if acp and event == AFTER else "native"
 
     def handler(stage: str) -> dict[str, Any]:
@@ -159,21 +140,15 @@ def preview(data: dict[str, Any], targets: list[str], defer: bool) -> dict[str, 
     require(provider in PROVIDERS and re.fullmatch(r"[a-z][a-z0-9_-]*", name))
     require(provider not in targets and len(set(targets)) == len(targets))
     if data["behavior"] != "fixed_reminder":
-        raise Manual(
-            "Only fixed context is portable here. Inspect the original logic and draft a custom handler."
-        )
+        raise Manual("Only fixed context is portable here. Inspect the original logic and draft a custom handler.")
     message = text(data["message"])
     event, timeout = source(provider, data["fragment"])
     if provider == "antigravity" and event == AFTER:
-        raise Manual(
-            "An edit event alone cannot establish what the next invocation delivers."
-        )
+        raise Manual("An edit event alone cannot establish what the next invocation delivers.")
     drafts, manual = {}, {}
     for target in targets:
         try:
-            drafts[target] = registration(
-                name, target, event, message, timeout, defer=defer
-            )
+            drafts[target] = registration(name, target, event, message, timeout, defer=defer)
         except Manual as err:
             manual[target] = str(err)
     return {
@@ -185,7 +160,6 @@ def preview(data: dict[str, Any], targets: list[str], defer: bool) -> dict[str, 
 
 
 def queued(name: str, message: str, session: object, put: bool) -> bool:
-    """Coalesce edit reminders without retaining tool data, paths, prompts or raw IDs."""
     require(isinstance(session, str) and session.strip())
     base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     require(base.is_absolute())
@@ -215,12 +189,7 @@ def queued(name: str, message: str, session: object, put: bool) -> bool:
             return False
         try:
             info = os.stat(key, dir_fd=fd, follow_symlinks=False)
-            require(
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == os.geteuid()
-                and info.st_size == 0
-                and info.st_nlink == 1
-            )
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_size == 0 and info.st_nlink == 1)
             os.unlink(key, dir_fd=fd)
             return True
         except FileNotFoundError:
@@ -229,9 +198,7 @@ def queued(name: str, message: str, session: object, put: bool) -> bool:
         os.close(fd)
 
 
-def emit(
-    provider: str, event: str, name: str, message: str, data: dict[str, Any]
-) -> dict[str, Any]:
+def emit(provider: str, event: str, name: str, message: str, data: dict[str, Any]) -> dict[str, Any]:
     acp = provider == "antigravity"
     if data.get("hookEventName" if acp else "hook_event_name") != event:
         return {}
@@ -248,13 +215,11 @@ def emit(
         return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
     if event not in (START, SUBMIT, AFTER):
         return {}
-    return {
-        "hookSpecificOutput": {"hookEventName": event, "additionalContext": message}
-    }
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(description="Translate one reviewed context reminder. No provider settings are read or written.")
     modes = cli.add_subparsers(dest="action", required=True)
     draft = modes.add_parser("preview")
     draft.add_argument("--target", choices=PROVIDERS, action="append", required=True)
@@ -269,9 +234,7 @@ def main() -> int:
         data = json.loads(sys.stdin.buffer.read().decode(), object_pairs_hook=unique)
         require(isinstance(data, dict))
         if args.action == "emit":
-            result = emit(
-                args.provider, args.event, text(args.name), text(args.message), data
-            )
+            result = emit(args.provider, args.event, text(args.name), text(args.message), data)
             print(json.dumps(result))
             return 0
         result = preview(data, args.target, args.allow_deferred)
