@@ -155,11 +155,11 @@ What each kind allows stands in one place, `KINDS` in `vault_rules.py`.
 
 | Kind | What it is | For which projects |
 | --- | --- | --- |
-| `fact` | Something to know, such as an address or a customer number. **Everybody in `users` may read all of it** | Those it was given for |
+| `fact` | Something to know, such as an address or an ID. **Everybody in `users` may read all of it** | Those it was given for |
 | `test-account` | A sign-in to a site for tests | All |
 | `service-key` | A key or a sign-in for a service | Those it was given for |
 | `unsorted` | From a card without a name, until somebody sorts it | Those it was given for |
-| `live-sign-in`, `release-key` | A sign-in that customers' sites take, a key that only a release may use | **Refused so far** |
+| `live-sign-in`, `release-key` | A sign-in to a live site, a key that only a release may use | **Refused so far** |
 
 **A project** is a repository, known by where it comes from: the host and the path of its `origin`. So it is the same in all
 its folders, worktrees and clones on every machine, whatever the folder is called, over ssh or https, by a name out of the
@@ -179,7 +179,7 @@ its own project may have, and how many more there are.
 - **Several repositories that belong together** are one project if the folder around them is marked: with a `t3.json` or
   `.harness.toml`. Then what is given in one of them is for each, also where one lies alone on
   another machine. An empty `.harness.toml` is enough.
-- **Any other folder is only itself.** Many people have all their work in one, also that of several customers. Whoever
+- **Any other folder is only itself.** Many people have all their work in one. Whoever
   stands in it gets nothing of what was given in the repositories, and these get nothing of what was given in it. So give
   something in the repository that it is for.
 - **When a repository comes or goes**, a marked workspace stays the same in its folder. On two machines whose folders have

@@ -15,7 +15,7 @@ next step with a migration only the line comes that says something else.
 
 ```
 Migrations: before yours 1157 (QA) · yours 1158 > 9412 · use placeholder 9413 (free here), the lead gives the real one
-Migrations RED: 1158 is 2 different migrations, on invoice-dates, search: one takes another number
+Migrations RED: 1158 is 2 different migrations, on list-order, search: one takes another number
 ```
 
 The writer of a migration and whoever edited it hear about a clash under its number. This includes the writer of

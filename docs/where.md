@@ -3,9 +3,9 @@
 A wish names no file. `harness where` says which places of a program it is about, before anybody has read the project.
 
 ```sh
-harness where "a bill that was paid twice"   # the places that fit, the likeliest first
-harness where --show app/bills.py:pay        # one place whole, with everything that uses it
-harness where --show :pay                    # the same, without knowing the file
+harness where "a message sent twice"         # the places that fit, the likeliest first
+harness where --show app/messages.py:send    # one place whole, with everything that uses it
+harness where --show :send                   # the same, without knowing the file
 harness where --parts                        # what the program consists of, what changed this week, who works where
 harness where --ways                         # what happens in it from one end to the other, step by step
 ```
@@ -122,12 +122,12 @@ agent writing in the middle of a piece. A project lead who gets the captains for
 
 ```text
 Named in this message, looked up by a program:
-- src/bills.py: Bills, and what they come to.
-- src/prices.py:14 price: What one of them costs, with the discount of the day. (step 2 of 5 of 'From order to paid bill')
+- src/messages.py: Messages, and who gets them.
+- src/names.py:14 name: How one of them is shown, in the language of the reader. (step 2 of 5 of 'From draft to sent message')
 ```
 
 A file or a name from the code, letter by letter, in at most five lines or 200 tokens. A name counts if up to four places have it. A plain word in backticks doesn't, and what stands
-in quotation marks neither. In a project with several repositories `server/src/bills.py` is the file of `server` alone. If 200 tokens are too few, what the places do is said in fewer
+in quotation marks neither. In a project with several repositories `server/src/messages.py` is the file of `server` alone. If 200 tokens are too few, what the places do is said in fewer
 letters, and then the last ones go. The best places for the whole message were wrong more often than right, so they stay away:
 
 | One of the five was changed or opened | Right | By chance |
@@ -196,7 +196,7 @@ hold 0.9 GB now. They have their answer after 4.6 seconds instead of 6.4.
 where.places(root, [wish], above)
 where.parts(root)
 where.working(root)
-where.ways_at(root, ["app/bills.py:pay"])
+where.ways_at(root, ["app/messages.py:send"])
 ```
 
 - **`places`** gives the answer as text, with `above` before it, and `{}` in that is the commit. Several texts are one wish in several wordings. It's

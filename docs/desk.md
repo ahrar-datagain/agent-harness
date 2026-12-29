@@ -125,7 +125,7 @@ harness desk mine --yes           # take responsibility for the selected writers
 harness desk mine ID --yes        # also of one whose thread is closed, if something of it still lies on a desk
 ```
 
-**You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then
+**You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the file comes then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then
 [it stands on the ticket](work-tickets.md#what-happens-shows-on-the-ticket-by-itself), so nobody takes the piece for forgotten.
 
 **You drop a piece?** `harness desk stop NAME ...`, once. It leaves every desk, the list and [the page](graph.md), its questions go with it, and no

@@ -17,7 +17,7 @@ Whoever wants it on another machine types [its number](neighbours.md#a-commit-fr
 - `big` is the name of the machine in `[machines]` of the place. The time is when it was over, by the clock of the place.
 - None of these names is in `git branch`, nothing is checked out, and nobody's branch moves. `git show NUMBER` just works.
 - **Only branches and open work go to the place by themselves.** T3 keeps snapshots of its own under `refs/t3`, and those
-  can hold secrets and files of clients. They stay where they are, and so do tags and the stash.
+  can hold secrets and private files. They stay where they are, and so do tags and the stash.
 - A branch that only goes on gets no name for what it had before, because it still has it. Nor does a snapshot of open work
   that is replaced by a newer one. Once nothing is open any more, its last state is kept.
 - A commit that is on the published line at the place gets no new name.

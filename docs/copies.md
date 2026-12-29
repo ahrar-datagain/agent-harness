@@ -203,7 +203,7 @@ not copied.
 | Where it is | What goes in |
 | --- | --- |
 | In a commit of a branch or worktree | all text in UTF-8, whatever its ending, also tables such as `csv` |
-| New, and in no commit yet, in a stash, or in an old state | programs, scripts, settings, `md` and `sql`. Reports, exports and clients' files lie there too, so `html`, `json`, `txt`, `csv` and all others stay out |
+| New, and in no commit yet, in a stash, or in an old state | programs, scripts, settings, `md` and `sql`. Reports, exports and private files lie there too, so `html`, `json`, `txt`, `csv` and all others stay out |
 | In the same places, but the commit below has the file already | all text, such as a changed `package.json` or `uv.lock`. Not `csv`, `tsv`, `jsonl`, `ndjson` and `log`: somebody may have put real rows in for a test |
 | Anywhere | never pictures, `pdf`, office files, archives, recordings, fonts and dumps |
 
@@ -237,7 +237,7 @@ the one before, so a run that is cut off leaves one whole copy. What may no long
 Versions that stay the same are linked and not written again. The folder belongs to the harness: a file that somebody else has put
 into `pieces/`, `lines/`, `old/`, `files/` or `lists/` goes away then.
 
-**The copy can hold clients' names and other private text from the code.** Only the owner's account can read its folder, and it
+**The copy can hold private names and text from the code.** Only the owner's account can read its folder, and it
 must never lie in a repository, also in one without a checkout: the command refuses that.
 
 ## Settings

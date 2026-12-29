@@ -152,7 +152,7 @@ such as `[Examples](examples/)`.
 
 ## Check for private names
 
-Never include names of people, teams, clients, projects, servers or
+Never include names of people, teams, organizations, projects, servers or
 accounts. Never include keys or tokens. This includes file names, examples,
 comments, commit messages and the pull request. Use `acme` or `example`.
 
