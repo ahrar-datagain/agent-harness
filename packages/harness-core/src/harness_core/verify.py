@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any
 
 from harness_core import (
     changed_findings,
-    comments,
     needs,
     paths,
     radar,
@@ -346,13 +345,11 @@ def verify_changed(
     run_tests: bool = True,
     whole_tree: bool = False,
     fix_format: bool = False,
-    comments_named: int = 0,
     use_cache: bool = True,
     retry_flaky: bool = True,
     max_receipt_age_s: int = receipts.DEFAULT_RECEIPT_MAX_AGE_S,
     strict_check: StrictCheck | None = None,
 ) -> dict[str, Any]:
-    """Run fast, path-scoped verification (AST sensors + lint + typecheck + mapped tests) with Tree-SHA receipts."""
     ws = workspace.resolve()
     t_start = time.monotonic()
     if raw_paths:
@@ -387,21 +384,8 @@ def verify_changed(
     policy = strict_check.policy if strict_check else verify_policy.load(ws)
     grouped = strict_check.grouped if strict_check else group_by_repo(ws, targets)
     steps: list[StepResult] = []
-    deleted: list[dict[str, Any]] = []
     if fix_format:
-        t_fix = time.monotonic()
-        red = compare_paths(config, ws, grouped).comments
-        refused = ""
-        if red:
-            try:
-                gone = comments.delete(red, comments_named)
-                deleted = [{"path": file.relative_to(ws).as_posix(), "line": one.hit.first, "text": one.hit.text} for file, some in gone.items() for one in reversed(some) if one.old]  # fmt: skip
-                told = f"{sum(map(len, gone.values()))} comments deleted from {len(gone)} files, {len(deleted)} of them old"  # fmt: skip
-            except comments.TooMany as many:
-                told, refused = "comments", str(many)
-            took = round((time.monotonic() - t_fix) * 1000.0, 1)
-            steps.append(StepResult(told, ws.name, "failed" if refused else "passed", took, [], refused))  # fmt: skip
-        for repo, files in () if refused else grouped.items():
+        for repo, files in grouped.items():
             py = [f for f in files if f.endswith(".py")]
             if py and needs.fits("ruff", repo) and (tool := _find_tool(repo, "ruff")):  # fmt: skip
                 steps.append(_run_step("ruff-format", repo, ws, [*tool, "format", *py]))
@@ -464,7 +448,6 @@ def verify_changed(
                 "import_gaps": gaps,
                 "workspace": str(ws),
                 "targets": targets,
-                "deleted_old_comments": [],
                 "sensor_findings": cached["sensor_findings"],
                 "steps": cached["steps"],
                 "actionable_failures": [],
@@ -724,7 +707,6 @@ def verify_changed(
         "import_gaps": gaps,
         "workspace": str(ws),
         "targets": targets,
-        "deleted_old_comments": deleted,
         "sensor_findings": finding_dicts,
         "steps": step_dicts,
         "actionable_failures": actionable,

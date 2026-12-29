@@ -67,7 +67,7 @@ A part stays only if all five have an answer. A new one isn't merged without the
 | Piece | What people notice |
 | --- | --- |
 | **A yes puts it live.** What an independent reader has passed joins the main line and goes out by itself | The first ones took 12 and 28 minutes from hand-in to use. Before, finished work often waited for hours after the yes, once for 20 |
-| **Only with a link.** A comment stays if it has a link, speaks to a tool, or is one short line above a definition or at the top of a file, where the map reads it | A writer hears of any other one with their next step |
+| **New comments, and standalone Python strings in the harness.** Keep licences, tool directives, verified external constraints with a source link and public interface contracts | Writers hear which new lines to remove. The formatter leaves comments alone |
 | **The desk clears itself.** A lead sees what still holds and what they can act on | 163 lines were 18 |
 | **Known faults by one rule.** A fault is over when a live change names it, or somebody says with a reason that it is none | 109 grave ones judged on ten real days: 13 had happened |
 | **Pages of today.** A project's page shows the newest map, or says since when it stands still | It can be believed |
@@ -84,7 +84,7 @@ A part stays only if all five have an answer. A new one isn't merged without the
 | **Every order tried.** Where the order of events decides, a small model tries every order (TLA+). It stays with the code, runs by itself after a change, and draws what a person sees. First: from handed in to live, what is handed out comes back once, and the switch of an account | Nothing refused goes live, nothing finished stands still, and nobody waits for news that has long been there | Each model has found past faults with their repairs taken out, and our last ten days are steps of it |
 | **A rule proven.** When a reader's no ends, for every case there can be (Lean) | The same | The proven rule and the program give the same answer to every real reading, and the shorter of the two stays |
 | **Unreadable once, odd once.** A main way finds out what an answer reads and takes it away | Nothing vanishes and nothing stands still because one machine was busy | It takes under 30 seconds and 150 lines. In the trial it found 4 of 16 old faults, and about 15 in the live version that nobody knew |
-| **The old comments,** read and settled folder by folder | The code says what it does, and the rest stands where it belongs | None is left that the rule would refuse |
+| **Old comments and docstrings.** Remove explanations and fix what they excuse | Names, smaller functions and types show what the code does | None is left that the rule would refuse |
 | **A long conversation begins anew** when its next repair comes, with the order and the findings | A repair costs less | After a day: how often, how many steps to the first edit, and whether such pieces come back more often |
 | **What a week delivered.** Useful changes, their time from the wish to use, and their cost | One can see whether it gets better | The numbers of two weeks stand beside each other |
 
