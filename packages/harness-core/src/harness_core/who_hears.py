@@ -230,6 +230,14 @@ def _awaiting_moves(world: World, known: _Known) -> set[str]:
         room = 0 if who[0] == world.here else ROOM_S
         if left and _listed_at(world, who) >= left + room:
             continue
+        if (
+            not world.trouble
+            and who not in world.moving
+            and world.listed_before_silence.get(who[0], 0) >= left + room
+            and any(world.moved.get(address) == who for address in old)
+            and all(world.left.get(address, 0) > 0 for address in old if address in world.moved)
+        ):
+            continue
         if places := _place(world, who)[1]:
             repos.update(repo for repo in places if whose(world, (desk.PART, repo)) == lead)
         else:
