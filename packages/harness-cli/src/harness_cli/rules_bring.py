@@ -23,6 +23,7 @@ from harness_core import (
     rules_source,
     shared,
     start_provider,
+    t3_list,
 )
 from harness_core.errors import HarnessError, render
 from harness_core.late import day
@@ -481,12 +482,15 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     def one(code: str, message: str, step: str, *, note: bool = False) -> Check:
         return Check("rules", f"rules.{code}", "you", message, step, note)
 
+    out: list[Check] = []
+    if warning := t3_list.completed_hours(config)[1]:
+        out.append(one("thread-list", warning, f"Correct {config.config / 'thread-list.toml'} at its source."))
     here, now = rules_source.said(config, "here"), time.time()
     try:
         found = source(config)
     except _PROBLEMS as exc:
         where = rules_source.place(config)
-        return [one("source", f"The source of the general rules can't be used, so nothing is written from it: {exc}.", f"Correct {where}.")]
+        return [*out, one("source", f"The source of the general rules can't be used, so nothing is written from it: {exc}.", f"Correct {where}.")]
     first = [
         one(
             "first",
@@ -498,7 +502,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
         if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)
     ]
     if not found:
-        return (
+        return out + (
             [
                 Check(
                     "rules",
@@ -513,7 +517,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
         )
     unread = _unread(targets(config, *found))
     rules = here.get("rules", [])
-    out = [one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items()]
+    out.extend(one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items())
     if warning := start_provider.read(config, now).warning:
         out.append(one("starts", warning, f"Correct {config.config / 'starts.toml'}."))
     for at, why in here.get("wrong", {}).items():
