@@ -60,8 +60,8 @@ class Said(NamedTuple):
     words: list[who_read.Word]
     silent: dict[str, tuple[str, bool]]
 
-    def verdicts(self) -> list[who_read.Word]:
-        return [w if w.yes else w._replace(ids=(w.ids[0].rpartition("..")[2],)) for w in self.words if w.yes or w.place.startswith("reading ")]  # fmt: skip
+    def verdicts(self, direct: Collection[str] = ()) -> list[who_read.Word]:
+        return [w if w.yes or w.ids[0].rpartition("..")[2] in direct else w._replace(ids=(w.ids[0].rpartition("..")[2],)) for w in self.words if w.yes or w.place.startswith("reading ")]  # fmt: skip
 
     def facts(self) -> tuple[object, ...]:
         """What decides, without the times: those of another machine shift a little each time that it is heard."""
@@ -199,7 +199,7 @@ class Lands:
             state = read.state if read else readings.VOID
             plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
             nobody = all(x and not x.target and not x.joined for x in plans)
-            if (prior := one.prior) and one.tip != prior.tip and (self._git("merge-base", one.tip, prior.tip) != prior.tip or self._git("merge-base", one.tip, prior.back) == prior.back):  # fmt: skip
+            if one.prior and one.tip != one.prior.tip and self._git("merge-base", one.tip, one.prior.tip) != one.prior.tip:  # fmt: skip
                 one = one._replace(prior=None)
             if not one.prior and state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
                 continue
@@ -214,7 +214,7 @@ class Lands:
             kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
                 parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)  # fmt: skip
-                answers = who_read.answers(self.state, self.root, parts, [base], its.verdicts(), time.time(), lets_in=True, answered=answered)  # fmt: skip
+                answers = who_read.answers(self.state, self.root, parts, [base], its.verdicts(), time.time(), lets_in=not (one.prior and one.tip == one.prior.tip and state == readings.FIX), answered=answered)  # fmt: skip
                 if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):  # fmt: skip
                     continue
                 no = [x[:9] for x, its_ in answers.items() if its_.state in (who_read.NO, who_read.LOOK)]  # fmt: skip
@@ -222,8 +222,12 @@ class Lands:
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
                 kind = _ALONG if why else ""
             title = live.titled(new) or one.name
-            if prior and not one.prior and any(prior.back in older_git.reverts(x.text) for x in new.values()):  # fmt: skip
-                title += f"\n\nThis reverts commit {prior.back}."
+            if not why and (prior := one.prior) and self._git("merge-base", one.tip, prior.back) == prior.back:  # fmt: skip
+                one = one._replace(prior=None)
+                if any(prior.back in older_git.reverts(x.text) for x in new.values()):
+                    title += f"\n\nThis reverts commit {prior.back}."
+                else:
+                    kind, why = _RED, f"the piece is missing. Run `git revert {prior.back}` or record `This reverts commit {prior.back}.` if restored by hand"  # fmt: skip
             found.append(one._replace(title=title, why=why, kind=kind))
         return found
 
@@ -291,10 +295,8 @@ class Lands:
         on, out = dict[str, Join](), dict[str, Join]()
         start = self.kept.get("watch", line)
         raw = calm_git.look(self.root, "log", "--first-parent", "--reverse", "--format=%H %T %P%x00%B%x01", f"{start}..{line}", "--").decode(errors="replace")  # fmt: skip
-        for row in raw.split("\1"):
+        for row in raw.split("\1")[:-1]:
             head, _, body = row.partition("\0")
-            if not body:
-                continue
             commit, tree, parent, *other = head.split()
             undo = next(iter(older_git.reverts(body)), "")
             if not other and undo in on and self._reverse(parent, undo) == [tree]:
@@ -317,27 +319,30 @@ class Lands:
     def _remove(self, its: Said, line: str) -> bool:
         pieces = self.joins(line)
         self.out = {x.tip: x for x in pieces if x.back}
-        no = self.refused(its, line, pieces)
-        self.blocked.update(no)
+        self.blocked.update(self.refused(its, line, pieces))
         handed = {x.tip: x for x in its.world.lines if x.ready}
-        told = set(self.kept.get("told", ()))
+        told, failed = self.kept.get("told", []), self.kept.get("failed", {})
         for x in reversed(pieces):
-            if not x.back and x.tips.isdisjoint(no) or x.back in told:
+            key = f"refused.{x.commit}"
+            if not x.back and x.tips.isdisjoint(self.blocked):
+                if failed.pop(x.commit, None) is not None:
+                    who_hears.matter(self.state, key, "", "")
+                    self.keeps(failed=failed)
+                continue
+            if x.back in told or not x.back and failed.get(x.commit) == [line, self.check]:  # fmt: skip
                 continue
             hand, read = handed.get(x.tip), its.reads.of(x.tip)
             unit = hand.unit if hand else read.unit if read else "MAIN LINE"
-            key = f"refused.{x.commit}"
             if x.back:
                 to = hand.sender if hand else read.writer if read else None
-                text = f"A reader said no to {unit} {x.tip[:9]}. {x.back[:9]} took it off the main line. Repair on top of {x.tip[:9]}, or if you merged the main line, run `git revert {x.back}` first. Hand it in again."
+                text = f"A reader refused {unit}, now off the line. Fix on {x.tip[:9]}. If you merged main, run `git revert {x.back}` or log a manual return with `This reverts commit {x.back}.` Hand in again."
                 if who_hears.matter(self.state, key, unit, text, to=to, folder=self.root):  # fmt: skip
-                    told.add(x.back)
-                    self.keeps(told=sorted(told))
+                    self.keeps(told=[*self.kept.get("told", []), x.back])
                 continue
             one = Piece(x.tip, [hand] if hand else [], unit, kind="remove", prior=x)
             tree, *clashes = self._reverse(line, x.commit)
             if clashes:
-                why = f"it clashes in {_some(clashes)}"
+                why, failed[x.commit] = f"it clashes in {_some(clashes)}", []
             else:
                 new = self._commits(tree, line, one)
                 wrong, late = self._checked(line, new)
@@ -345,8 +350,10 @@ class Lands:
                     return self._moves(line, new, [one])[0]
                 names = self._git("diff-tree", "-r", "--name-only", line, new).splitlines()  # fmt: skip
                 why = f"the check of {_some(names)} failed. {wrong or late}"
+                failed[x.commit] = [line, self.check] if wrong else []
             text = f"A reader said no to {one.name}. It is still on the main line because {why}"
-            who_hears.matter(self.state, key, unit, threads.one_line(text, desk.LETTERS), folder=self.root)  # fmt: skip
+            if who_hears.matter(self.state, key, unit, threads.one_line(text, desk.LETTERS), folder=self.root):  # fmt: skip
+                self.keeps(failed=failed)
         return False
 
     def _reverse(self, line: str, commit: str) -> list[str]:

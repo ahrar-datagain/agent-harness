@@ -485,8 +485,8 @@ def _said(config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, 
     from harness_core import landing
 
     its = landing.said(config.state, now, since)
-    missing = [why for why, _ in its.silent.values()]
-    words = its.verdicts() if how.line else its.words
+    direct = set(calm_git.look(root, "rev-list", "--first-parent", f"{old}..{tip}", how.line, "--").decode().split()) if how.line else set[str]()  # fmt: skip
+    words = its.verdicts(direct) if how.line else its.words
     answers = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=its.reads.answered())  # fmt: skip
     if how.line and not how.line.startswith(REMOTE):
         lands = landing.Lands(config, root)
@@ -496,10 +496,11 @@ def _said(config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, 
         for join in removed:
             for x in _under(join, since) - _under(since[join].parents[0], since):
                 answers[x] = who_read.Answer(who_read.YES, "taken off", [])
-        for x in lands.checked & answers.keys():
+        returned = {x.tip for x in pieces if x.commit in lands.checked and (read := its.reads.of(x.tip)) and read.state == readings.FIX}  # fmt: skip
+        for x in (lands.checked | returned) & answers.keys():
             if answers[x].state == who_read.NOBODY:
                 answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
-    return answers, missing
+    return answers, [why for why, _ in its.silent.values()]
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
