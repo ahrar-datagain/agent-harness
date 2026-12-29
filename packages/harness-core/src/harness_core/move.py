@@ -94,7 +94,7 @@ def target(config: paths.HarnessPaths, name: str) -> tuple[Machine, bool]:
     known = machines.load(config) if "machines" in host.settings(config) else {}
     if name not in known:
         have = ", ".join(sorted(known)) or "none"
-        raise No(f"host.toml here knows no machine {name} (known: {have}). `docs/move.md` shows the lines it needs.")
+        raise No(f"host.toml here knows no machine {name} (known: {have}). Check the [machines.NAME] entry on this machine.")
     return machines.reach(known[name]), known[name].get(machines.CLICK) is True
 
 

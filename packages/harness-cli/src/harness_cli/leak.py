@@ -29,8 +29,8 @@ from . import private_list
 
 _STATE_REPAIR = (
     "Check that the harness-leak folder in Git's common directory is private and yours. "
-    "Restore harness-leak/state.json from a trusted backup or follow the repair steps "
-    "in docs/protect-a-repository.md in agent-harness."
+    "Restore harness-leak/state.json from a trusted backup of this repository. "
+    "Starting over loses previous approvals."
 )
 
 _MESSAGES = {
@@ -99,7 +99,7 @@ def _command(rules: leak.Ruleset) -> str:
     local = program.is_relative_to(home)
     path = str(program.relative_to(home) if local else program)
     if Scanner(rules).display(path) != path:
-        print("For PATH setup see docs/protect-a-repository.md in your agent-harness folder.")
+        print("Put the directory containing the harness command on your PATH first.")
         return "harness leak"
     return ('"$HOME"/' if local else "") + shlex.quote(path) + " leak"
 
