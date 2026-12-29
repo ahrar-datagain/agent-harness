@@ -98,13 +98,13 @@ class _Verdict(NamedTuple):
     same: bool = True
 
 
-def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], now: float) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
+def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], answered: Collection[tuple[str, str]], now: float) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
     """By the record that the release asks too, as it was when each commit went live: by its number, or the same change under another one.
     A no holds until its own reader takes it back. And those of which that record can't say it clearly."""
     found: dict[str, _Verdict] = {}
     unsure = set[str]()
     until = {one: brought[one][1] for one in wanted}
-    for commit, answer in who_read.answers(state, repo, [*wanted], [base], heard, now, until=until).items():  # fmt: skip
+    for commit, answer in who_read.answers(state, repo, [*wanted], [base], heard, now, answered=answered, until=until).items():  # fmt: skip
         if word := answer.since:
             read = {one.place: ours[id_] for one in answer.words if (id_ := one.place.removeprefix("reading ")) in ours}  # fmt: skip
             mine = read.get(word.place)
@@ -226,18 +226,21 @@ def _heard(world: desk.World, its: Collection[str]) -> float:
     return min((at for name, at in world.listed.items() if name in its), default=world.at)  # fmt: skip
 
 
-type _Found = tuple[list[Word], bool, Mapping[str, Reading]]
-"""What readers have said, whether only machines that are away can miss something, and the verdicts of our own readings by their ID."""
+type _Found = tuple[
+    list[Word], bool, Mapping[str, Reading], Collection[tuple[str, str]]
+]
+"""What readers have said, whether only machines that are away can miss something, the verdicts of our own readings by their ID, and which
+of them repairs which."""
 
 
 def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callable[[str], bool], heard: _Found) -> tuple[float, dict[str, list[Row]]]:  # fmt: skip
     """Since when the versions of one repository are recorded here, and the parts of each ticket that they brought. Another version can have
     taken the place of one that is "not out". That it was seen running stays true."""
-    said, whole, ours = heard
+    said, whole, ours, answered = heard
     there = sorted((one for one in live.runs(paths.resolve(state_dir=str(state)), root) if one.seen_at and one.state in (live.LIVE, live.NOT_OUT)), key=lambda one: one.seen_at)  # fmt: skip
     if not there:
         return 0.0, {}
-    commits = live._between(root, there[0].old, there[-1].new)  # pyright: ignore[reportPrivateUsage]
+    commits = live.between(root, there[0].old, there[-1].new)
     brought = _brought([(one.new, one.seen_at) for one in there], commits)
     by: defaultdict[tuple[_Version, str], list[str]] = defaultdict(list)
     for one in commits:
@@ -247,7 +250,7 @@ def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callabl
     if by:
         wanted = {one for its in by.values() for one in its}
         here = {id_: one for id_, one in ours.items() if one.repo == repo}
-        verdicts, unsure = _said(state, root, there[0].old, brought, wanted, said, here, world.at)  # fmt: skip
+        verdicts, unsure = _said(state, root, there[0].old, brought, wanted, said, here, answered, world.at)  # fmt: skip
         more, short = _alike(root, there[-1].new, commits, brought, wanted - verdicts.keys() - unsure, here.values())  # fmt: skip
         verdicts, unsure = {**verdicts, **more}, unsure | short
         made = parity.history(root, {there[-1].new}, [there[0].old])[1]
@@ -270,13 +273,15 @@ def of(state: Path, world: desk.World, keys: Collection[str] = ()) -> dict[str, 
     projects = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
     said, missing = who_read.known(state, world.at)
     whole = all(": not heard since " in one for one in missing)
-    ours = {one.id: one for one in readings.known(state, world, world.at).readings if one.state in (readings.GO, readings.FIX)}  # fmt: skip
+    reads = readings.known(state, world, world.at)
+    ours = {one.id: one for one in reads.readings if one.state in (readings.GO, readings.FIX)}  # fmt: skip
+    heard = said, whole, ours, reads.answered()
     for repo, root in sorted(older.repositories(state).items()):
         if not (state / "live" / repo[:16] / "runs.json").exists():
             continue
         try:
             # harness: allow-loop-io once for each repository that goes live from here, whatever the number of parts
-            since, its = _parts(state, world, repo, root, lambda key: key in keys or not keys and key.rpartition("-")[0] in projects, (said, whole, ours))  # fmt: skip
+            since, its = _parts(state, world, repo, root, lambda key: key in keys or not keys and key.rpartition("-")[0] in projects, heard)  # fmt: skip
         except (HarnessError, OSError, ValueError) as exc:
             gaps.append(f"{root.name} ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})")  # fmt: skip
             continue

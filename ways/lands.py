@@ -73,7 +73,7 @@ for n, (name, said) in enumerate({"one": "go", "two": "fix", "three": "go"}.item
     git("add", ".", at=at)
     git("commit", "-qm", f"Piece {name}", at=at)
     tips[name] = commit(f"t3/{name}")
-    harness("1-ready", "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
+    harness("1-ready", "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
     now = time.time()
     rows.append({"id": f"{n:08x}", "thread": f"mcp:{name}", "unit": name.upper(), "lead": "environment-here\tmcp:lead", "repo": commit("main~1"), "base": commit("main"), "tip": tips[name], "round": 1, "target": "{}", "own": "claudeAgent/claude-opus-5-6", "at": now, "state": said, "began": now, "ended": now, "reader": "environment-here\tmcp:reader", "model": "codex/gpt-6.3-astra", "found": json.dumps(["HIGH src/two.py:1 wrong"] if said == "fix" else [])})  # fmt: skip
 with readings.writing(config.state) as db:

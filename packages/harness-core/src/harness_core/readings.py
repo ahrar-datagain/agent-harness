@@ -314,19 +314,17 @@ class Known:
         return sorted(its, key=lambda one: one.when)
 
     def answered(self) -> set[tuple[str, str]]:
-        """Each FIX with each GO whose reader was given its points: they began after it, on the same piece."""
-        its = defaultdict[tuple[str, str, Address], list[Reading]](list)
-        for one in self.readings:
-            if one.state in (GO, FIX):
-                its[one.unit, one.repo, self.world.now(one.lead)].append(one)
-        return {
-            (no.id, yes.id)
-            for some in its.values()
-            for no in some
-            if no.state == FIX
-            for yes in some
-            if yes.state == GO and yes.when >= no.ended
-        }
+        """Each FIX with each GO whose reader was given its points. A reader gets those of the last verdict on the piece before they began, and in
+        them whatever was still open of the one before (`chosen`). After a GO nothing is."""
+        now, given = self.world.now, dict[str, set[str]]()
+        before = defaultdict[tuple[str, str, Address], list[Reading]](list)
+        its = [one for one in self.readings if one.state in (GO, FIX) and one.ended]
+        for one in sorted(its, key=lambda one: one.when):
+            there = before[one.repo, one.unit, now(one.lead)]
+            last = next((x for x in reversed(there) if x.ended <= one.when), None)
+            given[one.id] = {last.id, *given[last.id]} if last and last.state == FIX else set()  # fmt: skip
+            there.append(one)
+        return {(no, one.id) for one in its if one.state == GO for no in given[one.id]}
 
     def taken_over(self) -> dict[Address, str]:
         """Readers after whom another one has begun on the same piece, because their account was empty or they hadn't begun. Each with

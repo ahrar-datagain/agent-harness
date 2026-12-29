@@ -37,6 +37,8 @@ DAY: Final = 86_400
 EACH_S: Final = 50
 """A look runs more often than that where much is going on."""
 KEPT_S: Final = 30 * DAY
+SHOWN_S: Final = 5
+"""T3 shows a message some hundredths of a second after the time that it carries. So a look begins a little before the end of the last one."""
 LATE_S: Final = 900
 """Machines meet at least every ten minutes. Of one that was heard longer ago nobody knows what was said there since."""
 YES: Final = "yes"
@@ -89,13 +91,16 @@ def store(state: Path) -> Path:
 
 def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
     """Take in what was said since the last look. A yes counts only in an answer of one's own. In a message to somebody it can be an
-    order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is."""
+    order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is.
+
+    Whatever it couldn't take in until `now`, however little, is said to all, and holds until a look has it: a no can be in there."""
     at = store(state)
     with migration_view.opened(at) as db:
         kept: Row = migration_view.kept(db, "cursor") if db else {}
     before: Row = kept.get("cursor", {"at": now - older_read.WATCHED_S})
     if 0 <= now - before["at"] < EACH_S and not at_once:
         return
+    before = {**before, "at": min(before["at"], now) - ("span" not in before) * SHOWN_S}  # fmt: skip
     texts, cursor = older_read.messages(here, before, now, ("READY",))
     new = _readings(state, before["at"] if kept else 0)
     for one in (one for one in texts if not one.first):
@@ -108,7 +113,11 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
         db.execute("DELETE FROM read_words WHERE at < ?", (now - KEPT_S,))
         db.execute("DELETE FROM read_ids WHERE at < ?", (now - KEPT_S,))
         of = migration_view.kept(db, "of").get("of", 0) + bool(news)
-        behind = f"it is still reading what was said since {clock(cursor['at'])}" if cursor["at"] < now - 2 * EACH_S else ""  # fmt: skip
+        behind = (
+            f"it is still reading what was said since {clock(cursor['at'])}"
+            if cursor["at"] < now
+            else ""
+        )
         neighbours_list.keep(db, now, cursor=cursor, of=of, why=behind)
 
 

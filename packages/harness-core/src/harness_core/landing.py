@@ -63,7 +63,7 @@ class Said(NamedTuple):
             {(x.place, x.line, x.nth, x.yes, x.ids) for x in self.words},
             {(name, bool(why)) for name, why in world.machines.items()},
             bool(world.trouble),
-            {*self.silent},
+            {(name, itself) for name, (_, itself) in self.silent.items()},
         )  # fmt: skip
 
 
@@ -322,14 +322,22 @@ class Lands:
 
     def _forward(self, line: str, new: str) -> str:
         """From the one commit to the other, or why not. Where a checkout stands on the line, its files go along, or nothing does. Whoever
-        moves it by hand in this very moment comes first or second: Git goes only forward, so nothing of theirs is lost."""
-        there = next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")  # fmt: skip
-        words = ["merge", "-q", "--ff-only", new] if there else ["update-ref", self.ref, new, line]  # fmt: skip
+        moves it by hand in this very moment comes first or second: Git goes only forward, so nothing of theirs is lost. `git merge` moves the
+        branch that is there right then, and only for the line it may take what nobody has signed. So no other branch goes along."""
+        there = self._stands()
+        only = ["-c", "merge.verifySignatures=true", "-c", f"branch.{self.how.line}.mergeOptions=--no-verify-signatures"]  # fmt: skip
+        words = [*only, "merge", "-q", "--ff-only", new] if there else ["update-ref", self.ref, new, line]  # fmt: skip
         at = Path(there) if there else self.root
         done = subprocess.run(["git", *words], cwd=at, env=calm_git.environment(at, files=False), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=live.SEEN_S)  # fmt: skip
-        if done.returncode:
-            return threads.one_line(done.stderr, 200) or "Git says no"
-        return "" if self.line() == new else "somebody has changed to another branch there in this very moment"  # fmt: skip
+        if self.line() == new:
+            return ""
+        if there != self._stands():
+            return "somebody has changed to another branch there in this very moment"
+        return threads.one_line(done.stderr, 200) or "Git says no"
+
+    def _stands(self) -> str:
+        """The checkout that is on the line, if there is one."""
+        return next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")  # fmt: skip
 
     def _returns(self, one: Piece) -> None:
         """Its writer hears once what stands in its way, if they can do something about it. If they are gone, whoever is above them does."""

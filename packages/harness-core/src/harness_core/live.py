@@ -385,7 +385,7 @@ class _Commit(NamedTuple):
 def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
     """What `new` has and `old` hasn't, the oldest first. Of a merge only the files that aren't as Git joins them by itself. So a clash that
     somebody has solved is in there, also if they took one side as it was, and what Git joined isn't. Git doesn't say that of a merge of
-    more than two, so there it is all that differs from the first of them."""
+    more than two, so there it is all that differs from any of them."""
     asked = calm_git.look(root, "log", "--topo-order", "--reverse", "--remerge-diff", "--name-only", "--format=%x01%H%x00%P%x00%s%x00%B%x02", f"{old}..{new}", "--")  # fmt: skip
     found = dict[str, _Commit]()
     for part in asked.decode(errors="replace").split("\1")[1:]:
@@ -395,7 +395,8 @@ def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
     # harness: allow-loop-io hardly anybody ever joins more than two at once
     for id_, one in found.items():
         if len(one.parents) > 2:
-            one.files.extend(calm_git.look(root, "diff-tree", "-r", "--name-only", one.parents[0], id_).decode(errors="replace").splitlines())  # fmt: skip
+            its = calm_git.look(root, "diff-tree", "-r", "-m", "--name-only", "--no-commit-id", id_)  # fmt: skip
+            one.files[:] = dict.fromkeys(filter(None, its.decode(errors="replace").splitlines()))  # fmt: skip
     return found
 
 
@@ -1145,7 +1146,8 @@ class Go:
         began, said = self.clock(), Said(0, "", "")
         # harness: allow-loop-io once, or once for each place where it runs
         for place in its if hand else [""]:
-            said = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
+            last = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
+            said = last if said.code == 0 else said
         while True:
             now = self._now_live(one)
             if (back := now and one.new not in now.places.values()) or self.clock() - began > LATE_S / 2:  # fmt: skip
