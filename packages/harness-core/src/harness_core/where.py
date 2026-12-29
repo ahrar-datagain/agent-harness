@@ -137,9 +137,6 @@ class Place(NamedTuple):
     code: str
 
 
-# ---- One map for each commit --------------------------------------------------------------------------------------------
-
-
 def _folder(config: paths.HarnessPaths, git: Path) -> Path:
     """Where the maps of a repository lie, the same for all its worktrees."""
     name = hashlib.sha256(os.fsencode(git)).hexdigest()[:16]
@@ -342,9 +339,6 @@ def _ready(folder: Path) -> None:
         files.ensure_private_dir(folder, base=paths.resolve().cache)
     except HarnessError as exc:
         raise NoAnswer("where_not_made", why=exc.code) from None
-
-
-# ---- What this checkout has otherwise -----------------------------------------------------------------------------------
 
 
 def _changed(repo: Path, commit: str) -> list[str]:
@@ -621,9 +615,6 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequen
     finally:
         for one in found:
             one.db.close()
-
-
-# ---- The answer ---------------------------------------------------------------------------------------------------------
 
 
 def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:

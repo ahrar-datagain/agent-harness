@@ -98,9 +98,6 @@ keeps the last word about a unit, and which commits it has handed in is needed f
 `desk_shown` is what each of these commits has for people. It isn't in `desk_handed`, because an older harness fills all columns there."""
 
 
-# ---- What is set up on this machine -------------------------------------------------------------------------------------
-
-
 class Settings(NamedTuple):
     """`board.toml` in the harness's configuration folder. Two machines can have a part of it: the one where the checks run
     only says `checks`, and the one that publishes says all the rest."""
@@ -280,9 +277,6 @@ def described(chosen: Settings) -> list[Known]:
         raise _wrong(
             chosen.pieces, f"It can't be read ({type(exc).__name__})."
         ) from None
-
-
-# ---- What this machine says ---------------------------------------------------------------------------------------------
 
 
 def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bool:
@@ -589,9 +583,6 @@ def plain(said: Any, form: Forms) -> Row:
     each = {"said": described_, "handed": handed_, "checks": check, "shows": shows}
     found: Row = {name: form.those(said[name], one) for name, one in each.items()}
     return found | {name: text(said[name]) for name in ("wrong", "unread")}
-
-
-# ---- What is known all together -----------------------------------------------------------------------------------------
 
 
 class Piece(NamedTuple):

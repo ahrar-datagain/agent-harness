@@ -301,18 +301,6 @@ on two days in a row than in the two weeks before, by more than chance, and a ve
 was in it and three examples. "A fifth worse" was the first rule. With real days in random order it rang in 33 of 100 nights, this one in about 5.
 `harness numbers` shows the comparison. Use `harness numbers why` to investigate a warning.
 
-**[Ticket deliveries](numbers.md#verified-ticket-deliveries)** appear alongside the four. Use `harness numbers --project NAME --json` to check dates,
-gaps and whether the two weeks can be compared. Each ticket counts once per step, in the week it reached that step.
-
-- **Accepted** means checks and independent review passed for the full scope on the same revisions. Without mapped tests, all declared
-  [ways](ways.md) must also pass on that revision. The person's own acceptance remains unknown.
-- **Verified live** adds a successful live check for every required revision. Delivery time runs from the recorded start of work until both steps are complete.
-  A [rollback](live.md) counts separately and can change an earlier week. Check `harness live` for what runs now.
-- **Unknown** (`?` or `null`) is never zero. A live revision with no accepted match earns no credit and leaves the week's total unknown.
-  Report how many were observed and what is missing.
-- **Tokens per delivery** divides all project tokens in seven finished UTC days, including failed, open and abandoned work, by verified deliveries.
-  Cost is unknown if that count is zero or unknown, or usage is incomplete. With a known positive count, partial usage gives only a lower bound.
-
 **Where:** `harness_core/numbers/`. Tokens come from T3's own count for each turn, changes from Git's log of the main line, labels from
 piece 1. The exchange between the machines takes the sums along.
 

@@ -124,9 +124,6 @@ class Answer:
         return self.kind in ("code", "approval", "captcha", "new_password") and self.until > 0  # fmt: skip
 
 
-# ---- Settings ---------------------------------------------------------------------------------------------------------
-
-
 class Settings(NamedTuple):
     screen: str = ""
     """An X display of this machine on which every sign-in may be seen, such as ``:99``."""
@@ -152,9 +149,6 @@ def _has_screen(chosen: Settings) -> bool:
         # Over ssh a window would open for nobody.
         return "SSH_CONNECTION" not in os.environ
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-
-
-# ---- What is kept for a name ------------------------------------------------------------------------------------------
 
 
 class _Place:
@@ -250,9 +244,6 @@ def look_again(conf: paths.HarnessPaths, name: str, *, wait_s: float = 0) -> boo
                 return False
         place.drop_all_but_marks(kept)
         return True
-
-
-# ---- The browser ------------------------------------------------------------------------------------------------------
 
 
 def _remove_folder(folder: Path) -> None:
@@ -406,9 +397,6 @@ def _close(waits: Doc) -> None:
         time.sleep(0.1)
     if folder.exists():
         _remove_folder(folder)
-
-
-# ---- Signing in -------------------------------------------------------------------------------------------------------
 
 
 def _values(entry: vault.Entry) -> Doc:
@@ -721,8 +709,6 @@ def settle(
             kept.pop("unclear", None)
             place.write({**kept, "typed": {**typed, "until": 0, "again": 1}})
 
-
-# ---- In words ---------------------------------------------------------------------------------------------------------
 
 ERRORS: Final[dict[str, str]] = {
     "sign_in_busy": "Somebody else is signing in with this name just now and has been for three minutes. Try again in a moment.",

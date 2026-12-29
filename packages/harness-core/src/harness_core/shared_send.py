@@ -54,9 +54,6 @@ LINE: Final = "line"
 """Under this name it is kept how the place answered last. All others are folders."""
 
 
-# --- what is new ------------------------------------------------------------------------------------------------------
-
-
 def sign(store: Path, *, roots: Iterable[str] = shared.GOES) -> str:
     """The same as long as no name that goes has moved. Git makes a file for each change, so its folder gets a new time."""
     found: list[object] = []
@@ -70,9 +67,6 @@ def sign(store: Path, *, roots: Iterable[str] = shared.GOES) -> str:
             at = os.stat(store / name)
             found.append((name, at.st_mtime_ns, at.st_size, at.st_ino))
     return digest(found)
-
-
-# --- one visit --------------------------------------------------------------------------------------------------------
 
 
 def visit(
@@ -161,9 +155,6 @@ def _plain(said: Row) -> Row:
 def _shown(names: Iterable[object]) -> list[str]:
     """Names for a line that people read."""
     return sorted(screen.name(str(one).removeprefix("refs/heads/")) for one in names)
-
-
-# --- what was sent, and how it went ------------------------------------------------------------------------------------
 
 
 def _may(config: paths.HarnessPaths) -> str:
@@ -258,9 +249,6 @@ def go(
     kept[LINE] |= {} if arrived else {"since": line.get("since", now)}
     shared.keep(config, "sent.json", kept)
     return found
-
-
-# --- by itself --------------------------------------------------------------------------------------------------------
 
 
 @contextmanager

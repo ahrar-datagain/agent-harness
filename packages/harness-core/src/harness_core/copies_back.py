@@ -110,9 +110,6 @@ class _Stands(NamedTuple):
         return self.rest if self.cut else self.oid
 
 
-# --- what the copy says ---------------------------------------------------------------------------------------------------
-
-
 class _Copy:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -312,9 +309,6 @@ def _sound(at: Path, file: File) -> None:
         raise No(f"{at} says nothing sensible about {path!r}.")
 
 
-# --- what will stand where ------------------------------------------------------------------------------------------------
-
-
 def _stands(one: File, from_: str) -> _Stands:
     return _Stands(one.mode, one.oid, one.state == CUT, from_, one.rest)
 
@@ -505,9 +499,6 @@ def _same_tree(
 
 _INDEX: Final = ("update-index", "-z", "--index-info")
 """Told in this way, Git lets a file take the place of a folder and the other way round, in any order."""
-
-
-# --- into the clone -------------------------------------------------------------------------------------------------------
 
 
 class _Git:
@@ -959,9 +950,6 @@ class _Made:
         if self.named:
             ref = f"refs/heads/{self.branch}"
             self._git("update-ref", "-d", ref, self.commit, check=False)
-
-
-# --- what is said ---------------------------------------------------------------------------------------------------------
 
 
 def _own_text(at: Path, about: Mapping[str, str]) -> str:

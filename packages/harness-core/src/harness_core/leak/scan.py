@@ -89,8 +89,6 @@ class Scanner:
         self._display: dict[str, str] = {}
         self._stats: dict[str, int] = {}
 
-    # --- matching ----------------------------------------------------------------------------------------------------
-
     def _record(
         self, sink: SinkLike, suffix: str, line: int, col: int, pid: str, value: str
     ) -> None:
@@ -334,8 +332,6 @@ class Scanner:
         run.run_file(sink, suffix, handle, size, digest.hexdigest())
         self._note_archive(run)
 
-    # --- output ------------------------------------------------------------------------------------------------------
-
     def display(self, raw: str) -> str:
         """``raw`` made safe to show: every segment (between ``/``, ``!`` and ``#``) that holds a match is redacted."""
         cached = self._display.get(raw)
@@ -444,9 +440,6 @@ def _bytes_reader(data: bytes) -> tuple[bytes, Reader]:
         return out
 
     return read(SEGMENT_BYTES), read
-
-
-# --- entry points ----------------------------------------------------------------------------------------------------
 
 
 def scan_text(

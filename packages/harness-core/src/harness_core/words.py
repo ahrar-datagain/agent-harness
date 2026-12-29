@@ -259,9 +259,6 @@ class Place(NamedTuple):
     """In the folder of the project itself, and nobody's child. That is where a lead works."""
 
 
-# ---- What is kept -------------------------------------------------------------------------------------------------------
-
-
 def store(state: Path) -> Path:
     return state / "words" / "all.sqlite3"
 
@@ -431,9 +428,6 @@ def _without(db: sqlite3.Connection, of: Collection[str] | None = None) -> list[
             () if of is None else (json.dumps([*of]),),
         ).fetchall()
     ]
-
-
-# ---- A word -------------------------------------------------------------------------------------------------------------
 
 
 def _sum(word: Word) -> str:
@@ -642,8 +636,6 @@ def _stamp(when: float) -> str:
     then = datetime.fromtimestamp(when, UTC)
     return then.strftime("%Y-%m-%dT%H:%M:%S.") + f"{then.microsecond // 1000:03d}Z"
 
-
-# ---- Between two steps --------------------------------------------------------------------------------------------------
 
 _COMMAND: Final = re.compile(r"\s*/[\w:-]+\s*$")
 _HOW: Final = '`harness desk note WORD... --matter "what it is about" --state heard|working|waits|done|dropped|off --said "what became of it"`'
@@ -1105,9 +1097,6 @@ def _fitting(
     return "\n".join([head, *before, *reversed(lines)])
 
 
-# ---- What somebody says of it -------------------------------------------------------------------------------------------
-
-
 _WHY: Final = {DROPPED: "why we don't do it", OFF: "who turns it on and when"}
 
 
@@ -1338,9 +1327,6 @@ def _named(
             )
         found.append(next((word for word in fits if word[0] == me), fits[0]))
     return found
-
-
-# ---- What is open -------------------------------------------------------------------------------------------------------
 
 
 class _Held(NamedTuple):
@@ -1705,9 +1691,6 @@ def whole(state: Path, me: str, name: str) -> str:
             raise _no_word(name)
         word, *_ = _named(db, t3, me, _where(t3, [me]).get(me), [name])
         return _texts(db, t3, [word])(word).whole
-
-
-# ---- To another machine -------------------------------------------------------------------------------------------------
 
 
 class _Goes(NamedTuple):

@@ -46,8 +46,6 @@ class Fact(NamedTuple):
     more: str = ""
 
 
-# ---- Texts --------------------------------------------------------------------------------------------------------------
-
 _JOINS: Final = re.compile(r"[\s+\\]*[fFrRbB]{0,2}\Z")
 _SQL: Final = re.compile(
     r"\bSELECT\b[\s\S]{1,6000}?\bFROM\b|\b(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO\b|\bUPDATE\s+[\w.\"]+(?:\s+(?:AS\s+)?\w+)?\s+SET\b"
@@ -128,8 +126,6 @@ def _sql(said: str) -> Iterator[Fact]:
     for what, rule in ((MAKES, _MAKES), (CHANGES, _CHANGES), (REMOVES, _REMOVES), (READS, _READS)):  # fmt: skip
         yield from (Fact(what, name) for name in names(rule))
 
-
-# ---- Packages in front of a database ------------------------------------------------------------------------------------
 
 _CLASS_TABLE: Final = re.compile(r"\b__tablename__\s*(?::[^=\n]+)?=\s*[\"'](\w+)[\"']|\bdb_table\s*=\s*[\"'](\w+)[\"']")  # fmt: skip
 _DJANGO: Final = re.compile(r"\Aclass\s+(\w+)\((?:models\.)?Model\)")
@@ -227,8 +223,6 @@ def _asked(path: str, text: str) -> Iterator[Fact]:
         what = next((what for what, rule in _FROM_DOES if rule.search(does)), READS)
         yield Fact(what, (one or other).lower())
 
-
-# ---- Files, messages, services ------------------------------------------------------------------------------------------
 
 _PATH_PY: Final = re.compile(r"[\w)\]\"']\s*/\s*f?[\"']([^\"'\n]{2,80})[\"']")
 _PATH_SCRIPT: Final = re.compile(r"\b(?:join|resolve)\(\s*[^()\n]{1,80}?((?:,\s*[\"'`][^\"'`\n]{2,60}[\"'`])+)\s*\)")  # fmt: skip
@@ -336,8 +330,6 @@ def _elsewhere(
             word = None if verb else _METHOD.search(text, behind, min(end, behind + _BEHIND))  # fmt: skip
             yield Fact(ASKS, address, word[1].upper() if word else verb)
 
-
-# ---- Who comes in -------------------------------------------------------------------------------------------------------
 
 _COMES_PY: Final = (
     ("command", re.compile(r"^@\w+(?:\.\w+)*\.command\(\s*(?:name\s*=\s*)?(?:[\"']([\w:-]+)[\"'])?", re.M)),

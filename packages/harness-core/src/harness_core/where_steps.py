@@ -128,9 +128,6 @@ def _started(db: sqlite3.Connection, files: Mapping[int, tuple[str, int, str]], 
             to[i] += [j for j in named.get(word, ()) if places[j][0] == path or reach.module(places[j][0]) in of]  # fmt: skip
 
 
-# ---- Data ---------------------------------------------------------------------------------------------------------------
-
-
 def _data(program: Program) -> dict[int, list[tuple[str, str]]]:
     """What each place itself does with data: a class goes by its table, and a file by the name that its place gives it."""
     table: dict[str, str] = {}
@@ -177,9 +174,6 @@ def _files(program: Program, found: dict[int, list[tuple[str, str]]]) -> None:
             for name in of.get(j, ()):
                 rows = found.setdefault(i, [])
                 rows += [(MAKES, name)] * (i in puts) + [(READS, name)] * (i in gets)
-
-
-# ---- Who comes in -------------------------------------------------------------------------------------------------------
 
 
 class _Door(NamedTuple):
@@ -327,9 +321,6 @@ def _left(program: Program, doors: list[_Door], behind: set[int]) -> list[_Door]
         kind = JOB if works else CALL if label == name else COMMAND
         doors.append(_Door(kind, f"{reach.module(path)}.{name}" if kind == CALL else label, i))  # fmt: skip
     return doors
-
-
-# ---- What each does -----------------------------------------------------------------------------------------------------
 
 
 def _reached(program: Program, start: int, ends: Iterable[int], deep: int) -> dict[int, int]:  # fmt: skip

@@ -93,8 +93,6 @@ class ArchiveLimits:
             raise LeakError("leak_archive_limits_invalid", rule="G.2")
 
 
-# --- kinds -----------------------------------------------------------------------------------------------------------
-
 _MAGIC: Final = (
     (b"PK\x03\x04", "zip"),
     (b"PK\x05\x06", "zip"),
@@ -148,9 +146,6 @@ def _gzip_header_fields(head: bytes) -> list[tuple[str, bytes]]:
             out.append((label, head[pos:end]))
             pos = end + 1
     return out
-
-
-# --- the host the archive code calls back into -----------------------------------------------------------------------
 
 
 class Sink(Protocol):

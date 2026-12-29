@@ -69,9 +69,6 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
 
-# ---- On this machine -----------------------------------------------------------------------------------------------------
-
-
 def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
     """The rules for this machine, and what it is called in them. From the source itself or from the last copy that came. Where
     the source once was and is no more, a copy that nobody has sent counts for nothing: somebody has ended it."""
@@ -257,9 +254,6 @@ def _copies(real: Path, copy: Path) -> None:
         copy.rename(old)
     new.rename(copy)
     shutil.rmtree(old, ignore_errors=True)
-
-
-# ---- To the others -------------------------------------------------------------------------------------------------------
 
 
 class Goal(NamedTuple):
@@ -486,9 +480,6 @@ def _leaves(config: paths.HarnessPaths) -> None:
     if here:
         _note(config, "here", {**here, "rules": []})
     (_folder(config) / rules_source.NAME).unlink(missing_ok=True)
-
-
-# ---- By itself -----------------------------------------------------------------------------------------------------------
 
 
 def due() -> None:

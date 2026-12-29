@@ -88,9 +88,6 @@ _CAME: Final = f"""
 """
 
 
-# ---- What a thread says of itself ---------------------------------------------------------------------------------------
-
-
 def _words(text: object) -> str:
     """Its last words, as far as they fit into a line. They go to other machines, so nothing goes that looks like a password."""
     from harness_core import credential_text
@@ -196,9 +193,6 @@ def at_end(event: str, said: Mapping[str, Any], state: Path, thread: str, now: f
         )
     if neighbours.wants(state, str(Path.home()), now):
         neighbours.begin()
-
-
-# ---- What its machine says of it ----------------------------------------------------------------------------------------
 
 
 def _since(state: Path, now: float) -> float:
@@ -552,9 +546,6 @@ def everywhere(
         : handed.MOST
     ]
     return current + _outcomes(state, world, recent, rested, turns, since, now)
-
-
-# ---- Whoever began it hears it ------------------------------------------------------------------------------------------
 
 
 _TOLD: Final = re.compile(r"""^Delegated task "(.+?)" \[\w+\](?: in child thread (\S+))?|^The thread you launched, .+ threadId ([^\s.]+)""", re.M)  # fmt: skip

@@ -210,9 +210,6 @@ def answers(at: Address, wait_s: float = 1.0, *, findings: str = "") -> Row | No
         line.close()
 
 
-# ---- The front ----------------------------------------------------------------------------------------------------------
-
-
 @dataclass
 class Asked:
     """One question of a hook, and what the parts have said to it so far."""
@@ -272,8 +269,6 @@ class Front:
         self.runs = release(config)
         self.asked = 0.0
         self.rules = cast(tuple[int, int] | None, None)
-
-    # ---- Workers
 
     async def hire(self) -> None:
         """A new worker, forked from the program that has everything loaded and does nothing else."""
@@ -384,8 +379,6 @@ class Front:
         self.there -= 1
         if self.there < WORKERS:
             await self.hire()
-
-    # ---- Questions
 
     async def answer(
         self,
@@ -552,8 +545,6 @@ class Front:
 
     def stands(self) -> Row:
         return {"pid": os.getpid(), "since": self.began, "release": self.runs, "idle": self.idle.qsize()}  # fmt: skip
-
-    # ---- Being always there
 
     async def look(self) -> None:
         """Every two seconds: whether there is a new release, and what is to be written down or thrown away."""

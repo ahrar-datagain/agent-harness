@@ -583,10 +583,8 @@ def _compact_ast_skeleton(text: str) -> tuple[str, list[int]]:
         line = lines[i]
         stripped = line.strip()
 
-        # Track top-level multiline string literals / module docstrings so prose inside them is skipped.
         if in_doc is not None:
             if in_doc in line:
-                # Count unescaped occurrences to see if closed on this line.
                 if line.count(in_doc) % 2 == 1:
                     in_doc = None
             i += 1
@@ -604,14 +602,12 @@ def _compact_ast_skeleton(text: str) -> tuple[str, list[int]]:
             i += 1
             continue
 
-        # 1. Imports
         if _TOP_IMPORT_RE.match(line):
             chunk, i = _collect_balanced(i)
             for s, ln in chunk:
                 _emit(s, ln)
             continue
 
-        # 2. Route decorators (ONLY `@var.<http_method>(...)`) + their `def`/`async def` header!
         if line.startswith("@"):
             dec_chunks: list[tuple[str, int]] = []
             has_route_dec = False
@@ -642,7 +638,6 @@ def _compact_ast_skeleton(text: str) -> tuple[str, list[int]]:
             i = max(i + 1, j)
             continue
 
-        # 3. Settings / Config classes only
         if line.startswith("class "):
             if "Settings" in line or "Config" in line:
                 _emit(line, i + 1)
@@ -667,16 +662,13 @@ def _compact_ast_skeleton(text: str) -> tuple[str, list[int]]:
                     i += 1
             continue
 
-        # 4. Top-level router/app definitions, include_router calls, or string prefix assignments
         if _TOP_INCLUDE_RE.match(line) or _TOP_ASSIGN_RE.match(line):
             chunk, i = _collect_balanced(i)
-            # Only emit simple string/router/app assignments (skip multiline triple-quoted prose)
             if not any('"""' in s or "'''" in s for s, _ in chunk):
                 for s, ln in chunk:
                     _emit(s, ln)
             continue
 
-        # 5. Plain top-level functions: skip unless body contains include_router / FastAPI / APIRouter / route decorators!
         if line.startswith(("def ", "async def ")):
             j = i + 1
             keep_fn = False
@@ -1137,7 +1129,6 @@ def _resolve_js_ts_routes(
     entries: list[RouteEntry] = []
     seen: set[tuple[str, str, str, str, int]] = set()
 
-    # Track basic Express/Hono mount prefixes: router_var -> mounted prefix
     mount_prefixes: dict[str, str] = {}
     for _rel, text in js_sources.items():
         if ".use(" in text or ".route(" in text:
@@ -1149,7 +1140,6 @@ def _resolve_js_ts_routes(
 
     for rel, text in sorted(js_sources.items()):
         fname = Path(rel).name
-        # 1. Next.js App Router API route handlers
         if fname in ("route.ts", "route.tsx", "route.js", "route.mjs"):
             url = _nextjs_url_from_rel(rel)
             if url is not None:
@@ -1175,7 +1165,6 @@ def _resolve_js_ts_routes(
                             )
                 continue
 
-        # 2. Next.js App Router pages
         if fname in ("page.ts", "page.tsx", "page.js", "page.jsx"):
             url = _nextjs_url_from_rel(rel)
             if url is not None:
@@ -1205,7 +1194,6 @@ def _resolve_js_ts_routes(
                     )
                 continue
 
-        # 3. Express / Hono route calls (`app.get("/...", handler)` / `router.post(...)`)
         if not any(
             tok in text
             for tok in (".get(", ".post(", ".put(", ".patch(", ".delete(", ".all(")
@@ -1227,7 +1215,6 @@ def _resolve_js_ts_routes(
                     continue
                 prefix = mount_prefixes.get(var_name, "")
                 full = _join_paths(prefix, sub)
-                # Inspect the same line (+ next 2 lines) for typed TS request/response models.
                 window = "\n".join(text.splitlines()[lineno - 1 : lineno + 2])
                 req_m = ""
                 resp_m = ""

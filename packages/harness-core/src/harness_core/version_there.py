@@ -110,9 +110,6 @@ def run(call: list[str], at: Path, home: Path = HOME, limit: float = ONE_S, text
     return code, out.decode(errors="replace"), time.monotonic() - began
 
 
-# --- the same questions to both, at the same moment -----------------------------------------------------------------
-
-
 def pretend(home: Path, real: Path = HOME) -> Path:
     """A home for one of the two, with a copy of what this machine has stored, and a small project. It names no other machine and has
     no sign-in, so nothing that is asked there reaches anybody."""
@@ -214,9 +211,6 @@ def compare(old: str, new: str, real: Path = HOME, questions: tuple[tuple[str, .
             found = [*some.map(both, questions)]
         # One after the other, when nothing else is asked.
         return [again for asked, bad in zip(questions, found, strict=True) if bad and (again := both(asked))]  # fmt: skip
-
-
-# --- the real installation ------------------------------------------------------------------------------------------
 
 
 def doctor(
@@ -420,9 +414,6 @@ def looks(*, all_: bool) -> tuple[list[str], list[str]]:
         write(came)
     open_ = came.get("open", open_)
     return bad, list(dict.fromkeys([*open_, *skipped]))
-
-
-# --- take and back --------------------------------------------------------------------------------------------------
 
 
 def build(new: Path, python: str) -> Path:

@@ -200,8 +200,6 @@ class Server:
             raise no("machine_shut" if status == 403 else "refused", why=errors[:200])
         raise no("silent")
 
-    # ---- Entries ---------------------------------------------------------------------------------------------------------
-
     def get(self, name: str, *, why: str, version: int = 0) -> Held:
         """With its values. ``why`` stands in the server's log, and without `SAID` in front it counts as a use."""
         asked = f"?version={version}" if version else ""
@@ -318,8 +316,6 @@ class Server:
 
     def _outs(self, held: Held) -> list[Row]:
         return cast(list[Row], cast(Row, held.values).get("out") or [])
-
-    # ---- What the server has beside them ---------------------------------------------------------------------------------
 
     def log(self, name: str) -> Row:
         said = self._ask("GET", f"vault/data/log/{name}", why=f"{SAID}look")
