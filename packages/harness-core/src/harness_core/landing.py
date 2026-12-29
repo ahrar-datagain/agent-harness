@@ -9,7 +9,7 @@ more, from the very commit that was expected. What was said on a machine that is
 import json
 import subprocess
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -22,6 +22,7 @@ from harness_core import (
     live,
     migration_view,
     neighbours,
+    older,
     parity,
     paths,
     pulls_ask,
@@ -39,6 +40,9 @@ type Row = dict[str, Any]
 _KEPT, _LOOKED, _LOCK = "landing.json", "landing-looked.json", "landing.lock"
 _TRIES: Final = 5
 """So often it judges anew if somebody says something in the very moment in which the line is to move."""
+ON_WAY_S: Final = 3600
+"""So long a piece has for each step before its lead hears of it. From the yes to the line half of the first 45 took 4 minutes, and the
+slowest 35."""
 _PAUSE_S, _MERGED = 30, 200
 _RED, _CLASH, _ALONG = "red", "clash", "along"
 _ANEW: Final = "commit, and hand it in once more"
@@ -106,6 +110,7 @@ class Lands:
         self.state, self.root, self.how = config.state, root.resolve(), live.plan(root)  # fmt: skip
         self.folder = live.store(config, root).parent
         self.ref = f"refs/heads/{self.how.line}" if self.how.line else ""
+        self.check = self.how.check if live.names_commit(self.how.check) else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
 
     def keeps(self, **new: object) -> None:
@@ -116,8 +121,8 @@ class Lands:
         return who_has.commits_of(self.root, [self.ref])[0] if self.ref else ""
 
     def handed(self, its: Said, line: str) -> list[Piece]:
-        """What is handed in, not dealt with, and not on the line yet, the oldest first. What lay there before this program began stays
-        with its lead, until somebody hands it in once more."""
+        """What is handed in, not dealt with, and not on the line yet, the oldest first. What has its yes and is there by now is
+        dealt with. What lay there before this program began stays with its lead, until somebody hands it in once more."""
         world, since = its.world, self.kept.get("since", time.time())
         lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and not world.dealt(x)]  # fmt: skip
         lines.sort(key=lambda x: x.when)
@@ -126,6 +131,8 @@ class Lands:
             found.setdefault(tip, []).append(one)
         found.pop("", None)
         open_ = parity.outside(self.root, found, [line]) if found else {}
+        there = [x for tip in found.keys() - open_ for x in found[tip]]
+        desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)  # fmt: skip
         return [Piece(tip, lines) for tip, lines in found.items() if tip in open_]
 
     def held(self, its: Said, one: Piece) -> str:
@@ -267,7 +274,7 @@ class Lands:
         for log in logs:
             log.unlink(missing_ok=True)
         with ThreadPoolExecutor(1) as beside:
-            full = beside.submit(live.call, self.how.check or "true", self.root, {"COMMIT": new, "LIVE": old, "PLACE": ""}, self.how.limit_s, logs[1])  # fmt: skip
+            full = beside.submit(live.call, self.check or "true", self.root, {"COMMIT": new, "LIVE": old, "PLACE": ""}, self.how.limit_s, logs[1])  # fmt: skip
             try:
                 wrong, late = live.first(self.root, self.how, old, new, logs[0]), ""
             except live.Unseen as exc:
@@ -277,13 +284,14 @@ class Lands:
         elif its.code:
             wrong.append(its.last)
         if not wrong and not late:
-            self.keeps(green=[old, new])
+            self.keeps(green=[old, new, self.check])
         return " ".join(wrong), late
 
     def green(self, old: str, new: str) -> bool:
-        """Whether this was the last state that was green. If the check asks for `$LIVE`, only compared with the same version."""
-        was = self.kept.get("green", ["", ""])
-        return was[1] == new and (old in (was[0], new) or "LIVE" not in self.how.check)
+        """Whether this was the last state that was green, by the check that counts now: the piece itself can have changed it. One that doesn't
+        name `$COMMIT` was never asked here. If it asks for `$LIVE`, only compared with the same version."""
+        before, at, check = (*self.kept.get("green", []), "", "", "")[:3]
+        return (at, check) == (new, self.how.check) and (old in (before, new) or "LIVE" not in check)  # fmt: skip
 
     def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
         """Judge by all that was said until now, and move the line while nobody can say anything more. True if it went, or if something
@@ -333,9 +341,12 @@ class Lands:
         return next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")  # fmt: skip
 
     def _returns(self, one: Piece) -> None:
-        """Its writer hears once what stands in its way, if they can do something about it. If they are gone, whoever is above them does."""
+        """Its writer hears once what stands in its way, if they can do something about it, and again if it is something else by now. If they
+        are gone, whoever is above them does."""
         back = cast(Row, self.kept["back"])
-        if one.kind and (one.tip not in back or one.kind == _RED):
+        if one.kind and (
+            one.kind == _RED or back.get(one.tip, ["", ""])[1] != one.kind
+        ):
             what, last = _DOES[one.kind], one.lines[-1]
             text = f"{one.tip[:9]} has its yes and isn't on the main line: {threads.one_line(one.why, desk.LETTERS - 70 - len(what))}. {what}."  # fmt: skip
             who_hears.matter(self.state, f"{desk.LANDS}{one.tip}", last.unit, text, to=last.sender)  # fmt: skip
@@ -373,6 +384,7 @@ class Pulls(Lands):
         self.pulls, later = found or {}, list[Piece]()
         merged = [x.tip for x in pieces if self.pulls.get(x.tip, {}).get("state") == "MERGED"]  # fmt: skip
         self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:])
+        desk.landed(self.state, [x for one in pieces if one.tip in merged for x in one.lines], time.time())  # fmt: skip
         for one in (x for x in pieces if x.tip not in merged):
             pull = self.pulls.get(one.tip)
             why, kind = "its checks at GitHub are at work", ""
@@ -426,12 +438,46 @@ def begins(config: paths.HarnessPaths, root: Path, now: float) -> None:
                 raise
 
 
-def since(config: paths.HarnessPaths, root: Path) -> float:
-    """From when on a hand-in of this project goes onto its line without anybody, for whoever shows what comes next. Endless if none does."""
-    with suppress(HarnessError, OSError):
-        if live.goes_by_itself((it := of(config, root)).how) and it.line():
-            return it.kept.get("since", float("inf"))
-    return float("inf")
+def by_itself(state: Path, repos: Collection[str]) -> dict[str, Row]:
+    """Those of these repositories whose hand-ins go onto the line without anybody, with what is noted there: since when (`since`), and what
+    waits. A hook asks this at each step, so it asks no Git."""
+    found = dict[str, Row]()
+    for id_, root in older.repositories(state).items():
+        with suppress(HarnessError, OSError):
+            if id_ in repos and (kept := cast(Row, files.read_state(state / "live" / id_[:16] / _KEPT, default={}))).get("since"):  # fmt: skip
+                how = live.plan(root)
+                if live.goes_by_itself(how) and how.line:
+                    found[id_] = kept
+    return found
+
+
+def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[str, str]:  # fmt: skip
+    """Which of these are read and go onto the line by themselves, by their keys, and where each is that has its yes, in words. Their lead has
+    nothing to do with them. What is over isn't on its way any more."""
+    ready = {x: desk.repo_of(world, x) for x in lines if x.ready and x.tip and not world.dealt(x)}  # fmt: skip
+    mains = by_itself(state, {*ready.values()}) if ready else {}
+    back = {x.sender[1] for x in world.asks if x.sender[1].startswith(desk.LANDS) and world.open(x)}  # fmt: skip
+    found = dict[str, str]()
+    for one, repo in ready.items():
+        if not (main := mains.get(repo)):
+            continue
+        if world.verdicts.get(one.tip) != readings.GO:
+            found[one.key] = ""
+            continue
+        stops = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip
+        why, has = next(stops, "").strip(" :."), f"{desk.LANDS}{one.tip}" in back
+        if why.startswith("is ") or not why and not has and world.at - one.when < ON_WAY_S:  # fmt: skip
+            found[one.key] = f", and {why or 'goes onto the main line by itself'}"
+        else:
+            found[one.key] = f", and isn't on the main line: {why or '`harness live` says more'}{', and its writer has it back' if has else ''}"  # fmt: skip
+    return found
+
+
+def later(state: Path, world: desk.World, lines: Collection[desk.Line]) -> list[desk.Line]:  # fmt: skip
+    """These lines as their lead hears of them. What goes onto the line by itself is news only once nothing has moved it for `ON_WAY_S`: no
+    reader, no verdict and no repair. So it is also for somebody who has seen it on its way."""
+    way = on_way(state, world, lines)
+    return [x._replace(at=x.at + ON_WAY_S, when=x.when + ON_WAY_S) if x.key in way else x for x in lines]  # fmt: skip
 
 
 def _named(its: Said, one: Piece) -> list[tuple[object, ...]]:

@@ -69,7 +69,7 @@ def _said(news: _News, look: Look) -> str:
         if model != now:
             ways = [("To use it", use), ("To let the rule decide", release)]
     else:
-        what = f"Model version that failed on {day}: {key[0]}/{model}, because {version_trials.why_failed(fact)}."
+        what = f"Model version that failed on {day}: {key[0]}/{model}, because it does not start here."
         ways = [
             ("To use it all the same", use),
             ("To try it once more", look.command(key, "allow", model)),

@@ -304,6 +304,11 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         not naming and (not given or text) and who_hears.uncertain(world, mine, given)
     )
     puts_off = who_hears.above(world, mine, lead) and not opts.ready and not asks.keys() - {desk.STUCK}  # fmt: skip
+    commit = ""
+    if opts.ready and tip:
+        with suppress(HarnessError, OSError, ValueError):
+            commit = parity.read(Path.cwd(), "log", "-1", "--first-parent", "--no-merges", "--format=%s", tip).decode()  # fmt: skip
+    ticket = ticket_of.of_hand(state, mine[1], opts.unit or "", commit, world.keys) if opts.ready else ""  # fmt: skip
     ids = desk.say(
         *(state, mine, lead, unit, now),
         text=text,
@@ -314,6 +319,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         different=different,
         branch=branch,
         tip=tip,
+        ticket=ticket,
         file=file,
         asks=asks,
         naming=naming,
@@ -322,8 +328,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     if opts.ready and tip:
         board.handed(state, mine, unit, tip, now, its)
         with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
-            title = parity.read(Path.cwd(), "log", "-1", "--format=%s", tip).decode()
-            ticket_of.handed(state, mine[1], title, now)
+            ticket_of.handed(state, mine[1], commit, now)
     desk.spread(state, now)
     world = desk.world(state, mine[0])
     who_hears.fresh(world)
@@ -377,7 +382,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         more, lines = tell(state, mine, unit, about, now)
         answer |= more
         if any("reader" in one for one in more.values()) and not asks:
-            out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
+            out = ["It lies on the desk, and that tells your lead what they have to know. Send them nothing."]  # fmt: skip
         after += lines
     out += after
     if uncertain:

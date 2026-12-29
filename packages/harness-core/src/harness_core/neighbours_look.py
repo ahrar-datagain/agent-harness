@@ -28,7 +28,6 @@ from harness_core import (
     files,
     fresh_readers,
     handed,
-    handed_turns,
     improve,
     migration_view,
     move_rest,
@@ -83,7 +82,6 @@ from harness_core.neighbours_meet import (
     ALONE,
     ANSWER_S,
     ERRORS,
-    HURRY,
     LIFE_S,
     LIMIT_S,
     LINES,
@@ -789,28 +787,23 @@ class _Look:
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what was handed out")
         try:
-            launches = more.get("desk", {}).get("led", {})
-            completed = {
-                one.id: one
-                for one in rested
-                if one.state in (*desk.ENDED, "failed", "new")
-                and not one.moving
-                and one.id not in open_ids
-                and one.id not in seen.moved
-                and one.id not in more["waits"]["of"]
-                and one.id not in more["waits"]["held"]
-                and (by := launches.get(one.id, ("",))[0])
-                and neighbours.address(by)[0] != seen.machine
+            all_ = {one.id: one for one in (*rested, *seen.threads)}
+            still = {
+                id_
+                for id_, one in all_.items()
+                if one.state in desk.ENDED
+                and now - one.last < threads.HEARD_S
+                and not id_.startswith(readings.OURS)
             }
-            turns = handed_turns.everywhere(
-                state, seen.threads, heard, now, rested=completed
-            )
-            out["turns"] = [row for row in turns if "launch" not in row]
-            out[handed.OUTCOMES] = [row for row in turns if "launch" in row]
+            ends = threads.ends(seen.machine, still, all_, now)
+            wake = handed.still_out(state, now).union(more["waits"]["of"], more["waits"]["held"])  # fmt: skip
+            more["still"] = {id_: [int(wakes or id_ in wake), words_] for id_, (wakes, words_) in ends.rests.items()}  # fmt: skip
+            more["told"] = {"\t".join((to, *who)): at for (to, who), at in ends.told.items()}  # fmt: skip
+            heard |= {"\t".join((to, *who)): at for (to, who), at in ends.heard.items()}  # fmt: skip
         except OSError, ValueError, sqlite3.Error, HarnessError:
-            broken.add("could not read how the turns of threads have ended")
+            broken.add("could not read how threads rest")
         try:
-            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now, outcomes=out.get(handed.OUTCOMES, ()))  # fmt: skip
+            out["read"] = handed.read_here(state, seen.machine, now)
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add("could not read which ends the threads have read")
         try:
@@ -1213,8 +1206,7 @@ def _say_all(
     it for empty. A whole part that is no more is said to be empty.
 
     Who runs or rests, how many GB are free, what was read and which step is ticked change all the time and go along with the next exchange.
-    That somebody waits for a person, a disk is too full or a text of ours is missed is a reason for one. What a reader has said, a stop and a
-    *don't* put a piece on the main line or hold it, so they don't even wait until the other one has rested (`HURRY`)."""
+    That somebody waits for a person, a disk is too full or a text of ours is missed is a reason for one."""
     here, now = work.seen.machine, work.now
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
@@ -1271,7 +1263,7 @@ def _say_all(
         }
 
     rows = {t.id: about(t) for t in work.seen.threads}
-    said: Row = {
+    said = {
         "threads": rows,
         "moved": {old: join(to) for old, (to, _) in work.seen.moved.items()},
         "heard": heard,
@@ -1317,10 +1309,6 @@ def _say_all(
     )
     if last_agent < last <= now:
         last_agent = last
-    asks = said.get("desk", {}).get("asks", ())
-    words = new.get(READ) or before.get(READ, (0, {}))[1]
-    hurry = digest([words.get("of"), said.get("readings", {}).get("stops"), [(x["id"], x["over"]) for x in asks if x["kind"] == desk.DONT]])  # fmt: skip
-    hurries = hurry != migration_view.kept(db, HURRY).get(HURRY)
     keep_all(
         db,
         now,
@@ -1328,11 +1316,10 @@ def _say_all(
             "ids": ids,
             "mark": mark,
             "last_agent": last_agent,
-            **({"news": now} if news or hurries else {}),
-            **({HURRY: hurry} if hurries else {}),
+            **({"news": now} if news else {}),
         },
     )
-    return news or hurries
+    return news
 
 
 def reader() -> None:

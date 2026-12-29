@@ -362,7 +362,7 @@ class _Run:
         with suppress(HarnessError, OSError, ValueError):
             drawn = _drawing(at)
         of = {(repo, path): id_ for repo, path, id_ in drawn.get("parts", ())}
-        graph, _ = work_graph.whole(self.config.state, one.name, one.whole, of, world)
+        graph, _ = work_graph.whole(self.config.state, one.name, one.whole, of, world, page=True)  # fmt: skip
         commit = {"commit": drawn["map"]["commit"]} if drawn else {}
         found = {kind: body for kind in ("map", "ways") if (body := cast(Row, drawn.get(kind)))}  # fmt: skip
         found |= {"work": work_graph.work(graph) | commit, "live": work_graph.live(self.config.state, graph, one.repos)}  # fmt: skip
@@ -652,7 +652,7 @@ def _lacks(state: Path, now: float, before: Row) -> Row:
             map_, work = cast(Row, page.get("map") or {}), cast(Row, page.get("work") or {})  # fmt: skip
             commits: list[str] = [*map_.get("commits", {}).values()]
             has = {homes[repo]: known for repo in repos if (known := own_changes.here(homes[repo], commits))}  # fmt: skip
-            units = work_graph.look(state, one.name if one else "", repos, None, world).units  # fmt: skip
+            units = work_graph.look(state, one.name if one else "", repos, None, world, page=True).units  # fmt: skip
             draws = bool(one) or any(not unit.closed for unit in units) and (where_start.said(folder) or "").startswith(where_start.BEGINS)  # fmt: skip
             old = {"map": _map_is_old(has) if map_ else draws, "work": _work_is_old(work, units) if work else draws}  # fmt: skip
         except (*_BROKEN, AttributeError, sqlite3.Error):

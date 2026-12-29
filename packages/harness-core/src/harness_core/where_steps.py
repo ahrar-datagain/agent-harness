@@ -362,20 +362,41 @@ class Repo(NamedTuple):
     """What stands before its files if there are several."""
 
 
+def _keys(program: Program, doors: Mapping[int, _Door], prefix: str) -> dict[int, str]:
+    """Only a name used in different files needs its file in the key. When several match a call, prefer the one
+    in the caller's folder. The map keeps the module name of a relative import, so './actions' can match them all."""
+    keys = {i: f"{door.kind} {prefix}{door.label}" for i, door in doors.items()}
+    files = defaultdict[str, set[str]](set)
+    for i, key in keys.items():
+        files[key].add(program.places[i][0])
+    folders = {i: program.places[i][0].rpartition("/")[0] for i, key in keys.items() if len(files[key]) > 1}  # fmt: skip
+    if folders:
+        for i, used in program.to.items():
+            here = program.places[i][0].rpartition("/")[0]
+            local = {keys[j] for j in used if folders.get(j) == here}
+            if local:
+                program.to[i] = [j for j in used if keys.get(j) not in local or folders.get(j) == here]  # fmt: skip
+        for i in folders:
+            keys[i] += f" @ {program.places[i][0]}"
+    return keys
+
+
 def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
     """Every step with what it does, and the links that a call makes between two of them. A screen in one repository may ask a server in
     another one. Whoever waits for a message or is started by a name, as in `send_task("workers.pay")`, is found by that
     name."""
     some: list[tuple[Repo, Program, dict[int, _Door]]] = []
+    keys: dict[Repo, dict[int, str]] = {}
     for repo in repos:
         program = load(repo.db)
         doors: dict[int, _Door] = {}
         for door in _doors(program, repo.at, repo.commit):
             doors.setdefault(door.place, door)
+        keys[repo] = _keys(program, doors, repo.prefix)
         some.append((repo, program, doors))
 
     def key(repo: Repo, door: _Door) -> str:
-        return f"{door.kind} {repo.prefix}{door.label}"
+        return keys[repo][door.place]
 
     addresses = routes.Addresses({(door.label.partition(" ")[2], door.label.partition(" ")[0]): key(repo, door) for repo, _, doors in some for door in doors.values() if door.kind == ROUTE})  # fmt: skip
     found: list[Step] = []
@@ -386,7 +407,7 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
             if door.kind in (JOB, EVENT, CALL):
                 waits.setdefault(door.label, key(repo, door))
     for repo, program, doors in some:
-        mine, its = _does(program, doors, {i: key(repo, door) for i, door in doors.items()}, addresses, waits, repo.prefix)  # fmt: skip
+        mine, its = _does(program, doors, keys[repo], addresses, waits, repo.prefix)
         found += mine
         links += its
     return found, list(dict.fromkeys(links))

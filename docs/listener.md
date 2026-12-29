@@ -18,7 +18,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
 | T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
-| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). |
+| All | `Stop`, also Claude `StopFailure` | Tell the other machines at once that the turn is over. In a thread in which a person has written, [read the end in their place](reader.md). |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
@@ -35,7 +35,7 @@ A missing listener gives an empty answer immediately (`{}` for Antigravity). Sta
 
 T3 runs all its Codex threads in one program whose environment names none of them. The worker finds the thread of a session in
 T3's own store (`t3_runs.thread_of`). Without that a Codex thread hears nothing of what waits for it.
-**The hourly look begins an hour after the last one began or ended,** whoever did it, and not at the full hour. So a new release, a
+**The listener starts each hourly look an hour after it began the last one,** even if the disk timer ran in between. So a new release, a
 listener that was away and a laptop that slept lose none: it comes within a minute after they are back. After more than two and a
 half hours everything looks late, so that look says and changes nothing, and the next one comes ten minutes later.
 Once an hour the last finished step of each running thread is compared with our last look at it (`waiting.unheard`). If that is
@@ -67,7 +67,7 @@ conversation has one gate for it, `radar.build_brief(advisory=True)`.
 | How much of what the owner said is open, forgotten pull requests, another machine's full disk | only whoever [leads now](shared-rules.md#whoever-leads-others), and no helper that a provider runs inside their turn |
 | `.harness.toml` or the board can't be read, Git fills in answers to clashes unasked | whoever leads that project, once |
 | `host.toml`, new versions of models, the nightly text, a disk that will be full soon, a clean-up that leaves too much | whoever leads the harness or the machines, once. Of a new version each machine says what it alone has found |
-| Files left in `/dev/shm`, old worktrees, uncommitted files of others, threads that are stuck, locks of others | nobody. It is in `harness radar` |
+| Files left in `/dev/shm`, old worktrees, uncommitted files of others, locks of others | nobody. It is in `harness radar` |
 
 A start waits at most 15 seconds for its brief. Git gets half of that, and a repository that it doesn't answer for is named as `not read`.
 `harness brief` looks again and says more.

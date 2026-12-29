@@ -27,7 +27,6 @@ from harness_core import (
     landing,
     neighbours,
     neighbours_list,
-    older,
     older_git,
     parity,
     paths,
@@ -108,6 +107,8 @@ class Who(NamedTuple):
     state: str
     last: float
     requested: float = 0
+    stopped: float = 0
+    """When a person or an identified agent stopped the last turn, on this machine's clock."""
 
     @property
     def now(self) -> str:
@@ -250,7 +251,7 @@ class Look:
         self.reads = readings.known(state, world, self.now)
         self.its = {who for who in world.projects if self._ours(who)}
         self.lead = self._lead()
-        self.lands = min((landing.since(paths.resolve(state_dir=str(state)), root) for id_, root in older.repositories(state).items() if id_ in self.repos), default=float("inf"))  # fmt: skip
+        self.lands = min((x["since"] for x in landing.by_itself(state, self.repos).values()), default=float("inf"))  # fmt: skip
         self.names = task_names.names(world, self.its)
         self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}  # fmt: skip
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}  # fmt: skip
@@ -274,7 +275,7 @@ class Look:
             self.read_in[world.now(reading.lead), reading.unit].add(reading.repo)
         self.closed: dict[Address, str] | None = None
         self.old: list[str] = []
-        self.keys = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
+        self.keys = world.keys
         self.landed: set[str] = set()
         self.goes: set[str] = set()
         self.unseen: set[str] = set()
@@ -311,7 +312,15 @@ class Look:
         state, last = self.how(address), max(world.last.get(address, 0.0), seen)  # fmt: skip
         since = world.asked.get(address) or world.began.get(address) or last
         requested = since if state in threads.REQUESTED else 0
-        hangs = state == "failed" or state in threads.BY_HAND
+        shift, rest = self.rests.get(address, (0.0, None))
+        interrupted = state in threads.BY_HAND or bool(
+            state in desk.ENDED and rest and rest["at"]
+        )
+        stopped = 0.0
+        if interrupted and rest and rest["at"]:
+            if rest["by"] == threads.PERSON or neighbours.address(rest["by"])[1]:
+                stopped = rest["at"] + shift
+        hangs = state == "failed" or interrupted and not stopped
         how = HANGS if hangs else ALIVE if state == threads.RUNNING else QUIET
         if not last:
             last = max((line.when for (one, _), line in self.lines.items() if one == address), default=0.0)  # fmt: skip
@@ -322,14 +331,18 @@ class Look:
             how,
             last,
             requested,
+            stopped,
         )
 
     def _collect(self) -> None:
         """Of each piece the last line, the last hand-in and its last reading, by who has it now."""
         world = self.world
         for line in sorted(world.lines, key=lambda one: one.said):
+            if line.note or line.sender[1].startswith(desk.NOTICED):
+                continue
             who = threads.follow(world.moves, line.sender)
-            if line.note or line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
+            read = self.reads.of(line.tip) if line.tip else None
+            if not self._works_here(who, line.lead, read.repo if read else ""):
                 continue
             key = who, line.unit
             self.lines[key] = line
@@ -735,9 +748,10 @@ class Look:
 
     def _handed(self, who: Who, unit: str, hand: _Hand, open_: bool) -> Unit:
         """What became of a hand-in, and what comes next."""
-        one = self._unit(who, unit, self.lines.get((who.address, unit)))
+        line, read = self.lines.get((who.address, unit)), self.reads.of(hand.tip)
+        one = self._unit(who, unit, line)
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
-        read = self.reads.of(hand.tip)
+        one.ticket = next((x.ticket for x in (line, read) if x and x.tip == hand.tip and x.ticket), one.ticket)  # fmt: skip
         lead, whom = one.lead or self.lead, self._hears(one)
         if lead and (not read or read.state == readings.VOID):
             read = self._earlier(who.address, lead, unit, hand) or read
@@ -745,7 +759,6 @@ class Look:
         said = (read.ended or read.when) if read else 0.0
         if self._goes((who.address, unit)):
             self.unconfirmed.pop((who.address, hand.tip), None)
-            line = self.lines.get((who.address, unit))
             told = self.world.mark(line.key).first if line else 0.0
             one.since = self.came.get(hand.tip, Came(told or hand.began)).line
             one.state, one.next, one.by = GOING, "goes live by itself", "the harness"
@@ -861,7 +874,6 @@ class Look:
             number = next(n for n, (_, done) in enumerate(steps, 1) if not done)
             one.next = f"step {number} of {len(steps)}: {threads.one_line(ahead, _LETTERS)}"  # fmt: skip
         else:
-            # Not everybody hands in. Many end their turn with a word to their lead.
             one.next = "hands it in or reports"
         shift, rest = self.rests.get(who.address, (0.0, None))
         whom = self._hears(one)
@@ -884,10 +896,11 @@ class Look:
             reason = f": {threads.one_line(rest['why'], _LETTERS)}" if rest and rest["why"] else ""  # fmt: skip
             one.state, one.why = WAITS, f"{name} has stopped it{reason}"
             one.since = rest["at"] + shift if rest and rest["at"] else who.last
-            # Whoever has stopped it knows what for, unless their own conversation is over.
             whom = self._hears(one, whose) if whose else whom
-            one.next, one.by = "goes on, or is closed", self.called(whom)
-            self._hold(one, STOPPED, one.since, whom, "lets it go on, or closes it")
+            action = "writes to it or settles its thread" if who.stopped else "lets it go on, or closes it"  # fmt: skip
+            one.next = f"its lead {action}" if who.stopped else "goes on, or is closed"
+            one.by = self.called(whom)
+            self._hold(one, STOPPED, one.since, whom, action)
         else:
             one.state, one.since = WAITS, who.last
             one.why = "it rests"
@@ -899,7 +912,9 @@ class Look:
         return self._asked(one, self.asks.get(who.address, ()))
 
     def _asked(self, one: Unit, asks: Iterable[desk.Ask], only: str = "") -> Unit:
-        """What its thread has asked, or why it has stopped, goes before all else."""
+        """What its thread has asked, or why it has stopped, goes before all else. It lies with whoever hears of its sender now: whoever was
+        asked can have handed over since. What begins with `readings.STOOD` is said by the harness and not by its thread: it still has no
+        reader after an hour, or its readers get no further."""
         if one.who.requested and one.state in (BUILDING, REPAIR) and not one.closed:
             if self.now - one.who.requested >= _START_S:
                 one.why = one.who.now
@@ -916,14 +931,13 @@ class Look:
                 and self.how(one.who.address) in desk.WORKS | threads.REQUESTED
             ):
                 continue
-            if ask.kind == desk.RESTS and one.rests and one.held:
+            if ask.kind == desk.RESTS and ask.text and one.rests and one.held:
                 one.why = (
                     f"it rests, and said last: {threads.one_line(ask.text, _LETTERS)}"
                 )
                 one.held = one.held._replace(says=f"it said last: {threads.one_line(ask.text, _LETTERS)}")  # fmt: skip
             if ask.kind == desk.RESTS or only and ask.unit != only:
                 continue
-            # With whom it lies now. Whoever was asked can have handed over since.
             whom = self._hears(one, ask.lead)
             to, text = self.called(whom), threads.one_line(ask.text, _LETTERS)
             one.rests = False
@@ -943,7 +957,6 @@ class Look:
                 does = "can give it another provider before it goes on by itself" if itself else "gives it another provider, or waits until there is room"  # fmt: skip
                 self._hold(one, ACCOUNT, ask.when, whom, does, text)
             elif ask.text.startswith(readings.STOOD):
-                # The harness says this and not its thread: it still has no reader after an hour, or its readers get no further.
                 nobody = ask.text.startswith(readings.STOOD[2])
                 if nobody and one.state != WAITS:
                     continue
@@ -1161,15 +1174,17 @@ def _first(graph: Graph, behind: Collection[Unit]) -> None:
         )
 
 
-def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None) -> Graph:  # fmt: skip
+def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None, *, page: bool = False) -> Graph:  # fmt: skip
     """The graph as it stands now. With `repos` the project of these repositories, else the one that is called so in T3. Who has the map of the
-    program gives the part of each file along (`of`), and then each piece says where it is. Whoever has rested for a day and never handed
-    anything in is no open piece that anybody could go on with."""
+    program gives the part of each file along (`of`), and then each piece says where it is. A deliberate stop stays on the
+    project page for a day. Its lead can still find it on the graph for agents."""
     world = world or desk.world(state, threads.machine())
     its = Look(state, world, project, repos)
     named = Counter(world.projects[who] for who in its.its)
     graph = Graph(project or next((name for name, _ in named.most_common(1)), ""), world.at)  # fmt: skip
     units = its.units()
+    if page:
+        units = [unit for unit in units if not (unit.now and unit.who.stopped and world.at - unit.who.stopped > 86_400)]  # fmt: skip
     quiet = [unit for unit in units if unit.now and unit.rests and world.at - unit.who.last > OLD_S]  # fmt: skip
     graph.silent = [unit.who for unit in quiet]
     graph.units = [unit for unit in units if unit not in quiet]
@@ -1265,9 +1280,9 @@ def _tickets(keys: Collection[str], names: bool) -> tuple[dict[str, str], dict[s
     return called, needed, why
 
 
-def whole(state: Path, project: str, repos: Collection[str], of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None, *, names: bool = False) -> tuple[Graph, dict[str, str]]:  # fmt: skip
+def whole(state: Path, project: str, repos: Collection[str], of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None, *, names: bool = False, page: bool = False) -> tuple[Graph, dict[str, str]]:  # fmt: skip
     """The graph with what the tickets say of each other, and with `names` what they are called."""
-    graph = look(state, project, repos, of, world)
+    graph = look(state, project, repos, of, world, page=page)
     called, needed, why = _tickets({unit.ticket for unit in graph.units if unit.ticket}, names)  # fmt: skip
     if why:
         graph.unsure = why

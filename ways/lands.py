@@ -1,5 +1,5 @@
 """Three helpers hand in, two get their reader's yes and one a no. What has its yes goes onto the main line and live, and nobody does it.
-Where that line lies at GitHub, the pull request is merged."""
+Where that line lies at GitHub, the pull request of a fourth one is merged."""
 
 import json
 import os
@@ -20,7 +20,7 @@ from harness_core import (
 )
 
 shop()
-t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))  # fmt: skip
+t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three", "four")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))  # fmt: skip
 git("switch", "-q", "main")
 runs = HOME / "runs"
 (SHOP / ".harness.toml").write_text(f'[live]\nput = "echo $COMMIT > {runs}"\nseen = "cat {runs}"\ncheck = "git grep -q price $COMMIT"\nyes = "nobody"\nread = "landed"\nline = "main"\n')  # fmt: skip
@@ -67,34 +67,43 @@ def catch_up() -> None:
 look()
 look()
 catch_up()
-tips, rows = dict[str, str](), list[dict[str, object]]()
-for n, (name, said) in enumerate({"one": "go", "two": "fix", "three": "go"}.items()):
-    at = HOME / name
-    git("worktree", "add", "-qb", f"t3/{name}", str(at), "main")
-    (at / f"src/{name}.py").write_text(f"{name} = {n}\n")
-    git("add", ".", at=at)
-    git("commit", "-qm", f"Piece {name}", at=at)
-    tips[name] = commit(f"t3/{name}")
-    harness("1-ready", "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
-    now = time.time()
-    rows.append({"id": f"{n:08x}", "thread": f"mcp:{name}", "unit": name.upper(), "lead": "environment-here\tmcp:lead", "repo": commit("main~1"), "base": commit("main"), "tip": tips[name], "round": 1, "target": "{}", "own": "claudeAgent/claude-opus-5-6", "at": now, "state": said, "began": now, "ended": now, "reader": "environment-here\tmcp:reader", "model": "codex/gpt-6.3-astra", "found": json.dumps(["HIGH src/two.py:1 wrong"] if said == "fix" else [])})  # fmt: skip
-with readings.writing(config.state) as db:
-    names = [*rows[0]]
-    db.executemany(f"INSERT INTO readings({', '.join(names)}) VALUES({', '.join(f':{x}' for x in names)})", rows)  # fmt: skip
-look()
+tips, first = dict[str, str](), commit("main~1")
+
+
+def hand_in(step: str, line: str, verdicts: dict[str, str]) -> None:
+    rows = list[dict[str, object]]()
+    for name, said in verdicts.items():
+        at, n = HOME / name, len(tips)
+        git("worktree", "add", "-qb", f"t3/{name}", str(at), line)
+        (at / f"src/{name}.py").write_text(f"{name} = {n}\n")
+        git("add", ".", at=at)
+        git("commit", "-qm", f"Piece {name}", at=at)
+        tips[name] = commit(f"t3/{name}")
+        harness(step, "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
+        now = time.time()
+        rows.append({"id": f"{n:08x}", "thread": f"mcp:{name}", "unit": name.upper(), "lead": "environment-here\tmcp:lead", "repo": first, "base": commit(line), "tip": tips[name], "round": 1, "target": "{}", "own": "claudeAgent/claude-opus-5-6", "at": now, "state": said, "began": now, "ended": now, "reader": "environment-here\tmcp:reader", "model": "codex/gpt-6.3-astra", "found": json.dumps(["HIGH src/two.py:1 wrong"] if said == "fix" else [])})  # fmt: skip
+    with readings.writing(config.state) as db:
+        names = [*rows[0]]
+        db.executemany(f"INSERT INTO readings({', '.join(names)}) VALUES({', '.join(f':{x}' for x in names)})", rows)  # fmt: skip
+    look()
+
+
+hand_in("1-ready", "main", {"one": "go", "two": "fix", "three": "go"})
 harness("2-lands", "live", "go", "--by-itself", "--lands")
 until = time.monotonic() + 30
 while runs.read_text().strip() != commit("main") and time.monotonic() < until:
     time.sleep(0.5)
 there = [name for name, tip in tips.items() if subprocess.run(["git", "merge-base", "--is-ancestor", tip, runs.read_text().strip()], cwd=SHOP, env=ENV).returncode == 0]  # fmt: skip
 note("3-live", f"Live now: {', '.join(there) or 'nothing new'}. Files there: {', '.join(sorted(x.name for x in Path(SHOP / 'src').glob('*.py')))}")  # fmt: skip
+git("push", "-q", "origin", "main")
+hand_in("4-ready", "origin/main", {"four": "go"})
 gh = HOME / ".local/bin/gh"
 gh.parent.mkdir(parents=True, exist_ok=True)
 gh.write_text(f"""#!/bin/sh
 state=OPEN; [ -f "$HOME/merged" ] && state=MERGED
 case "$1 $2" in
-"pr list") echo '[{{"number": 7, "state": "'$state'", "headRefOid": "{tips["one"]}", "mergeable": "MERGEABLE", "statusCheckRollup": [{{"name": "test", "conclusion": "SUCCESS"}}]}}]' ;;
-"pr merge") git push -q origin "$(git commit-tree "$6^{{tree}}" -p origin/main -m 'Piece one (#7)'):refs/heads/main"; touch "$HOME/merged" ;;
+"pr list") echo '[{{"number": 7, "state": "'$state'", "headRefOid": "{tips["four"]}", "mergeable": "MERGEABLE", "statusCheckRollup": [{{"name": "test", "conclusion": "SUCCESS"}}]}}]' ;;
+"pr merge") git push -q origin "$(git commit-tree "$6^{{tree}}" -p origin/main -m 'Piece four (#7)'):refs/heads/main"; touch "$HOME/merged" ;;
 "api "*) echo true ;;
 esac
 """)

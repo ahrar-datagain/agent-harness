@@ -1,4 +1,4 @@
-"""Synchronize or reconcile local runs, record a decision or read a rolling report."""
+"""Read the runs of T3 in, or check them against a T3 database that was replaced."""
 
 import argparse
 import json
@@ -7,9 +7,8 @@ from typing import Any, NoReturn
 
 from harness_core import catalog, selection, t3_runs
 from harness_core.errors import HarnessError
-from harness_core.roster_contract import KINDS, REASONS
 
-ACTIONS = ("sync", "reconcile", "choice", "handback", "outcome", "report")
+ACTIONS = ("sync", "reconcile")
 _TERMINAL = (
     "Run harness roster reconcile from a terminal before the first new T3 run on the replacement. "
     "Asking a T3 agent there adds a run and prevents a match."
@@ -41,45 +40,6 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
                 action="store_true",
                 help="Repeat the full check and change only the binding if every run matches.",
             )
-        elif name == "report":
-            sub.add_argument("--days", type=int, default=7)
-        elif name != "sync":
-            sub.add_argument(
-                "key",
-                metavar="RUN-OR-THREAD",
-                help="An exact run ID, or the thread's latest finished run. Use the exact ID to correct a record.",
-            )
-        if name in ("choice", "handback"):
-            sub.add_argument("--kind", choices=KINDS, required=name == "choice")
-        if name == "choice":
-            sub.add_argument("--recommended", required=True, metavar="INSTANCE/LINE")
-            sub.add_argument("--reason", choices=REASONS)
-        if name == "handback":
-            sub.add_argument(
-                "--clean",
-                choices=("yes", "no"),
-                required=True,
-                help="Did the lead's first read and gate require no changes?",
-            )
-        if name == "outcome":
-            sub.add_argument("--verdict", required=True, choices=selection.VERDICTS)
-            sub.add_argument("--cause", required=True, choices=selection.CAUSES)
-            sub.add_argument(
-                "--rounds",
-                type=int,
-                help="Certify landing and record exact fix rounds since first hand-back.",
-            )
-            sub.add_argument(
-                "--confirmed",
-                metavar="C,H,M,L",
-                help="Confirmed findings charged to this model, in critical, high, medium, low order.",
-            )
-            sub.add_argument(
-                "--broke",
-                metavar="RULE",
-                help="A rule of ours that the model broke, as one lower-case word with underscores. "
-                "The same word in two threads sends a new version back.",
-            )
     return parser.parse_args(argv)
 
 
@@ -92,55 +52,10 @@ def _act(args: argparse.Namespace) -> dict[str, Any]:
             needs_apply=not result["applied"] and not result["already_bound"]
         )
         return result
-    if args.action == "sync":
-        result = selection.sync(extra=15)
-        if not result["more"]:
-            result["unread"] = selection.unread_names(catalog.Catalog())
-        return result
-    if args.action == "report":
-        return selection.report(days=args.days) | {
-            "unread": selection.unread_names(catalog.Catalog())
-        }
-    if args.action == "choice":
-        run_id = selection.choice(
-            args.key, kind=args.kind, recommended=args.recommended, reason=args.reason
-        )
-    elif args.action == "handback":
-        run_id = selection.handback(args.key, kind=args.kind, clean=args.clean == "yes")
-    else:
-        try:
-            confirmed = (
-                None
-                if args.confirmed is None
-                else tuple(int(n) for n in args.confirmed.split(","))
-            )
-        except ValueError:
-            raise HarnessError("selection_invalid_outcome") from None
-        run_id = selection.outcome(
-            args.key,
-            verdict=args.verdict,
-            cause=args.cause,
-            rounds=args.rounds,
-            confirmed=confirmed,
-            broke=args.broke,
-        )
-    return {"run_id": run_id} | ({} if args.action == "choice" else _looked())
-
-
-def _looked() -> dict[str, Any]:
-    """What this judgment changes about the versions here. Another session may have looked at
-    the run just before, so whoever corrects one looks again at once."""
-    from harness_core import version_trials
-
-    from . import roster_versions
-
-    try:
-        look = version_trials.advance(catalog.Catalog(), judged=True)
-    except HarnessError as exc:
-        return {"versions": f"Model versions were not looked at ({exc.code})."}
-    found = roster_versions.found([*look.changes, *look.due])
-    said = [*look.record.notes(), *map(roster_versions.described, found)]
-    return {"versions": ". ".join(said)}
+    result = selection.sync()
+    if not result["more"]:
+        result["unread"] = selection.unread_names(catalog.Catalog())
+    return result
 
 
 def age(seconds: int | None) -> str:
@@ -184,14 +99,7 @@ def _show(result: dict[str, Any]) -> None:
             f"{what} · {runs} matching run{'s' if runs != 1 else ''}. {result['hint']}"
         )
         return
-    if "run_id" in result:
-        print("Recorded for run", result["run_id"])
-        if said := result.get("versions"):
-            print(said)
-        return
-    print(
-        f"Source {result['source']} · child threads with nothing recorded {result['unrecorded_children']}"
-    )
+    print(f"Source {result['source']}")
     print(f"Last sync page · rows not accepted: {result['rows_not_accepted']}")
     for run in result["refused"]["runs"]:
         print("Refused run", refusal(run))
@@ -200,61 +108,21 @@ def _show(result: dict[str, Any]) -> None:
     if unread := result.get("unread"):
         for row in unread["lines"]:
             print(
-                f"No advice reads {row['instance']}/{row['line']} · {row['runs']} runs and "
-                f"{row['handbacks']} hand-backs lost to it · asked for {row['asked']}"
+                f"No advice reads {row['instance']}/{row['line']} · {row['runs']} runs lost to it · asked for {row['asked']}"
             )
         if unread["unchecked"]:
             print(
                 f"Names of {unread['unchecked']} runs not checked. T3's model list is unavailable."
             )
-    if "runs" in result:
-        print(
-            f"{result['runs']} retained · {result['unknown']} unknown status · {result['missing']} missing · {result['pruned']} retired"
-        )
-        if result["more"]:
-            print("More pages pending. Run harness roster sync again.")
-        if result.get("facts_more"):
-            files = result["facts_left"]
-            left = f"{files} files of receipts" if files else "some events"
-            print(
-                f"Every run is in. Of the results of checks, {left} are still to be read. Run harness roster sync again."
-            )
-        if result.get("facts_errors"):
-            print("Local evidence sources unavailable", result["facts_errors"])
-        if result["newer_host"]:
-            print("Newer T3 schema with compatible shape", result["migration"])
-        if result["capacity_warning"]:
-            print("Run detail at or above 80% of retention capacity.")
-        return
     print(
-        f"First hand-backs in the last {result['days']} days · last good sync {age(result['sync_age_seconds'])} ago"
+        f"{result['runs']} retained · {result['unknown']} unknown status · {result['missing']} missing · {result['pruned']} retired"
     )
-    if result["sync_error"]:
-        print(
-            f"The last sync failed ({result['sync_error']}). These figures are {age(result['sync_age_seconds'])} old."
-        )
-    if result["uncredited"]:
-        print(
-            f"{result['uncredited']} runs count for no model, because more than one answered or the name is unclear."
-        )
-    if result["incomplete"]:
-        print("Partial history for the selected window.")
-    for row in result["lines"]:
-        rounds = (
-            f"{row['rounds']}/{row['landed']} (mean {row['rounds'] / row['landed']:.2f})"
-            if row["landed"]
-            else "— (n=0)"
-        )
-        counts = (
-            "/".join(str(row[k]) for k in ("critical", "high", "medium", "low"))
-            if row["assessed"]
-            else "—"
-        )
-        print(
-            f"{row['instance']}/{row['line'] or '?'} · {row['kind'] or '?'} ({row['kind_source']}) · "
-            f"first clean {row['clean']}/{row['handbacks']} · rounds/landed {rounds} · "
-            f"confirmed C/H/M/L {counts} (n={row['assessed']})"
-        )
+    if result["more"]:
+        print("More pages pending. Run harness roster sync again.")
+    if result["newer_host"]:
+        print("Newer T3 schema with compatible shape", result["migration"])
+    if result["capacity_warning"]:
+        print("Run detail at or above 80% of retention capacity.")
 
 
 def _stale() -> dict[str, str]:
@@ -284,7 +152,7 @@ _STORE_HINTS = {
     "selection_schema": "The ledger format could not be verified. Check the file and harness version.",
     "t3_run_source_missing": "T3's database is missing or inaccessible. No runs can be imported. Check the T3 home directory.",
     "t3_run_schema": "T3's database is unreadable or incompatible. Check the file and T3 version.",
-    "selection_refused": "The ledger has refused runs. Check the differences in harness roster report.",
+    "selection_refused": "The ledger has refused runs. Check the differences in harness roster sync.",
 }
 
 
@@ -353,7 +221,7 @@ def run(argv: Sequence[str]) -> int:
         result = _act(args)
     except HarnessError as exc:
         result = {"error": exc.code}
-        if args.action in ("sync", "report"):
+        if args.action == "sync":
             result["source"] = t3_runs.status()
             result |= _stale()
         if args.action == "reconcile":

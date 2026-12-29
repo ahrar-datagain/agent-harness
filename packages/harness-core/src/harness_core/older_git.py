@@ -15,8 +15,9 @@ from harness_core.leak.repository import lines
 type At = tuple[str, str]
 COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
 _MENDS: Final = re.compile(
-    r"^Mends:[ \t]+([0-9a-f]{8}(?:[ \t]+[0-9a-f]{8})*)[ \t]*$", re.M
+    r"^Mends:[ \t]+([0-9a-f]{8}\b(?:[ \t,]+[0-9a-f]{8}\b)*)", re.M
 )
+"""The numbers at the beginning. Many write behind them what was repaired."""
 _BACK: Final = re.compile(r"^This reverts commits? ((?:[0-9a-f]{7,64}\b(?:,? and |, )?)+)", re.M)  # fmt: skip
 _DAYS_S: Final = 60 * 86_400
 """So far back is looked for what names a repair or takes something back."""
@@ -147,7 +148,7 @@ def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tup
 
 def mended(text: str) -> list[str]:
     """The numbers of the faults that a message names as repaired."""
-    return [key for row in _MENDS.findall(text) for key in row.split()]
+    return [key for row in _MENDS.findall(text) for key in re.findall("[0-9a-f]{8}", row)]  # fmt: skip
 
 
 def reverts(text: str) -> set[str]:

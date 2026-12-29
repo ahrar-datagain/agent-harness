@@ -520,12 +520,22 @@ def _quoted(rule: Rule | None) -> str:
     return f"“{words if len(words) < 60 else f'{words[:58]}…'}”"
 
 
+def _holds(source: Source, was: Row, names: list[str]) -> bool:
+    """Whether a finding of the last night is still one. A rule can be gone by now or say `stays`, and of two that clash one can have other
+    words."""
+    rules = [one for name in names if (one := source.get(name))]
+    if len(rules) < len(names) or any(STAYS in one.note for one in rules):
+        return False
+    pairs = [row for row in was.get("pairs", []) if {row["a"], row["b"]} == {*names}]
+    return not pairs or any(_clashes(source, pairs))
+
+
 def said(config: paths.HarnessPaths) -> list[tuple[str, str, str]]:
     """What is open, for `harness doctor`: a code, a sentence, and what to do."""
     was, now = _known(config), time.time()
     source = rules_source.load(config)
     there = {one.name for one in source.rules} if source else set[str]()
-    out = [(code, text, step) for code, text, step, names in was.get("open", []) if {*names} <= there]  # fmt: skip
+    out = [(code, text, step) for code, text, step, names in was.get("open", []) if source and _holds(source, was, names)]  # fmt: skip
     out += [(f"rules.out.{name}", text, f"Bring it back: harness rules back {name}") for name, text, at in was.get("out", []) if now - at < TOLD_S and name not in there]  # fmt: skip
     if (since := was.get("unasked")) and now - since > TOLD_S:
         out.append(("rules.unasked", "No model has answered for three nights which general rules say opposite things or the same.", "harness rules night says why."))  # fmt: skip

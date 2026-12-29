@@ -111,7 +111,8 @@ def _all(state: Path) -> Row:
     with migration_view.opened(store(state), 0.25) as db:
         ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"  # fmt: skip
         rows = db.execute(ask).fetchall() if db else []
-    return {name: json.loads(said) for name, said in rows}
+    its: Row = {name: json.loads(said) for name, said in rows}
+    return {name: one for name, one in its.items() if not one.get("ticket") or KEY.fullmatch(one["ticket"])}  # fmt: skip
 
 
 def _ours(found: Iterable[str], keys: Collection[str]) -> list[str]:
@@ -133,9 +134,13 @@ def given(text: str, keys: Collection[str]) -> str:
         top = body
     if len(named := _ours(_FORM.findall(top), keys)) == 1:
         return named[0]
-    line = next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS]
-    first = _ours(KEY.findall(line), keys)
-    return first[0] if len(first) == 1 and _ours(_ONE.findall(line), keys) else ""
+    return _only(next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS], keys)  # fmt: skip
+
+
+def _only(text: str, keys: Collection[str]) -> str:
+    """The ticket that a text names, if it names no other."""
+    named = _ours(KEY.findall(text), keys)
+    return named[0] if len(named) == 1 and _ours(_ONE.findall(text), keys) else ""
 
 
 def _read(name: str) -> str:
@@ -319,6 +324,14 @@ def knows(state: Path, keys: Collection[str], now: float) -> None:
     """The projects that Colophon has. One machine asks it, and tells the others."""
     with migration_view.writing(state, store(state)) as db:
         neighbours_list.keep_all(db, now, {_KEYS: {"keys": sorted(keys)}})
+
+
+def of_hand(state: Path, thread: str, unit: str, title: str, keys: Collection[str]) -> str:  # fmt: skip
+    """The ticket of a hand-in: the one with which the title of its commit begins, else the only one in the name that its writer gives it, else
+    the only one in that title. If none of them says one, it is the one on which its thread is now."""
+    begins, its = _BEGINS_WITH.match(title), of(state, thread)
+    said = (begins[1] if begins else "", _only(unit, keys), _only(title, keys), "" if its.helps else its.ticket)  # fmt: skip
+    return next(iter(_ours(said, keys)), "")
 
 
 def handed(state: Path, thread: str, title: str, now: float) -> None:

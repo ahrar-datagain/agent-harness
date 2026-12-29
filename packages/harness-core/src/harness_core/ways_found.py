@@ -29,9 +29,9 @@ from harness_core.where_ways import WRITES, Deed, Way
 
 type Row = dict[str, Any]
 
-FORM: Final = 2
+FORM: Final = 3
 """It goes up when the same commit gives other ways."""
-_NAMED: Final = frozenset((1, FORM))
+_NAMED: Final = frozenset((1, 2, FORM))
 """From a row in one of these forms the names are taken over, so that nobody is asked for them again."""
 WAIT_S: Final = 120.0
 EACH: Final = 3
@@ -223,8 +223,15 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
     all_, links = where_steps.steps([where_steps.Repo(one.db, one.repo, one.commit, prefix if several else "") for prefix, one in maps])  # fmt: skip
     found = where_ways.ways(all_, links)
     old: list[Row] = [*kept.get("ways", []), *kept.get("none", [])]
-    old = [row for row in old if row["told"]]
+    old = [row.copy() for row in old if row["told"]]
     names: dict[str, str] = {row["key"]: row["name"] for row in kept.get("steps", []) if row["told"]}  # fmt: skip
+    by_place = {f"{step.path}:{step.name}": step.key for step in all_}
+    split = {row["key"]: key for row in kept.get("steps", []) if (key := by_place.get(row["at"], "")).startswith(row["key"] + " @ ")}  # fmt: skip
+    if split:
+        names = {split.get(key, key): name for key, name in names.items()}
+        for row in old:
+            for field in ("keys", "pool"):
+                row[field] = [split.get(key, key) for key in row[field]]
     told: dict[int, Told | None] = {}
     ids: dict[int, str] = {}
     for n, way in enumerate(found):
@@ -238,6 +245,18 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         more, named = _tell(project, new, names, [one.name for one in told.values() if one], _asked(all_, links))  # fmt: skip
         told |= more
     calls = {(link.a, link.b) for link in links if link.by != where_steps.INSIDE}
+    previous = {tuple(row["keys"]): row for row in old if row["keys"]}
+    for n, choice in told.items():
+        if not choice:
+            continue
+        way = found[n]
+        deed_of = {deed.doors[0].key: deed for deed in way.maybe}
+        ordered = where_ways.in_order([deed_of[key] for key in choice.keys], way.at, calls, told=True)  # fmt: skip
+        found[n] = way._replace(deeds=ordered)
+        sequence = tuple(deed.doors[0].key for deed in ordered)
+        if n not in ids and (same := previous.pop(sequence, None)):
+            ids[n] = same["id"]
+            told[n] = choice._replace(name=same["name"], says=same["says"])
     ways: list[tuple[Way, Row]] = []
     none: list[Row] = []
     steps: dict[str, Row] = {}
@@ -249,9 +268,6 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         if n in told and its is None:
             none.append({"id": "", "name": "", "says": "", "keys": [], "pool": pool, "told": True})  # fmt: skip
             continue
-        if its:
-            deed_of = {deed.doors[0].key: deed for deed in way.maybe}
-            way = way._replace(deeds=where_ways.in_order([deed_of[key] for key in its.keys], way.at, calls, told=True))  # fmt: skip
         name = its.name if its else screen.line(where_map.apart(way.data[0]).capitalize(), WAY)  # fmt: skip
         slug = ids.get(n) or _free(_slug(name, 40), taken)
         taken.add(slug)

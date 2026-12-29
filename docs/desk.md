@@ -113,7 +113,7 @@ it back, and nothing else does. What is handed in under that name later lies on 
 
 | What | It goes |
 | --- | --- |
-| A report | Once you were shown it. An agent that rests on it is still named below |
+| A report | Once you were shown it |
 | What is ready | Once it is on the main line, once you have taken it, or once you have stopped the piece by name |
 | A question, a "stuck", a "don't" | Once you answer it, it is taken back, or the piece is on the main line. A "don't" about the hand-in itself stays |
 | What a program has said | Once its question has another answer: a reader has begun, the thread goes on, a newer version is live, every machine has switched its account |
@@ -127,7 +127,8 @@ looked for, if a small one isn't there whole, or if all of it is less than ten l
 it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
 machine that can see what runs says that it is live, and none that can't takes that back.
 
-You have to have read the hand-in first if its commit can be somebody else's. It is their own only if T3 has this folder for their thread
+What goes [onto the main line by itself](parity.md#onto-the-line) with its yes leaves the desk with that. Otherwise you have to have read the hand-in first if its
+commit can be somebody else's. It is their own only if T3 has this folder for their thread
 alone, if they began before it was made there, and if nobody else has handed in the same one before. A hand-in without a new commit says
 something else, perhaps that the commit was forgotten, so it stays until you take it.
 
@@ -136,7 +137,7 @@ Between two steps you read by yourself what is new:
 | What | When |
 | --- | --- |
 | A question, somebody who is stuck, a don't | At once, as a message. If none came within a minute, at your next step |
-| What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once |
+| What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once. Where pieces go [onto the main line by themselves](parity.md#onto-the-line): only what wasn't done or is different from the order, once, in one line at your next step. All of it only once nothing has moved it for an hour, with what holds it up |
 | Reports | At the beginning of a turn, and then every 10 minutes at most |
 
 A line is short there: what is ready, how it was read, and what is missing or different. What was asked for and seen stands in
@@ -200,20 +201,16 @@ card could be read there. That a project stays on a machine by a setting is
 asked once, if agents work on it there. What this machine lacks of [what holds on every machine](everywhere.md) is there as
 well. What nobody has to do anything about, and what belongs to a provider that nobody uses
 there, is not said. It goes to whoever leads the harness. **Whoever leads its machines runs `harness desk take-over machines`
-once** and gets it instead, but for accounts, sign-ins and what only an installation puts right.
+once** and gets it instead, but for sign-ins and what only an installation puts right.
 
 **What will soon be used up is said before it stops somebody,** as one line that stays the same until it is over:
 
-- **The week of an account,** once 80 % of it is used or it ends within three hours, by the pace of the last hour, and only if
-  that is before the next week begins. Machines with the same account say it together. It is said twice at most: once more if
-  it ends within three hours and the first line had said later than that. The line goes with the week or with the last machine that
-  has the account. If one that it names has switched, it names those that are left. 80 % alone is too late: on 25 December 2026 a whole week went in nine hours. Its five hours are
-  not said, because threads [go on by themselves](#an-empty-account).
-  It is there to plan with. The owner switches accounts themselves, so nobody asks them to.
 - **The disk,** as `harness disk` says it, once it is full within five days.
 - **The file watchers** that Linux gives one user, from 80 % on and until it is less than 60 %.
 - **An AGENTS.md of which Codex or Gemini reads only a part.** They leave out the rest and tell nobody. One machine says it: the
   first by name of those on which an agent worked on the project in the last week.
+
+An account that is used up has no line of its own. Its owner takes care of it, and a lead hears of a thread that stands still because of it: [an empty account](#an-empty-account).
 
 **A machine or account that doesn't get the versions of the harness says so too,** once, until it has caught up: its name, its
 version, since when, and why the next one was refused, in the words of whoever did that. It goes to whoever leads the harness. More
@@ -263,7 +260,18 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 | The last turn ended with an error | It still stands there after 5 minutes. Many go on by themselves | The reason that T3 has noted, and the address |
 | The account has no room left | Only if the thread doesn't [go on by itself](#an-empty-account) soon | Why it waits, and when it goes on at the latest. No address, because a message only fails too |
 | It has gone on by itself after that | At the next step, once. It wakes nobody | When it stopped, and with which provider it has gone on since when |
-| It rests, and its last line is a report and not `--ready` | After 30 minutes, once for each line. Not if it has asked something that is open, and not if somebody stopped it by hand | The line, and the address |
+| It rests, it owes you an answer, and nothing will wake it | After 10 minutes, or as soon as the last thing that was out is gone. Once for each time that you wrote to it, however often it rests after that | When you wrote, its last words, and the address |
+
+**It owes you an answer** if you have written to it in its conversation and it has said nothing to you since: no report, no question, no hand-in and
+no message. If T3 itself has told you of its end, as of each child and of the first turn of a thread that you launched, that is an answer too. A
+note with `harness desk say --to` asks nothing.
+**Something will wake it** as long as one of these is out: a reader at its piece, a command that it has [handed out](handed-out.md), something in the
+background, a message in its queue, or a helper of its own that works, waits for something itself or is about to be reported to it.
+Who is settled or archived, was stopped by hand or was put away until a certain time owes nothing. T3 settles a task by itself once its result is there,
+and brings that to whoever gave it.
+
+In the three days before 29 Dec 2026 leads had 307 messages about ends of turns, and after 166 of 233 of them nothing followed. By the first
+form of this rule it was 45.
 
 Each is said once, and stays in `harness desk` until the thread goes on, is settled, has nothing left to do, or you answer it to put it
 away. Whoever has handed in has nothing left to do, unless the reader has found a fault or they have begun something else since. What you
@@ -271,8 +279,7 @@ have read and is open all the same is named once in an hour, at the beginning of
 
 **If you rest,** your machine groups unread hand-ins and urgent matters into one message through `t3 thread send`.
 It allows a minute for a hand-in to reach you or for its reader to start, and ten minutes for a question to reach you.
-While the reader or writer has the next move, the verdict can wait. A report waits while its writer works.
-If the writer stops on a report for 30 minutes, your machine wakes you once for that line.
+While the reader or writer has the next move, the verdict can wait. A report waits for your next turn.
 T3 is asked right before sending whether you still rest. A hand-in more than a day old stays
 on the desk without waking anyone.
 
@@ -418,13 +425,13 @@ Nobody switches an account or a sign-in.
 
 | Day | What happens |
 | --- | --- |
-| The lead rests | An unread hand-in wakes the lead even if they were working when it arrived. Its writer sends nothing beside it |
+| The lead rests | An unread hand-in wakes the lead even if they were working when it arrived. Its writer sends nothing beside it. One that [goes onto the main line by itself](parity.md#onto-the-line) wakes nobody, unless nothing has moved it for an hour |
 | A turn of 40 minutes | Lines at a break. Nobody gets into one long command, T3 can't either |
 | A summary | What is open is in `harness desk`, not in the conversation. At the beginning of a turn, once in an hour, the lead reads how much that is |
 | The lead or the agent has moved to another machine | The desk follows, with all that was said before |
 | Another thread leads from now on | `harness desk take-over` brings all of it, also what comes later |
 | A message waits in the lead's queue | The lead works all the same. Nobody is told that it rests |
-| The lead is on another machine, and what is known of it is old | Only the lead's own machine can wake them for a hand-in or a writer who stopped on a report |
+| The lead is on another machine, and what is known of it is old | Only the lead's own machine can wake them for a hand-in or a thread that stands still |
 | No connection between two machines | The line comes with the next exchange. What can't wait went out as a message |
 | A wrong label | A quiet line shows its text at the next break. So something urgent in it is seen, only later |
 | An agent without the command, or whose hooks nobody has trusted | It writes messages as always |
@@ -540,7 +547,7 @@ helper leaves the result to its lead and reads it once at its own next step if i
 | F4 | the same, and for an hour nobody knows how L is | yes, from the machine where X is now |
 | F5 | somebody reads it at the next step, or later | no |
 | F6 | an account is full | no. Whoever looks after the accounts says it |
-| F7 | rests, a report, ready, a command has ended | never. That a thread is done can be seen in T3 |
+| F7 | stands still, a report, ready, a command has ended | never. That a thread is done can be seen in T3 |
 | F9 | anything older than a day | no. It is on the desk |
 
 ### Once for each person
