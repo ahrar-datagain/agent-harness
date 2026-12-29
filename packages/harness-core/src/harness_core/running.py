@@ -7,15 +7,19 @@ The answer is yes, no, or that it can't be seen from here. Only whoever can see 
 somebody else has said, and what was said before only fills that gap. A repository that never had the work can't see it either, whatever was
 said before. A ticket often has work in several, and then one of them says yes and the others say nothing."""
 
+import os
 import time
 from bisect import bisect_left
 from collections.abc import Sequence
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import Final, NamedTuple
 
 from harness_core import live, older, older_git, parity, paths, who_has
+from harness_core.errors import HarnessError
 from harness_core.leak.repository import lines
+from harness_core.neighbours import Row
 
 _MOST: Final = 0.9
 """Of the lines that a piece has added so many have to stand in a version that has taken it in. Counted on 41 pieces: right after it came
@@ -90,6 +94,47 @@ def looked(runs: Runs, line: str = "") -> float:
 def _committed(repo: Path, version: str) -> float:
     said = parity.read(repo, "log", "-1", "--no-show-signature", "--format=%ct", version, "--", missing=True) if version else b""  # fmt: skip
     return float(said or 0)
+
+
+def asked(runs: Runs, commit: str, before: tuple[float, str], known: Row) -> tuple[tuple[float, str] | None, Row]:  # fmt: skip
+    """What `since` says, and what is worth keeping of it. To compare the lines of a piece takes six questions to Git, and nearly always the
+    answer is the one of the version before. `known` is what was kept then. Where somebody has seen the work run, "not here" is no answer."""
+    if known and (known["said"] or not before[0]) and _holds(runs, commit, known):
+        return known["said"] and (*known["said"],), known | {"version": runs.tip}
+    said = since(runs, commit, before)
+    row: Row = {"version": runs.tip, "said": said}
+    if said or before[0] or not runs.tip:
+        return said, row if said and said[0] else {}
+    [full] = who_has.commits_of(runs.repo, [commit])
+    names = _changes(runs.repo, full, runs.tip)[1] if full else ()
+    if 0 < len(names) <= _MANY:
+        row["files"] = [*map(os.fsdecode, names)]
+    return None, row
+
+
+def _holds(runs: Runs, commit: str, known: Row) -> bool:
+    """Whether that is true of the version that runs now as well. Work that ran does so until something is taken back. Work that was in no
+    version is in none as long as neither its commit has come nor anything in its files. Without files nobody can say that: what stands on
+    the line already was taken back and can come again, and of too many files fewer are left once the line has caught up."""
+    if known["version"] == runs.tip:
+        return True
+    if not runs.tip or not known["said"] and "files" not in known:
+        return False
+    if not (came := _between(runs.repo, known["version"], runs.tip)):
+        return False
+    if known["said"]:
+        return came[0].isdisjoint(_back(runs.repo, runs.tip)[1])
+    return came[1].isdisjoint(known["files"]) and not any(one.startswith(commit) for one in came[0])  # fmt: skip
+
+
+@lru_cache(maxsize=64)
+def _between(repo: Path, old: str, new: str) -> tuple[frozenset[str], frozenset[str]] | None:  # fmt: skip
+    """The commits that a later version has got, and the files in which it differs. None if it isn't a later one, but one gone back to."""
+    with suppress(HarnessError):
+        if not parity.outside(repo, [old], [new]):
+            names = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", old, new)  # fmt: skip
+            return frozenset(parity.outside(repo, [new], [old])), frozenset(map(os.fsdecode, names.split(b"\0")))  # fmt: skip
+    return None
 
 
 def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tuple[float, str] | None:  # fmt: skip
@@ -193,18 +238,22 @@ def _since(repo: Path, ref: str, version: str, commit: str) -> tuple[float, str]
     )
 
 
+@lru_cache(maxsize=1024)
+def _changes(repo: Path, tip: str, line: str) -> tuple[str, tuple[bytes, ...]]:
+    """Where a piece left a line, and the files that it has changed since. Both empty if they have nothing in common."""
+    base = parity.read(repo, "merge-base", line, tip, missing=True).decode().strip()
+    names = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", base, tip) if base else b""  # fmt: skip
+    return base, tuple(name for name in names.split(b"\0") if name)
+
+
 def _in(repo: Path, tip: str, line: str) -> bool:
     """Whether work is in a version: as the same commit, or, if a lead has put it together anew, with nearly all the lines it
     has added. Which file a line stands in now says nothing: a part can have been moved while it was put together. A short line
     stands everywhere, and a few are no proof."""
     if not parity.outside(repo, {tip}, [line]):
         return tip not in _back(repo, line)[0]
-    base = parity.read(repo, "merge-base", line, tip, missing=True).decode().strip()
-    if not base:
-        return False
-    changed = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", base, tip)
-    names = [name for name in changed.split(b"\0") if name]
-    if len(names) > _MANY:
+    base, names = _changes(repo, tip, line)
+    if not base or len(names) > _MANY:
         return False
     there = parity.read(repo, "cat-file", "--batch", data=b"".join(line.encode() + b":" + name + b"\n" for name in names if b"\n" not in name))  # fmt: skip
     now = {one.strip() for one in there.splitlines()}

@@ -31,6 +31,8 @@ _BRACKET: Final = re.compile(rf"\s*\((?:[^)]*|[^)]*{threads.TICKET.pattern}[^)]*
 _LINK: Final = re.compile(r"https?://[^\s<>()\"'`]+[^\s<>()\"'`.,;:!?]")
 PAUSES: Final = "\tpauses"
 """The name under which the writer keeps what the tickets say of a pause of all agents."""
+RUNS: Final = "\truns"
+"""The same for what `running.asked` keeps of each hand-in. Without it Git compares all of them again after each start."""
 KEPT_S: Final = 60 * 86_400
 _EARLY_S: Final = 120
 """Clocks differ, and an order arrives some seconds before anybody can note it."""
@@ -116,10 +118,13 @@ def _pauses(world: desk.World, hide: Collection[str], before: Mapping[str, tuple
 
 
 class _Leads:
-    """Whoever leads a thread, now or when it was begun, and whoever leads those."""
+    """Whoever leads a thread, now or when it was begun, and whoever leads those. With it what each has said on the desk."""
 
     def __init__(self, world: desk.World) -> None:
         self.world = world
+        self.said: defaultdict[Address, list[desk.Line | desk.Ask]] = defaultdict(list)
+        for one in (*world.lines, *(ask for ask in world.asks if ask.kind in desk.KINDS)):  # fmt: skip
+            self.said[threads.follow(world.moves, one.sender)].append(one)
         self.gave = {threads.follow(world.moves, old): lead for old, lead in world.led.items() if lead != desk.NOBODY}  # fmt: skip
 
     def of(self, who: Address) -> set[Address]:
@@ -133,7 +138,7 @@ class _Leads:
         return found
 
 
-def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now: float) -> dict[str, Facts]:  # fmt: skip
+def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> dict[str, Facts]:  # fmt: skip
     """The facts of each ticket on which somebody works or has worked. What a hand-in said is noted in `kept`."""
     on: defaultdict[str, list[tuple[Address, float, float, Row]]] = defaultdict(list)
     for name, its in of.items():
@@ -174,7 +179,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             for version, page in versions.items():
                 declarations[key].update((version, outcome, at) for outcome, (_, _, at) in page["shows"].items())  # fmt: skip
     found: dict[str, Facts] = {}
-    runs = running.All(state)
+    runs, asked = running.All(state), dict[str, Row]()
     for key, its in on.items():
         pause = pauses.get(key.rpartition("-")[0])
         who: list[Who] = []
@@ -208,7 +213,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
         other = max((line for line in said if not line.ready and not line.note), key=lambda line: line.when, default=None)  # fmt: skip
         if handed:
             pages[key] = {**dict.fromkeys(_LINK.findall(handed.seen), handed.when), **pages[key]}  # fmt: skip
-        at, version = _live(runs, world, handed, memory) if handed else (0.0, "")
+        at, version = _live(runs, world, handed, memory, kept.get(RUNS, {}), asked) if handed else (0.0, "")  # fmt: skip
         hide = machines | units - {one.name for one in who}
         found[key] = Facts(
             key=key,
@@ -227,6 +232,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             pause=pause and pause.said,
             unseen=any(not one.state and one.address[0] in world.unseen for one in who),
         )
+    kept[RUNS] = asked
     return found
 
 
@@ -238,12 +244,12 @@ def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: 
     above = {lead for one in its for lead in leads.of(one)} - its
     after = max(one.last for one in who) - QUIET_S
     said: list[Said] = []
-    for one in (*world.lines, *(ask for ask in world.asks if ask.kind in desk.KINDS)):
-        if isinstance(one, desk.Ask) and threads.follow(world.moves, one.sender) in its:
-            mark = world.mark(one.id)
-            if mark.over >= one.at and mark.said:
-                said.append(Said(mark.first, mark.said))
-        elif threads.follow(world.moves, one.sender) in above and (isinstance(one, desk.Line) or world.open(one)):  # fmt: skip
+    for one in (one for sender in its for one in leads.said[sender] if isinstance(one, desk.Ask)):  # fmt: skip
+        mark = world.mark(one.id)
+        if mark.over >= one.at and mark.said:
+            said.append(Said(mark.first, mark.said))
+    for one in (one for sender in above for one in leads.said[sender]):
+        if isinstance(one, desk.Line) or world.open(one):
             to, about = threads.follow(world.moves, one.lead), threads.TICKET.findall(one.unit)  # fmt: skip
             if one.unit in names or key in about or to in its and not about:
                 said.append(Said(one.when, one.text))
@@ -267,11 +273,11 @@ def _line(said: Row | None) -> desk.Line | None:
     return None
 
 
-def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) -> tuple[float, str]:  # fmt: skip
+def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row, known: Row, asked: Row) -> tuple[float, str]:  # fmt: skip
     """Since when a hand-in runs and as which version. `running` says so wherever that can be seen here. Where it can't, or was seen later
     elsewhere, whoever has seen it has said it on the desk. What was known last only counts if nobody has said anything. Until
     27 December 2026 a mark had the time of the hand-in, whoever had seen it. The commit can stand in a second repository as
-    well, and run there."""
+    well, and run there. What is worth keeping of the answers goes from `known` to `asked`."""
     last: Row = memory.get("handed") or {}
     before: tuple[float, str] = (*memory["live"],) if memory.get("live") and last.get("tip") == handed.tip else (0.0, "")  # fmt: skip
     mark = world.mark(handed.key)
@@ -284,7 +290,8 @@ def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) 
         with suppress(HarnessError, OSError, ValueError):
             if not (one := runs.of(repo)) or (said and mark.seen != mark.over and mark.seen > running.looked(one)):  # fmt: skip
                 continue
-            seen = running.since(one, handed.tip, before)
+            place = f"{repo} {handed.tip}"
+            seen, asked[place] = running.asked(one, handed.tip, before, known.get(place, {}))  # fmt: skip
             if seen and seen[0]:
                 return seen[0], seen[1][:9]
             no = no or bool(seen)
