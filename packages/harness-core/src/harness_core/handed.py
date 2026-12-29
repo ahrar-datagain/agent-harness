@@ -789,7 +789,6 @@ def _came() -> list[str]:
 
 def _stopping(folder: Path) -> str:
     """ExecStop sees the cause *before* TimeoutStopSec can turn a slow shutdown into a second timeout."""
-    # harness: allow-text it goes into the script that is run
     return f"""cd {shlex.quote(str(folder))} || exit
 if [ "$SERVICE_RESULT" = success ] && [ -n "$MAINPID" ] && [ -n "$INVOCATION_ID" ] &&
    [ -f stopped ] && read -r requested < stopped && [ "$requested" = "$INVOCATION_ID" ]; then
@@ -800,12 +799,10 @@ fi
 
 def _last_line(folder: Path) -> str:
     """The script that systemd runs after the command. First it writes the end down, which needs nothing but a shell."""
-    # harness: allow-text it goes into the script that is run
     given = [f"export {shlex.join([f'{k}={v}'])}" for k, v in _surroundings().items()]
     names = [f"--setenv={name}" for name in _surroundings()]
     unit = f"--unit={_prefix(folder.parents[2])}tells-{folder.name}"
     tell = ["systemd-run", "--user", "--quiet", "--collect", unit, STAYS, *names, "--", *_came()]  # fmt: skip
-    # harness: allow-text it goes into the script that is run
     at = shlex.quote(str(folder))
     return "\n".join(
         [
@@ -814,7 +811,6 @@ def _last_line(folder: Path) -> str:
             'cause=""',
             'if [ -n "$INVOCATION_ID" ] && [ -f stopping ] && read -r id < stopping && [ "$id" = "$INVOCATION_ID" ]; then cause=stopping; fi',
             'printf "%s\\n" "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" "$(date +%s)" "$cause" > ended.new && mv ended.new ended',
-            # harness: allow-text it goes into the script that is run
             f"exec {shlex.join(tell)}",
             "",
         ]
@@ -866,21 +862,14 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
     try:
         files.ensure_private_dir(folder, base=state)
         script = [
-            # harness: allow-text it goes into the script that is run
             *(f"export {shlex.join([f'{k}={v}'])}" for k, v in _surroundings().items()),
-            # harness: allow-text it goes into the script that is run
             f"exec > {shlex.quote(str(folder / 'out.log'))} 2>&1 < /dev/null",
-            # harness: allow-text it goes into the script that is run
             f'(set -C; printf "%s\\n" "$INVOCATION_ID" > {shlex.quote(str(folder / "invocation"))})',
             'export PATH="$HOME/.local/bin:$PATH"',
-            # harness: allow-text it goes into the script that is run
             f"export {CARRIES}={shlex.quote(str(folder))}",
-            # harness: allow-text it goes into the script that is run
             f"cd {shlex.quote(str(where))} || exit 127",
-            # harness: allow-text it goes into the script that is run
             f"/bin/bash {shlex.quote(str(folder / 'command.sh'))}",
             "code=$?",
-            # harness: allow-text it goes into the script that is run
             _LEFT.format(shlex.quote(str(folder / "left"))),
             "exit $code",
             "",
