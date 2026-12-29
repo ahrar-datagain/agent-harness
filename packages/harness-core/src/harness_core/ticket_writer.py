@@ -90,11 +90,14 @@ def store(state: Path) -> Path:
     return state / "tickets" / "writer.sqlite3"
 
 
-def kept(state: Path) -> Row:
-    """What was written last. A damaged entry counts as forgotten: how its ticket stands is read again then."""
+def kept(state: Path, *only: str) -> Row:
+    """What was written last, all of it or only these entries. It is many megabytes. A damaged entry counts as forgotten: how its ticket stands
+    is read again then."""
+    ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"
+    if only:
+        ask += " AND name IN (SELECT value FROM json_each(?))"
     with migration_view.opened(store(state), 0.25) as db:
-        ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"  # fmt: skip
-        rows = db.execute(ask).fetchall() if db else []
+        rows = db.execute(ask, (json.dumps(only),) if only else ()).fetchall() if db else []  # fmt: skip
     return {name: json.loads(said) for name, said in rows}
 
 
@@ -108,7 +111,7 @@ def left_alone(state: Path, project: str, alone: bool, now: float) -> None:
     back."""
     files.ensure_private_dir(store(state).parent, base=state)
     with files.exclusive_lock(store(state).with_suffix(".lock"), timeout_s=30):
-        place: Row = kept(state).get(_PLACE, {})
+        place: Row = kept(state, _PLACE).get(_PLACE, {})
         before: list[str] = place.get("alone", [])
         names = {*before} - {project} | ({project} if alone else set[str]())
         keeps(state, {_PLACE: {**place, "alone": sorted(names)}}, now)
@@ -125,7 +128,7 @@ def turn(state: Path, world: desk.World, now: float) -> bool:
     whose, highest = older.turn(state, world)
     if whose is None or not world.here:
         return False
-    row: Row = kept(state).get(FAULTS, {})
+    row: Row = kept(state, FAULTS).get(FAULTS, {})
     has, mine = int(row.get("turn") or 0), whose == world.here
     if mine and (not has or has < highest):
         keeps(state, {FAULTS: {**row, "turn": highest + 1, "asked": 0}}, now)
@@ -152,7 +155,7 @@ def with_starts(config: paths.HarnessPaths, does: Callable[[ticket_starts.Starts
 def cursor(state: Path, anew: bool = False) -> str:
     """Up to where the changes in Colophon are known. `anew` forgets it."""
     if not anew:
-        return str(kept(state).get(_FEED, {}).get("next", ""))
+        return str(kept(state, _FEED).get(_FEED, {}).get("next", ""))
     keeps(state, {_FEED: {}}, 0)
     return ""
 
@@ -345,7 +348,7 @@ class Run:
             if why:
                 self.fails(mine, why)
             self.save(key)
-        self.save(_OF)
+        self.save(_OF, ticket_facts.RUNS)
         self.tells()
         return self.wrote
 

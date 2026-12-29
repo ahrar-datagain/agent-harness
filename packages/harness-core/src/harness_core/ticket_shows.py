@@ -7,6 +7,7 @@ a person would have to know our tools to understand it. Then the ticket still sa
 import re
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Final, NamedTuple
 
 from harness_core import (
@@ -66,6 +67,12 @@ def plain(text: str, hide: Collection[str] = (), of: Collection[str] = (), most:
     """The sentences of a text that somebody understands who has never seen our tools. `hide` are names that mean nothing to them,
     such as those of our machines and of other pieces. `of` are the names of this very piece, with which a text often begins.
     What only the brackets say can go, and the sentence stays."""
+    return _plain(text, frozenset(hide), frozenset(of), most)
+
+
+@lru_cache(maxsize=4096)
+def _plain(text: str, hide: frozenset[str], of: frozenset[str], most: int) -> str:
+    """The same. All tickets are gone through every minute, and nearly all their sentences are those of the minute before."""
     text = " ".join(text.split())
     text = _ASIDE.sub(lambda one: "" if _inner(one[0], hide) else one[0], text)
     kept: list[str] = []
