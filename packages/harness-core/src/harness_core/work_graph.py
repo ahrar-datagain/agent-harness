@@ -577,7 +577,7 @@ class Look:
         titled = desk.unit_of(self.world.titles.get(address, ("", 0.0))[0])
         if line and line.when > handed and line.unit not in (name, titled) and address not in self.leading:  # fmt: skip
             name = line.unit if not threads.TICKET.fullmatch(line.unit) else name
-        if all(one.name != task_names.plain(name) for one in found):
+        if all(one.name != self.named(address, name)[0] for one in found):
             found.insert(0, self._works(who, name, line))
         return found
 
@@ -609,13 +609,15 @@ class Look:
         return found
 
     def named(self, address: Address, unit: str) -> tuple[str, str]:
-        """What a piece is called and its ticket, also of a thread that is closed."""
+        """What a piece is called and its ticket, also of a thread that is closed. Who hands in under the number of the ticket or of the commit
+        has said no name, and then the one of the thread counts. That is plain already, and what stands behind it tells it apart."""
         title = self.world.titles.get(address, ("", 0.0))[0]
         its = self.tickets.get(address)
         own, titled = (next((one for one in threads.TICKET.findall(text) if one.rpartition("-")[0] in self.keys), "") for text in (unit, title))  # fmt: skip
-        # Who hands in under the number of the ticket or of the commit has said no name.
-        name = self.names.get(address, unit) if threads.TICKET.fullmatch(unit) or _COMMIT.fullmatch(unit) else unit  # fmt: skip
-        return task_names.plain(name), own or (its["ticket"] if its else "") or titled
+        name = self.names.get(address, "")
+        if name != unit and not threads.TICKET.fullmatch(unit) and not _COMMIT.fullmatch(unit):  # fmt: skip
+            name = ""
+        return name or task_names.plain(unit), own or (its["ticket"] if its else "") or titled  # fmt: skip
 
     def _unit(self, who: Who, name: str, line: desk.Line | None) -> Unit:
         lead = who_hears.leads(self.world, who.address) or (self.world.now(line.lead) if line else None)  # fmt: skip
@@ -784,7 +786,10 @@ class Look:
             one.next, one.by = "lands on the main line", self._puts(hand, whom)
             self._hold(one, LANDING, one.since, whom, self._lands(hand), "read and right")  # fmt: skip
         else:
-            plan = self.reads.plan(self.world.now(lead), unit) if lead else None
+            chief = self.world.now(lead) if lead else None
+            plan = self.reads.plan(chief, unit) if chief else None
+            stop = self.reads.stopped(chief, unit) if chief else None
+            joined = self.reads.read_with(chief, unit, read)[0] if chief else ""
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
@@ -792,8 +797,9 @@ class Look:
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
                 self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")  # fmt: skip
+            elif joined and not stop:
+                one.state, one.next, one.by = WAITS, f"is read with {joined}", "the harness"  # fmt: skip
             else:
-                stop = self.reads.stopped(self.world.now(lead), unit) if lead else None
                 why = "readers are stopped" if stop else self.reads.why_waits(who.address, hand.tip) or (read.why if read else "")  # fmt: skip
                 from harness_core import fresh_readers
 

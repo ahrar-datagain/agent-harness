@@ -28,6 +28,7 @@ from harness_core import (
     said_once,
     t3_runs,
     threads,
+    unsaid,
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
@@ -738,7 +739,7 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
         _next(state, me, now + EVERY_S, always)
         said: list[str] = kept.pop("notes", [])
         out: list[str] = []
-        with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+        with unsaid.noted("works on"):
             said += _works_on(state, me, kept, before, now, room // 3)
         with suppress(Closed), _reader() as db:
             queue, active = _queue(db, me)
@@ -791,7 +792,7 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
             order, at = [*missed, *(one for one in BESIDE if one not in missed)], 0
             try:
                 while order and time.monotonic() < ends:
-                    with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+                    with unsaid.noted(order[0]):
                         space = left - sum(len(text) + 2 for text in told)
                         if space > 0 and (text := BESIDE[order[0]](state, me, now, first, space)):  # fmt: skip
                             told.append(text)
@@ -856,11 +857,11 @@ def at_event(
         """Both parts count as read by now, so what goes wrong in one doesn't take the other along."""
         mine, told = "", list[str]()
         try:
-            mine = _look(state, me, room, time.time(), always, begins, told, later, cut)  # fmt: skip
-            _sets(payload, state, me, event)
-        except (Exception, migration_view.Late) as exc:
-            if isinstance(exc, migration_view.Late):
-                cut("messages")
+            with unsaid.noted("messages"):
+                mine = _look(state, me, room, time.time(), always, begins, told, later, cut)  # fmt: skip
+                _sets(payload, state, me, event)
+        except migration_view.Late:
+            cut("messages")
             if not mine and not told:
                 raise
         return "\n\n".join(filter(None, [mine, *told]))

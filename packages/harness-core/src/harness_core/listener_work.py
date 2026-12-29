@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
-from harness_core import needs
+from harness_core import needs, unsaid
 
 type Row = dict[str, Any]
 
@@ -787,10 +787,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         if part is _notices and not ask.later:
             continue
         began, said = _spent(), cast("str | Row", "")
-        try:
+        with unsaid.noted(name):
             said = part(ask) if _fits(name, ask) else ""
-        except Exception as exc:
-            print(f"{name} not said ({type(exc).__name__}).", file=sys.stderr)
         if part is _checks:
             if said:
                 says(
@@ -811,13 +809,14 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
 
 
 def _work(line: socket.socket) -> None:
+    """Answers one question after the other. Once the front has ended nobody is left to hear it, so it ends as well. What it has started
+    and nobody waits for is taken off the list of processes after each question."""
     from harness_core import files
 
     def says(row: Row | int) -> None:
         try:
             line.sendall(json.dumps(row).encode() + b"\n")
         except OSError:
-            # The front has ended, and nobody is left to hear it.
             os._exit(0)
 
     forgets, before = _forgets(), _spent()
@@ -825,14 +824,11 @@ def _work(line: socket.socket) -> None:
     with files.reuse_readers(), line.makefile("rb") as asks:
         for n, row in enumerate(asks, 1):
             head: Row = json.loads(row)
-            try:
+            with unsaid.noted(head["event"]):
                 _does(head, asks.read(head["n"]), says)
-            except Exception as exc:
-                print(f"{head['event']} not answered ({type(exc).__name__}).", file=sys.stderr)  # fmt: skip
             for forget in forgets:
                 forget()
             with suppress(ChildProcessError):
-                # Those that nobody waits for would stay in the list of processes.
                 while (ended := os.wait4(-1, os.WNOHANG))[0]:
                     cost = ended[2].ru_utime + ended[2].ru_stime
                     says({"part": "background", "ms": round(cost * 1000, 3)})

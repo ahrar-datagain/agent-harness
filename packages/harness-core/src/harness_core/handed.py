@@ -456,7 +456,7 @@ def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: 
                 (packed,),
             )
         rows = db.execute(
-            """INSERT OR IGNORE INTO handed_read SELECT value, ?, ? FROM json_each(?)
+            """INSERT OR IGNORE INTO handed_read(id, thread, at) SELECT value, ?, ? FROM json_each(?)
                WHERE value NOT IN (SELECT id FROM handed_read WHERE id IN (SELECT value FROM json_each(?)))
                RETURNING id""",
             (thread, now, packed, json.dumps([*once])),
@@ -736,7 +736,10 @@ def _tidy(state: Path, now: float) -> None:
         db.execute("DELETE FROM handed_read WHERE at < ?", (now - 3 * KEPT_S,))
         db.execute("DROP TABLE IF EXISTS handed_ends")
         db.execute("DROP TABLE IF EXISTS handed_turns")
-        db.execute("INSERT OR REPLACE INTO handed_read VALUES(?, '', ?)", (TIDIED, now))
+        db.execute(
+            "INSERT OR REPLACE INTO handed_read(id, thread, at) VALUES(?, '', ?)",
+            (TIDIED, now),
+        )
 
 
 def _how(
@@ -1053,9 +1056,9 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
         rows += [(id_, machine, shift, now, json.dumps(jobs.get(id_))) for id_ in ids]
     if where or found.unreached:
         with writing(state) as db:
-            db.executemany("INSERT OR REPLACE INTO handed_home VALUES(?, ?, ?, ?, ?)", rows)  # fmt: skip
+            db.executemany("INSERT OR REPLACE INTO handed_home(id, machine, shift, at, said) VALUES(?, ?, ?, ?, ?)", rows)  # fmt: skip
             db.execute("DELETE FROM handed_unreached")
-            db.executemany("INSERT INTO handed_unreached VALUES(?, ?, ?)", [(place, now, why) for place, why in lost.items()])  # fmt: skip
+            db.executemany("INSERT INTO handed_unreached(place, at, why) VALUES(?, ?, ?)", [(place, now, why) for place, why in lost.items()])  # fmt: skip
 
 
 def serve(argv: Sequence[str] = ()) -> int:
@@ -1403,7 +1406,7 @@ def _keeps(state: Path, found: World) -> None:
     if rows:
         with writing(state) as db:
             db.execute(
-                """INSERT OR REPLACE INTO handed_home
+                """INSERT OR REPLACE INTO handed_home(id, machine, shift, at, said)
                    SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4 FROM json_each(?)""",
                 (json.dumps(rows),),
             )
@@ -1427,7 +1430,7 @@ def _counts(state: Path, found: World, now: float) -> None:
 
     config = paths.resolve()
     with writing(state) as db:
-        add = "INSERT OR IGNORE INTO handed_read VALUES(?, '', ?)"
+        add = "INSERT OR IGNORE INTO handed_read(id, thread, at) VALUES(?, '', ?)"
         # harness: allow-loop-io what has ended since the last look, a few at most
         mine = [id_ for id_ in new if db.execute(add, (f"took:{id_}", now)).rowcount]
     for one, job in (new[id_] for id_ in mine):
@@ -1628,7 +1631,7 @@ def watch(state: Path, now: float, soon: float = 0) -> None:
     with writing(state) as db:
         if _set_already(db, now, due):
             return
-        db.execute("INSERT OR REPLACE INTO handed_clock VALUES(1, ?)", (due,))
+        db.execute("INSERT OR REPLACE INTO handed_clock(one, due) VALUES(1, ?)", (due,))
     if not _later(state, due - now):
         with writing(state) as db:
             db.execute("DELETE FROM handed_clock WHERE due = ?", (due,))
@@ -1709,7 +1712,7 @@ def forget(state: Path, mine: Address, name: str, now: float) -> str:
     id_, _ = pick(state, mine, name, now)
     with writing(state) as db:
         db.execute("UPDATE handed_out SET over = ? WHERE id = ?", (now, id_))
-        db.execute("INSERT OR IGNORE INTO handed_read VALUES(?, ?, ?)", (id_, mine[1], now))  # fmt: skip
+        db.execute("INSERT OR IGNORE INTO handed_read(id, thread, at) VALUES(?, ?, ?)", (id_, mine[1], now))  # fmt: skip
     return id_
 
 
@@ -1722,7 +1725,7 @@ def turn_over(state: Path, now: float) -> None:
 def hook() -> None:
     """At the end of a turn (`harness handed hooks`). It never says anything: a word from a hook at this place would let the turn
     go on."""
-    from harness_core import waiting
+    from harness_core import unsaid, waiting
 
     event, state = sys.argv[2], Path(sys.argv[3]).parent
     payload: Row = {}
@@ -1732,7 +1735,7 @@ def hook() -> None:
     me = os.environ.get("T3CODE_THREAD_ID", "")
     inside = waiting._helper(payload)  # pyright: ignore[reportPrivateUsage]
     if event in EVENTS and me and not inside and neighbours.switched_on():
-        with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+        with unsaid.noted("turn ended"):
             turn_over(state, time.time())
     if sys.argv[4:] == ["acp"]:
         print("{}")

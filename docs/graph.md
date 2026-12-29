@@ -18,7 +18,7 @@ Nobody keeps it. It is worked out each time from what is said and seen anyway, a
 are asked doesn't depend on how many pieces there are, only Colophon gets one more question for each ticket that has to wait. What is wrong
 in it is wrong in one of these places, and is put right there.
 
-A name that comes more than once gets its ticket behind it, or a number, so no two rows are called the same.
+A name that comes more than once gets behind it what tells it apart, `Verify (1/4)` or its ticket, or else a number, so no two rows are called the same.
 
 ## One piece by itself
 

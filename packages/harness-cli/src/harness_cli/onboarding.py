@@ -48,7 +48,7 @@ from harness_core.leak.scan import Scanner
 from harness_core.skills import bundle, manifest, tree, validation
 from harness_core.skills.snapshot import Visit
 
-from . import hooks, review_hooks, roster_runs, rules_bring
+from . import review_hooks, roster_runs, rules_bring
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import (
@@ -1479,12 +1479,6 @@ def run(command: str, argv: Sequence[str]) -> int:
                 "Pinned the harness checkout path for cross-folder doctor checks."
             )
     cfg = paths.resolve()
-    inbox_checks, repaired = hooks.inspect(
-        cfg,
-        repair=False,
-    )
-    result.checks.extend(inbox_checks)
-    changes.extend(repaired)
     if command == "doctor":
         if policy_check:
             result.checks.append(policy_check)

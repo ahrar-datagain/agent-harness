@@ -282,7 +282,10 @@ def _find(state: Path, here: str, names: Collection[str], now: float, back: floa
         seen = {row[0] for row in db.execute("SELECT item FROM kept_calls")} if db else set[str]()  # fmt: skip
     if row is None:
         with _writing(state, wait) as db:
-            db.execute("INSERT OR IGNORE INTO kept_since VALUES(1, ?, ?)", (now, now))
+            db.execute(
+                "INSERT OR IGNORE INTO kept_since(one, began, looked) VALUES(1, ?, ?)",
+                (now, now),
+            )
         return
     start = max(row[0], min(now, row[1]) - LOOKS_BACK_S if looks else now - back)
     columns = {
@@ -314,7 +317,7 @@ def _keep(
     db: sqlite3.Connection, call: Call, places: Mapping[str, str], now: float
 ) -> None:
     """The same words once more are the same message, also if it has got there a moment ago."""
-    if not db.execute("INSERT OR IGNORE INTO kept_calls VALUES(?, ?)", (call.item, now)).rowcount:  # fmt: skip
+    if not db.execute("INSERT OR IGNORE INTO kept_calls(item, at) VALUES(?, ?)", (call.item, now)).rowcount:  # fmt: skip
         return
     who = call.thread, *call.to, _digest(call.text)
     same = db.execute(
@@ -331,7 +334,10 @@ def _keep(
 
 
 def _insert(db: sqlite3.Connection, row: Kept) -> None:
-    db.execute(f"INSERT INTO kept_out VALUES({', '.join('?' * len(row))})", row)
+    names = ", ".join(row._fields)
+    db.execute(
+        f"INSERT INTO kept_out({names}) VALUES({', '.join('?' * len(row))})", row
+    )
 
 
 def _level(row: Kept, now: float) -> int:
@@ -681,7 +687,7 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
             with _writing(state) as db:
                 # harness: allow-loop-io once for each of those threads
                 db.executemany(
-                    "INSERT OR REPLACE INTO kept_given VALUES(?, ?, ?, ?, ?, 0, 0)",
+                    "INSERT OR REPLACE INTO kept_given(id, sender, thread, digest, tried, given, twice) VALUES(?, ?, ?, ?, ?, 0, 0)",
                     [
                         (
                             row.id,

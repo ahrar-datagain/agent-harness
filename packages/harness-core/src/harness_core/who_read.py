@@ -8,7 +8,7 @@ nobody has read. So a commit has a word only if the word names it or what it was
 
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -78,6 +78,11 @@ class Word(NamedTuple):
         return [*self[:4], int(self.yes), json.dumps(self.ids), self.at, neighbours_list.join(self.who), self.model]  # fmt: skip
 
 
+_WORDS: Final = (
+    "SELECT place, line, nth, unit, yes, ids, at, who, model FROM read_words"
+)
+
+
 def _word(row: Sequence[Any], shift: float = 0, machine: str = "") -> Word:
     place, line, nth, unit, yes, ids, at, who, model = row
     return Word(place, line, nth, unit, bool(yes), tuple(json.loads(ids)), at + shift, neighbours.address(who), model, machine)  # fmt: skip
@@ -107,7 +112,7 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
         new += [Word(one.id, *w, one.at, one.reader, model) for w in read_words.said(one.text) if own or not w.yes]  # fmt: skip
     with migration_view.writing(state, at, also=_DDL) as db:
         had = db.execute("SELECT count(*) FROM read_words").fetchone()
-        db.executemany("INSERT OR IGNORE INTO read_words VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new])  # fmt: skip
+        db.executemany("INSERT OR IGNORE INTO read_words(place, line, nth, unit, yes, ids, at, who, model) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new])  # fmt: skip
         news = had != db.execute("SELECT count(*) FROM read_words").fetchone()
         db.execute("DELETE FROM read_words WHERE at < ?", (now - KEPT_S,))
         db.execute("DELETE FROM read_ids WHERE at < ?", (now - KEPT_S,))
@@ -143,7 +148,7 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
         why = str(kept.get("why", ""))
         if of == (of := f"{midnight:.0f} {kept.get('of', 0)} {why}".strip()):
             return {}
-        rows = [_word(row) for row in db.execute("SELECT * FROM read_words")]
+        rows = [_word(row) for row in db.execute(_WORDS)]
     said: dict[bool, list[Any]] = {True: [], False: []}
     for w in rows:
         w = w if older_read.safe(w.unit) else w._replace(unit="")
@@ -200,7 +205,7 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
     here, missing, words = threads.machine(), list[Silent](), list[Word]()
     with migration_view.opened(store(state)) as db:
         kept: Row = migration_view.kept(db, "cursor", "why") if db else {}
-        words += [_word(row) for row in db.execute("SELECT * FROM read_words")] if db else []  # fmt: skip
+        words += [_word(row) for row in db.execute(_WORDS)] if db else []  # fmt: skip
     last = kept.get("cursor", {}).get("at", 0.0)
     if why := kept.get("why") or ("" if now - last < LATE_S else f"it has not looked since {clock(last)}" if last else "it has never looked"):  # fmt: skip
         missing.append(Silent(here, "this machine", why, itself=True))
@@ -310,7 +315,7 @@ def _patches(state: Path, repo: Path, ids: Collection[str], now: float) -> dict[
 def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None:
     if found:
         with migration_view.writing(state, store(state), also=_DDL) as db:
-            db.executemany("INSERT OR REPLACE INTO read_ids VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
+            db.executemany("INSERT OR REPLACE INTO read_ids(about, id, said, at) VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
 
 def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str, Collection[str]]) -> set[tuple[str, str]]:  # fmt: skip
@@ -333,6 +338,8 @@ def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str,
 
 def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
     """Who has read each of these commits, or who had by the time that `until` names for it: a repair counts if it was there by then as well.
+    If nobody has named a commit, a no counts to another one with its title that isn't here: it was changed on the way to the line. A yes to
+    that one never counts for it, because nobody has read what was changed.
     A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the answer only a reader that the harness
     has asked says yes, because only there it is known that somebody else has written it. A line that anybody can write still says no, and
     takes back a no of its own. `answered` are the readings of which one repairs the other (`readings.answered`)."""
@@ -399,10 +406,20 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     inside = 0
     for c, its in same.items():
         inside |= under[c] | sum(bit[x] for x in its)
+    anew = Counter(about[c].title for c, its in same.items() if len(its) < 2 and not bit[c] & every)  # fmt: skip
+
+    def lies(its: int) -> bool:
+        """Whether all of this is in the version, or changed on the way there: then as many commits that nobody has named have the same
+        title and a change of their own."""
+        rest = its & ~inside
+        return not rest or rest.bit_count() <= anew.total() and Counter(name for name, some in titles.items() for x in some if bit[x] & rest) <= anew  # fmt: skip
+
     laid = {
         w for w, (its, unclear) in names.items()
-        if w.yes and its and not unclear and its & ~inside == 0 and have.issuperset(x for one in w.ids for x in one.split(".."))
+        if w.yes and its & inside and not unclear and lies(its) and have.issuperset(x for one in w.ids for x in one.split(".."))
     }  # fmt: skip
+    readers = {w.place.removeprefix(_OURS): w.who for w in words if _ours(w)}
+    heirs = {(no, readers[its]) for no, its in answered if its in readers}
     out: dict[str, Answer] = {}
     for c, title in ((c, about[c].title) for c in commits):
         ways = {x: "its ID" if x == c else f"the same change as {x[:10]}" for x in same[c]}  # fmt: skip
@@ -411,9 +428,14 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}  # fmt: skip
         end = until.get(c, float("inf"))
         found = {w: way for w, way in found.items() if w.at <= end}
+        gone = 0 if found else sum(bit[x] for x in twins[c] if not bit[x] & inside)
+        about_it = {w: its for w, (its, _) in names.items() if its & gone and w.at <= end}  # fmt: skip
+        over = max((w.at for w, its in about_it.items() if w.yes and lies(its)), default=0.0)  # fmt: skip
+        found |= {w: "the same title, and changed since then" for w in about_it if not w.yes and w.at > over}  # fmt: skip
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
-        upon = {w for w in laid if max(w.at, *(until.get(one.split("..")[-1], 0) for one in w.ids)) <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
-        out[c] = _decided(found, yes, upon, lets_in, answered)._replace(title=title)
+        upon = {w for w in laid if max(w.at, *(until.get(one.split("..")[-1], 0) for one in w.ids)) <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in (*ways, *twins[c]))}  # fmt: skip
+        its = _decided(found, yes, upon, lets_in, answered, heirs)
+        out[c] = (Answer(NOBODY, "", []) if gone and its.state != NO else its)._replace(title=title)  # fmt: skip
     return out
 
 
@@ -426,14 +448,15 @@ def _came(commit: str, about: Mapping[str, _About]) -> list[str]:
     return [*found][1:]
 
 
-def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word], lets_in: bool, answered: Collection[tuple[str, str]]) -> Answer:  # fmt: skip
+def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word], lets_in: bool, answered: Collection[tuple[str, str]], heirs: Collection[tuple[str, Address]]) -> Answer:  # fmt: skip
     """A no ends only with a later yes of the same reader: to the same commit, or to the same piece, word for word, if it lies on top
     of what was refused and all that it names is in this version. If the harness has put another reader in their place, the word of that
-    one counts like theirs, but only where its record says that they were given the points of this no. Two pieces can have one name."""
+    one counts like theirs, but only where its record says that they were given the points of this no (`answered`), and what they write by
+    hand counts from then on for the commits that it names, once all of them are there (`heirs`). Two pieces can have one name."""
     nos = [w for w in found if not w.yes]
     ends = sorted({*yes, *laid} if nos else (), key=lambda w: w.at)
     repaired = {
-        no: next((w for w in ends if w.at > no.at and (w.who == no.who and w.who[1] and (w in yes or w.unit == no.unit != "") or w in laid and (no.place.removeprefix(_OURS), w.place.removeprefix(_OURS)) in answered and _ours(w) and _ours(no))), None)
+        no: next((w for w in ends if w.at > no.at and (w.who == no.who and w.who[1] and (w in yes or w.unit == no.unit != "") or w in laid and (no.place.removeprefix(_OURS), w.place.removeprefix(_OURS)) in answered and _ours(w) and _ours(no) or w in yes and w in laid and not _ours(w) and (no.place.removeprefix(_OURS), w.who) in heirs)), None)
         for no in nos
     }  # fmt: skip
     if stands := [no for no, w in repaired.items() if w is None]:

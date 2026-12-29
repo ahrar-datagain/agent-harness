@@ -399,7 +399,6 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | --- | --- | --- |
 | Check workspace policy, reviewer selection and the settings for pictures of a page. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Say a general rule once, and every agent on every machine works by it. | `harness rules say "…"` | [General rules](docs/shared-rules.md) |
-| Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Take a T3 thread or a project to another machine. | `harness move` | [Move to another machine](docs/move.md) |
 | Keep all unfinished work of a machine as text that anyone can open, anew every night, and bring a piece of it back. | `harness copies` | [A copy of unfinished work](docs/copies.md) |

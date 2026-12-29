@@ -695,7 +695,7 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **28 Dec.** Two revisions can share a title and timestamp. Check [`harness desk who-read BASE..TIP`](readings.md#who-has-read-which-commit)
   and compare the changes before carrying a verdict across a rewrite.
 - **28 Dec.** The installed legacy Git guard silently does nothing. Its proposed replacement is inactive. A `PreToolUse` entry alone proves nothing about enforcement.
-  Check [project-owned hooks](workspace-hooks.md) separately and use [`harness leak status`](protect-a-repository.md) for Git's leak checks.
+  Use [`harness leak status`](protect-a-repository.md) for Git's leak checks.
 
 - **27 Dec, 19:11.** One host can have several logins. Combine their active work, retain each login's provider
   reading and use the tighter of their capacity estimates. A helper's alias must never displace the host's own name.

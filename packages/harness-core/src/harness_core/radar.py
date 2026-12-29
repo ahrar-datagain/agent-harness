@@ -1771,11 +1771,9 @@ def snapshot(
     from harness_core import clash_left, git_packs, migration_view, neighbours, pulls
     from harness_core import locks as locks_mod
     from harness_core import sensors as sensors_mod
-    from harness_core import watchdog as watchdog_mod
 
     active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not for_hook)
     active_migrations = locks_mod.list_migrations(config, ws)
-    stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
     stale_wts = parity.stale(inventory)
 
     dirty_alembic_dirs: set[Path] = set()
@@ -1863,7 +1861,6 @@ def snapshot(
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
             for w in scratch
         ],
-        "stuck_threads": stuck_threads,
         "stale_worktrees": stale_wts,
     }
 
@@ -2073,7 +2070,6 @@ def build_brief(
     peers = [t for t in cast(list[dict[str, Any]], data["threads"]) if not t["is_self"]]
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
-    stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
     active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
@@ -2089,7 +2085,7 @@ def build_brief(
             c for c in collisions if any(h["thread_id"] in own for h in c["holders"])
         ]
         active_locks = [lk for lk in active_locks if lk["owner_thread"] in own]
-        stuck_threads, stale_wts, unclaimed = [], [], 0
+        stale_wts, unclaimed = [], 0
 
     from harness_core import neighbours, parity, pulls, waiting, words
     from harness_core.errors import render
@@ -2186,7 +2182,6 @@ def build_brief(
         and not active_migs
         and not alembic_warns
         and not any_behind
-        and not stuck_threads
         and not stale_wts
         and unclaimed < 20
     ):
@@ -2254,12 +2249,6 @@ def build_brief(
         lines.append(
             f"Shared checkout has {unclaimed} unclaimed dirty files ({hot}) — commit by path only."
         )
-    if stuck_threads:
-        st_str = ", ".join(
-            f"{s['thread_id']} ({s['consecutive_failures']} fails)"
-            for s in stuck_threads[:2]
-        )
-        lines.append(f"Watchdog stuck thread(s): {st_str}.")
     if stale_wts:
         lines.append(
             f"Worktree bloat: {len(stale_wts)} stale/merged worktree(s) — inspect via `harness doctor --workspace`."
@@ -2983,28 +2972,14 @@ def _session_end_hygiene(config: paths.HarnessPaths, workspace: Path) -> None:
         pass
 
 
-def _shadow_status(conn: sqlite3.Connection | None, actor: Actor) -> str:
-    """Compare without changing hook routing or passing contact IDs to the watchdog."""
-    from harness_core.errors import render
-
-    try:
-        found = shadow_links(conn, {actor.thread_id}, now=int(time.time()))
-        return found.get(actor.thread_id, ("missing", ""))[0]
-    except sqlite3.Error as exc:
-        print("warning radar shadow " + render(exc), file=sys.stderr)
-        return "unavailable"
-
-
 def _moved_here(folder: Path) -> str:
     """Completes the folder of a thread that has just come from another machine, and says where its work is now. Whatever goes
     wrong, a session starts without this line rather than not at all."""
-    from harness_core import move_there
+    from harness_core import move_there, unsaid
 
-    try:
+    with unsaid.noted("moved here"):
         return move_there.welcome(folder)
-    except Exception as exc:
-        print("warning moved thread " + type(exc).__name__, file=sys.stderr)
-        return ""
+    return ""
 
 
 def context(
@@ -3048,25 +3023,16 @@ def context(
     helper = bool(data.get("agent_id")) or is_native_child(
         conversation=data.get("conversationId"), root=data.get("rootConversationId")
     )
-    probe = (
-        event == "PostToolUse"
-        and not actor.steerable
-        and actor.provider != "shell"
-        and not helper
-    )
     with open_db(cfg, ws, write=False) as conn:
         ws_settings = effective_settings(conn)
         if not ws_settings["enabled"]:
             return came
-        shadow = _shadow_status(conn, actor) if probe and target_ws == ws else ""
     target_settings = ws_settings
     if target_ws != ws:
         with open_db(cfg, target_ws, write=False) as target_conn:
             target_settings = effective_settings(target_conn)
             if not target_settings["enabled"]:
                 return ""
-            if probe:
-                shadow = _shadow_status(target_conn, actor)
 
     if event == "SessionStart":
         from harness_core import watchdog as watchdog_mod
@@ -3102,7 +3068,6 @@ def context(
         tool_name=tool_name,
         target=_watchdog_target(target_ws, data, paths_list),
         failed=failed,
-        shadow=shadow,
     )
 
     if failed:
@@ -3297,7 +3262,9 @@ def hook() -> None:
         sqlite3.Error,
         RecursionError,
         OverflowError,
-    ):
-        message = ""
+    ) as exc:
+        from harness_core import unsaid
+
+        unsaid.note(event, exc)
     if message or acp:
         inbox.emit(inbox.context(event, acp, message))
