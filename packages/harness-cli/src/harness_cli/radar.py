@@ -821,8 +821,6 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             print(
                 f"  [scratch] {top['path']} ({top['size_mb']} MB, {top['age_hours']}h old)"
             )
-        if report.get("same_provider_review_warning"):
-            print(f"  [review-warning] {report['same_provider_review_warning']}")
         if report.get("consult_suggestion"):
             print(f"  [consult] {report['consult_suggestion']}")
         vp = cast(dict[str, Any] | None, report.get("visual_proof"))

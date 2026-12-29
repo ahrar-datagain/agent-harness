@@ -2417,7 +2417,7 @@ def item_producers(
 ) -> EvaluationProducers:
     """Who produced the item these rows are about, as the one object every verdict is judged against.
 
-    `rows` are the item's parties (`work.producer_history`). With `capture` its author
+    `rows` are the item's parties. With `capture` its author
     is a producer too. A producer that can be of any family is an answer, not an error:
     `unknown` names it. `runs` is the `lineage_runs` answer of a caller that
     read the host once.
