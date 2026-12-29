@@ -37,6 +37,8 @@ DAY: Final = 86_400
 EACH_S: Final = 50
 """A look runs more often than that where much is going on."""
 KEPT_S: Final = 30 * DAY
+SHOWN_S: Final = 5
+"""T3 shows a message some hundredths of a second after the time that it carries. So a look begins a little before the end of the last one."""
 LATE_S: Final = 900
 """Machines meet at least every ten minutes. Of one that was heard longer ago nobody knows what was said there since."""
 YES: Final = "yes"
@@ -44,6 +46,7 @@ NO: Final = "no"
 LOOK: Final = "look"
 NOBODY: Final = "nobody"
 _PATCH: Final = "patch-id"
+_OURS: Final = "reading "
 _PICKED: Final = re.compile(r"cherry picked from commits? (?:[0-9a-f]{40}\.\.)?([0-9a-f]{40})")  # fmt: skip
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS read_words(
@@ -86,29 +89,35 @@ def store(state: Path) -> Path:
 # ---- What is said here --------------------------------------------------------------------------------------------------
 
 
-def look(state: Path, here: str, now: float) -> None:
+def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
     """Take in what was said since the last look. A yes counts only in an answer of one's own. In a message to somebody it can be an
-    order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is."""
+    order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is.
+
+    Whatever it couldn't take in until `now`, however little, is said to all, and holds until a look has it: a no can be in there."""
     at = store(state)
     with migration_view.opened(at) as db:
         kept: Row = migration_view.kept(db, "cursor") if db else {}
     before: Row = kept.get("cursor", {"at": now - older_read.WATCHED_S})
-    if 0 <= now - before["at"] < EACH_S:
+    if 0 <= now - before["at"] < EACH_S and not at_once:
         return
+    before = {**before, "at": min(before["at"], now) - ("span" not in before) * SHOWN_S}  # fmt: skip
     texts, cursor = older_read.messages(here, before, now, ("READY",))
     new = _readings(state, before["at"] if kept else 0)
     for one in (one for one in texts if not one.first):
         own, model = one.reader[1] == one.thread, f"{one.provider} {one.model}".strip()
         new += [Word(one.id, *w, one.at, one.reader, model) for w in read_words.said(one.text) if own or not w.yes]  # fmt: skip
     with migration_view.writing(state, at, also=_DDL) as db:
-        # What an unfinished look has left comes once more, and one of our readings too. Only what is new is told to the others.
         had = db.execute("SELECT count(*) FROM read_words").fetchone()
         db.executemany("INSERT OR IGNORE INTO read_words VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new])  # fmt: skip
         news = had != db.execute("SELECT count(*) FROM read_words").fetchone()
         db.execute("DELETE FROM read_words WHERE at < ?", (now - KEPT_S,))
         db.execute("DELETE FROM read_ids WHERE at < ?", (now - KEPT_S,))
         of = migration_view.kept(db, "of").get("of", 0) + bool(news)
-        behind = f"it is still reading what was said since {clock(cursor['at'])}" if cursor["at"] < now - 2 * EACH_S else ""  # fmt: skip
+        behind = (
+            f"it is still reading what was said since {clock(cursor['at'])}"
+            if cursor["at"] < now
+            else ""
+        )
         neighbours_list.keep(db, now, cursor=cursor, of=of, why=behind)
 
 
@@ -117,10 +126,12 @@ def _readings(state: Path, since: float) -> list[Word]:
     with migration_view.opened(readings.store(state)) as db:
         ask = "SELECT id, ended, unit, state, base, tip, reader, model FROM readings WHERE ended > ? AND state IN ('go', 'fix')"
         rows = db.execute(ask, (since - 60,)).fetchall() if db else []
-    return [
-        Word(f"reading {id_}", 1, 0, unit[: read_words.UNIT], said == readings.GO, (f"{base}..{tip}" if base else tip,), at, neighbours.address(reader), model.replace("/", " ", 1))
-        for id_, at, unit, said, base, tip, reader, model in rows
-    ]  # fmt: skip
+    return [verdict(id_, at, unit, said, base, tip, neighbours.address(reader), model) for id_, at, unit, said, base, tip, reader, model in rows]  # fmt: skip
+
+
+def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, reader: Address, model: str) -> Word:  # fmt: skip
+    """The verdict of one of our readings as a word like any other."""
+    return Word(f"{_OURS}{id_}", 1, 0, unit[: read_words.UNIT], state == readings.GO, (f"{base}..{tip}" if base else tip,), at, reader, model.replace("/", " ", 1))  # fmt: skip
 
 
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
@@ -156,41 +167,55 @@ def fails(state: Path, exc: Exception, now: float) -> None:
 
 def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
     """All words that count, the oldest first, and a sentence for each machine whose words can be missing."""
-    here, missing, words = threads.machine(), list[str](), list[Word]()
+    words, silent = heard(state, now)
+    return words, [f"{one.name}: {one.why}" for one in silent]
+
+
+class Silent(NamedTuple):
+    """A machine whose words can be missing here, and why. `itself`: it says so, and it will say when that is over."""
+
+    machine: str
+    name: str
+    why: str
+    itself: bool = False
+
+
+def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
+    """The same, with the address of each machine that can't be asked. One that was never met has none."""
+    here, missing, words = threads.machine(), list[Silent](), list[Word]()
     with migration_view.opened(store(state)) as db:
         kept: Row = migration_view.kept(db, "cursor", "why") if db else {}
         words += [_word(row) for row in db.execute("SELECT * FROM read_words")] if db else []  # fmt: skip
     last = kept.get("cursor", {}).get("at", 0.0)
     if why := kept.get("why") or ("" if now - last < LATE_S else f"it has not looked since {clock(last)}" if last else "it has never looked"):  # fmt: skip
-        missing.append(f"this machine: {why}")
+        missing.append(Silent(here, "this machine", why, itself=True))
     names: dict[str, tuple[str, float]] = {}
     said: dict[str, dict[str, str]] = defaultdict(dict)
     refused: Row = {}
     with neighbours.opened(state) as db:
         if db is None:
-            missing.append("the other machines: this one has met none")
+            missing.append(Silent("", "the other machines", "this one has met none"))
         else:
-            names = {id_: (name, heard) for id_, name, heard in db.execute("SELECT id, name, heard FROM machines")}  # fmt: skip
+            names = {id_: (name, at) for id_, name, at in db.execute("SELECT id, name, heard FROM machines")}  # fmt: skip
             refused = migration_view.kept(db, "refused").get("refused", {})
-            # Whoever was never met has no ID yet.
             ask = "SELECT name, problem FROM lines WHERE id = '' AND problem <> ''"
-            missing += [f"{name}: {why}" for name, why in db.execute(ask) if "no threads" not in why]  # fmt: skip
+            missing += [Silent("", name, why) for name, why in db.execute(ask) if "no threads" not in why]  # fmt: skip
         for part in neighbours_list.parts(db, READ, READ_BEFORE) if db else ():
             said[part.machine][part.name] = part.said.get("why", "")
             if part.machine != here:
                 name = names.get(part.machine, (part.machine, 0))[0]
                 words += [_word(row, part.shift, name) for row in part.said["words"]]
-    for id_, (name, heard) in names.items():
+    for id_, (name, at) in names.items():
         if id_ == here:
             continue
-        if now - heard > LATE_S:
-            missing.append(f"{name}: not heard since {clock(heard)}")
+        if now - at > LATE_S:
+            missing.append(Silent(id_, name, f"not heard since {clock(at)}"))
         elif refused.get(id_, {}).keys() & {READ, READ_BEFORE}:
-            missing.append(f"{name}: what was said there can't be read here")
+            missing.append(Silent(id_, name, "what was said there can't be read here"))
         elif said[id_].keys() != {READ, READ_BEFORE}:
-            missing.append(f"{name}: its harness doesn't tell yet what was said there")
+            missing.append(Silent(id_, name, "its harness doesn't tell yet what was said there"))  # fmt: skip
         elif why := said[id_][READ]:
-            missing.append(f"{name}: {why}")
+            missing.append(Silent(id_, name, why, itself=True))
     return sorted(words, key=lambda w: w.at), missing
 
 
@@ -276,9 +301,11 @@ def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None
             db.executemany("INSERT OR REPLACE INTO read_ids VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
 
-def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
+def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
     """Who has read each of these commits, or who had by the time that `until` names for it: a repair counts if it was there by then as well.
-    A set of commits is a number here, with one bit for each."""
+    A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the answer only a reader that the harness
+    has asked says yes, because only there it is known that somebody else has written it. A line that anybody can write still says no, and
+    takes back a no of its own. `answered` are the readings of which one repairs the other (`readings.answered`)."""
     until = until or {}
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:  # fmt: skip
         full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
@@ -348,7 +375,7 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         found = {w: way for w, way in found.items() if w.at <= end}
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
         upon = {w for w in laid if max(w.at, *(until.get(one.split("..")[-1], 0) for one in w.ids)) <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
-        out[c] = _decided(found, yes, upon)._replace(title=title)
+        out[c] = _decided(found, yes, upon, lets_in, answered)._replace(title=title)
     return out
 
 
@@ -361,19 +388,22 @@ def _came(commit: str, about: Mapping[str, _About]) -> list[str]:
     return [*found][1:]
 
 
-def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word]) -> Answer:  # fmt: skip
+def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word], lets_in: bool, answered: Collection[tuple[str, str]]) -> Answer:  # fmt: skip
     """A no ends only with a later yes of the same reader: to the same commit, or to the same piece, word for word, if it lies on top
-    of what was refused and all that it names is in this version."""
+    of what was refused and all that it names is in this version. If the harness has put another reader in their place, the word of that
+    one counts like theirs, but only where its record says that they were given the points of this no. Two pieces can have one name."""
     nos = [w for w in found if not w.yes]
     ends = sorted({*yes, *laid} if nos else (), key=lambda w: w.at)
     repaired = {
-        no: next((w for w in ends if w.who == no.who and w.who[1] and w.at > no.at and (w in yes or w.unit == no.unit != "")), None)
+        no: next((w for w in ends if w.at > no.at and (w.who == no.who and w.who[1] and (w in yes or w.unit == no.unit != "") or w in laid and (no.place.removeprefix(_OURS), w.place.removeprefix(_OURS)) in answered and _ours(w) and _ours(no))), None)
         for no in nos
     }  # fmt: skip
     if stands := [no for no, w in repaired.items() if w is None]:
         others = [w for w in found if w.yes]
         how = "a yes stands against it" if others else found[stands[-1]]
         return Answer(LOOK if others else NO, how, [stands[-1], *others[-1:]])
+    if lets_in and not any(_ours(w) for w in (*yes, *(w for w in repaired.values() if w))):  # fmt: skip
+        return Answer(NOBODY, "", [])
     if yes:
         last = max(yes, key=lambda w: w.at)
         since = max((w for w in repaired.values() if w), default=min(yes, key=lambda w: w.at), key=lambda w: w.at)  # fmt: skip
@@ -382,6 +412,11 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
         its = [w for w in repaired.values() if w]
         return Answer(YES, "a yes to its repair", its + nos, since=max(its, key=lambda w: w.at))  # fmt: skip
     return Answer(LOOK, next(iter(found.values())), [*found]) if found else Answer(NOBODY, "", [])  # fmt: skip
+
+
+def _ours(word: Word) -> bool:
+    """Whether it is the verdict of a reader that the harness has asked."""
+    return word.place.startswith(_OURS)
 
 
 def clock(at: float) -> str:
