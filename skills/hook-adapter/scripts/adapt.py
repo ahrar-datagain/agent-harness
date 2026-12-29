@@ -1,5 +1,3 @@
-"""Translate one reviewed context reminder. No provider settings are read or written."""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +24,7 @@ EDITS = {
 
 
 class Manual(Exception):
-    """Fixed explanations only. Never copy input or command text into an error."""
+    pass
 
 
 def unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -185,7 +183,6 @@ def preview(data: dict[str, Any], targets: list[str], defer: bool) -> dict[str, 
 
 
 def queued(name: str, message: str, session: object, put: bool) -> bool:
-    """Coalesce edit reminders without retaining tool data, paths, prompts or raw IDs."""
     require(isinstance(session, str) and session.strip())
     base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     require(base.is_absolute())
@@ -254,7 +251,9 @@ def emit(
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(
+        description="Translate one reviewed context reminder. No provider settings are read or written."
+    )
     modes = cli.add_subparsers(dest="action", required=True)
     draft = modes.add_parser("preview")
     draft.add_argument("--target", choices=PROVIDERS, action="append", required=True)

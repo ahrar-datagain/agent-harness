@@ -92,33 +92,25 @@ In seven days the harness had this fault three times (25, 27 and 29 December 202
 
 ## `arch.comment`
 
-A comment may stay if a program can see one of these:
+Only new or changed comments count. Use a clearer name, a smaller function or a type. Fix what a note excuses.
+The same four exceptions apply in every project.
 
-1. It has a link.
-2. A tool or the law needs it, such as `noqa`, `eslint-disable`, `shellcheck`, `//go:build`, `/** @public */` or a licence. The list is in `comments.py`.
-   With a licence, `// Output:` in a Go example or C above `import "C"`, all lines of the comment stay.
-   So does the first comment of a shell script, which says how to call it.
-3. It is one line of up to 100 characters at the top of the file or right above a definition, where `harness where` reads it for the map.
-   For Go, CSS and shell, which the map doesn't have, the same places count.
+- A licence or copyright notice.
+- A directive that a tool reads, including a formatter mark or the expected output of a Go example.
+- A verified external constraint with a source link. The check recognises the link. The reader checks what you tried and what the source proves.
+- A public interface contract. Put command help in the command. The check recognises explicit interface annotations
+  such as `@public` and `@param`.
 
-Everything else that is new or changed is red, and so are the old ones in the innermost function that the change is in. Whoever only takes
-comments out there has not changed it, so the others stay as they are. It never judges what a sentence means. `harness verify-changed --fix PATH` deletes what is red, and
-leaves a file as it is if its code would not be the same afterwards.
+In the harness itself the rule also checks standalone Python strings, including docstrings. Direct reads of `__doc__`
+or `getdoc` in the same file keep that text whole. Assigned, passed and returned strings are program data.
+Other projects can build API documentation from their docstrings, so their quoted text stays out of the check.
 
-It says how many comments it deleted from how many files, and prints the old ones with file, line and text, because nobody may have read
-them. After 30 lines it names the `git diff` that shows the others. In 24 of 60 old ones of the harness stood something that the code can't
-say, such as why a value is what it is. Move that first: into a name, into the sentence at the top of the function, or behind a link to the
-ticket or page that explains it. In Python that sentence is the docstring, and it may be longer than 100 characters.
+Editing nearby code never makes an old note new. During a merge, text from either side stays out of the findings.
+The [listener](listener.md#new-comments) names the lines. Remove only your own new text by hand.
+`harness verify-changed --fix PATH` only formats code. `--json` lists all findings.
 
-More than 200 at once don't go: it changes nothing and says the number. Look at them first. If they are meant, name it:
-`harness verify-changed --fix --comments 240 PATH`. The answer has that call ready, with its number. A number that is named has to be
-right, also below 200.
-
-**Whoever writes such a comment hears it with one of their next steps,** in every project on Linux, [by the listener](listener.md#new-comments).
-
-Checked are Python, TypeScript, JavaScript, Go, CSS and shell, also shell scripts with no ending or a strange one, by their first line.
-Line ends alone are no change. `ast-grep-ignore` silences rules and never hides a comment. A note in JSX beside other code or between two
-texts stays red, because people would see another blank without it: take it out by hand.
+Checked languages are Python, TypeScript, JavaScript, Go, CSS and shell, including scripts recognised by their first line.
+`ast-grep-ignore` cannot hide a comment.
 
 ## The checks in Python, and their marks
 

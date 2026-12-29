@@ -150,7 +150,7 @@ ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
 """An environment or a thread of T3. Whatever else somebody has written there could end the command that is made of it."""
 
 
-def send(machine: str, thread: str, state: str) -> str:
+def send(machine: str, thread: str, state: str, *, forward: bool = False) -> str:
     """How to write to a thread, in the form that T3's own tool takes, or that nobody does so now. `state` is how it was last
     heard of. Where nobody knows that, it is empty."""
     from harness_core import threads
@@ -163,7 +163,9 @@ def send(machine: str, thread: str, state: str) -> str:
         return "its turn was asked for and never began, so nobody reads a message there"
     if not (ADDRESS.fullmatch(machine) and ADDRESS.fullmatch(thread)):
         return "its address can't be read"
-    return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}")`'
+    mode = ', mode="steer"' if forward and state == threads.RUNNING else ""
+    message = ", message=<owner's exact words>" if forward else ""
+    return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}"{mode}{message})`'
 
 
 HELD: Final = "it waits for a person, so send it nothing now"

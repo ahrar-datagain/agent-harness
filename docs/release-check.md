@@ -468,7 +468,7 @@ provider settings, before anybody works on the new build:
 | [The daily text](history.md) | Linux |
 | [The copy of unfinished work](copies.md), every night after the daily text | Linux |
 | [Commits to one place](commits.md) | Linux, if the settings name that place or a copy |
-| [Which model versions have worked](roster.md#the-version-in-use) | where T3 is |
+| [Local run history for roster advice](roster-runs.md) | where T3 is |
 | [Git keeps what it fetches](git-packs.md) | everywhere, unless somebody has set `false` |
 | [TypeScript 7](reach.md#who-uses-what-was-changed), which finds who uses something in the screens | everywhere, 30 MB in the harness's own folder |
 | A note with [its version](#which-version-is-where) for the other accounts of the machine | everywhere |

@@ -5,12 +5,6 @@ tight_percent = 80
 pace_factor = 1.5
 max_usage_age_minutes = 30
 
-# The work that gets a new version of a line first, while the version in use goes on
-# doing the rest. Only writer, research, docs and probe can take part.
-[trial]
-kinds = ["writer", "research", "docs", "probe"]
-hours = 24
-
 [[preferences]]
 kinds = ["writer"]
 lines = ["codex/gpt-astra", "claudeAgent/claude-opus", "claudeAgent/claude-fable", "antigravity/gemini-neon"]

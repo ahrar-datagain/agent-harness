@@ -30,13 +30,10 @@ from harness_core import (
     radar,
     t3_runs,
     threads,
-    version_news,
-    version_trials,
     versions,
     ways_try,
     who_hears,
 )
-from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 
 from . import _COMMANDS, onboarding, rules_bring  # pyright: ignore[reportPrivateUsage]
@@ -50,8 +47,7 @@ MACHINES: Final = "machines"
 _INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
 """What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
-_MODELS: Final = "t3.line_versions"
-_QUESTIONS: Final = (late.ASKS, "rules.rules.", f"{_MODELS}.")
+_QUESTIONS: Final = (late.ASKS, "rules.rules.")
 """How the code of a line begins that asks something. All others say that something doesn't work."""
 
 
@@ -130,14 +126,13 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first. No agent hears any of it at
-    its start: it is about the harness, a machine or the settings of a project, and not about their work. New versions of models
-    are judged here, and the doctor says what came of it. It looks at the daily text only for a folder, so that is asked here
+    its start: it is about the harness, a machine or the settings of a project, and not about their work.
+    It looks at the daily text only for a folder, so that is asked here
     for the whole machine. Left out is what the vault says itself, and what belongs to a provider, or to T3, that no open thread
     has worked with in the last week. What every machine knows is said by that of whoever leads the harness, and a silent
     machine by the one where that is read."""
     everywhere.put_right(config)
     rules_bring.put_right(config)
-    radar.model_reminders(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
     with redirect_stdout(said), redirect_stderr(io.StringIO()):
         onboarding.run("doctor", ["--json"])
@@ -147,8 +142,7 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     kept = [asdict(one) | {"section": MACHINES} for one in onboarding.history_checks()]
     for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):  # fmt: skip
         code, step = str(one["code"]), str(one["next"])
-        news = code == _MODELS and one["note"]
-        if one["state"] not in ("you", "fix") or one["note"] and not news or one["section"] in ("checkout", "workspace"):  # fmt: skip
+        if one["state"] not in ("you", "fix") or one["note"] or one["section"] in ("checkout", "workspace"):  # fmt: skip
             continue
         if code == "t3.vault":
             continue
@@ -158,9 +152,6 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith(("rules.", late.HOOK)) else MACHINES  # fmt: skip
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
-        if news:
-            yield from _found(config, at)
-            continue
         if code.startswith(versions.BEHIND):
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
@@ -194,19 +185,6 @@ def _fits(text: str, step: str) -> str:
     """A line for a desk, with what to do about it at its end, whatever of the rest has to go."""
     room = desk.LETTERS - len(step) - 1
     return f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}"
-
-
-def _found(config: paths.HarnessPaths, at: str) -> Iterator[Line]:
-    """What came of new versions of models. Each machine tries them by itself, so nobody else knows what this one has found. If several
-    have found the same, only the first of them says it, also once it is answered."""
-    here, first = threads.machine(), dict[str, tuple[float, str]]()
-    for one in desk.world(config.state, here).asks if here else ():
-        if one.at > time.time() - version_trials.WEEK:
-            said = (one.at, one.sender[0])
-            first[one.sender[1]] = min(said, first.get(one.sender[1], said))
-    for what, text in version_news.found(version_trials.view(Catalog())).items():
-        if first.get(code := _id(f"{_MODELS}.{what}"), (0, here))[1] == here:
-            yield Line(code, "", _fits(f"On {at}: {text}", "All of it: `harness roster versions`."))  # fmt: skip
 
 
 def _id(code: str) -> str:

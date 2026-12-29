@@ -1,5 +1,3 @@
-"""Display a local T3 model inventory or a single delegate_task target."""
-
 import argparse
 import json
 from collections.abc import Sequence
@@ -66,13 +64,7 @@ def _line(row: Report) -> str:
 
 def _version(row: Report) -> str:
     """Only what differs from the plain case of one version, in use and not pinned."""
-    version = row.get("version")
-    if not version:
-        return ""
-    if row["matched_via"] == "trial":
-        return f" (on trial, {version['in_use']} is in use)"
-    pinned = " (pinned)" if version["pinned"] else ""
-    return pinned + (f" ({version['trial']} is on trial)" if version["trial"] else "")
+    return " (pinned)" if row.get("version", {}).get("pinned") else ""
 
 
 def _facts(row: Report) -> None:
@@ -183,9 +175,9 @@ def run(argv: Sequence[str]) -> int:
         return roster_versions.run(argv)
     parser = argparse.ArgumentParser(
         prog="harness roster",
-        description=__doc__,
+        description="Display a local T3 model inventory or a single delegate_task target.",
         allow_abbrev=False,
-        epilog=f"Run records: {', '.join(roster_runs.ACTIONS)}. Versions in use: versions, upgrade, use, back, pin, release, allow, noted (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
+        epilog=f"Run records: {', '.join(roster_runs.ACTIONS)}. Versions in use: {', '.join(roster_versions.ACTIONS)} (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
     parser.add_argument("command", nargs="?", choices=["resolve", "advise"])
     parser.add_argument("--kind", choices=KINDS, help="Task kind for read-only advice")

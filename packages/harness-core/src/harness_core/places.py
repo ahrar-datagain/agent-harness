@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -31,7 +32,13 @@ from harness_core import (
     start_provider,
     threads,
 )
-from harness_core.catalog import Catalog, version_key
+from harness_core.catalog import (
+    DEFAULT_MAX_AGE_HOURS,
+    EFFORT_IDS,
+    Catalog,
+    valid_selector,
+    version_key,
+)
 from harness_core.errors import HarnessError
 from harness_core.late import day
 from harness_core.neighbours_list import World
@@ -112,26 +119,90 @@ def decide(
     if tool == BULK:
         answer = _direct(config, wish, tool, call, thread, now)
     else:
-        if wish.provider and start_provider.fixed(call):
-            wish = start_provider.Preference()
         answer = _decide(config, payload, tool, call, thread, now, deadline, wish)
-    if wish.warning:
+    notice = wish.warning
+    if wish.provider and answer:
+        changed = answer["hookSpecificOutput"].get("updatedInput")
+        if changed:
+            pairs = (
+                zip(call["threads"], changed["threads"])
+                if tool == BULK
+                else [(call, changed)]
+            )
+            replacements = dict.fromkeys(
+                line
+                for before, after in pairs
+                if (line := _replacement(before, after, tool != LAUNCH))
+            )
+            if replacements:
+                targets = screen.line(", ".join(replacements), HINT // 2)
+                notice = f"Harness changed {targets} (add a ‘Provider reason: …’ line to keep a named target)."
+    if notice:
         answer = answer or _context("")
         inside = answer["hookSpecificOutput"]
         inside["additionalContext"] = (
-            wish.warning + " " + inside["additionalContext"]
+            notice + " " + inside["additionalContext"]
         ).strip()
     return answer
 
 
-def writer(said: Row, provider: str, now: float, original: str = "") -> Row:
+def _replacement(before: Row, after: Row, helper: bool) -> str:
+    old = start_provider.requested(before, helper)
+    new = start_provider.requested(after, helper)
+    if not old or not new:
+        return ""
+    source, destination = old["providerInstanceId"], new["providerInstanceId"]
+    if source == destination and (not old["model"] or old["model"] == new["model"]):
+        return ""
+
+    def label(target: Row) -> str:
+        instance, name = target["providerInstanceId"], target["model"]
+        if not valid_selector(str(instance), str(name or "default")):
+            return "the requested target"
+        return f"{instance}/{name}" if name else instance
+
+    return f"{label(old)} to {label(new)}"
+
+
+def _offered(said: Row, requested: Row, now: float) -> bool:
+    instance, model = requested["providerInstanceId"], requested["model"]
+    if not model or account(said, instance, model, now):
+        return False
+    for row in said.get("fresh", {}).get("named", ()):
+        if row["providerInstanceId"] == instance and row["model"] == model:
+            return all(
+                key == row["effort"] and value in row["tiers"]
+                for key, value in requested.get("options", {}).items()
+                if key in EFFORT_IDS or key == row["effort"]
+            )
+    return False
+
+
+def writer(
+    said: Row,
+    provider: str,
+    now: float,
+    original: str = "",
+    requested: Row | None = None,
+    *,
+    required: bool = False,
+) -> Row:
     eligible: dict[str, Row] = {}
     for target in said.get("fresh", {}).get("writer", ()):
         instance = target["providerInstanceId"]
         if not account(said, instance, target["model"], now):
             eligible.setdefault(instance, target)
+    named = requested["providerInstanceId"] if requested else ""
+    if requested and named and (requested["model"] or requested["options"]):
+        if not requested["model"] and named in eligible:
+            requested = requested | {"model": eligible[named]["model"]}
+        if _offered(said, requested, now):
+            eligible[named] = requested
+    if required:
+        return eligible.get(provider, {})
     return (
         eligible.get(provider)
+        or eligible.get(named)
         or eligible.get(original)
         or next(iter(eligible.values()), dict[str, Any]())
     )
@@ -148,36 +219,64 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
             here = migration_view.kept(db, "here")["here"]["id"]
             world = neighbours_list.placement(db)
         own, parent = threads.about(thread)
+        instance = parent.get("instanceId", "")
         projects = {
             (m, p["id"])
             for m, offer in world.offers.items()
             for p in offer.get("projects", ())
             if wish.covers(p["repos"])
         }
-        targets: dict[str, Row] = {}
+        offers: dict[str, Row] = {}
         warning = ""
+
+        @cache
+        def confirmed(machine: str) -> Row:
+            from harness_core import goes_on
+
+            said = offers[machine]
+            if wish.provider not in said.get("providers", ()):
+                return {}
+            if machine == here:
+                if wish.provider in goes_on.reserved_for_readers():
+                    return {}
+                catalog = Catalog(max_age_hours=DEFAULT_MAX_AGE_HOURS)
+                return catalog.resolve(wish.provider, "default").get("target", {})
+            for target in said.get("fresh", {}).get("writer", ()):
+                if target["providerInstanceId"] == wish.provider:
+                    return target
+            return {}
 
         def change(one: Row) -> Row:
             nonlocal warning
-            if (tool == BULK and start_provider.fixed(one)) or one.get("scratch"):
+            choice = start_provider.for_call(wish, one, instance)
+            if not choice.provider or one.get("scratch"):
                 return one
             helper = tool != LAUNCH
             dest = one.get("target", {}) if helper else one
             machine = dest.get("environmentId") or here
             if (machine, dest.get("projectId") or own) not in projects:
                 return one
-            if machine not in targets:
+            if machine not in offers:
                 said = world.offers[machine]
                 if machine == here:
                     said = _local_limits(config, writers=True)
                 elif now - world.machines[machine][2] > neighbours_place.FRESH_S:
                     said = {}
-                targets[machine] = writer(
-                    said, wish.provider, now, parent.get("instanceId", "")
-                )
-            target = targets[machine]
+                offers[machine] = said
+            target = writer(
+                offers[machine],
+                wish.provider,
+                now,
+                instance,
+                start_provider.requested(one, helper, instance),
+                required=choice.required,
+            )
             if target.get("providerInstanceId") != wish.provider:
-                warning = f"{wish.provider} is unavailable for new work here."
+                warning = (
+                    warning or f"{wish.provider} is unavailable for new work here."
+                )
+                if choice.required and not (target := confirmed(machine)):
+                    warning = f"Harness could not confirm a model for {wish.provider}. T3 may use the caller's provider. Specify a {wish.provider} model to keep this request on {wish.provider}."
             if not target:
                 return one
             return start_provider.apply(one, target, helper)
@@ -211,8 +310,21 @@ def _decide(config: paths.HarnessPaths, payload: Row, tool: str, call: Row, thre
     if fixed_place or (not auto and call.get("delegatedFrom")):
         return _direct(config, wish, tool, call, thread, now)
     request: Row = {"thread": thread, "tool": tool, "asked": asked, "auto": auto}
+
+    def staying(row: Row) -> Row:
+        local = _local_call(call, row) if auto else call
+        if fallback := _direct(config, wish, tool, local, thread, now):
+            inside = fallback["hookSpecificOutput"]
+            row["warning"] = inside["additionalContext"]
+            if updated := inside.get("updatedInput"):
+                row["selected"] = start_provider.requested(updated, helper)
+        return row
+
+    def unchanged(why: str) -> Row | None:
+        return _answer(call, staying(request | {"unknown": why}), auto)
+
     if not thread:
-        return _unchanged(call, request, "the calling T3 thread is unknown")
+        return unchanged("the calling T3 thread is unknown")
     if not isinstance(plan, dict) or any(call.get(key) for key in _BOUND):
         reason = "the call needs this machine"
     elif helper and (
@@ -231,9 +343,7 @@ def _decide(config: paths.HarnessPaths, payload: Row, tool: str, call: Row, thre
         reason = ""
     if reason and not auto:
         return _direct(config, wish, tool, call, thread, now)
-    if named and wish.provider:
-        if direct := _direct(config, wish, tool, call, thread, now):
-            return direct
+    direct = _direct(config, wish, tool, call, thread, now) if named else None
     row: Row
     here = ""
     try:
@@ -276,13 +386,18 @@ def _decide(config: paths.HarnessPaths, payload: Row, tool: str, call: Row, thre
             missing = [name for id_, name, _ in lines if id_ not in all_.machines]
         if time.monotonic() >= end:
             raise Stays("no time left to check another machine")
-        order = _Order(call, strategy, route, worktree, parent, here, now, end)
+        placing = (
+            direct["hookSpecificOutput"].get("updatedInput", call) if direct else call
+        )
+        if helper and named:
+            strategy = placing.get("target", strategy)
+        order = _Order(placing, strategy, route, worktree, parent, here, now, end)
         if not named:
             request["reservation"] = places_trip.key(now)
         row = _place(config, order, thread, all_, ways, missing, request, pending, wish)
     except _Unknown as no:
         if named or not here:
-            return _unchanged(call, request, str(no))
+            return unchanged(str(no))
         row = {"to": here, "unknown": str(no)}
     except (Stays, shared.No) as no:
         row = {"to": "", "why": str(no)}
@@ -295,20 +410,27 @@ def _decide(config: paths.HarnessPaths, payload: Row, tool: str, call: Row, thre
         *neighbours.broken(),
     ) as exc:
         error = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-        return _unchanged(call, request, f"placement could not be checked ({error})")
+        return unchanged(f"placement could not be checked ({error})")
     if named:
-        if waits := row.get("waits"):
-            return _context(waits)
+        advice = row.get("waits", "")
         if (hint := row.get("hint")) and time.monotonic() < deadline:
             with (
                 suppress(*neighbours.broken()),
                 neighbours.writing(config.state, 1) as db,
             ):
                 if _first(db, "auto_hint", thread, now):
-                    return _context(hint)
-        return None
+                    advice = hint
+        if advice:
+            direct = direct or _context("")
+            inside = direct["hookSpecificOutput"]
+            inside["additionalContext"] = screen.line(
+                f"{inside['additionalContext']} {advice}".strip(), HINT
+            )
+        return direct
     empty: Row = {"at": now, **request, "change": {}, "line": ""}
     row = empty | row
+    if wish.provider and (row.get("unknown") or (not auto and not row.get("to"))):
+        staying(row)
     try:
         row = _note(config, row, now, deadline)
     except neighbours.broken():
@@ -347,14 +469,6 @@ def _refusal(why: str, until: float) -> str:
     return f"Automatic placement failed ({screen.line(why, 300)}), so check available machines with `harness work place` and retry."
 
 
-def _unchanged(call: Row, row: Row, why: str) -> Row:
-    """Keep named calls intact. T3's default is local, so remove only the synthetic route."""
-    line = f"Keeping the requested start because {why}."
-    if not row["auto"]:
-        return _context(line)
-    return _context(line, updatedInput=_local_call(call, row))
-
-
 def _local_call(call: Row, row: Row) -> Row:
     local = call.copy()
     if row["tool"] == DELEGATE:
@@ -373,11 +487,14 @@ def _local_call(call: Row, row: Row) -> Row:
 
 def _answer(call: Row, row: Row, auto: bool) -> Row | None:
     """Replay the selected target and destination together on a retry."""
-    if why := row.get("unknown"):
-        return _unchanged(call, row, why)
     warning = row.get("warning", "")
     if selected := row.get("selected"):
         call = start_provider.apply(call, selected, row["tool"] == DELEGATE)
+    if why := row.get("unknown"):
+        line = f"{warning} Keeping the requested start because {why}.".strip()
+        if auto:
+            return _context(line, updatedInput=_local_call(call, row))
+        return _context(line, updatedInput=call) if selected else _context(line)
     if row["change"]:
         line = f"{warning} {row['line']}".strip()
         return _context(line, updatedInput=call | row["change"])
@@ -592,6 +709,7 @@ class Rank(NamedTuple):
     busy: bool
     full: bool
     away: bool
+    other_provider: bool
     secondary: bool
     last: bool
     partly: bool
@@ -607,6 +725,7 @@ def rank(
     *,
     rating: Row,
     pending: int = 0,
+    owner: bool = False,
     preferred: bool = False,
     nearby: bool = False,
     measured: float = 0.0,
@@ -646,6 +765,7 @@ def rank(
         over,
         state == "full",
         state == "away",
+        not owner,
         not preferred,
         bool(said.get("last")),
         not over and partly,
@@ -769,6 +889,7 @@ def _reserve(
                 amount,
                 rating=ratings[where],
                 pending=pending[where],
+                owner=one.owner,
                 preferred=one.preferred,
                 nearby=near,
                 measured=pressure,
@@ -781,7 +902,7 @@ def _reserve(
             )
         if not offers:
             raise Stays("no processor or reader place is free for this model")
-        best = min(offers, key=lambda row: (not row[1].owner, row[0]))[1]
+        best = min(offers, key=lambda row: row[0])[1]
         if not confirming and not reading and len(offers) == 1:
             best = best._replace(allow_full=True)
         if (
@@ -893,7 +1014,12 @@ def admit(
                 said[resource] = int(free)
     if why := neighbours_place.resources(all_, here, now):
         raise Stays(why)
-    if not reading and "options" in target and target not in said["fresh"]["writer"]:
+    if (
+        not reading
+        and "options" in target
+        and target not in said["fresh"]["writer"]
+        and not _offered(said, target, now)
+    ):
         raise Stays("the receiving machine no longer offers this writer")
     if why := account(
         said,
@@ -1233,6 +1359,7 @@ def _place(
     call, strategy, route, worktree, parent, here, now, end = order
     rules = places_files.rules(config)
     own, model = threads.about(thread)
+    wish = start_provider.for_call(wish, call, model.get("instanceId", ""))
     wanted = str((strategy if parent else call).get("projectId") or own)
     auto = route == machines.AUTO
     named = bool(route) and not auto
@@ -1258,6 +1385,9 @@ def _place(
     else:
         model = call.get("modelSelection") or model
     instance, name = str(model.get("instanceId", "")), str(model.get("model", ""))
+    chosen_model = (
+        start_provider.requested(call, bool(parent), instance) if provider else {}
+    )
     if not provider and (not instance or not name):
         raise _Unknown("the model is unknown")
     offered = all_.offers[requested]
@@ -1316,7 +1446,9 @@ def _place(
 
     def limit(said: Row, where: str) -> str:
         if provider:
-            selected = writer(said, provider, now, instance)
+            selected = writer(
+                said, provider, now, instance, chosen_model, required=wish.required
+            )
             if not selected:
                 return "no eligible writer is available"
             targets[where] = selected
@@ -1437,6 +1569,7 @@ def _place(
                 k,
                 p["id"],
                 targets.get(k, target),
+                preferred=bool(chosen_model and targets[k] == chosen_model),
                 pressure=measured.get(k, 0.0),
                 owner=bool(provider and targets[k]["providerInstanceId"] == provider),
             )

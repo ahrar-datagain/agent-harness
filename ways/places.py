@@ -1,6 +1,3 @@
-"""Somebody looks which machines have room and what holds each one up.
-Then two agents work in one project: each says what it has in hand, hears of the other, and gets a number for its migration."""
-
 import json
 import time
 from datetime import UTC, datetime, timedelta
@@ -16,6 +13,8 @@ from harness_core import (
     paths,
     places,
 )
+
+ABOUT = "Somebody looks which machines have room and what holds each one up."
 
 shop()
 harness("0-machines", "machines")
@@ -39,7 +38,6 @@ harness("5-numbers", "migration", "status", me=two)
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
 harness("6-radar", "radar", me=one)
 harness("7-work", "work", "status", me=one)
-harness("7-work", "work", "context", me=one)
 
 t3(("first", "Prices", ""), ("second", "The list", "first"))
 config = paths.resolve()
@@ -76,7 +74,16 @@ for until in (now_at + timedelta(days=1), now_at):
     harness("9-owner", "roster", "advise", "--kind", "writer")
     for tool, order in (
         (places.LAUNCH, {"title": "Prices"}),
-        (places.DELEGATE, {"task": "List the prices"}),
+        (
+            places.DELEGATE,
+            {
+                "task": "List the prices",
+                "target": {
+                    "providerInstanceId": "claudeAgent",
+                    "model": "claude-opus-5-6",
+                },
+            },
+        ),
     ):
         answer = places.decide(
             config, {"tool_name": tool, "tool_input": order}, one, time.time()

@@ -1,9 +1,3 @@
-"""How our own versions go live: `harness release put COMMIT` has one checked and packed wherever there is room, publishes it and brings it
-onto every machine of host.toml at the same time. `seen`, `look` and `back` are what `[live]` asks for beside it.
-
-What is tried is what is installed: one package of wheels, checksums and skills. Each machine builds its program from it, compares it
-with the one it has and goes back by itself (`version_there`). One that is off holds nothing up and gets the next version."""
-
 import argparse
 import hashlib
 import io
@@ -422,7 +416,10 @@ def back(config: paths.HarnessPaths, place: str, commit: str = "") -> int:
 def run(argv: Sequence[str]) -> int:
     if "check" in argv[:1] or argv[:1] and argv[0].startswith("--"):
         return release_check.run(argv)
-    parser = argparse.ArgumentParser(prog="harness release", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness release",
+        description="How our own versions go live: `harness release put COMMIT` has one checked and packed wherever there is room, publishes it and brings it\nonto every machine of host.toml at the same time. `seen`, `look` and `back` are what `[live]` asks for beside it.\n\nWhat is tried is what is installed: one package of wheels, checksums and skills. Each machine builds its program from it, compares it\nwith the one it has and goes back by itself (`version_there`). One that is off holds nothing up and gets the next version.",
+    )
     those = parser.add_subparsers(dest="action", required=True)
     puts = those.add_parser("put")
     puts.add_argument("commit")

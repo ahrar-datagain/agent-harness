@@ -1,5 +1,3 @@
-"""Build a walk title or check a fresh remote inventory. No network calls."""
-
 from __future__ import annotations
 
 import argparse
@@ -40,7 +38,6 @@ def title(
 
 
 def file_name(title: str, end: str = ".mp4") -> str:
-    """A name for a file with this title. Every page can link to it: letters a to z, digits and `-` only."""
     signs = unicodedata.normalize("NFKD", title.lower())
     words = "".join(sign for sign in signs if not unicodedata.combining(sign))
     return re.sub(r"[^a-z0-9]+", "-", words).strip("-") + end
@@ -147,7 +144,9 @@ def verify(
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(
+        description="Build a walk title or check a fresh remote inventory. No network calls."
+    )
     modes = cli.add_subparsers(dest="action", required=True)
     name = modes.add_parser("title")
     name.add_argument("--workflow", required=True)

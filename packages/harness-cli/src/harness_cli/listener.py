@@ -1,7 +1,3 @@
-"""harness listener: the one program that answers the hooks of all agents on this machine, and what our own checks cost.
-
-Every installation puts it there and enters it in the settings of every agent. `stay` is what its service runs."""
-
 import argparse
 import json
 import os
@@ -338,7 +334,10 @@ def _show(config: paths.HarnessPaths) -> int:
 
 def run(argv: Sequence[str]) -> int:
     """`stay` begins without all that a command loads, because it stays for weeks."""
-    parser = argparse.ArgumentParser(prog="harness listener", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness listener",
+        description="harness listener: the one program that answers the hooks of all agents on this machine, and what our own checks cost.\n\nEvery installation puts it there and enters it in the settings of every agent. `stay` is what its service runs.",
+    )
     parser.add_argument(
         "do", nargs="?", choices=("status", "texts", "stay"), default="status"
     )

@@ -238,12 +238,14 @@ class Told:
 def _waits(text: Text) -> int:
     """How long something can wait: what has happened not at all, how something stands for a step, and a mere help for as long as it
     takes. A part that nobody has thought of here has something urgent to say."""
+    if text[0] == "captains":
+        return -1
     return (text[0] in STATES) + 2 * (text[0] in HELPS)
 
 
 def _pieces(part: str, text: str, room: float) -> Iterable[Text]:
     """A state that is too long for one answer goes out in several. An event is somebody's words, and stays whole."""
-    while part in STATES and len(text) > room and (cut := text.rfind("\n", 1, int(room))) > 0:  # fmt: skip
+    while (part in STATES or part == "captains") and len(text) > room and (cut := text.rfind("\n", 1, int(room))) > 0:  # fmt: skip
         yield part, text[:cut]
         text = text[cut + 1 :]
     yield part, text

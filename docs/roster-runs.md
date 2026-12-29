@@ -10,11 +10,11 @@ drained, and advice reads nothing until then. The same happens after an older
 build has run `sync` on the same store, whether or not that build knows the
 mark. A stored run that T3 no longer returns is corrected from the names kept
 here.
-There is no background job. Advice reads only committed evidence.
+Installation and the nightly disk job also sync runs. Advice reads only committed evidence.
 
 ## When T3's database was replaced
 
-Ordinary sync and upgrade still stop at `t3_run_source_changed`. If you expect
+Ordinary sync stops at `t3_run_source_changed`. If you expect
 an exact copy, run `harness roster reconcile` **from a terminal before the
 first new T3 run on the replacement**. Asking a T3 agent there to do it adds
 a run that prevents a match. Keep both stores quiet through `--apply`.
@@ -47,7 +47,7 @@ If all runs match, `harness roster reconcile --apply` repeats the entire
 check and changes only the binding. It preserves
 the last sync time and any recorded failure. Only a successful
 `harness roster sync` refreshes the record. An older complete record can
-match and still be too old for version decisions.
+match and still trigger a warning about its age in advice.
 
 If either store changes during the check, retry when both are quiet.
 On the original bound file, use `harness roster sync` for new runs or

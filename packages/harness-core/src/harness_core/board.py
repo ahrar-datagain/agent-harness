@@ -165,12 +165,17 @@ def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Show
     """What each commit handed in has for people, by the thread, the unit and the beginning of the commit. Of all machines, and of
     this one as it is right now."""
     parts = {**world.boards, world.here: (0.0, _said(state))}
+    handed = [
+        (row["at"] + shift, machine, row)
+        for machine, (shift, said) in parts.items()
+        for row in said.get("handed", ())
+    ]
+    handed.sort(key=lambda item: item[0], reverse=True)
     return {
         ((machine, row["thread"]), row["unit"], row["tip"]): Shown(
             row.get("people", ""), row.get("before", ""), row.get("now", "")
         )
-        for machine, (_, said) in parts.items()
-        for row in said.get("handed", ())
+        for _, machine, row in handed
     }
 
 

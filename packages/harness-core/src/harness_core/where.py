@@ -1,12 +1,5 @@
-"""Where a wish belongs: the places of a program that a few words are about, with their code, who uses them and what they use.
-
-There is one map (`where_map`) for each program and commit of its main line on a machine, outside every checkout. The first who
-asks has it made by a process of its own, so nobody's time limit cuts it off, and it gets its name only when it is whole. Everybody
-else waits for that one, or takes the newest that is there. Either way what this checkout has otherwise than the map, open files too,
-is read at the moment of the question and replaces those files in the answer. So an older map never makes an answer old, and nobody
-has to watch files. What can't be answered is said in a sentence (`HINTS`)."""
-
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -32,10 +25,12 @@ from harness_core import (
     paths,
     reach,
     screen,
+    waits,
     where_map,
     where_rank,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import OID
 from harness_core.needs import ONE_PROJECT, OTHERS
 
 SHOWN: Final = 20
@@ -52,11 +47,9 @@ SHOW_LINES: Final = 400
 WAIT_S: Final = 90.0
 """So long somebody waits for the first map of a program. The largest one here, 58,000 places, takes half a minute."""
 FAR: Final = 150
-"""A checkout with more files that are otherwise than in a commit gets the map of a nearer one. To read so many again takes about a
-second."""
 TOO_MANY: Final = 20 * FAR
 LIMIT_S: Final = 900
-KEPT: Final = 2
+KEEP_BYTES: Final = 512 * 1024 * 1024
 _BEGUN_S: Final = 5.0
 """A process that was started so long ago holds the lock, or it has come to nothing."""
 
@@ -123,6 +116,7 @@ class Map(NamedTuple):
     """The files that this checkout has otherwise than the commit, with their text. One that is gone has none."""
     gone: int
     of: Program
+    pending: tuple[str, ...] = ()
 
 
 class Place(NamedTuple):
@@ -231,7 +225,15 @@ def _make(repo: Path, folder: Path, commit: str) -> None:
     finally:
         new.unlink(missing_ok=True)
     (folder / "why").unlink(missing_ok=True)
-    keep = {_file(folder, commit), *_kept(folder)[:KEPT]}
+    now, left = time.time(), KEEP_BYTES
+    keep = {_file(folder, commit)}
+    for at in _kept(folder):
+        with suppress(FileNotFoundError):
+            info = at.stat()
+            age = now - info.st_mtime
+            if age < 3600 or age < 86400 and info.st_size <= left:
+                keep.add(at)
+                left -= info.st_size
     for old in folder.glob("*.db"):
         if old not in keep:
             old.unlink(missing_ok=True)
@@ -262,7 +264,7 @@ def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subproc
     if files.lock_is_held(folder / "lock"):
         return None
     try:
-        with files.exclusive_lock(folder / "begin", timeout_s=1):
+        with files.exclusive_lock(folder / "begin", timeout_s=0):
             with suppress(OSError):
                 if 0 <= time.time() - mark.stat().st_mtime < _BEGUN_S:
                     return None
@@ -284,26 +286,31 @@ def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = Fals
     As soon as the map is there, the program that makes it only tidies up."""
     at = _file(folder, commit)
     mine: subprocess.Popen[bytes] | None = None
-    while not at.exists():
+
+    def ready() -> bool:
+        nonlocal mine
+        if at.exists():
+            return True
         mine = _begin(repo, folder, commit, idle) or mine
         failed = mine and mine.poll()
         with suppress(OSError):
             raise NoAnswer("where_not_made", why=(folder / "why").read_text())
         if failed:
             raise NoAnswer("where_not_made", why="the reason couldn't be written down either, so the disk may be full")  # fmt: skip
-        if time.monotonic() > until:
-            raise NoAnswer("where_being_made")
-        time.sleep(0.1)
-    if mine:
-        with suppress(subprocess.TimeoutExpired):
-            mine.wait(5)
+        return False
+
+    if not waits.until(ready, until - time.monotonic()):
+        raise NoAnswer("where_being_made")
+    return _used(at)
+
+
+def _used(at: Path) -> Path:
+    with suppress(OSError):
+        os.utime(at)
     return at
 
 
-def _nearest(repo: Path, own: str) -> tuple[str, list[str]]:
-    """The commit whose map fits this checkout, and the files that are otherwise here: the main line as it stands now, or if that is
-    far away the commit where the checkout has left it, or else its own. If not, each question would read half the program."""
-    line = tip(repo, own=own)
+def _nearest(repo: Path, own: str, line: str) -> tuple[str, list[str]]:
     commit, changed = line, _changed(repo, line)
     if len(changed) > FAR and own and own != line:
         left = calm_git.look(repo, "merge-base", own, line, missing=True)
@@ -315,31 +322,60 @@ def _nearest(repo: Path, own: str) -> tuple[str, list[str]]:
     return commit, changed
 
 
-def _map(repo: Path, git: Path, own: str, wait_s: float) -> tuple[Path, str, list[str]]:
-    """The map that fits this checkout (`_nearest`), its commit, and the files that are otherwise here. As long as that one is being
-    made, another one that is near enough does as well. After a branch was written anew its commit can be gone. Nobody can say
-    then what is otherwise here, so that map isn't taken. Making one can take a minute, so a different baseline is refused
-    afterwards, and edits made while waiting are included. The two that were used last are kept."""
-    until = time.monotonic() + wait_s
-    folder = _folder(paths.resolve(), git)
-    commit, changed = _nearest(repo, own)
-    if not (at := _file(folder, commit)).exists():
-        _ready(folder)
-        for other in _kept(folder):
-            one = other.name.partition(".")[0]
+def _nearby(repo: Path, folder: Path, base: str, line: str) -> tuple[Path, str, list[str]] | None:  # fmt: skip
+    changed_here = None
+    if base == line and (at := _file(folder, line)).exists():
+        changed_here = _changed(repo, base)
+        if len(changed_here) <= FAR:
+            return _used(at), line, changed_here
+    saved = [at.name.partition(".")[0] for at in _kept(folder)]
+    if not saved:
+        return None
+    local = set(changed_here if changed_here is not None else _changed(repo, base))
+    pairs = "".join(f"{one} {base}\n" for one in dict.fromkeys([line, *saved]) if OID.fullmatch(one))  # fmt: skip
+    question = "diff-tree", "--stdin", "--always", "--format=%x00%H", "-r", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"  # fmt: skip
+    raw = calm_git.look(repo, *question, data=pairs.encode())
+    files_of: dict[str, set[str]] = {}
+    for row in os.fsdecode(raw).strip("\0").split("\0\0"):
+        one, _, paths_ = row.partition("\0")
+        if one:
+            files_of[one] = set(filter(reach.is_code, paths_.removeprefix("\n").split("\0")))  # fmt: skip
+    least = {key: len(local ^ names) for key, names in files_of.items()}
+    best, count, build = None, FAR + 1, False
+    for one in sorted(least, key=lambda key: -1 if key == line else least[key]):
+        if least[one] >= count:
+            continue
+        names = files_of[one]
+        with suppress(HarnessError):
+            changed = _changed(repo, one) if local & names else sorted(local | names)
+            if len(changed) < count:
+                if one == line:
+                    if one in saved:
+                        return _used(_file(folder, line)), line, changed
+                    build = True
+                else:
+                    best, count = (_file(folder, one), one, changed), len(changed)
+    if best:
+        if build:
             with suppress(HarnessError):
-                if len(some := _changed(repo, one)) <= FAR:
-                    with suppress(HarnessError):
-                        _begin(repo, folder, commit)
-                    return other, one, some
-        at = _wait(repo, folder, commit, until)
-        if _own(repo) != own:
-            raise HarnessError("where_checkout_changed")
-        current, changed = _nearest(repo, own)
-        if current != commit:
-            raise HarnessError("where_checkout_changed")
-    with suppress(OSError):
-        os.utime(at)
+                _begin(repo, folder, line)
+        return _used(best[0]), best[1], best[2]
+    return None
+
+
+def _map(repo: Path, git: Path, own: str, until: float) -> tuple[Path, str, list[str]]:
+    folder = _folder(paths.resolve(), git)
+    line = tip(repo, own=own)
+    if folder.is_dir() and (found := _nearby(repo, folder, own or line, line)):
+        return found
+    _ready(folder)
+    commit, _ = _nearest(repo, own, line)
+    at = _wait(repo, folder, commit, until)
+    if _own(repo) != own:
+        raise HarnessError("where_checkout_changed")
+    current, changed = _nearest(repo, own, tip(repo, own=own))
+    if current != commit:
+        raise HarnessError("where_checkout_changed")
     return at, commit, changed
 
 
@@ -510,8 +546,9 @@ def asks_git(repo: Path) -> Generator[None]:
 
 
 @contextmanager
-def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
+def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0, *, named: bool = False) -> Generator[list[Map]]:  # fmt: skip
     """The map of each repository that this folder lies in or holds, as whoever asks has it, if enough can be read (`readable`)."""
+    until = time.monotonic() + wait_s
     around = repositories(root)
     heads: dict[Path, str] = {}
     for repo, _ in around:
@@ -525,7 +562,7 @@ def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[
         for (repo, git), of in zip(around, all_, strict=True):
             with asks_git(repo):
                 try:
-                    found.append(_one(repo, git, heads[repo], of, wait_s))
+                    found.append(_one(repo, git, heads[repo], of, until, named))
                 except sqlite3.Error, OSError:
                     raise NoAnswer("where_not_made", why="unreadable map") from None
         yield found
@@ -569,14 +606,14 @@ def _own_layer(at: Path) -> sqlite3.Connection:
     return db
 
 
-def _one(repo: Path, git: Path, own: str, of: Program, wait_s: float) -> Map:
+def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool) -> Map:  # fmt: skip
     """The map can be the oldest one and go in this very moment, so it is looked for once more."""
-    at, commit, changed = _map(repo, git, own, wait_s)
+    at, commit, changed = _map(repo, git, own, until)
     try:
-        db = _own_layer(at) if changed else _reader(at)
+        db = _own_layer(at) if changed and not named else _reader(at)
     except (sqlite3.OperationalError, FileNotFoundError):  # fmt: skip
-        at, commit, changed = _map(repo, git, own, wait_s)
-        db = _own_layer(at) if changed else _reader(at)
+        at, commit, changed = _map(repo, git, own, until)
+        db = _own_layer(at) if changed and not named else _reader(at)
     try:
         about = dict(db.execute("SELECT name, said FROM about"))
         if about.get("commit") != commit or about.get("form") != where_map.FORM:
@@ -586,7 +623,7 @@ def _one(repo: Path, git: Path, own: str, of: Program, wait_s: float) -> Map:
         except OSError:
             raise HarnessError("where_file_unreadable") from None
         there = {path: text for path, text in texts.items() if text is not None}
-        if changed:
+        if changed and not named:
             where_map.replace(
                 db,
                 changed,
@@ -594,7 +631,7 @@ def _one(repo: Path, git: Path, own: str, of: Program, wait_s: float) -> Map:
                 checkout=(repo, git, own, commit),
             )
         large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]  # fmt: skip
-        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large))  # fmt: skip
+        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), tuple(changed) if named else ())  # fmt: skip
     except BaseException:
         db.close()
         raise
@@ -650,7 +687,7 @@ def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple
         f" CROSS JOIN names n ON n.id = u.name AND n.defined > 0 CROSS JOIN places b ON b.last = n.id WHERE a.id <> b.id AND {where_map.SURE}"
         " UNION ALL SELECT 'used_by', b.id, a.id, (SELECT count(*) FROM uses o WHERE o.place = a.id) FROM shown s CROSS JOIN places b ON b.id = s.id"
         f" CROSS JOIN names n ON n.id = b.last CROSS JOIN uses u ON u.name = n.id CROSS JOIN places a ON a.id = u.place WHERE a.id <> b.id AND {where_map.SURE}"
-        ") JOIN places p ON p.id = j JOIN files f ON f.id = p.file ORDER BY much, j"
+        ") JOIN places p ON p.id = j JOIN files f ON f.id = p.file ORDER BY much, f.path, p.a, p.name"
     ):
         row = found.setdefault((i, how), [])
         if len(row) < most and (path, name, a) not in row:
@@ -717,9 +754,10 @@ def _mostly_unread(maps: Sequence[Map]) -> str:
     return f"Careful, most of this program is in other languages.{not_read(all_)} So the right place may not be among these.\n"
 
 
-def about(maps: Sequence[Map], hits: Sequence[tuple[int, int]]) -> list[Place]:
-    """These places without their code, each as the number of its map and its own."""
-    return _places(maps, hits, 0, 2)
+def callers(one: Map, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], list[tuple[str, str, int]]]:  # fmt: skip
+    query = "SELECT f.path,p.name,p.id FROM places p JOIN files f ON f.id=p.file WHERE f.path IN (SELECT value FROM json_each(?))"
+    ids = {i: (path, name) for path, name, i in one.db.execute(query, (json.dumps([p for p, _ in wanted]),)) if (path, name) in wanted}  # fmt: skip
+    return {ids[i]: uses for (i, how), uses in _around(one.db, ids, 2).items() if how == "used_by"}  # fmt: skip
 
 
 def _path(one: Place) -> str:

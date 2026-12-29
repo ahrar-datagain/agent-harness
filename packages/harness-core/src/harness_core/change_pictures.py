@@ -50,15 +50,15 @@ def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
     repo = own_changes.identity(root)
     raw = parity.read(
         root,
-        "log",
-        "--no-walk",
-        "--stdin",
-        "--format=%H %T",
-        data="\n".join(pages).encode(),
+        "cat-file",
+        "--batch-check=%(objectname)",
+        data="".join(f"{c}^{{tree}}\n" for c in pages).encode(),
     )
     batches = defaultdict[str, dict[str, str]](dict)
-    for line in raw.decode().splitlines():
-        c, tree = line.split()
+    for c, tree in zip(pages, raw.decode().splitlines(), strict=True):
+        if tree.endswith(" missing"):
+            pages[c]["missing"] = True
+            continue
         batches[pages[c]["machine"]][tree] = c
     assets: dict[str, bytes] = {}
     for name, trees in batches.items():
