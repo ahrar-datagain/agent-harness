@@ -449,16 +449,25 @@ def obstacle(
     now: Reading,
     minute: float | None = None,
     cleaning: int = 0,
+    anyway: bool = False,
 ) -> str:
     """Why this run may not start now, or an empty text. All of it is charged in one decision.
 
     A running job was promised its whole size. What it does not use yet looks free in every
-    reading, so it is taken off before anybody else is let in.
+    reading, so it is taken off before anybody else is let in. Of the disk, what it has written
+    already is counted twice, which errs on the full side, and so is what it was promised on another
+    file system, because two that look different can share their free space. The load and the last
+    minute have seen a young run only in part. The last minute comes last, because it may be unknown.
+
+    `anyway` leaves out what only makes a run slower.
     """
     held = [run for run in runs if run.alive]
     if any(run.unknown for run in held):
         return "run_unknown"
-    if sum(run.size.cores for run in held) + ask.cores > limits.size.cores:
+    if (
+        not anyway
+        and sum(run.size.cores for run in held) + ask.cores > limits.size.cores
+    ):
         return "cores_taken"
     if sum(run.size.memory for run in held) + ask.memory > limits.size.memory:
         return "memory_taken"
@@ -467,13 +476,12 @@ def obstacle(
         return "disk_taken"
     if now.memory - _coming(held) - ask.memory < limits.keep_memory:
         return "memory_in_use"
-    # What a run has written already is counted twice. That errs on the full side, and disks are large.
-    # Also what runs on another file system were promised: two that look different can share their free space.
     if now.disk is None:
         return "disk_unavailable"
     if now.disk - disk < limits.keep_disk:
         return "disk_in_use"
-    # The one-minute load has seen a run of this age only in part.
+    if anyway:
+        return ""
     unseen = sum(run.size.cores * math.exp(-run.age / 60) for run in held)
     if now.load + unseen + ask.cores > limits.max_load:
         return "load_limit"
@@ -485,11 +493,9 @@ def obstacle(
     expected = _unused(held, before, now)
     if idle_cores(before, now) - expected < min(ask.cores, now.cpus - NOISE):
         return "cores_in_use"
-    # Last, because it may be unknown, and what is in use right now is known all the same.
     if limits.keep_idle:
         if minute is None:
             return "minute_unknown"
-        # The last minute has seen a run of this age only in part.
         unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
         if minute - unseen < ask.cores + limits.keep_idle:
             return "idle_limit"
@@ -869,9 +875,12 @@ class Room:
     def _line(
         self, ask: Ask, stop: Stop, tell: Callable[[str], None], held: list[Started]
     ) -> Outcome | None:
-        """Wait in line until a service of ours is in `held`, or say why there is none."""
-        # The first look is taken on joining the line, so the front need not start by measuring.
-        # Without a manager this also refuses at once, before anybody waits.
+        """Wait in line until a service of ours is in `held`, or say why there is none.
+
+        The first look is taken on joining the line, so the front need not start by measuring, and without a manager this refuses
+        at once. All in line hear what is in the way, and only the first one starts, or one that asks for it `anyway`. When the
+        patience has ended one look may still be finished, but not one after another.
+        """
         first = self.read(ask.folder, self.services.runs())
         before = self._earlier(first) or first
         asked, late = time.monotonic(), False
@@ -881,8 +890,7 @@ class Room:
                     return nothing("cancelled", "before_the_command", elapsed(asked))
                 with self._gate():
                     ahead = self._ahead(ticket)
-                    # Whoever is behind asks the same, and may only not start. So all in line hear what is in the way.
-                    may = held if ahead is None else None
+                    may = held if ahead is None or ask.anyway else None
                     reason, before = self._decide(before, ask, stop, may)
                 if held:
                     return None
@@ -896,7 +904,6 @@ class Room:
                     if self.unsettled is not None:
                         raise self.unsettled
                     return nothing("no_room", reason, elapsed(asked))
-                # One look may still be finished when the patience has ended, but not one after another.
                 late = left <= 0
                 tell(reason)
                 if ahead is not None:
@@ -909,23 +916,22 @@ class Room:
     ) -> tuple[str, Reading]:
         """What is in the way of a start, under the gate: with what this machine says now, not when somebody began to wait.
 
-        With nothing in the way the first in line starts, and is in `held`. Nobody else has that list.
+        With nothing in the way the first in line starts, and is in `held`. Nobody else has that list. Settings that somebody is just
+        writing are a refusal only when the patience ends, and a first look at other processors is taken again.
         """
         cpus, self.unsettled = self.cpus, None
         try:
             self.settle()
         except HarnessError as error:
-            # Somebody may just be writing the file. It is a refusal when the patience ends.
             self.unsettled = error
             return "settings_invalid", before
         with _free(self.limits.pause) as free:
             self._possible(ask.size, ask.folder, check_disk=not free)
-            if not free:
+            if not free and not ask.anyway:
                 return "paused", before
             runs = self.services.runs()
             now = self.read(ask.folder, runs)
             if self.cpus != cpus:
-                # The first look was at other processors.
                 return "measuring", now
             minute = self._minute(now, before, runs) if self.limits.keep_idle else None
             disk = sum(size for size, _ in self.cleaning(runs).values())
@@ -935,7 +941,9 @@ class Room:
                 self.unsettled = error
                 return "settings_invalid", before
             self._fits_disk(ask.size, total)
-            reason = obstacle(ask.size, self.limits, runs, before, now, minute, disk)
+            reason = obstacle(
+                ask.size, self.limits, runs, before, now, minute, disk, ask.anyway
+            )
             if now.at - before.at >= WINDOW_S:
                 before = now
             if reason == "run_unknown":
