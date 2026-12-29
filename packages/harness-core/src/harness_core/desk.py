@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -920,7 +920,63 @@ def _origins(found: World, wait: float) -> None:
     found.origins = {who: data for who, data in found.origins.items() if who[0] != here or who in needed}
 
 
-def world(state: Path, here: str, wait: float = 1) -> World:
+_LOCAL_PROJECT: Final = "t3-project:"
+
+
+def before_git(here: str, project: str) -> str:
+    return _LOCAL_PROJECT + key(here, project)
+
+
+def _local_projects(found: World, state: Path | None = None) -> None:
+    from harness_core import words
+
+    local = {part[1]: (when, lead) for when, part, lead in found.heirs if part[0] == PART and part[1].startswith(_LOCAL_PROJECT) and lead[0] == found.here}
+    if not local:
+        return
+    leads = {lead for _, lead in local.values()}
+    names = [who[1] for who in found.states if who[0] == found.here and (who in leads or not found.repos.get(who))]
+    try:
+        places = words.places_of(names, HOOK_S)
+    except _broken():
+        return
+    taken = {part[1] for _, part, _ in found.heirs if is_project(part)}
+    claims = Counter(repo for lead in leads for repo in found.repos.get(lead, ()))
+    taken.update(repo for repo, count in claims.items() if count > 1)
+    changes: list[tuple[str, str, float, str]] = []
+    for name, place in places.items():
+        part = before_git(found.here, place.project)
+        if place.gone or not place.project or not place.root or part not in local:
+            continue
+        when, lead = local[part]
+        owner = places.get(lead[1])
+        if not owner or owner.gone or owner.project != place.project:
+            continue
+        who = found.here, name
+        repos = found.repos.get(lead) or [part]
+        if not found.repos.get(who):
+            found.repos[who] = repos
+            found.roots.setdefault(os.path.normpath(place.root), repos)
+        if who == lead and taken.isdisjoint(repos):
+            for repo in repos:
+                changes.append((f"{PART}\t{part}", "\t".join(lead), when, f"{PART}\t{repo}"))
+                found.heirs.append((when, (PART, repo), lead))
+    if state and changes and neighbours.switched_on() and not (found.trouble or found.unread or found.lost):
+        _first_commit(state, changes)
+
+
+def _first_commit(state: Path, changes: Collection[tuple[str, str, float, str]]) -> None:
+    with writing(state) as db:
+        rows = json.dumps(changes)
+        check = """SELECT count(DISTINCT value ->> 3) FROM json_each(?) c JOIN desk_heirs d
+                   ON (d.old, d.new, d.at) = (value ->> 0, value ->> 1, value ->> 2)
+                   WHERE NOT EXISTS (SELECT 1 FROM desk_heirs WHERE old = c.value ->> 3)"""
+        if db.execute(check, (rows,)).fetchone()[0] != len(changes):
+            return
+        db.execute("INSERT INTO desk_heirs(old, new, at) SELECT value ->> 3, value ->> 1, value ->> 2 FROM json_each(?)", (rows,))
+        db.execute("DELETE FROM desk_heirs WHERE old IN (SELECT value ->> 0 FROM json_each(?))", (rows,))
+
+
+def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False) -> World:
     from harness_core import who_hears
 
     found = World(here, time.time())
@@ -931,6 +987,7 @@ def world(state: Path, here: str, wait: float = 1) -> World:
         found.trouble = _TROUBLE.format(type(exc).__name__)
     own = _own(state, found.at, wait, history=True)
     _add(found, here, own, 0)
+    _local_projects(found, state if discovered else None)
     found.old_notices = bool(own.get("old_notices"))
     for id_, (lead, when) in own["led"].items():
         found.led[here, id_] = neighbours.address(lead) if lead else NOBODY
@@ -1037,6 +1094,7 @@ def for_prompt(state: Path, mine: Address) -> World | None:
             _add(found, machine, {**one["desk"], "heirs": heirs}, at - one["made"])
         else:
             found.listed[machine] = heard
+    _local_projects(found)
     found.moves = found.moved.copy()
     for line in found.lines:
         who = found.now(line.sender)
@@ -1183,7 +1241,7 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
 
 
 def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:
-    found = world(state, here)
+    found = world(state, here, discovered=origins is not None)
     if named is not None and not (found.trouble or found.unread or found.lost):
         named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
     _expired(state, found, names)
@@ -1664,16 +1722,19 @@ def is_project(who: Address) -> bool:
     return who[0] == PART and who[1] not in PARTS
 
 
-def project_there(mine: Address, now: float) -> tuple[str, set[str], list[str]]:
+def project_repos(root: Path) -> tuple[set[str], list[str]]:
     from harness_core import own_changes, parity
 
+    inside = [repo for repo, _ in own_changes.checkouts(root)]
+    named, broken = parity.apart(inside, own_changes.identity)
+    return {*named.values()} - {""}, [threads.one_line(str(repo), 200) for repo in broken]
+
+
+def project_there(mine: Address, now: float) -> tuple[str, set[str], list[str]]:
     look = threads.look(now)
     one = next((one for one in look.threads if one.id == mine[1]), None) if look else None
     root = Path(one.root) if one and one.root else Path.cwd()
-    inside = [repo for repo, _ in own_changes.checkouts(root)]
-    named, broken = parity.apart(inside, own_changes.identity)
-    repos = {*named.values()} - {""}
-    unread = [threads.one_line(str(repo), 200) for repo in broken]
+    repos, unread = project_repos(root)
     if not repos:
         why = f"{', '.join(unread)} can't be read" if unread else f"{root} has no repository with a commit"
         raise No("desk_no_repository", f"{why}, so no other machine would know which project that is.")

@@ -91,6 +91,8 @@ def _introduced(world: desk.World, me: Address, project: str, sender: Address) -
 
 
 def project(world: desk.World, me: Address, *, child: Address | None = None) -> set[str]:
+    from harness_core import paths, radar
+
     if not neighbours.switched_on() or me[0] != world.here or not who_hears.fresh(world, also=[me[1]]) or me not in world.states:
         return set()
     names = {name for (here, name), (title, _) in world.titles.items() if here == world.here and title.casefold().startswith("captain · ")}
@@ -99,11 +101,20 @@ def project(world: desk.World, me: Address, *, child: Address | None = None) -> 
     own = places.get(me[1])
     if not own or own.gone or not own.project or not own.root:
         return set()
+    root = Path(own.root)
+    if not root.is_absolute() or not root.is_dir():
+        return set()
+    with radar.open_db(paths.resolve(), radar.canonical_workspace(root)) as db:
+        if not radar.effective_settings(db)["enabled"]:
+            return set()
     repos = set(world.repos.get(me, ()))
     if not repos:
-        _, repos, unread = desk.project_there(me, world.at)
+        repos, unread = desk.project_repos(root)
         if unread:
             return set()
+        if not repos:
+            repos = {desk.before_git(world.here, own.project)}
+        world.roots[str(root.resolve())] = repos
     same = {name for name, place in places.items() if place.project == own.project and not place.left}
     if child and (child[0] != me[0] or child[1] not in same):
         return set()
