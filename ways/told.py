@@ -3,6 +3,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -11,7 +12,7 @@ from typing import Any
 from invented import ENV, HOME, SHOP, git, harness, migration, note, shop, t3
 
 shop()
-t3(
+store = t3(
     ("lead", "LEAD · the shop", ""),
     ("orders", "CAPTAIN · Orders · dispatch", "lead"),
     *(
@@ -145,12 +146,31 @@ try:
     harness("before", "desk", "take-over", "project", me="mcp:lead")
     harness("before", "desk", "say", "Checking dispatch times.", me="mcp:orders")
     neighbours_look.look(paths.resolve(), asked=())
+    order = "Show when an order leaves the shop."
+    header = '[T3 Code: the agent in T3 thread "mcp:orders" on linked environment "away" sent this message, not the user. You are running on "here", not on that environment.]'
+    report = "The list shows the dispatch time."
+    linked = {
+        "createdBy": "agent",
+        "creationSource": "mcp",
+        "linkedSender": {"threadId": "mcp:orders", "environmentId": "away"},
+    }
+    owner = {"createdBy": "user", "creationSource": "web"}
+    with sqlite3.connect(store) as db:
+        db.execute(
+            "UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json, '$.userMessageId', 'first-lead') WHERE run_id='run-lead'"
+        )
     for provider in ("claude", "codex", "antigravity"):
         shows(provider, "the project lead starts", asks(provider, "SessionStart", "lead", source="startup"))  # fmt: skip
-        for prompt in (
-            "Fix the SQL queries in src/prices.py.",
-            "Show when an order leaves the shop.",
+        for who, prompt in (
+            (owner, "Fix the SQL queries in src/prices.py."),
+            (linked, f"{header}\n\n{report}"),
+            (owner, f"{header}\n\n{report}\n\n{order}"),
         ):
+            with sqlite3.connect(store) as db:
+                db.execute(
+                    "UPDATE orchestration_v2_projection_messages SET run_id='run-lead', payload_json=? WHERE message_id='first-lead'",
+                    (json.dumps({**who, "text": report if who is linked else prompt}),),
+                )
             if provider == "antigravity":
                 reply = asks(
                     provider,
