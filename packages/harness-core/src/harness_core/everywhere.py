@@ -572,6 +572,8 @@ def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
     if "names_from_there" in row:
         _give_names(config, id_, kept)
         return
+    if "add" not in row and id_ in kept.put and id_ not in kept.wish:
+        kept.compare(row)
     began = "add" in row and id_ in kept.began
     if not began and ("add" not in row or kept.compare(row)[0] != MISSING):
         if not kept.half(row):
