@@ -101,7 +101,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     },
     "antigravity": {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
-        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
+        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file|mcp_t3-code_tool_call)$"),
         "SessionStart": _START,
         "Stop": Limit(soon=0, waits=14),
         "PreToolUse": Limit(

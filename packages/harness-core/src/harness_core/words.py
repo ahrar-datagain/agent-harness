@@ -98,15 +98,17 @@ BROUGHT: Final = f"""json_valid(m.payload_json) AND coalesce({_json("m", "create
 _BY_AGENT: Final = f"""coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")},
        {_json("m", "delegatedCompletion")}) IS NOT NULL"""
 _PROMPT: Final = f"""
-    SELECT {TYPED}
+    SELECT m.message_id, {_json("m", "text")}
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
       LEFT JOIN {_MESSAGES} m ON m.thread_id = r.thread_id AND m.run_id = r.run_id AND m.role = 'user'
        AND m.message_id = coalesce((
-           SELECT {_json("i", "messageId")} FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
+           SELECT coalesce({_json("i", "messageId")}, '') FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
             WHERE i.run_id = r.run_id AND i.thread_id = r.thread_id AND i.type = 'user_message'
-              AND trim({_json("i", "text")}, ?4) IN (?2, ?3)
+              AND (?2 IS NULL OR trim({_json("i", "text")}, ?4) IN (?2, ?3))
             ORDER BY i.ordinal DESC LIMIT 1), {_json("r", "userMessageId")})
-       AND trim({_json("m", "text")}, ?4) IN (?2, ?3)
+       AND (?2 IS NULL OR trim({_json("m", "text")}, ?4) IN (?2, ?3))
+       AND {TYPED} AND NOT ({_BY_AGENT})
+       AND {_json("m", "createdBy")} = 'user' AND {_json("m", "creationSource")} IN ('web', 'mobile')
      WHERE r.thread_id = ?1 AND r.status IN ('preparing', 'starting', 'running', 'waiting')
      ORDER BY r.ordinal DESC LIMIT 1
 """
@@ -142,7 +144,7 @@ _FRESH: Final = f"""
 """
 _WHERE: Final = f"""
     SELECT t.thread_id, t.project_id, p.title, p.workspace_root, t.title,
-           {_json("t", "archivedAt", "deletedAt", "settledOverride", "handoff.state", "worktreePath", "lineage.parentThreadId")}
+           {_json("t", "archivedAt", "deletedAt", "settledOverride", "handoff.state", "worktreePath", "lineage.parentThreadId", "delegatedFrom.threadId")}
       FROM json_each(?1) k CROSS JOIN {_THREADS} t LEFT JOIN {_PROJECTS} p ON p.project_id = t.project_id
      WHERE t.thread_id = k.value
 """
@@ -207,6 +209,8 @@ class Place(NamedTuple):
     gone: bool
     left: bool
     main: bool
+    folder: str = ""
+    child: bool = False
 
 
 def store(state: Path) -> Path:
@@ -259,8 +263,10 @@ def _prompt_source(whole: str) -> str:
     return _citation_links(body).strip()
 
 
-def owner_prompt(thread: str, prompt: str) -> bool:
-    whole = prompt.strip()
+def owner_prompt(thread: str, prompt: str | None) -> Word | None:
+    whole = (prompt or "").strip()
+    if prompt is not None and not whole:
+        return None
     body = _prompt_source(whole)
     columns = {
         _RUNS: {**_COLUMNS[_RUNS], "run_id": "TEXT"},
@@ -282,7 +288,10 @@ def owner_prompt(thread: str, prompt: str) -> bool:
         functions=("json_valid", "json_extract", "coalesce", "glob", "trim"),
         wait=0,
     ) as db:
-        return db.execute(_PROMPT, (thread, whole, body, " \t\r\n")).fetchone() == (1,)
+        row = db.execute(_PROMPT, (thread, whole or None, body, " \t\r\n")).fetchone()
+    if row and isinstance(row[0], str) and row[0] and isinstance(row[1], str) and row[1].strip():
+        return row[0], row[1]
+    return None
 
 
 def _any(state: Path) -> bool:
@@ -361,7 +370,7 @@ def _t3() -> Generator[Any]:
 def _where(t3: Any, ids: Iterable[str]) -> dict[str, Place]:
     found: dict[str, Place] = {}
     for id_, project, title, root, called, about in t3.execute(_WHERE, (json.dumps(sorted({*ids})),)).fetchall():
-        archived, deleted, settled, away, folder, parent = json.loads(about or "[null, null, null, null, null, null]")
+        archived, deleted, settled, away, folder, parent, delegated = json.loads(about or "[null, null, null, null, null, null, null]")
         gone = bool(archived or deleted or settled == "settled" or away == "departed")
         found[id_] = Place(
             project=str(project or ""),
@@ -371,6 +380,8 @@ def _where(t3: Any, ids: Iterable[str]) -> dict[str, Place]:
             gone=gone,
             left=away == "departed",
             main=not folder and not parent,
+            folder=str(folder or root or ""),
+            child=bool(parent or delegated),
         )
     return found
 

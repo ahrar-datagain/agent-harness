@@ -117,7 +117,7 @@ def since(seconds: float) -> str:
 ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
 
 
-def send(machine: str, thread: str, state: str, *, forward: bool = False) -> str:
+def send(machine: str, thread: str, state: str, *, forward: bool = False, request_id: str = "") -> str:
     from harness_core import threads
 
     if state == threads.WAITS:
@@ -130,7 +130,8 @@ def send(machine: str, thread: str, state: str, *, forward: bool = False) -> str
         return "its address can't be read"
     mode = ', mode="steer"' if forward and state == threads.RUNNING else ""
     message = ", message=<owner's exact words>" if forward else ""
-    return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}"{mode}{message})`'
+    retry = f", clientRequestId={json.dumps(request_id)}" if request_id else ""
+    return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}"{mode}{message}{retry})`'
 
 
 HELD: Final = "it waits for a person, so send it nothing now"
