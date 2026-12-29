@@ -443,11 +443,11 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
     """A no ends only with a later yes of the same reader: to the same commit, or to the same piece, word for word, if it lies on top
     of what was refused and all that it names is in this version. If the harness has put another reader in their place, the word of that
     one counts like theirs, but only where its record says that they were given the points of this no (`answered`), and what they write by
-    hand counts from then on for the commit that it names (`heirs`). Two pieces can have one name."""
+    hand counts from then on for the commits that it names, once all of them are there (`heirs`). Two pieces can have one name."""
     nos = [w for w in found if not w.yes]
     ends = sorted({*yes, *laid} if nos else (), key=lambda w: w.at)
     repaired = {
-        no: next((w for w in ends if w.at > no.at and (w.who == no.who and w.who[1] and (w in yes or w.unit == no.unit != "") or w in laid and (no.place.removeprefix(_OURS), w.place.removeprefix(_OURS)) in answered and _ours(w) and _ours(no) or w in yes and not _ours(w) and (no.place.removeprefix(_OURS), w.who) in heirs)), None)
+        no: next((w for w in ends if w.at > no.at and (w.who == no.who and w.who[1] and (w in yes or w.unit == no.unit != "") or w in laid and (no.place.removeprefix(_OURS), w.place.removeprefix(_OURS)) in answered and _ours(w) and _ours(no) or w in yes and w in laid and not _ours(w) and (no.place.removeprefix(_OURS), w.who) in heirs)), None)
         for no in nos
     }  # fmt: skip
     if stands := [no for no, w in repaired.items() if w is None]:
