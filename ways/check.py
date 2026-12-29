@@ -1,4 +1,4 @@
-"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key, an excuse in a comment and a mark that allows nothing are found."""
+"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key, an excuse in a comment and a mark that allows nothing are found. A loop over two names in the code passes."""
 
 from invented import SHOP, git, harness, shop
 
