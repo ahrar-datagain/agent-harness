@@ -739,6 +739,17 @@ def everywhere(
     }
 
 
+def _kind(row: Row) -> Row:
+    """What an ask counts as here. A newer harness can have written a kind that this one doesn't know. It can't wait either, so it is a
+    question to its lead, and its own word for it stands behind it."""
+    if row["kind"] in KINDS:
+        return {}
+    return {
+        "kind": WORD,
+        "text": f"{row['text']} (a newer harness calls this “{row['kind']}”)",
+    }
+
+
 def _add(world: World, machine: str, said: Row, shift: float) -> None:
     def address(joined: str) -> Address:
         return neighbours.address(joined)
@@ -761,6 +772,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
             | row
             | whose
             | {"lead": address(row["lead"]), "ways": (), "word": None}
+            | _kind(row)
         )
         world.asks.append(Ask(**{name: about[name] for name in Ask._fields}))
     for old, new, when in said.get("heirs", ()):

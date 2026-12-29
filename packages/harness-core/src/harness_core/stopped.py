@@ -352,7 +352,6 @@ def tells(state: Path, now: float) -> None:
         if at:
             wakes_at(state, at)
         else:
-            # harness: allow-private-unlink The mark in our own private state that nobody waits for any more.
             alarm(state).unlink(missing_ok=True)
     except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
         with suppress(OSError, sqlite3.Error, HarnessError):
