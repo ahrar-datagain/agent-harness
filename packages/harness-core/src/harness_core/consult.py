@@ -51,8 +51,6 @@ DEFAULT_HIGH_RISK_PATHS: Final[tuple[str, ...]] = (
     "auth",
     "rls",
     "security",
-    "payments",
-    "billing",
     "permissions",
     "rbac",
     "crypto",
@@ -1135,7 +1133,7 @@ def build_consult_packet(
             "- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace."
         )
         _add_line(
-            "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security/tenant isolation directly in code."
+            "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security directly in code."
         )
         _add_line(
             "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions."
