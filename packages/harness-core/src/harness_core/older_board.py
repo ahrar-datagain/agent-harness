@@ -652,7 +652,7 @@ class _Board:
     def over(self) -> Row:
         """What became of the faults that are over, those that have ended since the last look first, and what wasn't told yet last. An old ticket
         can have the newest. Each project has the same room, so a large one doesn't push a small one out."""
-        told = {id_: n for n, id_ in enumerate([*self.row["open"], *self.row["past"]])}
+        told = {id_: n for n, id_ in enumerate([*self.row["open"], *self.row.get("order", ())])}  # fmt: skip
         by = defaultdict[str, Row](dict)
         for ticket in sorted(self.there.values(), key=lambda one: one.newest, reverse=True):  # fmt: skip
             for one in ticket.now.values():
@@ -660,7 +660,9 @@ class _Board:
                     by[ticket.project].setdefault(one.id, [ticket.key, one.how, older.cut(one.of, 120), one.ids])  # fmt: skip
         turns = [sorted(its.items(), key=lambda one: told.get(one[0], len(told))) for its in by.values()]  # fmt: skip
         in_turn = (one for each in zip_longest(*turns) for one in each if one)
-        return dict(islice(in_turn, older.MOST_PAST))
+        past = dict(islice(in_turn, older.MOST_PAST))
+        self.row["order"] = [*past]
+        return past
 
     def holds(self, key: str, who: Address) -> None:
         """What couldn't be read is tried again with the next look, and nothing else waits for it."""
