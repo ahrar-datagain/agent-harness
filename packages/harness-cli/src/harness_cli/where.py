@@ -33,7 +33,7 @@ def run(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--show",
         metavar="FILE:NAME",
-        help="one place whole, with everything that uses it. :NAME looks in all files",
+        help="one place whole, with everything that uses it. :NAME looks in all files. FILE: opens a file-level step by exact path",
     )
     parser.add_argument(
         "--parts",

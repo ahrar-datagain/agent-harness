@@ -719,6 +719,8 @@ def _near(one: Place, most: int) -> str:
         if rows:
             some = (f"{screen.name(name)} ({'' if path == one.path else _short(path)}:{a})" for path, name, a in rows[:most])
             said += f"\n    {how}: {', '.join(some)}"
+            if not one.name and len(rows) > most:
+                said += f"\n    {how} {len(rows) - most:,} more, and --json has them"
     return said
 
 
@@ -810,9 +812,36 @@ def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) 
     return {"maps": of, "places": [row(one) for one in found], "also": list(also)}
 
 
+def _file_place(maps: Sequence[Map], path: str) -> Place:
+    from harness_core import where_steps
+
+    repo = ""
+    if len(maps) > 1:
+        repo, _, path = path.partition("/")
+        maps = [one for one in maps if one.repo.name == repo]
+    if len(maps) != 1 or not path or COPIED.search(path):
+        raise NoAnswer("where_no_place")
+    [one] = maps
+    row = one.db.execute(
+        "SELECT id, lines, exports FROM files WHERE path = ? AND EXISTS (SELECT 1 FROM does WHERE place = -files.id)",
+        (path,),
+    ).fetchone()
+    if not row:
+        raise NoAnswer("where_no_place")
+    file, lines, exports = row
+    [code] = _code(one, [(path, 1, lines)])
+    if not code:
+        raise NoAnswer("where_no_place")
+    doc = where_says.lookup(one.sentences, {(path, ""): exports}, note=True).get((path, ""), "")
+    uses = where_steps.file_uses(one.db, file, (path, lines, exports))
+    return Place(repo, path, "", 1, lines, doc, uses, [], code)
+
+
 def show(maps: Sequence[Map], said: str) -> list[Place]:
     path, colon, name = said.rpartition(":")
     path = path.removeprefix("./") if colon else ""
+    if colon and not name:
+        return [_file_place(maps, path)]
     hits: list[tuple[int, int]] = []
     for n, one in enumerate(maps):
         at = path.removeprefix(f"{one.repo.name}/") if len(maps) > 1 else path
@@ -834,7 +863,8 @@ def shown(found: Sequence[Place]) -> str:
         lines = one.code.split("\n")
         more = len(lines) - SHOW_LINES
         rest = f"\n… {more} more lines, from line {one.a + SHOW_LINES} on" if more > 0 else ""
-        said.append(f"{_path(one)}:{one.a}-{one.b} {screen.name(one.name)}{_near(one, 60)}\n" + "\n".join(lines[:SHOW_LINES]) + rest)
+        name = screen.name(one.name) if one.name else "whole file"
+        said.append(f"{_path(one)}:{one.a}-{one.b} {name}{_near(one, 60)}\n" + "\n".join(lines[:SHOW_LINES]) + rest)
     return "\n\n".join(said)
 
 
