@@ -60,7 +60,7 @@ class Assignment(NamedTuple):
     first: bool
 
 
-def _owner(thread: str) -> bool:
+def _owner(thread: str, *, launched: bool) -> bool:
     sessions = "orchestration_v2_projection_threads"
     messages = "orchestration_v2_projection_messages"
     columns: Mapping[str, Mapping[str, str]] = {
@@ -74,12 +74,20 @@ def _owner(thread: str) -> bool:
           AND json_extract(m.payload_json, '$.senderThreadId') IS NULL
           AND json_extract(m.payload_json, '$.linkedSender.threadId') IS NULL
           AND json_extract(m.payload_json, '$.delegatedCompletion') IS NULL
+          AND (? = 0 OR (json_extract(t.payload_json, '$.createdBy') = 'agent' AND json_extract(t.payload_json, '$.creationSource') = 'mcp'))
           AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
           AND json_extract(t.payload_json, '$.delegatedFrom.threadId') IS NULL
           AND json_extract(t.payload_json, '$.snoozedUntil') IS NULL
         ORDER BY m.updated_at DESC, m.message_id DESC LIMIT 1"""
     with t3_runs.table_reader(columns, {index: ("thread_id", "updated_at", "message_id")}, functions=("json_valid", "json_extract", "coalesce", "glob")) as db:
-        return db.execute(query, (thread,)).fetchone() == (1,)
+        return db.execute(query, (thread, launched)).fetchone() == (1,)
+
+
+def _introduced(world: desk.World, me: Address, project: str, sender: Address) -> bool:
+    if sender[0] != world.here or who_hears.by_name(world, me) or desk.about(me)[1] != sender:
+        return False
+    source = words.places_of([sender[1]], desk.HOOK_S).get(sender[1])
+    return bool(source and source.project and source.root and source.project != project)
 
 
 def project(world: desk.World, me: Address, *, child: Address | None = None) -> set[str]:
@@ -111,7 +119,10 @@ def project(world: desk.World, me: Address, *, child: Address | None = None) -> 
             world.titles[who] = places[name].called, 0
     world.known = None
     if who_hears.unsaid(world, me):
-        if world.led.get(me) not in (None, desk.NOBODY) or not _owner(me[1]):
+        sender = world.led.get(me, desk.NOBODY)
+        if not _owner(me[1], launched=sender != desk.NOBODY):
+            return set()
+        if sender != desk.NOBODY and not _introduced(world, me, own.project, sender):
             return set()
         world.led[me] = desk.NOBODY
         world.known = None
