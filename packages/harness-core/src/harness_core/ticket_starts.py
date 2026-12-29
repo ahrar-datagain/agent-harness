@@ -55,6 +55,7 @@ CALLED: Final = {
 }
 _WORKS: Final = (STARTS, PLANS, BUILDS)
 _HAS_THREAD: Final = (PLANS, SAYS, BUILDS)
+_NO_WRITER: Final = "No eligible writer is available for this ticket."
 
 QUESTIONS: Final = 2
 LOOKS: Final = 3
@@ -233,7 +234,22 @@ def begins(state: Path, said: Row) -> Row:
     lead: list[str] = said["lead"]
     if not new.thread.startswith(MADE):
         raise handed.No("starts_no_ticket", "That is no thread of a ticket.")
-    now = time.time()
+    if said.get("machine") and said["machine"] != threads.machine():
+        return {"ok": True, "how": "later", "why": "There is no way from here to the machine that has its program."}
+    config, now = paths.resolve(), time.time()
+    wish = start_provider.read(config, now)
+    if wish.required or said.get("required"):
+        wait = {"ok": True, "how": "later", "why": _NO_WRITER, "unavailable": True}
+        if not wish.required or said.get("required", wish.provider) != wish.provider:
+            return wait
+        try:
+            requested = start_provider.requested({"modelSelection": new.model}, False)
+            offer = places.local_limits(config, writers=True)
+            eligible = places.writer(offer, wish.provider, time.time(), requested=requested, required=True)
+        except (KeyError, TypeError, *neighbours.broken()):
+            return wait
+        if not eligible or eligible != requested:
+            return wait
     with desk.writing(state) as db:
         row = (new.thread, "\t".join(desk.address(*lead)) if lead else "", now)
         db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", row)
@@ -542,7 +558,9 @@ class Starts:
                 return False
             return self._begins(key, row, its, facts, paused)
         if stage == STARTS:
-            self._launches(key, row)
+            if not its or self.place.get("held") or key.rpartition("-")[0] in paused:
+                return False
+            self._launches(key, row, its, retry=True)
             return True
         if stage == CANNOT and its:
             self._anew(key, row, its)
@@ -667,7 +685,7 @@ class Starts:
             self.waits(key, "There is no way from here to the machine that has its program.", 600)
             return
         self.to(key, STARTS, thread=new.thread, machine=machine, place=place, new=new._asdict(), leads=[*owner] if owner else [])
-        self._launches(key, self.rows[key])
+        self._launches(key, self.rows[key], its)
 
     def _model(self, its: Rules, lead: Address | None) -> Row:
         if its.model:
@@ -684,8 +702,9 @@ class Starts:
         all_, here = self.offers(), self.world.here
         on = [here, *([lead[0]] if lead else ()), *sorted(all_.offers)]
         found = {m: one for m in dict.fromkeys(on) if (one := self.project(m, repos)[0])}
-        wish = start_provider.read(self.config, self.now)
-        provider = wish.provider if not pinned and wish.covers(repos) else ""
+        now = time.time()
+        wish = start_provider.read(self.config, now)
+        provider = wish.provider if wish.covers(repos) and (wish.required or not pinned) else ""
         if provider:
             found = {m: p for m, p in found.items() if wish.covers(p["repos"])}
         if not found or not (model or provider):
@@ -694,7 +713,7 @@ class Starts:
         try:
             machine = here
             if here not in found:
-                machine, model = places.remote_project(self.config, all_, here, found, model, self.now, provider)
+                machine, model = places.remote_project(self.config, all_, here, found, model, now, provider)
         except (places_files.Stays, *neighbours.broken()) as exc:
             return {}, f"No confirmed place for its agent. {_reason(exc)}"
         project = found[machine]
@@ -710,23 +729,42 @@ class Starts:
                 self.config,
                 payload,
                 lead[1] if lead else MADE,
-                self.now,
-                pinned=not provider,
+                now,
+                pinned=pinned and not wish.required,
             )
             inside = _table(_table(said).get("hookSpecificOutput"))
             call = _table(inside.get("updatedInput"))
             if not call or call.get("environmentId") == machines.AUTO:
                 return {}, inside.get("additionalContext") or "No confirmed place for its agent. It will try again."
             call.setdefault("environmentId", here)
-        if not call.get("modelSelection"):
-            return {}, "No eligible writer is available for this ticket."
-        chosen = call["modelSelection"]
-        if isinstance(chosen.get("options"), dict):
-            call["modelSelection"] = chosen | {"options": [{"id": k, "value": v} for k, v in chosen["options"].items()]}
+        if not call.get("modelSelection") or (wish.required and call["modelSelection"].get("instanceId") != provider):
+            return {}, _NO_WRITER
         return call, ""
 
-    def _launches(self, key: str, row: Row) -> None:
-        ask_ = {"do": "ticket-thread", "new": row["new"], "lead": row["leads"]}
+    def _launches(self, key: str, row: Row, its: Rules, *, retry: bool = False) -> None:
+        now = time.time()
+        wish = start_provider.read(self.config, now)
+        model = row["new"]["model"]
+        if wish.required:
+            if retry or model.get("instanceId") != wish.provider:
+                offer = self.offers().offers.get(row["machine"], {})
+                target = places.writer(offer, wish.provider, now, required=True)
+                model = start_provider.model(target) if target else {}
+        elif retry:
+            repos = self.repos(key.rpartition("-")[0])
+            model = self._model(its, leads_of(self.world, repos))
+            if not its.model and wish.covers(repos):
+                offer = self.offers().offers.get(row["machine"], {})
+                if target := places.writer(offer, wish.provider, now, model.get("instanceId", "")):
+                    model = start_provider.model(target)
+        if not model:
+            self.waits(key, _NO_WRITER)
+            return
+        if isinstance(model.get("options"), dict):
+            model = model | {"options": [{"id": k, "value": v} for k, v in model["options"].items()]}
+        ask_ = {"do": "ticket-thread", "new": row["new"] | {"model": model}, "lead": row["leads"], "machine": row["machine"]}
+        if wish.required:
+            ask_["required"] = wish.provider
         try:
             said = handed.there(self.config, row["place"], ask_)
         except handed.Unknown as exc:
@@ -735,6 +773,8 @@ class Starts:
             said = {"how": "refused", "why": getattr(exc, "said", "") or exc.code}
         if said["how"] == "refused":
             self.cannot(key, said["why"].rstrip("."))
+        elif said["how"] == "later" and said.get("unavailable"):
+            self.waits(key, said["why"])
         elif said["how"] == "later":
             long = self.now - row["since"] > STILL_S
             if long and not row.get("told"):
