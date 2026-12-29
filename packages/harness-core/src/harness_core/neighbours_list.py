@@ -1217,17 +1217,26 @@ def _by_our_clock(offer: Row, shift: float) -> Row:
     return offer
 
 
+def _by_now(row: Row, shift: float, now: float) -> Row:
+    """A thread by our clock, and whether it hangs. What T3 calls the beginning of a turn that hasn't begun is when it was asked for."""
+    last, began = row["last"] + shift, row.get("began", 0)
+    state = threads.stands(row["state"], began + shift if began else last, now)
+    return {**row, "last": last, "state": state}
+
+
 def placement(db: Any) -> World:
     """Only offers and active threads. Starting work needs no repository history or overlap search."""
     rows = db.execute("SELECT id, name, first, heard FROM machines")
     known = World({m: (name, first, heard) for m, name, first, heard in rows})
     reports, bad = _read(db, THREADS)
     known.unread = {machine: [errors[THREADS]] for machine, errors in bad.items()}
+    now = time.time()
     for part in reports:
         if part.machine in known.machines:
             known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
             known.people.update(
-                ((part.machine, who), row) for who, row in part.said["threads"].items()
+                ((part.machine, who), _by_now(row, part.shift, now))
+                for who, row in part.said["threads"].items()
             )
     return known
 
@@ -1292,9 +1301,7 @@ def _world(
             repos += [(machine, shift, said)] if said.get("id") else []
             continue
         for id_, row in said["threads"].items():
-            last = row["last"] + shift
-            state = threads.stands(row["state"], last, now)
-            all_.people[machine, id_] = {**row, "last": last, "state": state}
+            all_.people[machine, id_] = _by_now(row, shift, now)
         all_.moved |= {(machine, old): address(to) for old, to in said["moved"].items()}
         for pair, when in said["heard"].items():
             to, _, sender = pair.partition("\t")

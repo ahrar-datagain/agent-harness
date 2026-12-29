@@ -30,6 +30,7 @@ from harness_core import (
     t3_runs,
     threads,
     ways_found,
+    who_hears,
     who_read,
     words,
     workspace_policy,
@@ -192,14 +193,16 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]  # fmt: skip
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
         out += _answered(state, its, mine, units, now)
+        if left := sorted({one.unit for one in its.stops if one.unit and its.world.now(one.who) == mine and its.stopped(mine, one.unit)} - {*units}):  # fmt: skip
+            out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")  # fmt: skip
         if still:
-            out.append(f"But {', '.join(still)} was also stopped by a lead above you or at a shell. Only they lift that.")  # fmt: skip
+            out.append(f"But {', '.join(still)} was also stopped by a lead over you or at a shell. Only they lift that.")  # fmt: skip
         return {"ok": True, "units": units, "stopped": bool(still)}, out
     out = [f"No reader begins any more for {named}{whose}. `harness desk go-on` lifts it."]  # fmt: skip
     if units:
         out = _dropped(its.world, units)
     runs = [one for one in its.readings if one.state == readings.OPEN and one.began]
-    runs = [one for one in runs if whose or its.world.now(one.lead) == mine]
+    runs = [one for one in runs if whose or its.world.now(one.lead) == mine or units and who_hears.over(its.world, mine, one.lead)]  # fmt: skip
     runs = [one for one in runs if not units or one.unit in units]
     if runs and whose:
         out.append("A reader that runs is ended in T3, by the thread that is called `reading` and its ID, or by its writer:")  # fmt: skip

@@ -504,7 +504,7 @@ class World:
         last = max(lines, key=lambda line: line.when, default=None)
         if not last or not last.ready:
             return True
-        begun = self.began.get(who, 0) > max(last.when, self.dealt(last))
+        begun = self.began.get(who, 0) > last.when
         return begun or any(self.verdicts.get(x.tip) == "fix" and x.ready and not self.dealt(x) for x in lines)  # fmt: skip
 
     def latest(self, lead: Address | None = None) -> list[Line]:
@@ -686,9 +686,10 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
 
 
 def _over_first(mark: tuple[str, Sequence[Any]]) -> tuple[bool, float]:
-    """What is dealt with goes to the other machines before what was only read. Whatever they don't hear of lies on their desks again."""
-    _, (_, over, _, first) = mark
-    return not over, -first
+    """What is dealt with, and whose commit it is, goes to the other machines before what was only read. Whatever they don't hear of lies on
+    their desks again."""
+    name, (_, over, _, first) = mark
+    return not (over or name.startswith(_OWN)), -first
 
 
 def everywhere(
@@ -844,7 +845,7 @@ def _pieces(state: Path, world: World, wait: float) -> None:
         for one in (*world.newest.values(), *world.asks):
             if one.unit in named:
                 lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)  # fmt: skip
-                if (stop := its.stopped(lead or NOBODY, one.unit)) and stop.unit:
+                if (stop := its.stopped(lead or world.now(one.sender), one.unit)) and stop.unit:  # fmt: skip
                     world.halted[world.now(one.sender), one.unit] = stop.when
 
 
@@ -1614,8 +1615,11 @@ def ours(ask: Ask) -> bool:
     return not _THREAD.match(ask.sender[1])
 
 
+_OWN: Final = "own:"
+
+
 def _itself(line: Line) -> str:
-    return f"own:{line.key}.{line.tip}"
+    return f"{_OWN}{line.key}.{line.tip}"
 
 
 def made(state: Path, line: Line, repo: str, sure: bool, now: float) -> None:
@@ -1657,7 +1661,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip
         if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):  # fmt: skip
             continue
-        itself = parity.read(repo, "rev-list", "--first-parent", live).decode().split()
+        itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}  # fmt: skip
         said_new = {x for x in full if found.mark(_itself(x)).said}
         full = {x: oid for x, oid in full.items() if x in said_new or oid not in itself}
         tips = {*full.values()} - {""}
@@ -2367,7 +2371,10 @@ def _for_lead(
     if more := len(fresh) - len(first) + len(asks) - len(new):
         out.append(f"And {more} more: `harness desk`.")
     done.read(lead, first, [ask for ask in new if ask.id not in again], now)
-    done.tell(lead[1], [*["quiet"] * bool(first), *["open"] * bool(again)])
+    done.tell(
+        lead[1],
+        [*["quiet"] * bool(first), *["open"] * any(ask.id in again for ask in new)],
+    )
     return [HEAD, *out, said_once.once(_ALL)]
 
 

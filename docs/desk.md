@@ -91,7 +91,7 @@ harness desk mine --yes           # take responsibility for the selected writers
 
 **You drop a piece?** `harness desk stop NAME ...`, once. It leaves every desk, the list and [the page](graph.md), its questions go with it, and no
 reader begins for it. A lead can also drop a piece of whoever they lead, and a person any piece at a shell. `harness desk go-on NAME` takes
-it back. What is handed in under that name later lies on the desk again, but gets a reader only after `go-on`.
+it back, and nothing else does. What is handed in under that name later lies on the desk again, but gets a reader only after `go-on`.
 
 **The desk clears itself.** It holds what is still true and what you can do something about. What is over goes without a word, and
 `harness desk units --all` still has the latest of every piece. One place decides it for every page: `World.open` and `World.dealt` in
@@ -102,7 +102,7 @@ it back. What is handed in under that name later lies on the desk again, but get
 | A report | Once you were shown it. An agent that rests on it is still named below |
 | What is ready | Once it is on the main line, once you have taken it, or once you have stopped the piece by name |
 | A question, a "stuck", a "don't" | Once you answer it, it is taken back, or the piece is on the main line. A "don't" about the hand-in itself stays |
-| What a program has said | Once its question has another answer: a reader has begun, the thread goes on, a newer version is live, a machine has switched its account |
+| What a program has said | Once its question has another answer: a reader has begun, the thread goes on, a newer version is live, every machine has switched its account |
 
 Nothing goes because it is old. In doubt it stays. On 29 December 2026 one desk had 42 open notices and 170 lines, and only seven of the
 notices were still true.
@@ -192,8 +192,8 @@ once** and gets it instead, but for accounts, sign-ins and what only an installa
 
 - **The week of an account,** once 80 % of it is used or it ends within three hours, by the pace of the last hour, and only if
   that is before the next week begins. Machines with the same account say it together. It is said twice at most: once more if
-  it ends within three hours and the first line had said later than that. The line goes with the week, or at once if a machine
-  that it names has switched the account. 80 % alone is too late: on 25 December 2026 a whole week went in nine hours. Its five hours are
+  it ends within three hours and the first line had said later than that. The line goes with the week or with the last machine that
+  has the account. If one that it names has switched, it names those that are left. 80 % alone is too late: on 25 December 2026 a whole week went in nine hours. Its five hours are
   not said, because threads [go on by themselves](#an-empty-account).
   It is there to plan with. The owner switches accounts themselves, so nobody asks them to.
 - **The disk,** as `harness disk` says it, once it is full within five days.

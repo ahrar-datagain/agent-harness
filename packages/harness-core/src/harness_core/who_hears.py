@@ -331,6 +331,14 @@ def above(world: World, lead: Address, writer: Address) -> bool:
     return below
 
 
+def over(world: World, lead: Address, who: Address) -> bool:
+    """Whether this one decides about the pieces of `who`: as a lead above them, or because they lead the whole project."""
+    if above(world, lead, who):
+        return True
+    repos = world.repos.get(_now(world, who))
+    return bool(repos) and whose(world, belongs(world, repos)) == whose(world, lead)
+
+
 def uncertain(world: World, mine: Address, to: Address | None) -> bool:
     """What an older message cannot establish. A later reply must not reverse a possible relationship."""
     known = _known(world)

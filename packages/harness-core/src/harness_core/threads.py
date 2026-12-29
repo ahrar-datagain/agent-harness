@@ -106,13 +106,13 @@ RUNNING: Final = "running"
 REQUESTED: Final = frozenset(("queued", "preparing", "starting"))
 """For reporting, a requested turn has yet to begin. Placement reserves its own room."""
 HANGS: Final = "hangs"
-_HANGS_S: Final = 3600
+HANGS_S: Final = 3600
 
 
-def stands(state: str, last: float, now: float) -> str:
-    """The same state, or that the thread hangs: its turn was asked for and has not begun in an hour. Nobody reads anything there. On 27
-    December 2026 one began to hang, and in 36 hours other agents wrote it 38 messages."""
-    return HANGS if state in REQUESTED and now - last > _HANGS_S else state
+def stands(state: str, asked: float, now: float) -> str:
+    """The same state, or that the thread hangs: its turn was `asked` for and has not begun in an hour. Nobody reads anything there. On 27
+    December 2026 one began to hang, and in 36 hours other agents wrote it 38 messages. None of them is a sign of life."""
+    return HANGS if state in REQUESTED and now - asked > HANGS_S else state
 
 
 def _which(of: str) -> str:
@@ -442,7 +442,11 @@ def over(names: Collection[str]) -> set[str]:
         shut = {name for (name,) in db.execute(_SHUT, (asked,))}
         rows = db.execute(_NAMED, (asked,)).fetchall()
     some = [_thread(row, json.loads(row[4] or "[null, null, null, null]")) for row in rows]  # fmt: skip
-    hang = {one.id for one in some if stands(one.state, one.last, time.time()) == HANGS}
+    hang = {
+        one.id
+        for one in some
+        if stands(one.state, one.began or one.last, time.time()) == HANGS
+    }
     stopped = {name for name, rest in rests(names).items() if rest.at}
     rest = {one.id for one in put_to_rest(shut) if not one.finished}
     return shut - rest | stopped | hang
