@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_core import colophon_tickets, files, leak, paths, pieces, threads, work
-from harness_core.errors import HarnessError, render
+from harness_core.errors import HarnessError, render, store_unavailable
 
 type Said = tuple[pieces.Row, list[str]]
 
@@ -47,6 +47,8 @@ def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
         why = f"It didn't work: {render(exc)}"
     elif files.busy(exc):
         why = "Somebody else is writing there right now, and it took too long. The same command works in a moment."
+    elif store_unavailable(exc):
+        why = "The local store is unavailable. Check access to the database file and its folder, then try again."
     else:
         at = [one for one in traceback.extract_tb(exc.__traceback__) if "harness_" in one.filename]
         where = f" in {Path(at[-1].filename).name}:{at[-1].lineno}" if at else ""
