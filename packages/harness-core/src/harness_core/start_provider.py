@@ -102,8 +102,8 @@ def fixed(call: Row) -> bool:
         or task.lstrip().startswith("[reading ")
         or re.search(r"(?im)^\s*provider reason:[ \t]*\S", task)
         or re.search(
-            r"(?i)\b(?:user|owner) (?:explicitly )?(?:chose|requested|asked for|requires) (?:claude|codex|gemini)\b",
-            title + " " + task,
+            r"(?im)^(?:the )?(?:user|owner) (?:explicitly )?(?:chose|requested|asked for|requires) (?:claude|codex|gemini)(?: only| for this (?:task|thread|helper))?[.! ]*$",
+            title + "\n" + task,
         )
     )
 

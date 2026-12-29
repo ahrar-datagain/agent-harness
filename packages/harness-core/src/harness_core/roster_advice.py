@@ -507,17 +507,13 @@ class Advice:
         order: Report = self.policy.orders[kind].copy()
         wish = start_provider.read(paths.resolve(), self.catalog.now.timestamp())
         warnings = [wish.warning] if wish.warning else []
-        provider = wish.at(Path.cwd())
+        provider = "" if kind in ("review", "evaluate") else wish.at(Path.cwd())
+        ready: set[str] = set()
         reserved: tuple[str, ...] = ()
         if provider:
             from harness_core import goes_on
 
-            if kind not in ("review", "evaluate"):
-                reserved = goes_on.reserved_for_readers()
-            lines = sorted(
-                order["lines"], key=lambda line: line.partition("/")[0] != provider
-            )
-            order.update(lines=lines, owner_ruling=True, source="starts.toml")
+            reserved = goes_on.reserved_for_readers()
         try:
             evidence = selection.stops()
         except HarnessError as exc:
@@ -593,17 +589,32 @@ class Advice:
                 if prior["tested_effort"] != result["applied_effort"]:
                     flags.append("effort_mismatch")
                 entry["priors"].append(prior | {"stale": flags})
-            if provider and (
-                instance in reserved or not self.available(instance, result)
-            ):
-                entry["reason"] = "unavailable"
+            if instance in reserved:
+                entry["reason"] = "reserved_for_readers"
                 continue
+            if provider and self.available(instance, result):
+                ready.add(selector)
             entry["eligible"] = entry["capacity"] != "exhausted"
             entry["reason"] = "eligible" if entry["eligible"] else "exhausted"
-            if entry["eligible"] and target is None:
-                recommended = selector
-                target = result["target"]
+        if ready:
+
+            def rank(entry: Report) -> tuple[bool, bool]:
+                return entry["selector"] not in ready, entry[
+                    "providerInstanceId"
+                ] != provider
+
+            candidates.sort(key=rank)
+            order.update(
+                lines=[e["selector"] for e in candidates],
+                owner_ruling=True,
+                source="starts.toml",
+            )
+        for entry in candidates:
+            if entry["eligible"]:
+                recommended = entry["selector"]
+                target = entry["target"]
                 entry["reason"] = "first_eligible"
+                break
         if order["review_due"]:
             warnings.append("Preference order is due for review.")
         if kind in {"review", "evaluate"}:
