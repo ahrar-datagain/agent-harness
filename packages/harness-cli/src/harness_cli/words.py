@@ -1,5 +1,3 @@
-"""`harness desk open` and `harness desk note`: what the owner has said, and what became of it."""
-
 import argparse
 import re
 from collections.abc import Callable, Mapping
@@ -11,7 +9,7 @@ from harness_core.threads import Address
 
 type Said = tuple[dict[str, Any], list[str]]
 
-_GIVEN: Final = re.compile(r"\b(?:given|gave|handed|passed|sent|went|goes) (?:\w+ ){0,3}to\b", re.I)  # fmt: skip
+_GIVEN: Final = re.compile(r"\b(?:given|gave|handed|passed|sent|went|goes) (?:\w+ ){0,3}to\b", re.I)
 
 _OPEN = """\
 For "what is open?" in any thread of the project: what waits for the owner comes first. Tell them the list in plain words.
@@ -48,9 +46,7 @@ def _open(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
     if opts.words:
         rows = _tried(lambda: words.earlier(state, me, opts.words))
         out = [f"{name}  {when} {begins!r}" for name, when, begins in rows]
-        return {"ok": True, "words": rows}, out or [
-            "The owner has typed no requests in this thread."
-        ]
+        return {"ok": True, "words": rows}, out or ["The owner has typed no requests in this thread."]
     found = words.listing(state, me, Path.cwd(), now)
     names, texts = found["names"], found["texts"]
 
@@ -59,10 +55,7 @@ def _open(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
     answer = {
         **{"ok": True, "project": found["project"]},
-        "matters": [
-            {**one._asdict(), "words": [*map(word, one.words)]}
-            for one in found["matters"]
-        ],
+        "matters": [{**one._asdict(), "words": [*map(word, one.words)]} for one in found["matters"]],
         "without_a_note": [*map(word, found["bare"])],
         **{"elsewhere": found["elsewhere"], "unread": found["unread"]},
         "given": found["given"],
@@ -92,14 +85,16 @@ def _note(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
     answer["left"] = left
     if matter and matter.state == words.UNSEEN:
         ends = f'harness desk note --matter {matter.id} --seen "what was seen, where people use it, and when"'
-        out = [f"Matter {matter.id}, finished, not seen yet, so it stays open: {matter.title}. This ends it: `{ends}`"]  # fmt: skip
+        out = [f"Matter {matter.id}, finished, not seen yet, so it stays open: {matter.title}. This ends it: `{ends}`"]
         answer["next"] = ends
     if matter and opts.seen and matter.state == words.DONE:
-        out.append(f'The owner now reads that this is done. If a part of it is still to come: `harness desk note --matter {matter.id} --state working --said "what is missing, and when it comes"`.')  # fmt: skip
+        out.append(
+            f'The owner now reads that this is done. If a part of it is still to come: `harness desk note --matter {matter.id} --state working --said "what is missing, and when it comes"`.'
+        )
     if matter and opts.to:
-        out.append("`harness desk open` says when they have begun. If not after 15 minutes, you read it on your desk.")  # fmt: skip
+        out.append("`harness desk open` says when they have begun. If not after 15 minutes, you read it on your desk.")
     elif matter and matter.state == words.WORKING and _GIVEN.search(opts.said):
-        out.append(f"Nobody checks that sentence. This says whether they have begun: `harness desk note --matter {matter.id} --to THREAD`")  # fmt: skip
+        out.append(f"Nobody checks that sentence. This says whether they have begun: `harness desk note --matter {matter.id} --to THREAD`")
     if left:
         out.append(f"Still without a note: {', '.join(left[:10])}")
     return {"ok": True, **answer}, out

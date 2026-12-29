@@ -1,5 +1,3 @@
-"""To whom a matter of the owner was given, and whether they have begun: with a turn of their own after it, not with a message."""
-
 import json
 import re
 import sqlite3
@@ -14,9 +12,7 @@ from harness_core.threads import Address
 
 LATE_S: Final = 900
 BUSY: Final = -1.0
-"""Already at work when it was given. A real start can have the same timestamp as the note."""
 _BEFORE_S: Final = 600
-"""A note comes a little after the message, and the turn can have begun in between."""
 BY: Final = desk.NOTICED + "given:"
 _LINK: Final = re.compile("t3-thread:" + r"//v2/([^/\s)]+)/([^\s)]+)")
 _READ: Final = """
@@ -33,13 +29,11 @@ class Given(NamedTuple):
     at: float
     who: str
     began: float
-    """`BUSY`, or when a turn really began. Zero if none has begun."""
     title: str
     why: str = ""
     unsure: bool = False
 
     def reminder(self, world: desk.World) -> tuple[Address, str, float]:
-        """The same note follows the giver. Giving the matter again sets a different deadline."""
         unit = f"given to {self.called}, matter {self.matter}"
         return world.now((world.here, self.who)), unit, self.at + LATE_S
 
@@ -48,35 +42,32 @@ def _before(world: desk.World) -> dict[tuple[Address, str, float], str]:
     return {
         (world.now(line.lead), line.unit, line.at): line.text
         for line in world.lines
-        if line.sender[0] == world.here
-        and line.sender[1].startswith(BY)
-        and world.mark(line.key).over < line.at
+        if line.sender[0] == world.here and line.sender[1].startswith(BY) and world.mark(line.key).over < line.at
     }
 
 
 def works(world: desk.World, who: Address) -> bool:
-    """Whether it is in a turn. Whoever waits for a person reads nothing before the answer."""
     return world.states.get(who, world.rested.get(who)) in desk.WORKS - {threads.WAITS}
 
 
 def _why(world: desk.World, who: Address, clock: Clock) -> str:
-    since = "" if who_hears.takes_work(world, who) or who not in world.titles else f", since {clock(world.titles[who][1])}"  # fmt: skip
+    since = "" if who_hears.takes_work(world, who) or who not in world.titles else f", since {clock(world.titles[who][1])}"
     return who_hears.reach(world, who).why + since
 
 
-def _others(world: desk.World, name: str, clock: Clock, but: Address | None = None, candidates: Collection[Address] | None = None) -> tuple[list[Address], str]:  # fmt: skip
-    """Who of this name can take it, and a sentence that names them."""
+def _others(world: desk.World, name: str, clock: Clock, but: Address | None = None, candidates: Collection[Address] | None = None) -> tuple[list[Address], str]:
     name = name.casefold()
     if candidates is None:
-        candidates = [who for who, (title, _) in world.titles.items() if name in (title.casefold(), desk.unit_of(title).casefold())]  # fmt: skip
-    found = [who for who in candidates if who != but and who not in world.moves and who_hears.takes_work(world, who)]  # fmt: skip
-    each = (f"`{who[1]}` on {world.told.get(who[0], ('another machine', 0))[0]} ({threads.one_line(world.titles[who][0], 70)}: {_why(world, who, clock)})" for who in found)  # fmt: skip
+        candidates = [who for who, (title, _) in world.titles.items() if name in (title.casefold(), desk.unit_of(title).casefold())]
+    found = [who for who in candidates if who != but and who not in world.moves and who_hears.takes_work(world, who)]
+    each = (
+        f"`{who[1]}` on {world.told.get(who[0], ('another machine', 0))[0]} ({threads.one_line(world.titles[who][0], 70)}: {_why(world, who, clock)})"
+        for who in found
+    )
     return found, f" Of the same name: {'; '.join(each)}." if found else ""
 
 
 def _address(world: desk.World, name: str) -> Address | None:
-    """Resolve moves before looking locally. T3 IDs can themselves contain percent escapes. `rested` has the threads that T3
-    closed by itself, without their titles."""
     if hit := _LINK.search(name):
         raw = hit[2]
         who = hit[1], raw if ":" in raw else unquote(raw)
@@ -90,18 +81,14 @@ def _address(world: desk.World, name: str) -> Address | None:
     return threads.follow(world.moves, who) if who else None
 
 
-def find(world: desk.World, name: str, closed: Callable[[str], str], clock: Clock, *, now: float | None = None) -> tuple[Address, str]:  # fmt: skip
-    """The thread with this name, ID or link. `closed` says what one of this machine was called that is closed by now. A name is
-    looked up in the same threads that T3 closed lately as in the shared list, also in new ones with that name."""
+def find(world: desk.World, name: str, closed: Callable[[str], str], clock: Clock, *, now: float | None = None) -> tuple[Address, str]:
     if now is not None:
         target = _address(world, name)
         local = [name] if not target else [target[1]] if target[0] == world.here else []
         if not who_hears.fresh(world, also=local, since=now - handed.KEPT_S):
-            raise words.Refused(
-                f"Cannot check who can take it: {world.machines[world.here]}. Nothing was written."
-            )
+            raise words.Refused(f"Cannot check who can take it: {world.machines[world.here]}. Nothing was written.")
     if who := _address(world, name):
-        called = desk.unit_of(world.titles[who][0] if who in world.titles else closed(who[1]) if who[0] == world.here else "")  # fmt: skip
+        called = desk.unit_of(world.titles[who][0] if who in world.titles else closed(who[1]) if who[0] == world.here else "")
         if who_hears.takes_work(world, who):
             return who, called or who[1]
         why = f"{called or 'That thread'} can't take it. {_why(world, who, clock)}."
@@ -111,15 +98,10 @@ def find(world: desk.World, name: str, closed: Callable[[str], str], clock: Cloc
         if len(found) == 1:
             return found[0], desk.unit_of(world.titles[found[0]][0])
         why = f"{len(found) or 'No open'} threads that can take it are called {name}."
-    raise words.Refused(f"{why}{others} Nothing was written. Name the one that has it now with `--to ID`.")  # fmt: skip
+    raise words.Refused(f"{why}{others} Nothing was written. Name the one that has it now with `--to ID`.")
 
 
-def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tuple[list[Given], list[tuple[int, float, float, float]]]:  # fmt: skip
-    """Where a thread is now is asked twice. A writer that came here may be at rest before the first list, and a fresh look can
-    show one more move. A thread of this machine can have begun and closed between two looks, so its turns are read by
-    themselves. One that was at work when the matter was given can have read it between two steps, and nobody can see that from
-    here. A beginning that was seen counts, even if T3 can't say who closed the thread. And the list can be older than the end
-    of that turn."""
+def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tuple[list[Given], list[tuple[int, float, float, float]]]:
     raw = db.execute(_READ).fetchall()
     local: set[str] = set()
     for _, machine, thread, _, _, _, started, _ in raw:
@@ -127,11 +109,9 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
             to = threads.follow(world.moves, (machine, thread))
             if to[0] == world.here:
                 local.add(to[1])
-    if local and (
-        not world.fresh or any((world.here, name) not in world.titles for name in local)
-    ):
+    if local and (not world.fresh or any((world.here, name) not in world.titles for name in local)):
         who_hears.fresh(world, also=local)
-    rows = [Given(id_, threads.follow(world.moves, (machine, thread)), *rest) for id_, machine, thread, *rest in raw]  # fmt: skip
+    rows = [Given(id_, threads.follow(world.moves, (machine, thread)), *rest) for id_, machine, thread, *rest in raw]
     here = {one.to[1] for one in rows if one.to[0] == world.here and one.began <= 0}
     began: dict[Address, float] = {}
     if here:
@@ -155,18 +135,14 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
         elif silent:
             why, unsure = _UNSEEN + silent, True
         elif busy and works(world, one.to):
-            since, why = BUSY, f"is at work{f', in a turn since {clock(last)}' if last else ''}"  # fmt: skip
-        elif busy and (state in (None, threads.WAITS) or state == "completed" and world.titles.get(one.to, ("", 0))[1] > one.at):  # fmt: skip
+            since, why = BUSY, f"is at work{f', in a turn since {clock(last)}' if last else ''}"
+        elif busy and (state in (None, threads.WAITS) or state == "completed" and world.titles.get(one.to, ("", 0))[1] > one.at):
             since, why = BUSY, "was at work then"
         elif last is None and one.to[0] != world.here:
-            why = (
-                "the harness over there is older"
-                if state
-                else "it is no longer listed there"
-            )
+            why = "the harness over there is older" if state else "it is no longer listed there"
             why, unsure = _UNSEEN + why, True
         else:
-            why = _why(world, one.to, clock) if state else "It was closed since, and nobody has seen it begin"  # fmt: skip
+            why = _why(world, one.to, clock) if state else "It was closed since, and nobody has seen it begin"
         if unsure:
             if previous is None:
                 previous = _before(world)
@@ -180,14 +156,11 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
 
 def said(one: Given, clock: Clock) -> str:
     if one.began:
-        return f"{one.called} has it{f', begun at {clock(one.began)}' if one.began != BUSY else f' since {clock(one.at)} and {one.why}'}."  # fmt: skip
-    return f"Given to {one.called}{' at' if one.unsure else ', not begun since'} {clock(one.at)}. {one.why}."  # fmt: skip
+        return f"{one.called} has it{f', begun at {clock(one.began)}' if one.began != BUSY else f' since {clock(one.at)} and {one.why}'}."
+    return f"Given to {one.called}{' at' if one.unsure else ', not begun since'} {clock(one.at)}. {one.why}."
 
 
-def tell(state: Path, world: desk.World, its: Sequence[Given], now: float, clock: Clock) -> float:  # fmt: skip
-    """One line on the desk of whoever gave it, until they have begun. When somebody has to look again. A machine that is well
-    can leave out the beginning or the whole thread, and only a new list can say more. One that is silent or has trouble is
-    asked again."""
+def tell(state: Path, world: desk.World, its: Sequence[Given], now: float, clock: Clock) -> float:
     from harness_core import stopped
 
     lines = defaultdict[Address, dict[str, tuple[str, float]]](dict)
@@ -207,7 +180,7 @@ def tell(state: Path, world: desk.World, its: Sequence[Given], now: float, clock
                 if old := before.get((lead, unit, at)):
                     lines[lead][unit] = old, at
                 continue
-            others = _others(world, one.called, clock, one.to, names[one.called.casefold()])[1]  # fmt: skip
+            others = _others(world, one.called, clock, one.to, names[one.called.casefold()])[1]
             lines[lead][unit] = (
                 f"Matter {one.matter}, {one.title}. {said(one, clock)}{others}",
                 at,

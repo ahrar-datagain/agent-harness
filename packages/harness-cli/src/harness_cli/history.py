@@ -24,16 +24,14 @@ _HINTS = {
     'as "06:00") and readers (a list of claude, codex, antigravity, shell or any). See docs/history.md.',
     "history_not_for_caller": "This text is not given to this caller, because it can hold private data. Only its owner changes that, "
     "with readers in history.toml. Ask your user what you need to know.",
-    "no_scheduler": "The nightly run needs systemd for this user, and it did not answer. With another scheduler call "
-    "`harness history write` once a night.",
+    "no_scheduler": "The nightly run needs systemd for this user, and it did not answer. With another scheduler call `harness history write` once a night.",
     "history_not_installed": "The timer calls the installed harness, so set it up with it: ~/.local/bin/harness history nightly --apply",
     "history_unit_foreign": "A file with the name of our timer or its service was not written by this command. Look at it first.",
     "history_timer_on": "The timer could not be switched off, or nobody could say whether it is. Its files are still there. "
     "Look at it: systemctl --user status harness-history.timer",
     "history_run_at_work": "The timer is off, and its files are still there, because a run is at work. Wait for its end, or stop it "
     "with systemctl --user stop harness-history.service. Then remove again.",
-    "history_zone_changed": "The text already written ends its days in another time zone. Set time_zone back, or choose a "
-    "new dir and write it again.",
+    "history_zone_changed": "The text already written ends its days in another time zone. Set time_zone back, or choose a new dir and write it again.",
     "history_dir_not_empty": "The folder of the text holds other things, or a text by an earlier version. Choose a new or an empty "
     "one with dir in history.toml. Nothing was changed.",
     "history_form_changed": "This text has the form of another version of the harness. Nothing was changed. Use that version, or "
@@ -58,7 +56,6 @@ _HINTS = {
     "state_lock_busy": "Another history run is at work.",
     "history_paused": "Somebody holds the room of this machine, for example a release. The nightly run tries it again.",
 }
-# The usual exit status for "try again later".
 _AGAIN = 75
 _LATER = ("history_changing", "history_first_run", "history_paused")
 _SNIPPET = 220
@@ -70,9 +67,7 @@ def _day(text: str) -> date:
     try:
         return date.fromisoformat(text)
     except ValueError:
-        raise argparse.ArgumentTypeError(
-            "use a number of days such as 30d, or a date such as 2026-01-31"
-        ) from None
+        raise argparse.ArgumentTypeError("use a number of days such as 30d, or a date such as 2026-01-31") from None
 
 
 def _positive(text: str) -> int:
@@ -88,9 +83,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         allow_abbrev=False,
     )
     actions = parser.add_subparsers(dest="action", required=True)
-    write = actions.add_parser(
-        "write", help="bring the text up to date", allow_abbrev=False
-    )
+    write = actions.add_parser("write", help="bring the text up to date", allow_abbrev=False)
     write.add_argument(
         "--new-secrets",
         action="store_true",
@@ -104,8 +97,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     find = actions.add_parser(
         "find",
         help="find messages that hold every given word",
-        description="What was said, word for word, by whom and when. What a project knows or has decided is in its "
-        "notes: harness memory find.",
+        description="What was said, word for word, by whom and when. What a project knows or has decided is in its notes: harness memory find.",
         allow_abbrev=False,
     )
     find.add_argument("words", nargs="*", metavar="WORD", help='quote a "whole phrase"')
@@ -117,21 +109,11 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     find.add_argument("--since", type=_day, metavar="DAY")
     find.add_argument("--project", metavar="NAME")
     find.add_argument("--limit", type=_positive, default=20)
-    status = actions.add_parser(
-        "status", help="show the folder, the days it covers and the last run"
-    )
-    forget = actions.add_parser(
-        "forget", help="remove the text of conversations for good", allow_abbrev=False
-    )
-    forget.add_argument(
-        "threads", nargs="+", metavar="THREAD", help="a thread or session id, or a link"
-    )
-    forget.add_argument(
-        "--apply", action="store_true", help="remove it; without this, only list"
-    )
-    nightly = actions.add_parser(
-        "nightly", help="show the timer of the nightly run", allow_abbrev=False
-    )
+    status = actions.add_parser("status", help="show the folder, the days it covers and the last run")
+    forget = actions.add_parser("forget", help="remove the text of conversations for good", allow_abbrev=False)
+    forget.add_argument("threads", nargs="+", metavar="THREAD", help="a thread or session id, or a link")
+    forget.add_argument("--apply", action="store_true", help="remove it; without this, only list")
+    nightly = actions.add_parser("nightly", help="show the timer of the nightly run", allow_abbrev=False)
     how = nightly.add_mutually_exclusive_group()
     how.add_argument("--apply", action="store_true", help="write it and switch on")
     how.add_argument("--remove", action="store_true", help="switch off and remove")
@@ -154,7 +136,6 @@ def _snippet(text: str, words: Sequence[str], most: int = _SNIPPET) -> str:
 
 @contextmanager
 def _stopping() -> Generator[Callable[[], bool]]:
-    """A request to stop ends the run between two steps. A second one ends it at once."""
     asked: list[int] = []
 
     def ask(number: int, _: object) -> None:
@@ -175,7 +156,6 @@ def _homes() -> Homes:
 
 
 def _unread(unread: Mapping[str, int], most: int | None = None) -> list[str]:
-    """The sources with entries that could not be read, one line each."""
     lines = [f"  {n} in {name}" for name, n in sorted(unread.items())]
     if most is not None and len(lines) > most:
         lines[most:] = [f"  and {len(lines) - most} more: harness history status"]
@@ -204,17 +184,13 @@ def _write(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(asdict(report)))
         return 1 if report.damaged else 0
-    print(
-        f"{report.sources} threads and sessions. {report.read} had changed and were read, {report.written} files written."
-    )
+    print(f"{report.sources} threads and sessions. {report.read} had changed and were read, {report.written} files written.")
     if report.gone:
         print(f"{report.gone} are no more. Their text stays.")
     if report.alone:
         print(f"{report.alone} were run by T3, which has no thread for them: left out.")
     if report.learned:
-        print(
-            f"{report.learned} secrets were named for the first time, and stood in {report.cleaned} older files."
-        )
+        print(f"{report.learned} secrets were named for the first time, and stood in {report.cleaned} older files.")
     if report.stopped:
         print("Stopped as asked. The next run goes on.")
     for text in _unread(report.unread, 5):
@@ -233,10 +209,7 @@ def _find(args: argparse.Namespace) -> int:
         limit=args.limit,
     )
     if args.json:
-        hits = [
-            {**hit._asdict(), "path": str(hit.path) if hit.path else None}
-            for hit in page.hits
-        ]
+        hits = [{**hit._asdict(), "path": str(hit.path) if hit.path else None} for hit in page.hits]
         found = {
             "note": history_find.CONTENT_NOTE,
             "good": page.good,
@@ -256,24 +229,18 @@ def _find(args: argparse.Namespace) -> int:
         on = f" on {hit.machine}" if hit.machine else ""
         print(f"  {at}thread {hit.thread}{on}")
         if hit.unread:
-            print(
-                f"  {hit.unread} entries of this source could not be read. A later word can be among them."
-            )
+            print(f"  {hit.unread} entries of this source could not be read. A later word can be among them.")
     print()
     if page.more:
         print("There are more. Add a word, --since, --project or --owner, or --limit.")
     elif not page.hits:
-        print(
-            "Nothing found. That does not prove that nothing was said. What a project knows or has decided: harness memory find."
-        )
+        print("Nothing found. That does not prove that nothing was said. What a project knows or has decided: harness memory find.")
     if page.asked:
         print("\n".join(page.asked))
         return 0
     print(_night(page.good))
     if page.updating:
-        print(
-            "The text is being written at this moment, so some of it is newer than the rest. Ask again later."
-        )
+        print("The text is being written at this moment, so some of it is newer than the rest. Ask again later.")
     for text in _unread(page.unread, 5):
         print(text)
     return 0
@@ -312,15 +279,9 @@ def _forget(args: argparse.Namespace) -> int:
     going = history.forget(args.threads, apply=args.apply)
     files, days = len(going.files), len({path.parent for path in going.files})
     if args.apply:
-        print(
-            f"Removed {files} files on {days} days. These conversations are never written again. T3, Codex and Claude still "
-            "have what they had."
-        )
+        print(f"Removed {files} files on {days} days. These conversations are never written again. T3, Codex and Claude still have what they had.")
         return 0
-    print(
-        f"{len(going.names)} conversations with {files} files on {days} days would go for good, with their helpers. "
-        "Add --apply to do it."
-    )
+    print(f"{len(going.names)} conversations with {files} files on {days} days would go for good, with their helpers. Add --apply to do it.")
     for name in going.names:
         print(f"  {name}")
     if going.beside:
@@ -339,9 +300,7 @@ def _nightly(args: argparse.Namespace) -> int:
         print("The nightly run is set. See it with: systemctl --user list-timers")
     else:
         print(history_night.shown())
-        print(
-            "Nothing was changed. Add --apply to write these files and switch the timer on."
-        )
+        print("Nothing was changed. Add --apply to write these files and switch the timer on.")
     return 0
 
 

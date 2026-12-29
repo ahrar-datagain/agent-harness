@@ -29,9 +29,7 @@ def invalid(_: str) -> None:
 
 
 def load(data: bytes) -> dict[str, Any]:
-    return obj(
-        json.loads(data.decode(), object_pairs_hook=unique, parse_constant=invalid)
-    )
+    return obj(json.loads(data.decode(), object_pairs_hook=unique, parse_constant=invalid))
 
 
 def obj(value: Any, keys: str | None = None) -> dict[str, Any]:
@@ -47,10 +45,7 @@ def label(value: Any) -> str:
 
 
 def num(value: Any, *, positive: bool = False, integer: bool = False) -> int | float:
-    require(
-        type(value) is int
-        or (not integer and type(value) is float and math.isfinite(value))
-    )
+    require(type(value) is int or (not integer and type(value) is float and math.isfinite(value)))
     require(value > 0 if positive else value >= 0)
     return value
 
@@ -163,9 +158,7 @@ def analyze(policy: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
     return dict(rows=rows, failed=failed, gaps=gaps)
 
 
-def compare(
-    policy: dict[str, Any], run: dict[str, Any], before: dict[str, Any] | None
-) -> dict[str, Any]:
+def compare(policy: dict[str, Any], run: dict[str, Any], before: dict[str, Any] | None) -> dict[str, Any]:
     result = analyze(policy, run)
     if before is None:
         return result
@@ -197,13 +190,7 @@ def digest(data: bytes) -> str:
 def emit(action: Any) -> int:
     try:
         report = action()
-        status = (
-            "failed"
-            if report["failed"]
-            else "incomplete"
-            if report["gaps"]
-            else "within_policy"
-        )
+        status = "failed" if report["failed"] else "incomplete" if report["gaps"] else "within_policy"
         print(json.dumps({**report, "status": status}, sort_keys=True, allow_nan=False))
         return 1 if report["failed"] else 3 if report["gaps"] else 0
     except (
@@ -225,9 +212,7 @@ def emit(action: Any) -> int:
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(
-        description="Check one observed workflow against independent case shapes and call budgets."
-    )
+    parser = argparse.ArgumentParser(description="Check one observed workflow against independent case shapes and call budgets.")
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--before", type=Path)
     args = parser.parse_args()

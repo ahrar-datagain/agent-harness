@@ -1,5 +1,3 @@
-"""Standalone pytest hooks. This module runs in the project's interpreter, and what the tests start doesn't get it."""
-
 import json
 import os
 from typing import Any
@@ -29,8 +27,6 @@ def pytest_sessionstart(session: Any) -> None:
 
 
 def pytest_collectstart(collector: Any) -> None:
-    """Pytest can come to a folder once for each file that was named, before it collects the first module. Each time is a
-    step."""
     path = getattr(collector, "path", None)
     if path:
         _send(

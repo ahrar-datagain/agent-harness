@@ -20,13 +20,18 @@ _EXAMPLES = """\
 def run(argv: Sequence[str]) -> int:
     from harness_core.numbers import table
 
-    parser = argparse.ArgumentParser(prog="harness numbers", description="`harness numbers`: whether each project gets better, in four numbers, and which version of the harness made one worse.", epilog=_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
-    parser.add_argument("--project", default="", help="only the projects whose name has this in it")  # fmt: skip
+    parser = argparse.ArgumentParser(
+        prog="harness numbers",
+        description="`harness numbers`: whether each project gets better, in four numbers, and which version of the harness made one worse.",
+        epilog=_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--project", default="", help="only the projects whose name has this in it")
     parser.add_argument("--json", action="store_true")
     commands = parser.add_subparsers(dest="what", metavar="COMMAND")
-    count = commands.add_parser("count", help="count the days that are over on this machine")  # fmt: skip
-    count.add_argument("--gives-way", action="store_true", help="for the timer: not while this machine is held")  # fmt: skip
-    commands.add_parser("why", help="what has got worse, since which version, and three examples")  # fmt: skip
+    count = commands.add_parser("count", help="count the days that are over on this machine")
+    count.add_argument("--gives-way", action="store_true", help="for the timer: not while this machine is held")
+    commands.add_parser("why", help="what has got worse, since which version, and three examples")
     did = commands.add_parser("did", help="note what was done because of a number")
     did.add_argument("number", choices=[*table.KINDS])
     did.add_argument("text", metavar="WHAT")
@@ -48,18 +53,17 @@ def _table(config: paths.HarnessPaths, project: str, as_json: bool) -> int:
 
     found = table.data(config)
     if project:
-        found["projects"] = [one for one in found["projects"] if project.casefold() in one["project"].casefold()]  # fmt: skip
-        found["little"] = [one for one in found["little"] if project.casefold() in one.casefold()]  # fmt: skip
-        found["little_began"] = [one for one in found["little_began"] if project.casefold() in one["project"].casefold()]  # fmt: skip
+        found["projects"] = [one for one in found["projects"] if project.casefold() in one["project"].casefold()]
+        found["little"] = [one for one in found["little"] if project.casefold() in one.casefold()]
+        found["little_began"] = [one for one in found["little_began"] if project.casefold() in one["project"].casefold()]
         if not found["projects"] and not found["little"]:
-            print(f"No project here has {screen.name(project)} in its name.", file=sys.stderr)  # fmt: skip
+            print(f"No project here has {screen.name(project)} in its name.", file=sys.stderr)
             return 1
-    print(json.dumps(screen.data(found), ensure_ascii=False) if as_json else table.text(found))  # fmt: skip
+    print(json.dumps(screen.data(found), ensure_ascii=False) if as_json else table.text(found))
     return 0
 
 
 def _count(config: paths.HarnessPaths, gives_way: bool) -> int:
-    """It fails if it has counted nothing: whoever watches the timers hears of that (`late`)."""
     from harness_core import room
     from harness_core.numbers import night
 
@@ -78,7 +82,7 @@ def _why(config: paths.HarnessPaths) -> int:
 
     found = alarm.rings(table.everywhere(config, time.time()))
     if not found:
-        print("Nothing was worse than before on its two newest days, or somebody has done something about it since.")  # fmt: skip
+        print("Nothing was worse than before on its two newest days, or somebody has done something about it since.")
     print("\n\n".join(alarm.why(config, one) for one in found))
     return 0
 
@@ -90,5 +94,5 @@ def _did(config: paths.HarnessPaths, number: str, text: str) -> int:
         print("Say what was done, in at most 200 letters.", file=sys.stderr)
         return 2
     days.did(config, number, what, time.time())
-    print(f"Noted for: {table.KINDS[number].title}. It stays for {table.GOES} more days.")  # fmt: skip
+    print(f"Noted for: {table.KINDS[number].title}. It stays for {table.GOES} more days.")
     return 0

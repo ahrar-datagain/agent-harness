@@ -1,5 +1,3 @@
-"""Open a directory by name under a held parent, preserving the caller's ownership rule."""
-
 import errno
 import os
 import stat
@@ -12,7 +10,6 @@ from typing import Literal
 from harness_core.errors import HarnessError
 
 DIR = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
-# O_PATH alone with O_NOFOLLOW could open a link itself. Keep O_DIRECTORY.
 _SEARCH = DIR | os.O_PATH if sys.platform == "linux" else DIR
 
 
@@ -21,35 +18,20 @@ type Why = Literal["name", "missing", "link", "not_folder", "owner", "error"]
 
 
 class Refused(Exception):
-    """A name the walk down did not open: which one and why, as plain facts.
-
-    The caller puts a refusal into its own words. ``why`` is ``name`` for a
-    step that is not one plain name, ``missing``, ``link``, ``not_folder`` for
-    anything else that is no folder, ``owner``, or ``error`` for any other
-    failure of the system. ``error`` is the system's own error where there
-    was one.
-    """
-
     def __init__(self, name: str, why: Why, error: OSError | None = None) -> None:
         super().__init__(name, why)
         self.name = name
         self.why: Why = why
         self.error = error
         self.depth = 0
-        """How many names it took to get there, the one that failed included. 0: the anchor."""
 
     def plain(self) -> BaseException:
-        """The same refusal in the words `directory` uses for it."""
         if self.error is not None:
             return self.error
-        return HarnessError(
-            "skill_tree_owner" if self.why == "owner" else "skill_tree_path"
-        )
+        return HarnessError("skill_tree_owner" if self.why == "owner" else "skill_tree_path")
 
 
 def open_folder(name: str, *, fd: int | None, owner: Owner, search: bool) -> int:
-    """Open an anchor by path or one plain child of an already open directory. What a name is that didn't open is looked at only
-    then, because the systems differ in the error that a link gives."""
     if "\0" in name or (fd is not None and (name in ("", ".", "..") or "/" in name)):
         raise Refused(name, "name")
     try:
@@ -85,22 +67,11 @@ def steps(
     owner: Owner,
     missing: Literal["raise", "none"],
 ) -> Generator[int | None]:
-    """The one walk down: from an open folder, each name opened below the one before.
-
-    The caller retains ``fd``. Search through ancestors without following a link,
-    checking each owner as requested. Yield a readable directory and close it
-    afterwards. An empty walk lends the original descriptor back unchanged.
-    A name that is not opened raises `Refused`, except
-    that a missing one yields None where the caller asks for that.
-    On Linux a folder that may not be searched shows itself only at the next name. The refusal names the folder all the same.
-    """
     current = fd
     try:
         for depth, name in enumerate(names, 1):
             try:
-                child = open_folder(
-                    name, fd=current, owner=owner, search=depth < len(names)
-                )
+                child = open_folder(name, fd=current, owner=owner, search=depth < len(names))
             except Refused as refusal:
                 if refusal.why == "missing" and missing == "none":
                     if current != fd:
@@ -108,11 +79,7 @@ def steps(
                         os.close(previous)
                     yield None
                     return
-                if (
-                    sys.platform == "linux"
-                    and isinstance(refusal.error, PermissionError)
-                    and not os.access(".", os.X_OK, dir_fd=current, effective_ids=True)
-                ):
+                if sys.platform == "linux" and isinstance(refusal.error, PermissionError) and not os.access(".", os.X_OK, dir_fd=current, effective_ids=True):
                     depth -= 1
                     if depth:
                         denied = names[depth - 1]
@@ -131,12 +98,6 @@ def steps(
 
 @contextmanager
 def below(fd: int, names: Sequence[str], *, owned: bool = False) -> Generator[int]:
-    """Open the folder reached from an open folder by these names, following no link.
-
-    The start is whatever the caller has already made sure of, so nothing is
-    looked up from the root again. ``owned`` holds every name to the rule
-    `directory` uses: the user's or root's. Raises `Refused`.
-    """
     rule: Owner = "user_or_root" if owned else "any"
     with steps(fd, names, owner=rule, missing="raise") as leaf:
         assert leaf is not None
@@ -148,7 +109,6 @@ def key(info: os.stat_result) -> tuple[int, ...]:
 
 
 def children(fd: int) -> Generator[tuple[str, os.stat_result]]:
-    """List names before yielding entries, as a caller may remove them while iterating."""
     for name in os.listdir(fd):
         yield name, os.stat(name, dir_fd=fd, follow_symlinks=False)
 
@@ -161,7 +121,6 @@ def open_path(
     owner: Owner,
     missing: Literal["raise", "none"],
 ) -> int | None:
-    """Register only the terminal with the caller. A supplied base itself must pass the owner rule."""
     try:
         anchor = open_folder(
             "/" if base is None else str(base),
@@ -184,7 +143,6 @@ def open_path(
 
 @contextmanager
 def directory(path: Path, *, owned: bool = False) -> Generator[int]:
-    """Walk down from the root, reporting raw system errors and skill ownership errors."""
     with ExitStack() as stack:
         try:
             leaf = open_path(
