@@ -146,9 +146,7 @@ def text(
             advice = _matching(
                 source, machine, provider, "delegate", config.state, thread
             )
-        rules = rules_source.written(
-            source, rules_source.LEADS, machine, file, rules_source.starting(config)
-        ).strip()
+        rules = rules_source.written(source, rules_source.LEADS, machine, file).strip()
     else:
         raw = host.read(file)
         rules = rules_source.current(config, raw.decode().strip()) if raw else ""

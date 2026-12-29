@@ -267,7 +267,9 @@ def current(config: paths.HarnessPaths | None, text: str) -> str:
     return "\n".join(lines)
 
 
-def written(source: Source, reader: str, machine: str, leads: Path, start: str) -> str:
+def written(
+    source: Source, reader: str, machine: str, leads: Path, start: str = ""
+) -> str:
     """What this provider reads on this machine, or whoever leads. Empty if there is nothing for them."""
     mine = source.matching(reader, machine)
     directs = reader != LEADS and source.matching(LEADS, machine)
