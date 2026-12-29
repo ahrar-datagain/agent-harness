@@ -40,9 +40,9 @@ def _keep(config: paths.HarnessPaths, name: str, new: dict[str, Any]) -> None:
 
 
 def disks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """In the words of `disk`, which knows by when one is full. They hold until another one is, or none is any more."""
+    """In the words of `disk`, which knows by when one is full. They hold until another one is, or none is any more. `which` has
+    only those for which somebody has to act at once. None yet, if one only will be full in a few days."""
     read, kept = disk.read(config), _kept(config, "disk_said.json")
-    # Those for which somebody has to act at once. None yet, if one only will be full in a few days.
     which = sorted(disk.alarm(config, read, now))
     if not (text := disk.line(config, read, now, keep=False)):
         kept = {}
@@ -55,15 +55,15 @@ def disks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def watchers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """How many files one user may have watched. Whoever gets no more finds no pages, or stops with "too many open files"."""
+    """How many files one user may have watched. Whoever gets no more finds no pages, or stops with "too many open files". What
+    ends while this looks, or belongs to somebody else, is passed over. Once it was said, it holds until it is well below, so
+    that it isn't news each time that one goes and comes."""
     if not (file := Path("/proc/sys/fs/inotify/max_user_instances")).exists():
         return
     most, taken, kept = int(file.read_text()), 0, _kept(config, "watchers.json")
     for link in Path("/proc").glob("[0-9]*/fd/*"):
-        # Most end while this looks, or belong to somebody else.
         with suppress(OSError):
             taken += os.readlink(link) == "anon_inode:inotify"
-    # Until it is well below, so that it isn't news each time that one goes and comes.
     much = taken * 100 >= most * (60 if kept else _MUCH)
     _keep(config, "watchers.json", kept := {"since": kept.get("since", now)} if much else {})  # fmt: skip
     if kept:
@@ -71,14 +71,14 @@ def watchers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def instructions(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """An AGENTS.md that is read only in part. Of the machines on which an agent worked on it lately the first by name says so."""
+    """An AGENTS.md that is read only in part. Of the machines on which an agent worked on it lately the first by name says so.
+    Gemini also reads `.agents/rules`, so for it a file that goes on there is whole."""
     here, all_ = threads.machine(), said(config)
     with neighbours.opened(config.state) as db:
         names = dict[str, str](db.execute("SELECT id, name FROM machines").fetchall() if db else ())  # fmt: skip
     for main in shared.repositories(config).values():
         file = main / "AGENTS.md"
         size = file.stat().st_size if file.is_file() else 0
-        # Gemini also reads what stands there, so a file that goes on there is whole.
         goes_on = any((main / ".agents/rules").glob("*.md"))
         lack = [f"{name} reads only its first {most:,} bytes" for name, most in _READS.items() if size > most and not (goes_on and name == "Gemini")]  # fmt: skip
         if not lack:

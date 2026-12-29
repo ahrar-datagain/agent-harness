@@ -38,15 +38,16 @@ class Hit(NamedTuple):
     who: str
     text: str
     line: int
-    # None for what the owner has typed: that comes from the lists of all machines, and not from a file of the text.
     path: Path | None
+    """None for what the owner has typed: that comes from the lists of all machines."""
     where: str
     thread: str
-    # How many entries of this source could not be read. A later word can be among them.
     unread: int = 0
-    # For a word of the owner: the sentence that it answers, and on which other machine it was typed.
+    """How many entries of this source couldn't be read. A later word can be among them."""
     before: str = ""
+    """For a word of the owner: the sentence that it answers."""
     machine: str = ""
+    """For a word of the owner: on which other machine it was typed."""
 
 
 class Page(NamedTuple):
@@ -57,10 +58,10 @@ class Page(NamedTuple):
     more: bool
     good: str | None = None
     unread: Mapping[str, int] = MappingProxyType({})
-    # Whether a run was writing meanwhile. Then some of it is newer than the rest, and what is new can have gaps not told yet.
     updating: bool = False
-    # For words of the owner: how far the answer goes on each machine, in words for a person.
+    """A run was writing meanwhile, so some of it is newer, and what is new can have gaps not told yet."""
     asked: Sequence[str] = ()
+    """For words of the owner: how far the answer goes on each machine, in words for a person."""
 
 
 def _fold(text: str) -> str:
@@ -75,8 +76,8 @@ def _flat(text: str) -> str:
     return " ".join(_fold(text).split())
 
 
-# Every sign beyond the plain ones of which `_fold` makes a plain letter or sign. A test goes through all there are.
 _BECOME_PLAIN: Final = "ßẞİŉſẚ\u037e\u1fef\u212aﬀﬁﬂﬃﬄﬅﬆ"
+"""Every sign beyond the plain ones of which `_fold` makes a plain letter or sign."""
 _PLAIN: Final = re.compile(r"[\x20-\x7e]+")
 _BLANK: Final = r"[\s\x1c-\x1f]+"
 """All that `_flat` makes one blank of."""
@@ -89,7 +90,7 @@ def candidates(root: Path, files: Sequence[Path], terms: Sequence[str]) -> Itera
 
     A file has the words as they were said. So ripgrep looks through all files for the longest plain part of a term, a whole
     phrase if it is one, in any case and with any blanks, and for the few signs that a plain letter can come from. Terms
-    without a plain part are looked for here."""
+    without a plain part are looked for here. One can be forgotten at this moment."""
     parts = [max(map(str.strip, _PLAIN.findall(term)), key=len, default="") for term in terms]  # fmt: skip
     rg = shutil.which("rg")
     left: set[str] | None = None
@@ -115,7 +116,6 @@ def candidates(root: Path, files: Sequence[Path], terms: Sequence[str]) -> Itera
         return
     longest = max(_flat(" ".join(terms)).split(), key=len, default="")
     for path in files:
-        # One can be forgotten at this moment.
         with suppress(FileNotFoundError):
             text = longest and _fold(bytes_of(path).decode("utf-8", "replace"))
             if longest in text:
@@ -145,7 +145,8 @@ def find(
 
 
 def _typed(look_for: _Search) -> Page:
-    """What the owner has typed, from the lists of all machines. As long as this one has no list, the text stands for it."""
+    """What the owner has typed, from the lists of all machines. As long as this one has no list, the text stands for it. A
+    thread that has moved can have the same word on both machines."""
     from harness_core import shared_words
 
     config = look_for.config
@@ -167,7 +168,6 @@ def _typed(look_for: _Search) -> Page:
         where = f"{row.project} / {row.title}"
         flat = _flat(row.text)
         same = row.at[:19], flat, row.before
-        # A thread that has moved can have the same word on both machines.
         if (
             same in seen
             or look_for.project not in _flat(where)
@@ -194,9 +194,12 @@ class _Search(NamedTuple):
     since: date | None
 
     def page(self, state: State, known: Known) -> Page:
+        """A file can be forgotten at any moment, or by a command that ended early, and is left out then. A damaged one is still
+        text, so its place is named. The newest comes first by the moment and not by the clock, which has an hour twice when it
+        is set back. Only what is left after the hiding is a hit and is counted: whoever looks for a secret doesn't learn that
+        it still stands somewhere."""
         config, redact, since = self.config, Redactor(known), self.since
         text = Days(config.root, config.zone)
-        # A command to forget that ended early leaves files to the next run.
         files = [
             path
             for key, days in text.walk().items()
@@ -214,13 +217,10 @@ class _Search(NamedTuple):
                 try:
                     doc = text.read(path)
                 except FileNotFoundError:
-                    # Forgotten at this moment.
                     continue
                 except Damaged:
-                    # A damaged file is still text: say where it is instead of leaving it out.
                     with suppress(FileNotFoundError):
                         raw = bytes_of(path).decode("utf-8", "replace")
-                        # As with every hit below, only what is left after the hiding counts.
                         if self._in(redact(raw)):
                             of_day.append((0.0, path, None, None))
                     continue
@@ -241,11 +241,8 @@ class _Search(NamedTuple):
                     for e in doc.entries
                     if (e.who == "Owner" or not self.owner) and self._in(e.text)
                 ]
-            # By the moment and not by what a clock showed: when it is set back, an hour comes twice.
             for _, path, doc, e in sorted(of_day, key=lambda one: one[0], reverse=True):
                 hit = _hit(path, doc, e, redact, state)
-                # Whoever looks for a secret itself does not learn that it still stands somewhere. So only what is left
-                # after the hiding is a hit, and only that is counted.
                 if (
                     doc is None
                     or self._in(hit.text)
@@ -287,7 +284,8 @@ def _hit(
 
 
 def status() -> dict[str, Any]:
-    """Where the text is, which days it covers and how the last run went, all from one look at the state."""
+    """Where the text is, which days it covers and how the last run went, all from one look at the state. A name can be the
+    first words of a session, so it is shown only to whom an answer is, and as early."""
     config = settings()
     state, there = look(config), Days(config.root, config.zone).walk()
     days = sorted({day for files in there.values() for day in files})
@@ -301,7 +299,6 @@ def status() -> dict[str, Any]:
         redact = Redactor(known)
         found["unread"] = {redact(name): n for name, n in state.unread.values()}
         if found["unread"] and not (config.may_read() and "whole" in state.run):
-            # A name can be the first words of a session. It is shown to whom an answer is, and as early.
             found["unread"] = {"sources not named here": sum(found["unread"].values())}
         found |= {"damaged": state.damaged, "forgotten": len(state.forgotten)}
         found["remembered_secrets"] = len(known)

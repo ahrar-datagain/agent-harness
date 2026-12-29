@@ -136,6 +136,7 @@ def run(argv: Sequence[str]) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    """A wrong setting is said now, and not by a look in the middle of the night."""
     config = paths.resolve()
     if args.command == "hourly":
         return _hourly(args, config)
@@ -143,7 +144,6 @@ def _run(args: argparse.Namespace) -> int:
         return _clean(args, config)
     if args.command == "cleaned":
         return _cleaned(args, config)
-    # A wrong setting is said now, and not by a look in the middle of the night.
     disk_look.settings(config)
     if args.command == "look":
         disk_look.look(config, limit_s=max(0.0, args.minutes * 60))
@@ -370,13 +370,13 @@ def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
 
 
 def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
+    """`always.nightly` takes the one time in which nobody needs the machine, and says itself at the next session what went
+    wrong. `hourly.tell` is what the listener does an hour after the last one. Here it is for when that is dead."""
     if args.now:
         from . import always, hourly
 
         if disk_night.hourly(config) is not None:
-            # The one time of the night in which nobody needs the machine. It says itself what went wrong, at the next session.
             always.nightly(config)
-        # The listener does it, an hour after the last one. This is for when that is dead.
         hourly.tell()
     elif args.apply:
         disk_night.apply()

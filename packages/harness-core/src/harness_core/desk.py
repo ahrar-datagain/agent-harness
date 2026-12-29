@@ -1115,8 +1115,16 @@ def kept[T](what: str, state: Path, make: Callable[[], T], *stores: Path) -> T:
 
 
 def glimpse(state: Path, here: str) -> World:
-    """`world` for whoever only reads."""
-    return kept(f"desk {here}", state, lambda: world(state, here, HOOK_S), store(state))
+    """`world` for whoever only reads. As long as the list of this machine is missing in it, or one couldn't be read, it is made anew once the
+    lists have changed: whoever is missing there isn't a few seconds older, and nobody would know their name."""
+
+    def make() -> World:
+        return world(state, here, HOOK_S)
+
+    found = kept(f"desk {here}", state, make, store(state))
+    if found.trouble or here not in found.listed:
+        found = kept(f"desk {here} with its lists", state, make, store(state), neighbours.store(state))  # fmt: skip
+    return found
 
 
 def _led_by(world: World) -> None:

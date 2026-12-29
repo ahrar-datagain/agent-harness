@@ -35,8 +35,8 @@ class Refused(Exception):
         self.name = name
         self.why: Why = why
         self.error = error
-        # Number of names through the failed step, zero for the anchor.
         self.depth = 0
+        """How many names it took to get there, the one that failed included. 0: the anchor."""
 
     def plain(self) -> BaseException:
         """The same refusal in the words `directory` uses for it."""
@@ -48,7 +48,8 @@ class Refused(Exception):
 
 
 def open_folder(name: str, *, fd: int | None, owner: Owner, search: bool) -> int:
-    """Open an anchor by path or one plain child of an already open directory."""
+    """Open an anchor by path or one plain child of an already open directory. What a name is that didn't open is looked at only
+    then, because the systems differ in the error that a link gives."""
     if "\0" in name or (fd is not None and (name in ("", ".", "..") or "/" in name)):
         raise Refused(name, "name")
     try:
@@ -58,8 +59,6 @@ def open_folder(name: str, *, fd: int | None, owner: Owner, search: bool) -> int
     except OSError as error:
         if error.errno not in (errno.ELOOP, errno.ENOTDIR):
             raise Refused(name, "error", error) from None
-        # One look, and only after the open failed: a link, or something else
-        # that is no folder. The systems differ in which error a link gives.
         try:
             found = os.stat(name, dir_fd=fd, follow_symlinks=False)
         except OSError:
@@ -93,6 +92,7 @@ def steps(
     afterwards. An empty walk lends the original descriptor back unchanged.
     A name that is not opened raises `Refused`, except
     that a missing one yields None where the caller asks for that.
+    On Linux a folder that may not be searched shows itself only at the next name. The refusal names the folder all the same.
     """
     current = fd
     try:
@@ -108,8 +108,6 @@ def steps(
                         os.close(previous)
                     yield None
                     return
-                # Linux defers checking search permission until the next open.
-                # Preserve the component that actually denied access.
                 if (
                     sys.platform == "linux"
                     and isinstance(refusal.error, PermissionError)

@@ -67,22 +67,22 @@ _DENIES: Final = {
 class Finding(NamedTuple):
     kind: str
     rule: Rule
-    # What is wrong with it, behind "it".
     says: str
-    # The rule with which it doesn't fit.
+    """What is wrong with it, to be read behind "it"."""
     other: str = ""
-    # Whether a program alone may take the rule out, if it isn't the person's word.
+    """The name of the rule with which it doesn't fit."""
     out: bool = True
+    """A program alone may take the rule out, unless it is the person's word."""
 
 
 @dataclass
 class Looked:
     source: Source
     findings: list[Finding] = field(default_factory=list[Finding])
-    # Rule, old word, new word.
     corrected: list[tuple[str, str, str]] = field(default_factory=list[tuple[str, str, str]])  # fmt: skip
-    # Why the fifth question had no answer.
+    """Rule, old word, new word."""
     unasked: str = ""
+    """Why the fifth question had no answer."""
 
 
 def _files(rule: Rule) -> Iterator[str]:
@@ -205,7 +205,8 @@ class _Names:
 
     def gone(self, rule: Rule, here: bool) -> Iterator[tuple[str, str, bool]]:
         """Each word in it that means nothing here, its new name if that is proven, and whether it was there at an earlier look. If
-        not, it may be only an example or not there yet. Files and programs only for a rule of this machine (`here`)."""
+        not, it may be only an example or not there yet. Files and programs only for a rule of this machine (`here`).
+        A word in such marks can be anything, so a program counts as gone only if it was one at an earlier look."""
         for word in dict.fromkeys(_files(rule)) if here else ():
             if (place := _place(self.config, word)) and (there := _there(place)) is not None:  # fmt: skip
                 if there:
@@ -220,7 +221,6 @@ class _Names:
                     self.now |= {word: mark} if word in self.was else {}
                     yield word, "", word in self.was
         for word in dict.fromkeys(_programs(rule)) if here else ():
-            # A word in such marks can be anything. Only what was a program at an earlier look can be a program that is gone.
             if shutil.which(word, path=everywhere.search_path(self.config)):
                 self.now[f"program {word}"] = True
             elif self.was.get(f"program {word}"):
@@ -239,6 +239,7 @@ class _Names:
         return there
 
     def _command(self, words: tuple[str, ...], options: tuple[str, ...]) -> Iterator[tuple[str, str, bool]]:  # fmt: skip
+        """Never asks a command with somebody's own word in it for its help: some would run it."""
         text = ""
         for size in range(1, len(words) + 1):
             part = words[:size]
@@ -246,7 +247,6 @@ class _Names:
             seen = shown in self.was
             known = _choices(text) | {*self.was.get(f"words of {' '.join(('harness', *part[:-1]))}", [])}  # fmt: skip
             if size > 1 and part[-1] not in known and not _group(text):
-                # What stands there is somebody's own word, such as `path`. Asked for its help, some commands would run it.
                 words = part[:-1]
                 break
             code, text = self.help(part)
@@ -297,7 +297,6 @@ def projects(config: paths.HarnessPaths) -> dict[Path, set[str]]:
         folder = Path(at)
         if not folder.is_dir():
             continue
-        # A thread in a worktree and one in the main checkout work on the same project.
         with suppress(HarnessError, OSError):
             folder = radar.canonical_workspace(folder)
         names = {folder.name}
@@ -336,12 +335,12 @@ def _alike(one: frozenset[str], other: frozenset[str]) -> bool:
 
 
 def _twice(source: Source) -> Iterator[Finding]:
+    """Of two rules the one that isn't the person's word goes, and only if the other one says all of it."""
     said = [(one, _sentences(one)) for one in source.rules]
     for at, (later, its) in enumerate(said):
         for first, there in said[:at]:
             if not first.meets(later) or not any(_alike(a, b) for a in its for b in there):  # fmt: skip
                 continue
-            # Of two the one that isn't the person's goes, and only if the other one says all of it.
             goes, stays, whole = (first, later, its) if later.theirs and not first.theirs else (later, first, there)  # fmt: skip
             all_ = all(any(_alike(a, b) for b in whole) for a in _sentences(goes))
             yield Finding(
@@ -384,7 +383,8 @@ def _plain(text: str) -> str:
 
 
 def _clashes(source: Source, pairs: object) -> Iterator[tuple[Row, Finding]]:
-    """Only pairs of rules that somebody reads both of, and whose quoted words stand there."""
+    """Only pairs of rules that somebody reads both of, and whose quoted words stand there.
+    A model only claims it, so nothing goes by that alone."""
     for row in cast(list[object], pairs) if isinstance(pairs, list) else []:
         if not isinstance(row, dict):
             continue
@@ -395,7 +395,6 @@ def _clashes(source: Source, pairs: object) -> Iterator[tuple[Row, Finding]]:
         words = [_plain(str(said.get(one) or "")) for one in ("a_says", "b_says")]
         if not all(one and one in _plain(rule.text) for one, rule in zip(words, (a, b), strict=True)):  # fmt: skip
             continue
-        # A model only claims it, so nothing goes by that alone. Of two the one that isn't the person's word stands first.
         goes, stays, mine, its = (a, b, *words) if b.theirs and not a.theirs else (b, a, words[1], words[0])  # fmt: skip
         same = said.get("kind") == "same"
         says = f"says {'the same as' if same else 'the opposite of'} {_quoted(stays)}: “{_short(mine)}” and “{_short(its)}”"  # fmt: skip
@@ -426,7 +425,6 @@ def look(config: paths.HarnessPaths, source: Source, was: Row, now: Row, *, ask_
         gone, never, text = list[str](), list[str](), rule.text
         for word, new, seen in names.gone(rule, rule.here(me)):
             if new:
-                # Only whole words, so that a longer path which begins the same stays.
                 text = re.sub(rf"{re.escape(word)}(?![\w/.-]*\w)", lambda _, new=new: new, text)  # fmt: skip
                 done.corrected.append((rule.name, word, new))
             else:
@@ -444,7 +442,6 @@ def look(config: paths.HarnessPaths, source: Source, was: Row, now: Row, *, ask_
         if rules_source.over(rule, date.today()):
             done.findings.append(Finding(OVER, rule, f"held until {rule.note[UNTIL]}"))
         if len(found := _meant(rule.text, known)) == 1:
-            # In its subject it is a rule for that one. Elsewhere it can be an exception, and that only somebody who reads it can see.
             [name] = found.values()
             about = rule.text.startswith("- **") and name in rule.text.split("**")[1]
             done.findings.append(Finding(SINGLE, rule, f"{'is about' if about else 'names'} one project only ({name})", out=about))  # fmt: skip
@@ -457,6 +454,7 @@ def look(config: paths.HarnessPaths, source: Source, was: Row, now: Row, *, ask_
 
 
 def _pairs(source: Source, was: Row, now: Row, asks: Asks | None, done: Looked) -> list[Finding]:  # fmt: skip
+    """One answer never has all of them. An earlier one holds as long as both rules say it, and what brought something new is asked again."""
     text = question(source)
     now |= {key: was[key] for key in ("asked", "pairs", "unasked") if key in was}
     before, asked = was.get("pairs", []), _sha(_QUESTION + text)
@@ -467,13 +465,11 @@ def _pairs(source: Source, was: Row, now: Row, asks: Asks | None, done: Looked) 
             done.unasked = reply.why or "a broken answer"
             now["unasked"] = was.get("unasked") or time.time()
         else:
-            # One answer never has all of them. What an earlier one has found holds as long as both rules say it.
             answered = True
             now |= {"pairs": [*before, *reply.answer["pairs"]], "unasked": 0}
     found = {frozenset((one.rule.name, one.other)): (row, one) for row, one in _clashes(source, now.get("pairs"))}  # fmt: skip
     now["pairs"] = [row for row, _ in found.values()]
     if answered:
-        # Whatever brought something new is asked once more the next night.
         old = {frozenset((row["a"], row["b"])) for row in before}
         now["asked"] = asked if found.keys() <= old else ""
     return [one for _, one in found.values()]
@@ -481,7 +477,7 @@ def _pairs(source: Source, was: Row, now: Row, asks: Asks | None, done: Looked) 
 
 def nightly(config: paths.HarnessPaths, *, dry: bool = False, ask_help: Helps = helps, asks: Asks | None = _asks) -> list[str]:  # fmt: skip
     """Once a night, only where the source is. It says what it found, also what `harness doctor` says from now on. A `dry`
-    one writes nothing and asks no model."""
+    one writes nothing and asks no model. Whoever says a rule doesn't wait for the model: the turn is taken only for the writing."""
     source = rules_source.load(config)
     if source is None:
         return []
@@ -496,7 +492,6 @@ def nightly(config: paths.HarnessPaths, *, dry: bool = False, ask_help: Helps = 
     fixed += [[f"In the general rule {_quoted(source.get(name))} `{old}` is called `{new}` now, as the file or command itself.", began] for name, old, new in done.corrected]  # fmt: skip
     now |= {"open": open_, "out": went, "corrected": fixed}
     if not dry:
-        # The model takes its time, and nobody who says a rule waits for it. So the turn is only for the writing.
         with rules_source.turn(config):
             if (there := rules_source.load(config)) is None or there.raw != source.raw:
                 return ["Somebody has changed the rules meanwhile, so nothing was written. The next look sees the new ones."]  # fmt: skip

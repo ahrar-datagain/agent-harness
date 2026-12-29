@@ -21,26 +21,19 @@ __all__ = [
     "who",
 ]
 
-# The parts of `history_sessions.py` that belong to one program begin with a line like this.
-_PART: Final = re.compile(r"^# --- (Codex|Claude) -+$", re.MULTILINE)
-
 
 def code() -> dict[str, str]:
     """All code that decides what the text has of a source: which words it takes, whose they are, how they are cut, compared
     and written. What replaces secrets is not here. When that changes, all files of the text are cleaned."""
-    names = ("", "_days", "_rules", "_sessions", "_t3", "_text")
+    names = ("", "_claude", "_codex", "_days", "_rules", "_sessions", "_t3", "_text")
     folder = Path(__file__).parent
     return {n: (folder / f"history{n}.py").read_text("utf-8") for n in names}
 
 
 def versions(code: Mapping[str, str]) -> dict[str, str]:
-    """What belongs to one source alone counts for that one. Everything else counts for all of them, so also what nobody has
-    put into a part."""
-    code = dict(code)
-    t3 = code.pop("_t3")
-    code["_sessions"], *parts = _PART.split(code["_sessions"])
-    own = {"t3": t3, **dict(zip(map(str.lower, parts[::2]), parts[1::2], strict=True))}
-    shared = "".join(text for _, text in sorted(code.items()))
+    """What belongs to one source alone counts for that one. Everything else counts for all of them."""
+    own = {name: code[f"_{name}"] for name in ("t3", "codex", "claude")}
+    shared = "".join(text for name, text in sorted(code.items()) if name[1:] not in own)
     return {
         name: hashlib.sha256(f"{shared}{text}".encode()).hexdigest()[:16]
         for name, text in own.items()

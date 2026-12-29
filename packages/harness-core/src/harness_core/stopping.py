@@ -20,7 +20,8 @@ from contextlib import contextmanager
 from typing import Final
 
 SIGNALS: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-_BEAT: Final = 0.1  # So many seconds a run may go on waiting after a signal.
+_BEAT: Final = 0.1
+"""So many seconds a run may go on waiting after a signal."""
 
 
 class Stopping:
@@ -37,6 +38,7 @@ class Stopping:
         """Do what can hang, such as a request, and leave it alone once asked to stop.
 
         It goes on in a thread that ends with the process, at any point. So ``work`` changes nothing that stays.
+        The last look is for work that ended early because of the note.
         """
         self.look()
         future = Future[T]()
@@ -50,7 +52,7 @@ class Stopping:
         threading.Thread(target=run, daemon=True).start()
         while not wait([future], _BEAT).done:
             self.look()
-        self.look()  # The work may have ended early because of the note.
+        self.look()
         return future.result()
 
     def run(
@@ -59,6 +61,7 @@ class Stopping:
         """Run a program for its text, as `subprocess.run` does. Once asked to stop, the program ends first.
 
         Not what it has started itself: the program colophon does its uploads alone.
+        Ctrl-C reaches the program too, and what it said then is no answer.
         """
         self.look()
         until = time.monotonic() + timeout
@@ -79,14 +82,14 @@ class Stopping:
             except BaseException:
                 program.kill()
                 raise
-        # Ctrl-C reaches the program too. What it said then is no answer.
         self.look()
         return subprocess.CompletedProcess(args, program.returncode, out, err)
 
 
 @contextmanager
 def listening() -> Generator[Stopping]:
-    """Take a note of each signal that asks to stop, from here to the end of the block."""
+    """Take a note of each signal that asks to stop, from here to the end of the block. One that is ignored, as `nohup` sets it,
+    stays so."""
     stopping = Stopping()
 
     def note(number: int, frame: object) -> None:
@@ -95,7 +98,7 @@ def listening() -> Generator[Stopping]:
     before = {
         one: handler
         for one in SIGNALS
-        if (handler := signal.getsignal(one)) != signal.SIG_IGN  # As `nohup` sets it.
+        if (handler := signal.getsignal(one)) != signal.SIG_IGN
     }
     for one in before:
         signal.signal(one, note)

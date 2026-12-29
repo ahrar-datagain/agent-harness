@@ -69,6 +69,10 @@ def _clean(text: str, what: str, most: int) -> str:
 
 
 def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
+    """Without a name it gets only those of the programs: what they are given can hold anything, and this goes to all machines.
+    The service starts elsewhere, so a folder on this machine is given in full, for the command, its result and the record. The
+    project is looked up while a worktree of it still exists, and by the folder here if the command goes to another machine,
+    because a path from there says nothing here. What usually takes longer than the limit is ended before it is late."""
     words: list[str] = opts.command[opts.command[:1] == ["--"] :]
     if not words:
         raise handed.No("handed_empty", "Say what is to run, after two dashes: harness handed run -- COMMAND")  # fmt: skip
@@ -76,13 +80,10 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
     command = words[0] if len(words) == 1 else shlex.join(words)
     name = opts.name
     if not name:
-        # Only the names of the programs. What they are given can hold anything, and this goes to all machines.
         name = " ".join(Path(word).name for word in words[0].split()[:1] + words[1:2])
     name = _clean(name, "the name", _NAME_LENGTH)
     folder = opts.folder or ""
     if not opts.on:
-        # The service starts elsewhere. Use the same absolute directory for
-        # the local command, its result file and the destination on record.
         try:
             folder = str(Path(folder).expanduser().resolve())
         except RuntimeError as exc:
@@ -92,13 +93,10 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
     by, usual = opts.by, ""
     counts = ""
     if opts.name:
-        # Capture the project while a local worktree still exists. Remote
-        # paths are meaningful only on the recipient's machine.
         origin = handed.project(config, Path.cwd() if opts.on else Path(folder))
         counts = str(origin)
         if not by:
             by, usual = handed.usually(config, origin, name)
-            # Then it is ended before it is late.
             by = by if by < opts.limit else 0.0
     said = handed.hand_out(
         *(config, mine, name, command, now),
@@ -121,9 +119,9 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
 
 
 def _begin(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
+    """A name that can't be pasted safely has an ID that can."""
     name = _clean(opts.name, "the name", _NAME_LENGTH)
     id_ = handed.begins(config.state, mine, name, now)
-    # A name that can't be pasted safely has an ID that can.
     end = screen.command("harness handed end {} --code $?", name) or screen.command("harness handed end {} --code $?", id_)  # fmt: skip
     return {"ok": True, "id": id_}, [
         f"{name} is out [{id_[:6]}]. Whoever does it says at its end, on this machine: {end}"
@@ -131,7 +129,7 @@ def _begin(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, 
 
 
 def _end(opts: argparse.Namespace, config: paths.HarnessPaths, _: Address, now: float) -> Said:  # fmt: skip
-    # A script passes on whatever it has printed last. If that were refused, nobody would ever hear of its end.
+    """A script passes on whatever it has printed last. If that were refused, nobody would ever hear of its end."""
     said, result = handed.line(opts.said), handed.line(opts.result)
     if result == handed.HIDDEN:
         result = f"The name of its file {result}"
@@ -166,6 +164,7 @@ def _recap(
     world: handed.World,
     state: Path,
 ) -> str:
+    """Times are compared only on the same machine. That two desks have one owner today doesn't join what they had before."""
     finished = (handed.FINISHED, handed.LEFT)
     targets = (
         handed.targets(state, [job.id for job in chain(earlier, unread)])
@@ -175,9 +174,8 @@ def _recap(
     )
 
     def group(job: handed.Job) -> _Group | None:
-        # Only --name records a project. Generated labels such as "uv run"
-        # carry no evidence that two commands belong to the same job.
-        # A shortened display name can represent several different commands.
+        """Only `--name` says that two commands are the same job. A label made from the command, such as "uv run", says nothing,
+        and a name that was cut can stand for several."""
         if not job.name or (len(job.name) == _NAME_LENGTH and job.name.endswith("…")):
             return None
         sent = world.out.get(job.id)
@@ -188,8 +186,6 @@ def _recap(
             return None
         return world.owner(job), job.machine, sent.folder, target, job.name
 
-    # Compare execution times only on the same machine. A common owner
-    # today does not join the earlier histories of two inherited desks.
     latest: dict[tuple[Address, _Group], handed.Job] = {}
     for job in chain(earlier, unread):
         if job.how in finished and (key := group(job)) is not None:
@@ -203,11 +199,11 @@ def _recap(
     }
 
     def succeeded(job: handed.Job) -> bool:
+        """Both the times of handing out and those of handing over are by the giver's clock. They have to rise, even if a desk
+        comes back to whom it was."""
         if (key := group(job)) is None:
             return False
         giver = world.now(job.giver)
-        # Hand-out and handover times are both on the giver's clock.
-        # Times must increase even if a desk returns to its original owner.
         since = 0.0
         while True:
             later = latest.get((giver, key))
@@ -255,6 +251,9 @@ def _list(
     recent: bool = False,
     raw: bool = False,
 ) -> tuple[dict[str, Any], list[str], list[str]]:
+    """As in `handed._back`, what a substitute has read never takes the result from whoever handed it out, and whoever took over
+    has the earlier ones too. Only details count as read, because after a plain recap a successor may still be owed the
+    summary."""
     still, back, world = handed.listed(config.state, mine, now)
     out = [
         f"{one.name}{f' on {one.place}' if one.place else ''}: {how} [{one.id[:6]}]"
@@ -310,8 +309,6 @@ def _list(
             )
     unread, earlier = list[handed.Job](), list[handed.Job]()
     for job in back:
-        # As in handed._back at a step, a substitute's receipt never takes
-        # the original giver's result. A successor inherits the history.
         if not world.told(job.id) or (
             world.now(job.giver) == mine and not world.has_read(job.id, mine)
         ):
@@ -335,7 +332,6 @@ def _list(
         "back": [job._asdict() for job in back],
         "threads": [{**turn._asdict(), "id": turn.id} for turn in began],
     }
-    # Only details count. The successor may still be owed the earlier summary after a plain recap.
     shown = back if raw else chain(unread, earlier) if recent else unread
     ids = [job.id for job in shown if not world.has_read(job.id, mine)]
     for turn in detailed:
@@ -358,6 +354,7 @@ def _hooks(opts: argparse.Namespace) -> int:
 
 
 def run(argv: Sequence[str]) -> int:
+    """Whoever ends something need not be an agent. A script on the same machine does it."""
     cli = argparse.ArgumentParser(
         prog="harness handed",
         allow_abbrev=False,
@@ -415,7 +412,6 @@ def run(argv: Sequence[str]) -> int:
     result: dict[str, Any]
     receipt: tuple[Path, list[str], float, str] | None = None
     try:
-        # Whoever ends something need not be an agent. A script on the same machine does it.
         mine = ("", "") if opts.action == "end" else _me()
         config, now = paths.resolve(), time.time()
         if opts.action is None:

@@ -26,14 +26,15 @@ _MISSING: Final = (OSError, ValueError, LookupError, TypeError, OverflowError)
 
 
 def _linux(home: Path, row: Row, ticks: Row) -> None:
-    """Counters for one filesystem device. Adding a partition to its parent would count it twice."""
+    """Counters for one filesystem device. Adding a partition to its parent would count it twice. Waiting for I/O leaves a core
+    idle."""
     proc = Path("/proc")
     with suppress(*_MISSING):
         ticks["boot"] = (proc / "sys/kernel/random/boot_id").read_bytes().strip()
     with suppress(*_MISSING):
         with (proc / "stat").open("rb") as f:
             values = list(map(int, f.readline().split()[1:9]))
-        # Guest time is already included in user time. I/O wait leaves a core idle.
+        # The time of guests is in that of the user already: https://github.com/torvalds/linux/blob/master/kernel/sched/cputime.c
         ticks["cpu"] = [sum(values), values[3] + values[4]]
     with suppress(*_MISSING):
         for line in (proc / "meminfo").read_bytes().splitlines():
@@ -71,12 +72,12 @@ def _linux(home: Path, row: Row, ticks: Row) -> None:
 
 
 def _mac_io(ticks: Row) -> None:
-    """Read block-driver statistics directly, avoiding mounted APFS volumes that share a disk."""
+    """Read block-driver statistics directly, avoiding mounted APFS volumes that share a disk. A disk image can lack a counter
+    and is left out. The set of devices is compared before a difference is taken."""
     import ctypes as ct
 
     io = ct.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
     cf = ct.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-    # Core Foundation strings use UTF-8 and the counts are signed 64-bit numbers.
     utf8, signed64 = 0x08000100, 4
     ptr = ct.c_void_p
     io.IOServiceMatching.restype = ptr
@@ -137,8 +138,6 @@ def _mac_io(ticks: Row) -> None:
                         ):
                             break
                         values.append(n.value)
-                    # Disk images can lack one or more counters. The
-                    # device set is compared before taking a delta.
                     if len(values) != len(keys) - 1:
                         continue
                     devices.append(number.value)
@@ -157,6 +156,10 @@ def _mac_io(ticks: Row) -> None:
     if devices:
         ticks["device"] = sorted(devices)
         ticks["disk"] = [read, written, count, ns / 1_000_000]
+
+
+_HOST_CPU_LOAD_INFO: Final = 3
+_HOST_VM_INFO: Final = 2
 
 
 def _mac(row: Row, ticks: Row) -> None:
@@ -178,14 +181,19 @@ def _mac(row: Row, ticks: Row) -> None:
             row["memory_total_gb"] = round(total.value / _GIB, 2)
     port = lib.mach_host_self()
     try:
-        # HOST_CPU_LOAD_INFO and HOST_VM_INFO, in natural_t words.
         data = (ct.c_uint32 * 15)()
         count = ct.c_uint32(4)
-        if not lib.host_statistics(port, 3, data, ct.byref(count)) and count.value == 4:
+        if (
+            not lib.host_statistics(port, _HOST_CPU_LOAD_INFO, data, ct.byref(count))
+            and count.value == 4
+        ):
             ticks["cpu"] = [sum(data[:4]), data[2]]
         count.value = len(data)
-        if not lib.host_statistics(port, 2, data, ct.byref(count)) and count.value >= 3:
-            # The first word already includes speculative pages.
+        if (
+            not lib.host_statistics(port, _HOST_VM_INFO, data, ct.byref(count))
+            and count.value >= 3
+        ):
+            # Speculative pages are in the free ones already: https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/vm_statistics.h
             row["memory_free_gb"] = round(
                 (data[0] + data[2]) * os.sysconf("SC_PAGE_SIZE") / _GIB, 2
             )
@@ -283,21 +291,20 @@ def backing_space(volume: Path) -> os.statvfs_result | None:
             here, parent = os.fstat(fd), os.stat("..", dir_fd=fd)
             if here.st_dev != parent.st_dev or os.path.samestat(here, parent):
                 space = os.fstatvfs(fd)
-                # The mount could have gone away while the read was in progress.
                 if os.path.samestat(here, volume.lstat()):
                     return space
     return None
 
 
 def _report(config: paths.HarnessPaths, sample: Row) -> Row:
-    """Recheck the backing volume even with a cached guest reading. Either can run out first."""
+    """Recheck the backing volume even with a cached guest reading. Either can run out first. It says an error in the settings
+    itself, because the run manager may not be there to do it."""
     row: Row = dict(sample["row"])
     try:
         volume, limits = host.machine_settings(config)
     except HarnessError as error:
         row.pop("disk_free_gb", None)
         row.pop("disk_total_gb", None)
-        # The run manager may be unavailable before it can report the settings error.
         return row | {"host_error": error.code, "cutoff_error": str(error)}
     if volume is not None:
         row["disk_backed"] = True

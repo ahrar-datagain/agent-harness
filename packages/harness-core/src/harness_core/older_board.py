@@ -192,12 +192,14 @@ class _Board:
         return found
 
     def reads(self, rows: Mapping[str, Row]) -> None:
+        """It is kept after each part, so that nothing is read again if this ends here."""
+
         def items(key: str) -> tuple[list[Row], int]:
+            """Colophon answers only a few questions of one workspace at the same time, so it is asked again."""
             for n in range(TRIES):
                 try:
                     return pieces._pages("work", "list", key, of="items")  # pyright: ignore[reportPrivateUsage]
                 except TicketCallError as exc:
-                    # Colophon answers only a few questions of one workspace at the same time.
                     if "busy" not in exc.reason or n == TRIES - 1:
                         raise
                     time.sleep(1 + n)
@@ -210,7 +212,6 @@ class _Board:
                     there = {one["id"] for one in its}
                     self.off(key, [one["id"] for one in self.lines(key).get("items", ()) if one["id"] not in there])  # fmt: skip
                     self.run.kept[_name(key)] = {**self.lines(key), "version": version, "items": [{name: one[name] for name in _KEEPS if one.get(name)} for one in its]}  # fmt: skip
-                # What has been read isn't read again if this ends here.
                 self.run.save(*map(_name, some))
         self.row["tickets"] |= rows
         self.saves()
@@ -247,7 +248,9 @@ class _Board:
         self.on = {id_: (ticket, one.id) for ticket, one in lines for id_ in one.numbers}  # fmt: skip
 
     def round(self, words: Sequence[tuple[str, Word]]) -> bool:
-        """Put everything in and write what differs. False if somebody was there in between, so that it has to be thought through again."""
+        """Put everything in and write what differs. False if somebody was there in between, so that it has to be thought
+        through again. Whatever goes to another ticket stands there before it is taken off here. A new ticket is opened with
+        open lines only, and what is said of one that isn't comes in the next round."""
         self.begins()
         had: dict[str, float] = self.row["had"]
         took = {key: self.takes(word) for key, word in words if key not in had}
@@ -256,7 +259,6 @@ class _Board:
         bad: set[str] = set()
         again = False
         away = ""
-        # Whatever goes to another ticket stands there before it is taken off here.
         for one in sorted(self.there.values(), key=lambda one: (bool(one.after), one.key)):  # fmt: skip
             if one.now == one.was:
                 continue
@@ -267,7 +269,6 @@ class _Board:
                 continue
             try:
                 if one.row.get("new"):
-                    # It is opened with open lines only. What is said of one that isn't comes in the next round.
                     later |= {one.key} if any(its.done for its in one.now.values()) else set()  # fmt: skip
                     self.opens(one)
                     again = True
@@ -286,7 +287,8 @@ class _Board:
         return not again
 
     def moved(self, one: Ticket) -> bool:
-        """Whether somebody has changed the ticket since it was read. Then that is known now."""
+        """Whether somebody has changed the ticket since it was read. Then that is known now. One that was deleted is gone with
+        whatever stood there."""
         if one.row.get("new"):
             return False
         before = self.lines(one.key).get("version")
@@ -296,7 +298,6 @@ class _Board:
         except BROKEN:
             return False
         if not rows:
-            # It was deleted, and with it whatever stood there.
             del self.row["tickets"][one.key]
             return True
         return rows[one.key]["version"] != before or rows[one.key]["category"] != one.row["category"]  # fmt: skip
@@ -476,6 +477,8 @@ class _Board:
         return [*found, *({"id": old.item or older.line_id(old.id), "remove": True} for old in gone)]  # fmt: skip
 
     def puts(self, one: Ticket) -> None:
+        """If somebody has taken a line off before this machine has looked, another number is free. After any other refusal the
+        ticket itself says whether the call has arrived."""
         mine = self.lines(one.key)
         for ops in batched(self.ops(one), 50):
             fresh = [op["id"] for op in ops if "title" in op and op["id"] not in one.items]  # fmt: skip
@@ -484,9 +487,7 @@ class _Board:
                 row = self.call(["work", "update", one.key, "--if-version", str(mine["version"]), "--file", "-"], ops)  # fmt: skip
             except TicketCallError as exc:
                 if _GONE in exc.reason:
-                    # Somebody had taken one of them off before this machine has looked. Another number is free.
                     self.off(one.key, fresh)
-                # Whatever else it is, the ticket itself says whether the call has arrived.
                 raise
             items = {**one.items}
             for op in ops:
@@ -575,7 +576,8 @@ class _Board:
     def tells(self) -> None:
         """Whoever works on a ticket hears once of a fault that has come there, unless they have heard of it with their verdict. What one
         report has found belongs to one piece. So of several it goes to the one who changes most of its files, at least half of them, and
-        only if there is none, all are asked who has written it. On 27 December 2026 19 of 30 faults went to more than one, up to five."""
+        only if there is none, all are asked who has written it. On 27 December 2026 19 of 30 faults went to more than one, up
+        to five. Whoever has moved stands there twice, and counts once."""
         by = defaultdict[tuple[str, Address, bool], list[Fault]](list)
         reports = defaultdict[tuple[str, str, str], list[tuple[Fault, Word]]](list)
         changes: Mapping[tuple[str, str], Mapping[Address, Mapping[str, float]]] = {}
@@ -593,7 +595,6 @@ class _Board:
             many, last, now_ = Counter[Address](), dict[Address, float](), self.run.world.now  # fmt: skip
             for _, word in rows:
                 its = [(now_(who), max(at.values(), default=0)) for who, at in changes.get((word.repo, word.path), {}).items()]  # fmt: skip
-                # Whoever has moved stands there twice.
                 many.update({who for who, _ in its})
                 last |= {who: max(last.get(who, 0), at) for who, at in sorted(its, key=lambda one: one[1])}  # fmt: skip
             mine = [who for who in all_ if 2 * many[now_(who)] >= len(rows)]
@@ -660,6 +661,7 @@ class _Board:
         return dict(islice(in_turn, older.MOST_PAST))
 
     def holds(self, key: str, who: Address) -> None:
+        """What couldn't be read is tried again with the next look, and nothing else waits for it."""
         talk = self.run.talk(who)
         mine = self.lines(key)
         if not talk or mine.get("worker") == talk:
@@ -672,7 +674,6 @@ class _Board:
             mine["worker"] = talk
             self.run.save(_name(key))
         except BROKEN:
-            # It is tried again with the next look, and nothing else waits for it.
             return
 
 

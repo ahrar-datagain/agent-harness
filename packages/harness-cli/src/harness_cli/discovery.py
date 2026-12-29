@@ -63,8 +63,8 @@ def locations(home: Path) -> list[Agent]:
 
 
 def _default_skill_mode(provider: str) -> Literal["link", "copy"]:
-    # Antigravity's read_file blocks symlinks whose realpath leaves config/skills/.
-    # Use verified physical copies on Linux where copy identity handles are supported.
+    """Antigravity's `read_file` refuses a link that leads out of `config/skills/`. So it gets a copy on Linux, where a copy can
+    be told from an equal one."""
     if sys.platform == "linux" and (
         provider == "Antigravity" or provider.startswith("T3 Antigravity ")
     ):

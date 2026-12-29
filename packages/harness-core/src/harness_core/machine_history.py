@@ -15,13 +15,11 @@ from harness_core.errors import HarnessError
 MINUTE: Final = 60
 WEEK: Final = 7 * 24 * 3600
 INTERVAL: Final = 10 * MINUTE
-# The oldest and newest intervals can both be partial. A ring per kind in
-# one private file, with no per-job growth, even without a listener.
 _SLOTS: Final = WEEK // INTERVAL + 1
+"""A ring for each kind, in one file that never grows. The oldest and the newest can be partial."""
 _STORE: Final = "fit-v1"
-# First and last Unix seconds, peak CPU rate, peak bytes, peak bytes per
-# busy core. A short or interrupted write must not look like a measurement.
 _DATA: Final = struct.Struct("<dddQd")
+"""First and last second, peak CPU rate, peak bytes, and peak bytes for each busy core."""
 _SLOT: Final = struct.Struct(f"<{_DATA.size}sI")
 _EMPTY: Final = bytes(_DATA.size)
 _SIZE: Final = _SLOTS * _SLOT.size
@@ -30,22 +28,22 @@ type Evidence = dict[str, int | float]
 
 
 def _save(folder: Path, now: float, cpu: float, memory: int, *, run: bool) -> bool:
-    """One read-modify-write, never waiting for another writer or forcing a disk flush."""
+    """One read-modify-write, never waiting for another writer or forcing a disk flush. A sum behind each row tells a write that
+    broke off from a measurement. A run takes whole cores, and even one that mostly sleeps needs its full peak on the first. So
+    the two are paired before anything is put together."""
     if not (0 < now < math.inf and 0 < cpu < math.inf and memory > 0):
         return False
     period = int(now) // INTERVAL
     offset = (0 if run else _SIZE) + period % _SLOTS * _SLOT.size
-    # A run takes whole cores. Even a mostly sleeping command needs
-    # its full peak on the first core. Pair the two before aggregating.
     ratio = memory / max(1.0, cpu) if run else 0.0
     fd = files.open_private_append(folder / _STORE)
     try:
-        # Linux appends even pwrite on an O_APPEND descriptor.
+        # Linux appends even with `pwrite` while O_APPEND is set: https://man7.org/linux/man-pages/man2/pwrite.2.html
         fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_APPEND)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return False  # Another sample in flight. Keep the agent's next baseline.
+            return False
         first = last = now
         old = os.pread(fd, _SLOT.size, offset)
         if len(old) == _SLOT.size:
@@ -65,7 +63,8 @@ def _save(folder: Path, now: float, cpu: float, memory: int, *, run: bool) -> bo
 def record_run(
     folder: Path, now: float, cpu_us: int | None, ran_s: float, peak_bytes: int | None
 ) -> bool:
-    """CPU of one command group over its monotonic duration and the service peak through that command."""
+    """CPU of one command group over its monotonic duration and the service peak through that command. A measurement that fails
+    can't change the result of a run."""
     if (
         type(cpu_us) is not int
         or cpu_us <= 0
@@ -79,7 +78,7 @@ def record_run(
         cpu = cpu_us / (ran_s * 1_000_000)
         return _save(folder, now, cpu, peak_bytes, run=True)
     except UNAVAILABLE:
-        return False  # A missing measurement cannot change a run's result.
+        return False
 
 
 def record_agent(folder: Path, now: float, cpu: float, rss: int) -> bool:
@@ -100,7 +99,8 @@ def _checked(page: bytes) -> list[tuple[float, float, float, int, float]]:
 
 
 def _evidence(raw: bytes, now: float, runs: bool) -> Evidence:
-    """One vote per occupied ten minutes. Nearest-rank p90 is the high for fewer than ten votes."""
+    """One vote per occupied ten minutes. Nearest-rank p90 is the high for fewer than ten votes. A stretch at either end is left
+    out as a whole if one of its peaks may be too old or in the future."""
     start = now - WEEK
     first, last = now, 0.0
     cpus: list[float] = []
@@ -111,7 +111,6 @@ def _evidence(raw: bytes, now: float, runs: bool) -> Evidence:
         for lo, hi, cpu, memory, ratio in _checked(
             raw[offset : min(offset + _DAY, end)]
         ):
-            # Omit an entire boundary interval if any high may be old or in the future.
             if not (start < lo <= hi <= now and 0 < cpu < math.inf and memory > 0):
                 continue
             if runs and not 0 < ratio < math.inf:

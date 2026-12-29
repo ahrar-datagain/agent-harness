@@ -7,8 +7,6 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-# Presence-only markers may identify a provider to an operator. Their values
-# are never session IDs or inputs to ownership and contact decisions.
 _MARKERS = {
     "CODEX_THREAD_ID": ("codex", True),
     "CODEX_SESSION_ID": ("codex", True),
@@ -17,6 +15,7 @@ _MARKERS = {
     "CLAUDECODE": ("claude", False),
     "ANTIGRAVITY_HARNESS_PATH": ("antigravity", False),
 }
+"""True: its value is a session's ID. The others only say whose agent it is, and nothing goes by them."""
 _NATIVE = {k: p for k, (p, identity) in _MARKERS.items() if identity}
 _PROFILES = {
     "codex": "CODEX_HOME",
@@ -74,7 +73,7 @@ def link_scope(provider: str, env: Mapping[str, str] | None = None) -> str:
 
 
 def link_scopes() -> list[str]:
-    # A hook with only a session ID has no reliable provider label.
+    """All of them, because a hook with only a session ID doesn't reliably say which provider it is."""
     return [link_scope(provider) for provider in _PROFILES]
 
 
@@ -83,11 +82,10 @@ class Actor:
     thread_id: str
     provider: str
     steerable: bool
-    # Keep positional construction, equality and logging compatible. A supplied
-    # environment or payload is a snapshot, never re-read from a later process.
     observed: frozenset[str] | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
+    """What was given. It is a snapshot, and never read again from a later process."""
 
 
 def native_markers(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
@@ -131,7 +129,8 @@ def direct_pairings(actor: Actor) -> dict[str, str]:
 def current_actor(
     env: Mapping[str, str] | None = None, *, session_id: object = None
 ) -> Actor:
-    """Choose one write ID and retain every co-present ID for compatibility reads."""
+    """Choose one write ID and retain every co-present ID for compatibility reads. Which provider it is doesn't depend on
+    whether T3 has given its ID."""
     source = os.environ if env is None else env
     host = source.get("T3CODE_THREAD_ID", "").strip()
     markers = native_markers(source)
@@ -139,7 +138,6 @@ def current_actor(
     observed = frozenset(v for v in (host, payload, *(v for _, v in markers)) if v)
     if not observed:
         return Actor(f"shell:{os.getpid()}", "shell", False, observed=frozenset())
-    # Provider selection is independent of whether the T3 ID was supplied.
     native = next(
         (
             (provider, value)
