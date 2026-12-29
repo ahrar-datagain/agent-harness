@@ -1,9 +1,10 @@
-"""A change is looked at before it's committed: a good one passes, a swallowed error, a query in a loop, a key and an excuse in a comment are found."""
+"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key and an excuse in a comment are found."""
 
 from invented import SHOP, git, harness, shop
 
 shop()
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
+harness("1-good", "verify-changed", "src/prices.py")
 harness("1-good", "verify-changed", "src/prices.py")
 harness("1-good", "land-check", "src/prices.py")
 git("commit", "-qam", "Prices go up")
