@@ -230,6 +230,14 @@ def _awaiting_moves(world: World, known: _Known) -> set[str]:
         room = 0 if who[0] == world.here else ROOM_S
         if left and _listed_at(world, who) >= left + room:
             continue
+        if (
+            not world.trouble
+            and who not in world.moving
+            and world.listed_before_silence.get(who[0], 0) >= left + room
+            and any(world.moved.get(address) == who for address in old)
+            and all(world.left.get(address, 0) > 0 for address in old if address in world.moved)
+        ):
+            continue
         if places := _place(world, who)[1]:
             repos.update(repo for repo in places if whose(world, (desk.PART, repo)) == lead)
         else:
@@ -520,11 +528,11 @@ def answers(world: World, mine: Address, to: Address) -> bool:
     from harness_core.leading import reads
 
     known = _known(world)
+    sender, recipient = whose(world, mine), whose(world, to)
+    if recipient in known.subjects:
+        return sender in known.subjects and leads(world, sender) == leads(world, recipient)
     starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
     if starter == NOBODY or not same(world, starter, other):
-        return False
-    sender, recipient = whose(world, mine), whose(world, to)
-    if recipient in known.subjects and sender not in known.subjects:
         return False
     lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}
     return lead.isdisjoint((sender, recipient))

@@ -317,6 +317,7 @@ class World:
     halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])
     verdicts: dict[str, str] = field(default_factory=dict[str, str])
     told: dict[str, tuple[str, float]] = field(default_factory=dict[str, tuple[str, float]])
+    listed_before_silence: dict[str, float] = field(default_factory=dict[str, float])
 
     def now(self, address: Address) -> Address:
         from harness_core import who_hears
@@ -824,7 +825,7 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.led[machine, old] = neighbours.address(lead) if lead else NOBODY
         found.noted[machine, old] = when + shift
     for old, when in said.get("desk", {}).get("left", {}).items():
-        found.left[machine, old] = when + shift
+        found.left[machine, old] = when + shift if when > 0 else 0
     its = {"desk": NO_DESK, "readings": NO_READINGS}
     if lost := [part for part, why in its.items() if why in said["unread"]]:
         from harness_core.words import told_at
@@ -889,7 +890,13 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
             continue
         found.listed[machine] = at
         if (silent := found.at - at) > neighbours.SILENT_S:
+            if not found.machines[machine] and machine not in found.lost and machine not in found.unread:
+                found.listed_before_silence[machine] = min(at, found.told[machine][1])
             found.machines[machine] = f"it was last heard {since(silent)} ago"
+    if db and found.listed_before_silence:
+        for machine, rejected in migration_view.kept(db, "refused").get("refused", {}).items():
+            if "threads" in rejected:
+                found.listed_before_silence.pop(machine, None)
 
 
 _TROUBLE: Final = "What agents on other machines have said can't be read here right now ({})."
