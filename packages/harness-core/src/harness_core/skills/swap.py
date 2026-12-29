@@ -17,8 +17,7 @@ _LOCK = Lock()
 
 
 def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> None:
-    # Linux renameat2: RENAME_EXCHANGE=2, RENAME_NOREPLACE=1.
-    # Darwin renameatx_np: RENAME_SWAP=2, RENAME_EXCL=4.
+    # 2 exchanges, and 1 or on a Mac 4 replaces nothing: https://man7.org/linux/man-pages/man2/rename.2.html
     if sys.platform == "linux":
         symbol, exclusive = "renameat2", 1
     elif sys.platform == "darwin":
@@ -125,6 +124,6 @@ def require_supported(scratch: Path, new: str, old: str | None) -> None:
 
 
 def publish(stage: Path, destination: Path, new: str, old: str | None) -> None:
-    # A resumed transaction can predate the current volume capability probe.
+    """Asks again what the volume can do: an exchange that is taken up anew can be older than that question."""
     require_supported(stage.parent, new, old)
     _move(stage, destination, exchange=old is not None)

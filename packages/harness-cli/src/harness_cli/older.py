@@ -85,6 +85,7 @@ def _ahead(state: Path, its: Sequence[Open]) -> list[Open]:
 
 
 def _known(state: Path, world: desk.World, ids: Sequence[str]) -> list[Open]:
+    """Two numbers may have become one fault."""
     if not all(id_.strip() for id_ in ids):
         raise desk.No("older_unknown", "One of the numbers is empty, so nothing is changed. Perhaps a variable has nothing in it.")  # fmt: skip
     its = older.open_(state, world)
@@ -92,7 +93,6 @@ def _known(state: Path, world: desk.World, ids: Sequence[str]) -> list[Open]:
     if odd := [id_ for id_, one in there.items() if not one]:
         _, rows = in_hand.instead(state, odd, Path.cwd(), time.time())
         raise desk.No("older_unknown", "\n".join([f"No open fault has the number {', '.join(odd)}.", *rows, "`harness older KEY` shows the numbers of a ticket."]))  # fmt: skip
-    # Two numbers may have become one fault.
     return list({one.id: one for one in there.values() if one}.values())
 
 

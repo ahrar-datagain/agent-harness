@@ -34,15 +34,14 @@ def due(since: float, now: float) -> bool:
 def hourly(
     config: paths.HarnessPaths, now: Callable[[], float] = time.time
 ) -> dict[str, Any] | None:
-    """What the timer starts. It returns the look, if it was time for one."""
+    """What the timer starts. It returns the look, if it was time for one. On a disk that is quite full nothing can be kept, and
+    the clean-up has to come all the same. It comes first, so that the look sees the disk as it is afterwards: where tests are
+    stopped by their time limit, a day leaves a hundred folders. If somebody looks by hand at this moment, that is as good."""
     said = disk.read(config)
-    # On a disk that is quite full nothing can be kept. The clean-up has to come all the same.
     with suppress(OSError, HarnessError):
         said = disk.note(config, now())
     if room.paused(config):
         return None
-    # Where tests are stopped by their time limit, a day leaves a hundred folders. And first, so that the look sees the disk as
-    # it is afterwards.
     disk_clean.hourly(config, True, now)
     first = not said["looks"] and datetime.fromtimestamp(now()).hour in NIGHT
     if not (first or due(looked(said, now()), now())):
@@ -50,7 +49,6 @@ def hourly(
     try:
         return disk_look.look(config, now=now)
     except HarnessError as exc:
-        # Somebody looks by hand at this moment. That is as good.
         if exc.code != "disk_look_at_work":
             raise
         return None
@@ -63,7 +61,7 @@ def units() -> dict[str, str]:
     service = (
         f"{HOURLY.mark}\n[Unit]\nDescription=Harness: how full the disk is\n\n"
         f"[Service]\nType=oneshot\nExecStart={quoted(str(harness))} disk hourly --now\n"
-        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
+        # bfq and mq-deadline honour idle I/O. A disk with [none] ignores it: https://docs.kernel.org/block/ioprio.html
         f"{environment()}Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=2G\n"
         f"TimeoutStartSec={limit}min\n"
     )

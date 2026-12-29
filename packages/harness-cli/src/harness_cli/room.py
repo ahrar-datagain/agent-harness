@@ -308,6 +308,9 @@ def _report(path: Path | None, since: str, row: dict[str, Any]) -> None:
 
 
 def run(argv: Sequence[str]) -> int:
+    """The report is made before the wait, so an empty one afterwards means that nobody knows the outcome. The folder for
+    `--bring` is looked at here too, but it still comes by a rename, in case it changes during the run. What no one has started
+    by hand never ends what somebody has, so `purpose` goes along."""
     parser = _parser()
     args = parser.parse_args(argv)
     command: list[str] = args.command
@@ -348,7 +351,6 @@ def run(argv: Sequence[str]) -> int:
     if args.on == machines_.ALL and not args.parts:
         parser.error("--on all goes with --parts")
     if args.bring is not None:
-        # Delivery still uses an atomic rename in case the destination changes during the run.
         try:
             if args.bring.is_symlink():
                 parser.error("--bring needs a new or empty folder, not a link")
@@ -364,7 +366,6 @@ def run(argv: Sequence[str]) -> int:
                 f"--bring needs a new or empty folder ({type(error).__name__})"
             )
     if args.report is not None:
-        # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
         try:
             args.report.touch(mode=0o600, exist_ok=False)
         except OSError as error:
@@ -384,9 +385,9 @@ def run(argv: Sequence[str]) -> int:
         handed.room("")
 
     def tell(reason: str) -> None:
+        """With `content` the other machine has a place for it and asks for the files."""
         nonlocal last
         if reason == "content":
-            # The other machine has a place for it and asks for the files.
             begun()
         if reason != last and reason in _WHY:
             _say(f"waiting: {_WHY[reason]}")
@@ -410,7 +411,6 @@ def run(argv: Sequence[str]) -> int:
                 name = newest.name_of(
                     me,
                     str(repo),
-                    # What no one has started by hand never ends what somebody has.
                     args.purpose,
                     command,
                     args.prepare,
@@ -467,7 +467,12 @@ def _travel(
     repo: Path,
     commit: str,
 ) -> tuple[Outcome, dict[str, Any]]:
-    """Run it on the other machine, and say what a reader of the exit code alone would miss."""
+    """Run it on the other machine, and say what a reader of the exit code alone would miss. A machine with the light listener
+    doesn't even race the others, because its quick answer would cut short their time. Trips lay in `trips` until 24 December
+    2026, and nobody else would clear what was killed there. Worktrees share a source for small checks, and a preparation that
+    somebody asked for still gets a fresh copy. Once the files were sent it doesn't come back to this machine, because a
+    preparation that failed also says that the command never began. Nothing that is only of use may stand between the end of a
+    run and its report."""
     config = paths.resolve()
     unasked, shared = args.on == machines_.AUTO, args.on == machines_.ALL
     everyone = machines_.unasked(config, repo) if shared or unasked else {}
@@ -476,12 +481,10 @@ def _travel(
     if not everyone:
         machine = machines_.for_checkout(config, args.on, repo)
     elif machine and host.settings(config).get("listener", {}).get("light"):
-        # Do not even race the other machines. A quick local answer would cut short their time to answer.
         fallback = everyone.pop(machines_.HERE)
         if not everyone:
             everyone, fallback = _here(fallback), None
     if args.on == machines_.HERE or shared:
-        # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
         trip.forget(config.state / "trips")
     tree = content.tree_of(repo, commit)
     if content.uncommitted(repo):
@@ -498,7 +501,6 @@ def _travel(
     heard = _early()
     reuse = None
     if unasked and args.purpose in SMALL and not args.parts:
-        # Worktrees share a source store. Explicit preparations still get a fresh copy.
         project = newest.name_of(os.uname().nodename, str(content.common(repo)))
         reuse = (project, commit)
 
@@ -570,7 +572,7 @@ def _travel(
             if (
                 not fallback
                 or stop.is_set()
-                or sent.is_set()  # A failed preparation also says the command never started.
+                or sent.is_set()
                 or any(end.outcome != "not_started" for end in spread_.ends.values())
             ):
                 break
@@ -586,7 +588,6 @@ def _travel(
         try:
             durations.learn(config, repo, seen["seconds"])
         except (HarnessError, OSError) as error:
-            # Nothing that is only of use may stand between the end of a run and its report.
             _say(
                 f"how long the tests took is not kept ({_unread(error)}). The result holds"
             )
@@ -653,6 +654,8 @@ def _anywhere(
     """On the emptiest machine, and on another one if that one goes away. `args.on` says at the end which one it was.
 
     A release is told that it is lost. For all others the same content gives the same answer, so running it twice is no harm.
+    It comes back to this machine only if all refused before they took the files. One that was busy to the end says `no_room`
+    and not `not_started`.
     """
     machines = trip.together(machines)
     left, before = dict[str, str](), args.wait
@@ -683,7 +686,6 @@ def _anywhere(
         args.wait = max(0.0, until - time.monotonic())
         name, came = anywhere.travel(machines, seen, go, may=may, stop=stop, tell=told)
         args.on = name
-        # All refused before taking the content. A busy machine that ran out of wait time says no_room.
         if (
             fallback
             and not name
@@ -762,7 +764,8 @@ def _each(wait: float, sent: threading.Event) -> Callable[[str, str], None]:
 
 
 def _ran(end: Outcome, ran: Sequence[int], broke: Sequence[int]) -> str:
-    """What one machine did for a set that several shared."""
+    """What one machine did for a set that several shared. A part that ends its machine and passes on the next one is worth a
+    look, so it is named."""
     had = f"{len(ran)} parts" if len(ran) != 1 else "1 part"
     if end.reason == spread.NOT_CLEARED:
         return f"{had}. {_ENDED[end.reason]}"
@@ -770,7 +773,6 @@ def _ran(end: Outcome, ran: Sequence[int], broke: Sequence[int]) -> str:
         return had
     why = f"{_SAID[end.outcome]}{_because(end.reason)}"
     if broke:
-        # A part that ends its machine and passes on the next one is worth a look.
         why += f". Part {', '.join(map(str, broke))} may have been at work there"
     return f"{had}, then {why}" if ran else f"{had}: {why}"
 
@@ -781,9 +783,9 @@ def _unread(error: HarnessError | OSError) -> str:
 
 
 def _bad(row: Mapping[str, Any]) -> bool:
-    """A part whose end is not told by the tests that failed in it."""
+    """A part whose end is not told by the tests that failed in it. If another part has stopped it, that one says why."""
     if row["outcome"] == "not_started" and row["reason"] == parts.NOT_TRIED:
-        return False  # The part that stopped the others says why.
+        return False
     return row["outcome"] != "finished" or bool(row["exit_code"] and not row["failed"])
 
 
@@ -803,7 +805,8 @@ def _because(reason: str) -> str:
 
 
 def _finish(done: Outcome) -> int:
-    # Also if the command has not begun: the service that holds its place may have been there. Where none was, `ended` is true.
+    """The end can be unseen even if the command has not begun: the service that holds its place may have been there. Then it
+    isn't 130, because whoever reads that takes it for a clean end."""
     unseen = not done.ended
     if unseen:
         _say(
@@ -813,11 +816,12 @@ def _finish(done: Outcome) -> int:
         code = done.exit_code or 0
         return 128 - code if code < 0 else code
     _say(_SAID[done.outcome] + _because(done.reason))
-    # Whoever reads 130 takes it for a clean end.
     return REFUSED if done.outcome == "cancelled" and unseen else _EXIT[done.outcome]
 
 
 def machines(argv: Sequence[str]) -> int:
+    """Outside of a checkout nobody has helpers. Machines that are set up for versions alone are only measured, and get no job,
+    even in this checkout. An older harness on another machine doesn't say `disk` and `checks`."""
     from harness_core import machine_share
 
     parser = argparse.ArgumentParser(
@@ -858,7 +862,7 @@ def machines(argv: Sequence[str]) -> int:
         room.set_up(config)
     others = dict(machines_.load(config))
     repo = None
-    with suppress(HarnessError):  # Outside of a checkout nobody has helpers.
+    with suppress(HarnessError):
         repo = content.top(Path.cwd())
     if repo:
         others |= machines_.helpers(config, repo)
@@ -869,7 +873,6 @@ def machines(argv: Sequence[str]) -> int:
         asked = {
             name: pool.submit(_look, machine) for name, machine in destinations.items()
         }
-        # Hosts set up for versions alone. No job is allowed, even in this checkout.
         for name, row in machines_.only_helpers(config).items():
             if not row["checkouts"] and name not in asked:
                 asked[name] = pool.submit(machine_share.sample_only, row)
@@ -929,7 +932,6 @@ def machines(argv: Sequence[str]) -> int:
             _show(view)
         if report := view.get("t3"):
             _t3(report)
-        # An older harness on another machine does not say it.
         for part in ("disk", "checks"):
             if view.get(part):
                 print(view[part])

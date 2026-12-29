@@ -170,6 +170,7 @@ def _typed(words: str) -> str | None:
 
 
 def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None) -> int:  # fmt: skip
+    """A rule that is there stays in its part. If the model thinks of another part, that is only said."""
     with rules_source.turn(config):
         source = rules_source.load(config)
         assert source
@@ -191,7 +192,6 @@ def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None
         old = [rule for name in names if (rule := source.get(name))]
         if typed == "" and (theirs := [one.name for one in old if one.theirs]):
             raise Wrong(f"{theirs[0]} is the person's own word, and these words weren't found among what they have typed. Only their own words end it: give them letter by letter, with … for what you leave out")  # fmt: skip
-        # The question moves a rule too easily, so one that is there stays in its part, and the other part is only said.
         part = args.part or (old[0].part if old else got.get("in", rules_source.NEW))
         today = rules_source.day()
         whose = f"the owner, {typed}" if typed else f"an agent, {today}, for the words" if typed == "" else f"the owner, {today}, as an agent has heard it"  # fmt: skip

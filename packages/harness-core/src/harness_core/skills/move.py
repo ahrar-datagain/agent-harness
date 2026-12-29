@@ -42,8 +42,8 @@ LOCK = "move.lock"
 # How long a run waits for another move or repair before it gives up, having changed nothing.
 LOCK_WAIT_S = 5.0
 
-# ended   an installation that was interrupted there, and nothing else was to be done
 type Action = Literal["moved", "would_move", "ended", "refused", "failed"]
+"""ended: one that had been interrupted there was finished, and nothing else was to be done."""
 
 
 @dataclass(frozen=True)
@@ -53,9 +53,8 @@ class Step:
     row: Placement
     action: Action
     reason: str | None = None
-    # A person's word stood in for a receipt.
     taken: bool = False
-    # Where what stood there is kept now.
+    """A person's word stood in for a receipt."""
     kept: Path | None = None
 
     def to_dict(self) -> dict[str, object]:
@@ -73,10 +72,10 @@ class Step:
 @dataclass(frozen=True)
 class Outcome:
     steps: tuple[Step, ...]
-    # The release that was installed when the run was alone.
     reference: bundle.Reference
-    # Homes in which nothing could be looked at, with the reason. None for one that is not there.
+    """What was installed once this run was alone."""
     unread: tuple[tuple[int, str | None], ...] = ()
+    """By its number, each home that can't be looked into, and why. None: it isn't there."""
 
     @property
     def ok(self) -> bool:
@@ -151,11 +150,10 @@ class _Run:
         self.discovery = discovery
         self.clock = clock
         self.accept_links = accept_links
-        # The kind a taken placement gets: the one its agent needs. None where nothing is taken.
         self.take = take
+        """The kind that a taken placement gets, which is the one its agent needs. None: nothing is taken."""
         self.write = write
         self.visit = Visit(clock=clock)
-        # The bundle was proven in full before this run.
         self.seal = manifest.Seal(self.root)
 
     def refuses(
@@ -169,7 +167,6 @@ class _Run:
         if writer == "nobody":
             return "skill_receipt_invalid"
         if path.name not in self.spec.skills:
-            # Said before anything about its record: no option could move it.
             return "skill_not_shipped"
         if writer == "move" and not (
             record == "current" or self.accept_links or self.take
@@ -208,7 +205,6 @@ class _Run:
             if not self.write:
                 return Step(row, "would_move", taken=taken)
             mode = self.take if taken and self.take else obj.mode
-            # A release receipt that is there names an object that is gone, and says nothing about this one.
             kept = placing.place(
                 replace(new, mode=mode, source=self.root / "skills" / path.name),
                 obj,
@@ -265,7 +261,6 @@ def run(
     state, records = state_dir.absolute(), release_state_dir.absolute()
     presence.separate(homes, (store.releases, state, records), agents)
     for folder in (state, records):
-        # Before anything is made there: the writers' rule, that no link leads to the records.
         try:
             linked = placements.records_linked(folder)
         except OSError:
@@ -289,7 +284,6 @@ def run(
 
         seen = listed()
         if seen.records_reason or seen.release_records_reason:
-            # Without every record nobody can say what is the harness's own.
             raise HarnessError("skill_records_unreadable")
         folders = {
             index: view.folder
@@ -316,7 +310,6 @@ def run(
             if names is not None and row.skill not in names:
                 continue
             if row.release_reason is not None or row.writer == "nobody":
-                # Whose it is cannot be told. Nothing is assumed.
                 step = Step(row, "refused", row.release_reason or row.record_reason)
                 steps.append(step)
                 continue

@@ -49,8 +49,8 @@ def _named(order: str) -> str:
 
 
 def wishes(came: moments.Came) -> list[str]:
-    """What this order wants, in two or three wordings, its own words first. Empty if it isn't one that begins a piece."""
-    # In a later piece the title of the thread can still be that of the one before.
+    """What this order wants, in two or three wordings, its own words first. Empty if it isn't one that begins a piece. In a
+    later piece the title of the thread can still be that of the one before."""
     name, order = (came.title, came.text) if came.first else packet.new_piece(came.text)  # fmt: skip
     if not order:
         return []

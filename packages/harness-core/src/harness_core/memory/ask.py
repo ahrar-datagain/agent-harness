@@ -118,7 +118,8 @@ def claim(rel: str, sha: str) -> str:
 
 
 def _settle(folder: Folder) -> None:
-    """Work out which notes still hold."""
+    """Work out which notes still hold. Whoever retires the new note by name takes back what it said. One that was itself
+    replaced still counts: the newest of the three holds, not the oldest."""
     known = {seen.rel: seen for seen in folder.notes}
     for seen in folder.notes:
         seen.retired_at = folder.listing.marks.get(retire.mark(seen.rel, seen.sha))
@@ -133,8 +134,6 @@ def _settle(folder: Folder) -> None:
         old = known.get(rel)
         if old is not None and old is not seen and old.sha == sha:
             seen.names = old
-        # Whoever retires the new note by name takes back what it said. One that was itself replaced still counts: the
-        # newest of the three holds, not the oldest.
         if seen.retired_at is not None:
             continue
         if seen.names:
@@ -168,7 +167,8 @@ def look(
 
     The folder is listed, the notes are read, and the folder is listed again. If the two lists are the same, everything in
     them was there at the moment between. If not, all of it is done once more. After `TRIES` rounds the answer says that the
-    notes were changing."""
+    notes were changing. They go by name, because a folder is listed in any order. One that is there and that this user can't
+    read counts too."""
     if not store.present:
         return Folder(store)
     most, found = store.rules.max_note_bytes, Folder(store, steady=False)
@@ -179,14 +179,13 @@ def look(
         for _ in range(TRIES):
             files.clear()
             found.listing = folders.listing(top)
-            # By name, so that the same notes are always told in the same order. A folder is listed in any order.
             for rel in sorted(found.listing.notes):
                 try:
                     files[rel] = folders.read(
                         top, rel, most=most, head=notes.HEAD_BYTES
                     )
                 except OSError:
-                    files[rel] = None  # it is there, and this user cannot read it
+                    files[rel] = None
             marks = {
                 rel: retire.mark(rel, file.sha) for rel, file in files.items() if file
             }
@@ -284,7 +283,8 @@ class Answer:
 
 
 def ask(looked: Sequence[Folder], question: Question) -> Answer:
-    """The notes that fit best, over all these folders together."""
+    """The notes that fit best, over all these folders together. The type asked for is the one of the note that is given, not of
+    the one that has the words."""
     known = [seen for folder in looked for seen in folder.notes]
     order = _order(known, question)
     matched = {id(seen) for seen in order}
@@ -302,7 +302,6 @@ def ask(looked: Sequence[Folder], question: Question) -> Answer:
             if wanted(seen) and not seen.current:
                 current[id(seen)] = Hit(seen)
             continue
-        # The type asked for is the one of the note that is given, not of the one that has the words.
         for head in filter(wanted, heads(seen)):
             place = old if head.behind else current
             via = None if id(head) in matched else seen
@@ -317,7 +316,8 @@ def ask(looked: Sequence[Folder], question: Question) -> Answer:
 
 
 def _order(known: Sequence[Seen], question: Question) -> list[Seen]:
-    """Every note that fits the question at all, best first."""
+    """Every note that fits the question at all, best first. Of equals the newest is first, because sorting keeps their
+    order."""
     fit = sorted(known, key=lambda seen: (-seen.at, seen.rel))
     if question.path:
         near = [(_closeness(seen, question.path), seen) for seen in fit]
@@ -326,7 +326,6 @@ def _order(known: Sequence[Seen], question: Question) -> list[Seen]:
         return fit
     rank = _ranks(known, question)
     fit = [seen for seen in fit if id(seen) in rank]
-    # Sorting keeps the order of equals: the newest first.
     return sorted(fit, key=lambda seen: rank[id(seen)])
 
 

@@ -91,7 +91,10 @@ def go(
     limit: float,
 ) -> Row:
     """Bring everything there. `asked` has the project there, the branch that is to be made, and by repository the commit to
-    begin from. Returns the home folder there and the name to begin from. Raises `No` with the reason if anything is missing."""
+    begin from. Returns the home folder there and the name to begin from. Raises `No` with the reason if anything is missing. An
+    older receiver sees an empty parcel, or it might replace an earlier copy. One that doesn't even answer is given up much
+    sooner than one that is at work. The files are packed before anything is there: with a password in one of them nothing goes.
+    Several repositories go at the same time, because they never meet."""
     end = time.monotonic() + limit
     goods = [*parcel.files, *parcel.own]
     manifest = [
@@ -99,7 +102,6 @@ def go(
     ]
     said: Row = {"v": VERSION, **asked, "files": manifest, "folders": parcel.folders}
     if parcel.skipped is not None:
-        # An old receiver must see an empty parcel. It might replace a previous copy.
         said.update(
             optional=[manifest, parcel.folders],
             files=[],
@@ -110,7 +112,6 @@ def go(
         _line(way, "admit" if "reservation" in asked else "take", end) as line,
         ThreadPoolExecutor() as some,
     ):
-        # Whoever doesn't even answer is given up much sooner than one that is at work.
         silent = threading.Timer(ANSWER_S, finish_group, (line,))
         silent.start()
         try:
@@ -138,12 +139,10 @@ def go(
                     raise Different(
                         f"the helper would start from a different commit in {stores[id_].name}"
                     )
-            # Before anything is there: with a password in one of them nothing goes.
             raw = _packed(
                 [goods[int(n)] for n in answer["wants"]], parcel.skipped is not None
             )
             bring = partial(_bring, config, name, way, asked, stores, end)
-            # Each of them is another repository, so they don't meet.
             for came in [some.submit(bring, str(id_)) for id_ in answer["lacks"]]:
                 came.result()
             shared.say(sink, {"size": len(raw)})
@@ -265,7 +264,8 @@ def serve(argv: Sequence[str]) -> int:
 def repositories(
     config: paths.HarnessPaths, folder: Path, stores: dict[str, Path] | None = None
 ) -> dict[str, Path]:
-    """The repositories of a project by what they are called on every machine."""
+    """The repositories of a project by what they are called on every machine. One that can't be read is missing, and whoever
+    needs it hears that."""
     with neighbours.opened(config.state) as db:
         known: dict[str, str] = (
             migration_view.kept(db, "offer").get("offer", {}).get("ids", {})
@@ -274,7 +274,6 @@ def repositories(
         )
     found: dict[str, Path] = {}
     for repo, store in own_changes.around(folder):
-        # One that can't be read is missing, and whoever needs it hears that.
         with suppress(HarnessError, OSError):
             if id_ := known.get(str(store)) or own_changes.identity(repo):
                 found.setdefault(id_, repo)
@@ -341,7 +340,8 @@ def _default(repo: Path, remote: str) -> str:
 
 
 def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> str:
-    """The live tip T3 would fetch, or the exact branch for the caller to verify if it is the remote."""
+    """The live tip T3 would fetch, or the exact branch for the caller to verify if it is the remote. If the server names no
+    first branch, T3 tries the one that is checked out. That can follow one with another name."""
     remotes = own_changes.ask(repo, "remote").splitlines()
     primary = "origin" if sibling or "origin" in remotes else next(iter(remotes), "")
     branch = _default(repo, primary) if primary else ""
@@ -351,7 +351,6 @@ def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> st
         return resolve_ref(repo, "HEAD")
     remote = primary
     if not branch or sibling:
-        # Without a remote default T3 tries the checked-out branch. Local branches may track a different name.
         branch = (
             branch or own_changes.ask(repo, "symbolic-ref", "--short", "HEAD").strip()
         )
@@ -464,7 +463,8 @@ def _brought(config: paths.HarnessPaths, asked: Row) -> Row:
 
 
 def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
-    """A distinct operation keeps an older peer from accepting work it has not counted."""
+    """A distinct operation keeps an older peer from accepting work it has not counted. Helpers and usual starts both count for
+    the main folder of the project."""
     from harness_core import places
 
     key = str(asked["reservation"])
@@ -475,7 +475,6 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             time.time(),
             reservation=key,
             expected=asked["destination"],
-            # Shared helpers and ordinary launches both use the project's root.
             helper=asked.get("v") == HELPER
             or (asked.get("v") == ROOT and asked.get("helper") is True),
             allow_busy=asked.get("allow_busy") is True,
@@ -495,6 +494,8 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
 
 
 def _take(config: paths.HarnessPaths, asked: Row) -> Row:
+    """T3 makes the checkout of a helper from its own default, so a branch of ours would change nothing there. Most readers need
+    only the project, and then no list of copied files is written."""
     helper = asked.get("v") == HELPER
     left = ANSWER_S
     if helper and asked.get("caller"):
@@ -504,7 +505,6 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
         repos, start, name = _asked(config, asked)
         verify = _check(config, asked, repos) if helper else {}
     if helper:
-        # T3 makes this checkout from its own default. A temporary ref here would have no effect.
         start = {}
     branch = str(asked["branch"])
     if branch and any(_has(repos[id_], branch) for id_ in start):
@@ -518,7 +518,6 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
             if places_files.setting(item) and not _way(item, home).is_file():
                 skipped[item] = "settings file missing there"
     if asked["v"] == ROOT and not manifest and not folders:
-        # Most readers need just the project. No archive and no update to the list of copied files.
         return {
             "ready": True,
             "home": str(home),

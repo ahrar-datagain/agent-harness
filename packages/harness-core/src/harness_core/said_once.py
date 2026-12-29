@@ -114,11 +114,10 @@ class _Heard:
     lines: dict[str, str] = field(default_factory=dict[str, str])
 
     def new(self, line: str) -> bool:
-        """Whether it hasn't been told this line. From now on it has."""
+        """Whether it hasn't been told this line. From now on it has. One that is still so stays among the latest."""
         topic, _, said = line.rpartition(ABOUT)
         mark = _mark(said)
         key = _mark(topic) if topic else _about(said)
-        # One that is still so stays among the latest.
         known = self.lines.pop(key, None)
         left_out = known == _OUT + mark
         self.lines[key] = known if known and left_out else mark
@@ -196,9 +195,9 @@ class Told:
                     del heard.lines[key]
 
     def _heard(self, who: Who, now: float) -> _Heard:
+        """Whoever asks without a name is nobody in particular, and nothing is kept for them."""
         known = self.of.get(who)
         lasts = SILENT_S if who[0].startswith(SILENT) else float("inf")
-        # Whoever asks without a name is nobody in particular, and nothing is kept for them.
         if known is None or not who[0] or not 0 <= now - known.began < lasts:
             known = _Heard(now, now)
             if who[0]:
@@ -251,7 +250,8 @@ def _pieces(part: str, text: str, room: float) -> Iterable[Text]:
 
 
 def _left(heard: _Heard, part: str, text: str) -> str:
-    """What of a text is to be said. Of an event only its own explanations can go, and nothing that somebody has written."""
+    """What of a text is to be said. Of an event only its own explanations can go, and nothing that somebody has written. A gap
+    stays only between two lines that are said."""
     out: list[str] = []
     if part in WHOLE:
         return text if heard.new(f"{part}{ABOUT}{part}") else ""
@@ -267,7 +267,6 @@ def _left(heard: _Heard, part: str, text: str) -> str:
     gap = False
     for line in text.split("\n"):
         if not line.strip():
-            # A gap stays only between two lines that are said.
             gap = bool(out)
         elif line[:1] == EVERY or heard.new(line):
             out += [""] * gap + [line.removeprefix(EVERY).rpartition(ABOUT)[2]]

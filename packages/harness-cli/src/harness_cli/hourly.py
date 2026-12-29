@@ -57,11 +57,11 @@ _QUESTIONS: Final = (late.ASKS, "rules.rules.", f"{_MODELS}.")
 
 class Line(NamedTuple):
     code: str
-    # The part of the harness that it is about (`desk.PARTS`). Without one it is for whoever leads the harness.
     about: str
+    """The part of the harness that it is about (`desk.PARTS`). Empty: for whoever leads the harness."""
     text: str
-    # The project that it is about, for whoever leads that.
     folder: Path | None = None
+    """The project that it is about, for whoever leads that."""
 
 
 def tell() -> None:
@@ -80,11 +80,12 @@ def tell() -> None:
 
 
 def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
+    """What agents have said has dates of its own, so it is looked at even after a sleep. All else waits then until the machine
+    has settled, for `tell` and for the listener, as if this look had been earlier."""
     kept = cast(dict[str, Any], files.read_state(file, default={"at": 0, "told": {}}))
     if 0 <= (gone := now - kept["at"]) < SOON_S:
         return
     told: dict[str, str] = kept["told"]
-    # A sleeping machine misses deadlines, but the agents' words still have their own dates.
     try:
         why = noticed.look(config.state, now, _COMMANDS)
     except (HarnessError, sqlite3.Error, OSError, ValueError) as exc:
@@ -100,7 +101,6 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             unit = "OUR MACHINES" if one.about else one.folder.name if one.folder else "THE HARNESS"  # fmt: skip
             if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):  # fmt: skip
                 told[one.code] = one.text
-    # As if this one had been earlier, for `tell` and for the listener.
     at = now - SOON_S + SETTLED_S if slept else now
     files.atomic_write(
         file, json.dumps({"at": at, "told": told, "noticed": why}).encode()
@@ -129,10 +129,13 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first. No agent hears any of it at
-    its start: it is about the harness, a machine or the settings of a project, and not about their work."""
+    its start: it is about the harness, a machine or the settings of a project, and not about their work. New versions of models
+    are judged here, and the doctor says what came of it. It looks at the daily text only for a folder, so that is asked here
+    for the whole machine. Left out is what the vault says itself, and what belongs to a provider, or to T3, that no open thread
+    has worked with in the last week. What every machine knows is said by that of whoever leads the harness, and a silent
+    machine by the one where that is read."""
     everywhere.put_right(config)
     rules_bring.put_right(config)
-    # New versions of models are judged here. What came of it stands in the doctor's answer.
     radar.model_reminders(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
     with redirect_stdout(said), redirect_stderr(io.StringIO()):
@@ -140,17 +143,14 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     here, since = threads.machine(), time.time() - late.WEEK_S
     open_ = late.said(config).get(here, {}).get("threads", {})
     used = _used([id_ for id_, one in open_.items() if one["last"] > since])
-    # The daily text of what was said is one for the whole machine. The doctor looks at it only for a folder.
     kept = [asdict(one) | {"section": MACHINES} for one in onboarding.history_checks()]
     for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):  # fmt: skip
         code, step = str(one["code"]), str(one["next"])
         news = code == _MODELS and one["note"]
         if one["state"] not in ("you", "fix") or one["note"] and not news or one["section"] in ("checkout", "workspace"):  # fmt: skip
             continue
-        # The vault says that itself, on its own machine and only after an hour.
         if code == "t3.vault":
             continue
-        # Nobody misses what belongs to a provider, or to T3, where no open thread has worked with it in the last week.
         of = {_OF[part] for part in code.split(".") if part in _OF}
         if not (of & used if of else used or one["section"] != "t3"):
             continue
@@ -161,13 +161,11 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
             yield from _found(config, at)
             continue
         if code.startswith((used_up.ACCOUNT, versions.BEHIND)):
-            # Every machine knows it, and it isn't about that one. Whoever leads the harness acts on it, so theirs says it.
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
                 yield Line(code, "", f"{one['message']} {step}")
             continue
         if code.startswith(late.SILENT):
-            # One machine is enough to say it: that where it is read, and not the silent one.
             found = {who_hears.leads_part(config.state, about): about for about in ("", MACHINES)}  # fmt: skip
             read = {whom[0]: about for whom, about in found.items() if whom and whom[0] != code.removeprefix(late.SILENT)}  # fmt: skip
             if not read or (last := [*read][-1]) != here:
@@ -221,7 +219,8 @@ def _id(code: str) -> str:
 
 
 def _used(ids: list[str]) -> set[str]:
-    """The providers with which these threads have worked."""
+    """The providers with which these threads have worked. A second account of a provider is called the same, with something
+    behind it."""
     if not ids:
         return set()
     runs = "orchestration_v2_projection_runs"
@@ -229,5 +228,4 @@ def _used(ids: list[str]) -> set[str]:
     index = {f"{runs}_thread_instance_idx": tuple(columns)}
     ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {runs}_thread_instance_idx ON r.thread_id = k.value"  # fmt: skip
     with t3_runs.table_reader({runs: columns}, index, functions=()) as db:
-        # A second account of a provider is called the same, with something behind it.
         return {str(one).split("_")[0] for (one,) in db.execute(ask, (json.dumps(ids),))}  # fmt: skip

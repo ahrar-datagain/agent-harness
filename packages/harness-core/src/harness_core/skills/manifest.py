@@ -145,7 +145,7 @@ def _manifest_temp(name: str, info: os.stat_result) -> bool:
 
 @contextmanager
 def updating(root: Path) -> Generator[None]:
-    # Serialize cleanup with manifest writers without adding a file to skills/.
+    """Alone with every other writer. The folder itself is the lock, so no file comes into `skills/`."""
     with tree.directory(root / "skills") as parent:
         try:
             fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)

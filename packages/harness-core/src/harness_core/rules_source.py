@@ -48,11 +48,11 @@ class Wrong(ValueError):
 class Rule:
     name: str
     part: str
-    # As an agent reads it, without the comment.
     text: str
+    """As an agent reads it, without the comment."""
     note: Mapping[str, str]
-    # The first line and the one after the last, in the source.
     lines: tuple[int, int] = field(compare=False)
+    """The first line and the one after the last, in the source."""
 
     @property
     def theirs(self) -> bool:
@@ -177,7 +177,6 @@ def _rule(lines: list[str], at: int, end: int, part: str, common: Mapping[str, s
     note = _note(notes[0], at + 1)
     if lacks := [word for word in (WHY, WHOSE) if not note.get(word)]:
         raise Wrong(f"line {at + 1}: the rule doesn't say {' and '.join(lacks)}")
-    # A rule that names machines itself has nothing of those in the heading.
     rest = {k: v for k, v in common.items() if k not in note and not (k in (ON, BUT) and note.keys() & {ON, BUT})}  # fmt: skip
     text = _NOTE.sub("", whole).rstrip()
     if not (name := named(text)):
@@ -252,14 +251,14 @@ def lines_of(text: str, note: Mapping[str, str]) -> list[str]:
 
 
 def with_rule(source: Source, part: str, text: str, note: Mapping[str, str], out: Set[str] = frozenset()) -> Source:  # fmt: skip
-    """The same with one rule more, at the end of its part, and without those in `out`. A part that isn't there yet comes last."""
+    """The same with one rule more, at the end of its part, and without those in `out`. A part that isn't there yet comes last.
+    Nothing comes behind the last line of the source, which begins like a comment too."""
     lines, new = source.raw.rstrip().split("\n"), lines_of(text, note)
     at = last = len(lines) - 1
     if inside := [one for one in source.rules if one.part == part]:
         at = inside[-1].lines[1]
     elif part in source.parts:
         at = 1 + next(number for number, line in enumerate(lines) if line.startswith("## ") and line[3:].strip() == part)  # fmt: skip
-        # The last line of the source begins like a comment too, and nothing may come behind it.
         while at < last and (lines[at].startswith("<!--") or not lines[at].strip()):
             at = _through(lines, at, last) if lines[at].startswith("<!--") else at + 1
         new = [*([""] if lines[at - 1].strip() else []), *new, ""]
@@ -338,10 +337,10 @@ def turn(config: paths.HarnessPaths) -> Generator[None]:
 
 def keep(config: paths.HarnessPaths, new: Source, gone: Mapping[str, str] | None = None) -> None:  # fmt: skip
     """Write the source anew. Whatever was in it and isn't any more goes into the archive first, with the reason in `gone`. So
-    the archive is right also if this is cut off between the two."""
+    the archive is right also if this is cut off between the two.
+    The same words for other readers are another rule, and only the older one says whose they were."""
     if old := load(config):
         left, gone = _left(old, new), gone or {}
-        # With the same words for other readers it is another rule, and only the older one says whose word that was.
         left += [one for name in gone if (one := old.get(name)) and one not in left and one != new.get(name)]  # fmt: skip
         _archive(config, old, left, new, gone)
     config.ensure_config_dir(config.config)
