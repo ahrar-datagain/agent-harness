@@ -752,6 +752,16 @@ def _own(commits: Mapping[str, Commit], tip: str, not_: Collection[str]) -> list
     return sorted(has, key=lambda oid: (oid != tip, -commits[oid].when, oid))
 
 
+def _names(repo: Path) -> tuple[dict[str, str], list[str]]:
+    """All names of the repository with their commits, and what somebody has put aside."""
+    raw = own_changes.ask(repo, "for-each-ref", "--format=%(objectname) %(refname)")
+    refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    if _STASH not in refs:
+        return refs, []
+    kept = own_changes.ask(repo, "rev-list", "--walk-reflogs", _STASH).split()
+    return refs, [refs[_STASH], *kept]
+
+
 def read(
     repo: Path,
     lasting: Collection[str] = (),
@@ -764,9 +774,13 @@ def read(
 
     `lasting` are the lines of the server that last, beside its main one, such as `origin/next`. `old` are the beginnings of
     names that keep old states. `mine` are the addresses of our own machines, and `was` are commits that were unfinished
-    earlier."""
-    raw = own_changes.ask(repo, "for-each-ref", "--format=%(objectname) %(refname)")
-    refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    earlier.
+
+    What somebody commits while the checkouts are asked is in a branch then, so the branches are read afterwards. What is put aside is read
+    before as well, because somebody can also take it out again."""
+    _, before = _names(repo)
+    folders = _checkouts(repo)
+    refs, aside = _names(repo)
     servers = _servers(repo, mine)
     wanted = _wanted(servers, lasting)
     here = {one: refs[_REMOTES + one] for one in wanted if _REMOTES + one in refs}
@@ -780,11 +794,7 @@ def read(
         for name, oid in refs.items()
         if name.startswith(_HEADS)
     }
-    stashes: list[str] = []
-    if _STASH in refs:
-        kept = own_changes.ask(repo, "rev-list", "--walk-reflogs", _STASH).split()
-        stashes = list(dict.fromkeys([refs[_STASH], *kept]))
-    folders = _checkouts(repo)
+    stashes = list(dict.fromkeys([*aside, *before]))
     heads |= {one.branch: one.head for one in folders if one.branch in heads and one.head}  # fmt: skip
 
     at = behind(

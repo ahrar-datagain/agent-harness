@@ -353,6 +353,7 @@ class _Store:
 
 
 _AWAY: Final = "it is no longer in the copy"
+_OTHER_NOW: Final = "An open file changed or could not be read. Keep the originals and try again"  # fmt: skip
 CUTS: Final = "-cut.txt"
 _THERE: Final = (IN, copies_text.CUT)
 _MEANT: Final = (COMMITTED, UNDER)
@@ -929,6 +930,8 @@ class _Repo:
             has += size if file.state != OUT else 0
             found.append(file)
             same = (file.mode, file.oid) == (one.was, one.before)
+            if same and one.how == CHANGED and not one.oid:
+                at.incomplete(_OTHER_NOW)
             if not (same and copies_text.unchecked(file)):
                 changes.append(_Change(file, one.path, one.was, one.before))
             if one.oid:
@@ -940,10 +943,10 @@ class _Repo:
         return found + twice, changes, has, last
 
     def _loose(self, checkout: Checkout, one: Open) -> tuple[File, int, float]:
-        """One file as it lies in the folder, its size, and when it was changed."""
+        """One file as it lies in the folder, its size, and when it was changed. Of a submodule counts the commit that it stands on. What Git
+        couldn't compare is never taken for a deletion, and a link in its place isn't trusted: even a picture's name can be one."""
         out = File(OPEN, one.how, "", "", OUT, "", copies_allowed.safe(one.path))
         if one.stands is not None:
-            # Its own work is a matter of its own. Here counts the commit that it stands on.
             why = copies_allowed.why_not(one.path, PART, False)
             return out._replace(mode=PART, oid=one.stands, why=why), 0, 0
         limit, known = self.settings.file_mb, bool(one.before)
@@ -953,12 +956,8 @@ class _Repo:
         if raw.why in (open_file.UNREAD, open_file.LINK_ON_THE_WAY) or (
             not raw.mode and one.how not in (GONE, copies_pieces.UNCHECKED)
         ):
-            checkout.incomplete(
-                "An open file changed or could not be read. Keep the originals and try again"
-            )
+            checkout.incomplete(_OTHER_NOW)
         if one.how == copies_pieces.UNCHECKED:
-            # Never turn an unsuccessful comparison into a deletion, or trust a replacement link. If the
-            # kind is unknown, even a picture's name can be a link. Name exclusions still apply.
             if (
                 not raw.mode
                 or raw.mode == copies_allowed.LINK
@@ -971,7 +970,6 @@ class _Repo:
         out = out._replace(mode=raw.mode)
         if raw.why:
             return out._replace(why=raw.why), 0, raw.when
-        # The number that Git would give it.
         long = len(one.before or next(iter(self.work.commits), "")) == 64
         oid = copies_pieces.number(raw.data, long)
 
