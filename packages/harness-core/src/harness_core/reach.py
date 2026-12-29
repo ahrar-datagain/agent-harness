@@ -73,7 +73,7 @@ _PYTHON: Final = re.compile(r"\s*(?:async +def|def|class) +(\w+)")
 _BLOCK: Final = re.compile(
     r"(?:if|elif|else|try|except|finally|with|for|while|match|async)\b"
 )
-_VALUE: Final = re.compile(r"([A-Za-z_]\w*) *(?::[^=]+)?=(?!=)")
+_VALUE: Final = re.compile(r"([A-Za-z_]\w*) *[:=](?!=)")
 _SCRIPT: Final = re.compile(
     r"(?:export +)?(?:default +)?(?:declare +)?(?:abstract +)?(?:async +)?"
     r"(?:function\*?|class|interface|type|enum|const|let|var|namespace) +([A-Za-z_$][\w$]*)"

@@ -40,17 +40,7 @@ WHERE NOT EXISTS (
 """
 
 
-def code(path: str, body: str) -> str:
-    inside: set[int] = set()
-    if '"""' in body or "'" * 3 in body or "`" in body or "\\\n" in body:
-        start = line = 0
-        for part in reach.apart(path, body):
-            if "\n" in part[0]:
-                line += body.count("\n", start, part.start())
-                stop = line + part[0].count("\n")
-                inside.update(range(line, stop))
-                start, line = part.end(), stop
-    text = "\n".join(s if i in inside else s.rstrip() for i, s in enumerate(body.split("\n")) if i in inside or s.strip())  # fmt: skip
+def redacted(text: str) -> str:
     return credential_text.without(text, credential_text.in_code(text))
 
 

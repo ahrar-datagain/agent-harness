@@ -31,7 +31,8 @@ _NAME: Final = re.compile(r"_|/|\w\.\w|[a-z][A-Z]")
 """What no word of the language looks like. A plain word in backticks (`build`, `certify`) was hardly ever meant as the function with that name."""
 _FILE: Final = re.compile(r"\w\.\w{2,4}$")
 _HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.source FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
-    WHERE n.name IN (SELECT value FROM json_each(?))"""
+    WHERE n.name IN (SELECT value FROM json_each(?))
+    UNION ALL SELECT '', '', path, 0, exports FROM files WHERE ?"""
 
 
 class _Found(NamedTuple):
@@ -54,7 +55,7 @@ def _names(name: str, path: str) -> bool:
     return path.endswith(f"/{name}") or f"/{name}".endswith(path)
 
 
-def _changed(one: where.Map, names: Sequence[str]) -> Iterator[tuple[str, str, str, int, str]]:  # fmt: skip
+def _changed(one: where.Map, names: Sequence[str], ends: set[str]) -> Iterator[tuple[str, str, str, int, str]]:  # fmt: skip
     """A qualified name can be a method, or a definition in the file of that name."""
     parts = {name.rpartition(".") for name in names if "/" not in name}
     lasts = {last for _, _, last in parts}
@@ -67,15 +68,17 @@ def _changed(one: where.Map, names: Sequence[str]) -> Iterator[tuple[str, str, s
         return of in text and (f"{of}.{last}" in text or bool(re.search(rf"\bclass +{re.escape(of)}\b", text)))  # fmt: skip
 
     for path, text in one.changed.items():
-        if not any(possible(path, text, of, last) for of, _, last in parts):
+        file = path.rpartition("/")[2] in ends
+        if not file and not any(
+            possible(path, text, of, last) for of, _, last in parts
+        ):
             continue
-        for name, (line, body) in where_map.sources(path, text).items():
+        sources = where_map.sources(path, text)
+        if file:
+            yield "", "", path, 0, where_says.exports({n: where_says.key(body) for n, (_, body) in sources.items()})  # fmt: skip
+        for name, (line, body) in sources.items():
             if (last := name.rpartition(".")[2]) in lasts:
                 yield last, name, path, line, where_says.key(body)
-
-
-def _exports(path: str, text: str) -> str:
-    return where_says.exports({n: where_says.key(body) for n, (_, body) in where_map.sources(path, text).items()})  # fmt: skip
 
 
 def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
@@ -86,14 +89,14 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     files, places = defaultdict[str, list[tuple[str, _Found]]](list), defaultdict[str, list[tuple[str, str, _Found]]](list)  # fmt: skip
     for n, one in enumerate(maps):
         skipped = set(one.pending)
-        saved = ((p, s) for p, s in one.db.execute("SELECT path, exports FROM files") if p not in skipped) if ends else ()  # fmt: skip
-        current = ((p, _exports(p, text)) for p, text in one.changed.items() if p.rpartition("/")[2] in ends)  # fmt: skip
-        for path, source in chain(saved, current):
-            if (end := path.rpartition("/")[2]) in ends:
+        previous = (row for row in one.db.execute(_HAS, (lasts, bool(ends))) if row[2] not in skipped)  # fmt: skip
+        for last, place, path, line, source in chain(
+            previous, _changed(one, names, ends)
+        ):
+            if last:
+                places[last].append((place, path, _Found(n, path, place, line, source)))
+            elif (end := path.rpartition("/")[2]) in ends:
                 files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, source=source)))  # fmt: skip
-        previous = (row for row in one.db.execute(_HAS, (lasts,)) if row[2] not in skipped)  # fmt: skip
-        for last, place, path, line, source in chain(previous, _changed(one, names)):
-            places[last].append((place, path, _Found(n, path, place, line, source)))
     named = {name: [one for path, one in files[name.rpartition("/")[2]] if _names(name, path)] for name in names}  # fmt: skip
     near = {(one.map, one.file) for some in named.values() for one in some if len(some) <= where_rank.OWNERS}  # fmt: skip
     found = dict[_Found, None]()
