@@ -114,6 +114,9 @@ _EACH_S: Final = 2 * 86_400
 _ASKED_S, _APART_S = 86_400, 60
 """So long a question counts that has only come as a message, and by so much the clocks of two machines may differ."""
 MOST: Final = 500
+SENT: Final = 5000
+"""So many lines go to the other machines, and as many questions. That is all of them: the busiest day so far had 182 lines, and fourteen such
+days have 2,600."""
 LETTERS: Final = 300
 """How long a line may be. What needs more goes into a file, and the line names it."""
 SHORT: Final = 8
@@ -750,7 +753,7 @@ def _needed(
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)}
     whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}  # fmt: skip
     read = sorted(marks.keys() - held, key=lambda name: -marks[name][3])
-    return whole | {name: marks[name] for name in read[: max(MOST, 4 * MOST - len(whole))]}  # fmt: skip
+    return whole | {name: marks[name] for name in read[: max(2 * MOST, 4 * MOST - len(whole))]}  # fmt: skip
 
 
 def everywhere(
@@ -769,7 +772,7 @@ def everywhere(
     lines = sorted(
         (row for row in said["lines"] if not row["thread"].startswith(NOTICED + LED)),
         key=lambda row: -row["at"],
-    )[:MOST]
+    )[:SENT]
     lines.extend(
         row for row in said["lines"] if row["thread"].startswith(NOTICED + LED)
     )
@@ -785,7 +788,7 @@ def everywhere(
         "spoke": [[*row] for row in said.get("spoke", ()) if row[1] in active][
             : 4 * MOST
         ],  # fmt: skip
-        "asks": sorted(asks, key=lambda row: -row["at"])[:MOST],
+        "asks": sorted(asks, key=lambda row: -row["at"])[:SENT],
         "led": dict(
             sorted(
                 ((id_, both) for id_, both in said["led"].items() if id_ in active),
