@@ -19,7 +19,7 @@ lead, helper, dispatch = "mcp:lead", "mcp:helper", "mcp:dispatch"
 harness("1-empty", "desk", me=lead)
 harness("2-word", "desk", "say", "Which list comes first?", "--word", "Orders or prices?", "--until-then", "I do the orders", me=helper)  # fmt: skip
 asked = harness("3-asked", "desk", me=lead)
-harness("4-ready", "desk", "say", "The list of orders opens at once.", "--ready", "--asked", "Open the list within one second.", "--seen", "The list opened in 0.2 s at 10:30.", "--not-done", "nothing", "--different", "nothing", me=helper)  # fmt: skip
+harness("4-ready", "desk", "say", "The list of orders opens at once.", "--ready", "--asked", "Open the list within one second.", "--seen", "The list opened in 0.2 s at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "The list of orders is there at once.", me=helper)  # fmt: skip
 harness("5-desk", "desk", me=lead)
 harness("6-units", "desk", "units", me=lead)
 harness("6-graph", "desk", "graph", me=lead)
@@ -47,7 +47,7 @@ harness(
 )
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
 git("commit", "-qam", "Show the right prices")
-harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", me=helper)  # fmt: skip
+harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", "--people", "Each price in the list is the right one.", me=helper)  # fmt: skip
 harness("9-reader", "desk", me=lead)
 harness("9-reader", "readings", "--days", "1", me=lead)
 harness("9-mine", "desk", "mine", helper, me=dispatch)

@@ -84,17 +84,19 @@ _FIRST: Final = re.compile(
     r"Moment: (\w+)\.(?: Not for: ([^.]+)\.)?(?: Unless: ([^.]+)\.)?"
 )
 _HAND_IN: Final = (
-    "End your hand-in with four lines. Use 'nothing' where it fits.\n"
+    "End your hand-in with five lines. Use 'nothing' where it fits.\n"
     "Asked: Quote the request. If nobody asked, say why.\n"
     "Seen: What you used, where, when, and what came out. A picture path is fine.\n"
     "Not done: What is still missing from the order.\n"
-    "Different from the order: What you did differently and why."
+    "Different from the order: What you did differently and why.\n"
+    "For people: What is new for somebody who uses it, in words that they use themselves."
 )
 _HAND_IN_FIELDS: Final = (
     r"\basked\s*:|--asked(?![\w-])",
     r"\bseen\s*:|--seen(?![\w-])",
     r"\bnot\s+done\s*:|--(?:not-done|unchecked)(?![\w-])",
     r"\bdifferent\s+from\s+the\s+order\s*:|--different(?![\w-])",
+    r"\bfor\s+people\s*:|--people(?![\w-])",
 )
 _READ_ONLY: Final = re.compile(
     r"^\s*(?:[#*]+\s*)?(?:read[- ]only|review[- ]only|research(?:[- ]only)?)\s*(?:[.:·—]|$)",

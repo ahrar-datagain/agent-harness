@@ -44,7 +44,7 @@ everything that was said before. Nobody orders it, and no rule mentions it. It h
 
 **Handed in** is what a helper has said on the [desk](desk.md#as-an-agent) with `--ready`. A child that has never said anything there has
 handed in with the end of its task, also one that was delegated from another machine. One with a thread of its own has done it as well if its
-last word to its lead says so at once ("Done", "ready", or our four lines), doesn't say that anything goes on, and was the last thing it did.
+last word to its lead says so at once ("Done", "ready", or our five lines), doesn't say that anything goes on, and was the last thing it did.
 A commit alone is none, nor is a question. All of it is over as soon as a new piece or findings have come since, whoever sent them. In
 doubt the conversation goes on. **Of its own reader's findings nobody begins anew who has done anything since:** a turn or a message since then, a fourth command, a change to a file,
 another line on the desk, or an order that came while the helper was still at the piece before. T3 gives a message that waits the time at which it was sent, so the order for what the helper

@@ -38,7 +38,7 @@ the [host rules](hosts/t3-code.md).
 | As an agent | Command |
 | --- | --- |
 | What holds now | `harness desk say "..."` |
-| It is finished | `harness desk say "..." --ready`, with the four sentences it asks for |
+| It is finished | `harness desk say "..." --ready`, with the five sentences it asks for |
 | I need a decision | `harness desk say --word "QUESTION?" --until-then "WHAT I DO"` |
 | I can't go on | `harness desk say --stuck "WHY"` |
 | Something the others rely on is wrong | `harness desk say --dont "WHAT"`, for a piece with `--unit` and `--to` |

@@ -1457,7 +1457,7 @@ def _next(its: Known, one: Reading) -> str:
         return f"{said} Send it now as well: {wakes}"
     if one.state == GO:
         return f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own. Your lead has it on the desk.{'' if one.why else ' There is nothing to send.'}"
-    again = "`harness desk say --ready` with the four sentences once more"
+    again = "`harness desk say --ready` with its five sentences once more"
     if one.state == VOID and one.why.startswith(TAKEN):
         return f"{one.unit}, {commit}: {one.why}. Its verdict comes to you by itself, and there is nothing for you to do."
     if one.state == VOID and one.why == NEEDLESS:
@@ -1467,7 +1467,6 @@ def _next(its: Known, one: Reading) -> str:
     if one.state == VOID:
         what = "It is asked for one once more" if one.why in (NOTHING, NAMELESS) and one.reader[1].startswith(OURS) else "Another reader begins"  # fmt: skip
         return f"{one.unit}, {commit}, counts as not read: {one.why}. {what} by itself, within two minutes if one has room, and there is nothing for you to do."
-    # The whole answer is read where it stands. This has to fit into one step.
     more = f"; and {len(one.found) - desk.SHOWN} more in its answer" if len(one.found) > desk.SHOWN else ""  # fmt: skip
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"
     return (
