@@ -13,7 +13,14 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from harness_core import reach, screen, where, where_map, where_rank, where_start
+from harness_core import (
+    screen,
+    where,
+    where_map,
+    where_rank,
+    where_says,
+    where_start,
+)
 
 MOST: Final = 5
 """So many lines. A pasted report can name thirty things: then the first ones."""
@@ -23,7 +30,7 @@ HEAD: Final = "Named in this message, looked up by a program:"
 _NAME: Final = re.compile(r"_|/|\w\.\w|[a-z][A-Z]")
 """What no word of the language looks like. A plain word in backticks (`build`, `certify`) was hardly ever meant as the function with that name."""
 _FILE: Final = re.compile(r"\w\.\w{2,4}$")
-_HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.doc FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
+_HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.source FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
     WHERE n.name IN (SELECT value FROM json_each(?))"""
 
 
@@ -32,7 +39,7 @@ class _Found(NamedTuple):
     file: str
     name: str = ""
     line: int = 0
-    says: str = ""
+    source: str = ""
 
 
 def _is(name: str, place: str, path: str) -> bool:
@@ -62,12 +69,13 @@ def _changed(one: where.Map, names: Sequence[str]) -> Iterator[tuple[str, str, s
     for path, text in one.changed.items():
         if not any(possible(path, text, of, last) for of, _, last in parts):
             continue
-        whole, lines = reach.read(path, text), text.split("\n")
-        for place, ranges in whole.places:
-            if (last := place.name.rpartition(".")[2]) in lasts:
-                a, b = ranges[0]
-                doc = where_map.description(path, lines, whole.lines, a, b)
-                yield last, place.name, path, a, doc[:600]
+        for name, (line, body) in where_map.sources(path, text).items():
+            if (last := name.rpartition(".")[2]) in lasts:
+                yield last, name, path, line, where_says.key(body)
+
+
+def _exports(path: str, text: str) -> str:
+    return where_says.exports({n: where_says.key(body) for n, (_, body) in where_map.sources(path, text).items()})  # fmt: skip
 
 
 def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
@@ -78,14 +86,14 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     files, places = defaultdict[str, list[tuple[str, _Found]]](list), defaultdict[str, list[tuple[str, str, _Found]]](list)  # fmt: skip
     for n, one in enumerate(maps):
         skipped = set(one.pending)
-        saved = ((p, s) for p, s in one.db.execute("SELECT path, says FROM files") if p not in skipped)  # fmt: skip
-        current = ((p, where_map.says(text)) for p, text in one.changed.items() if p.rpartition("/")[2] in ends)  # fmt: skip
-        for path, says in chain(saved, current):
+        saved = ((p, s) for p, s in one.db.execute("SELECT path, exports FROM files") if p not in skipped) if ends else ()  # fmt: skip
+        current = ((p, _exports(p, text)) for p, text in one.changed.items() if p.rpartition("/")[2] in ends)  # fmt: skip
+        for path, source in chain(saved, current):
             if (end := path.rpartition("/")[2]) in ends:
-                files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, says=says)))  # fmt: skip
+                files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, source=source)))  # fmt: skip
         previous = (row for row in one.db.execute(_HAS, (lasts,)) if row[2] not in skipped)  # fmt: skip
-        for last, place, path, line, doc in chain(previous, _changed(one, names)):
-            places[last].append((place, path, _Found(n, path, place, line, doc)))
+        for last, place, path, line, source in chain(previous, _changed(one, names)):
+            places[last].append((place, path, _Found(n, path, place, line, source)))
     named = {name: [one for path, one in files[name.rpartition("/")[2]] if _names(name, path)] for name in names}  # fmt: skip
     near = {(one.map, one.file) for some in named.values() for one in some if len(some) <= where_rank.OWNERS}  # fmt: skip
     found = dict[_Found, None]()
@@ -101,11 +109,14 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
 
 def _places(maps: Sequence[where.Map], rows: Sequence[_Found]) -> list[where.Place]:
     callers: dict[int, dict[tuple[str, str], list[tuple[str, str, int]]]] = {}
+    docs: dict[int, where_says.Names] = {}
     for n, one in enumerate(maps):
-        missing = {(x.file, x.name) for x in rows if x.map == n and x.name and not x.says}  # fmt: skip
+        wanted = {(x.file, x.name): x.source for x in rows if x.map == n}
+        docs[n] = where_says.lookup(one.sentences, wanted, note=True)
+        missing = {k for k in wanted if k[1] and k not in docs[n]}
         if missing:
             callers[n] = where.callers(one, missing)
-    return [where.Place(maps[x.map].repo.name if len(maps) > 1 else "", x.file, x.name, x.line, x.line, x.says, [], callers.get(x.map, {}).get((x.file, x.name), []), "") for x in rows]  # fmt: skip
+    return [where.Place(maps[x.map].repo.name if len(maps) > 1 else "", x.file, x.name, x.line, x.line, docs[x.map].get((x.file, x.name), ""), [], callers.get(x.map, {}).get((x.file, x.name), []), "") for x in rows]  # fmt: skip
 
 
 def said(root: Path, message: str, wait_s: float) -> str:

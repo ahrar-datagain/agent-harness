@@ -15,7 +15,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from harness_core import reach, routes, where, where_facts, where_map
+from harness_core import reach, routes, where, where_facts, where_map, where_says
 from harness_core.where_facts import CHANGES, MAKES, READS, REMOVES
 
 PAGE, ROUTE, COMMAND, JOB, EVENT, CALL = "page", "route", "command", "job", "event", "call"  # fmt: skip
@@ -67,7 +67,7 @@ INSIDE: Final = "inside"
 class Program(NamedTuple):
     db: sqlite3.Connection
     places: dict[int, tuple[str, str, int, int, str]]
-    """File, name, first and last line, and what it says about itself."""
+    """File, name, first and last line, and the key for its description."""
     to: dict[int, list[int]]
     users: Counter[int]
     facts: dict[int, list[tuple[str, str, str]]]
@@ -80,8 +80,8 @@ def load(db: sqlite3.Connection) -> Program:
     name, and a list of what a file gives to others does nothing itself. A name of very many places is sure as well if the code
     says whose it is: `improve.look()`. So is one that is too short to be looked for anywhere else, or that stands in a text:
     `creds.put()`, `getattr(queue, "send_again")`."""
-    files = {-i: (path, lines, says) for i, path, lines, says in db.execute("SELECT id, path, lines, says FROM files") if not where.COPIED.search(path)}  # fmt: skip
-    places = {i: (files[-file][0], name, a, b, doc) for i, file, name, a, b, doc in db.execute("SELECT id, file, name, a, b, doc FROM places") if -file in files}  # fmt: skip
+    files = {-i: (path, lines, names) for i, path, lines, names in db.execute("SELECT id, path, lines, exports FROM files") if not where.COPIED.search(path)}  # fmt: skip
+    places = {i: (files[-file][0], name, a, b, source) for i, file, name, a, b, source in db.execute("SELECT id, file, name, a, b, source FROM places") if -file in files}  # fmt: skip
     to: dict[int, list[int]] = defaultdict(list)
     users = Counter[int]()
     for a, b in db.execute(
@@ -205,7 +205,14 @@ def _web(program: Program, repo: Path, commit: str) -> list[_Door]:
     """Routes and pages, as `routes` finds them."""
     around = _at(program)
     doors: list[_Door] = []
-    for one in routes.scan_routes(repo, ref=commit)["routes"]:
+    sources = routes.load_repo_sources_at_ref(repo, commit)
+    clean = [
+        {path: reach.uncommented(path, text) for path, text in some.items()}
+        for some in sources
+    ]
+    for one in routes.scan_routes(
+        repo, preloaded_sources={repo.name: (clean[0], clean[1])}
+    )["routes"]:
         some = around.get(one["file"], ())
         page = one["method"] == "PAGE"
         hits = [i for i in some if program.places[i][1] == one["handler"]]
@@ -248,7 +255,7 @@ def _given(program: Program, i: int) -> list[tuple[int, str]]:
     return [(j, mine[j]) for j in sorted(others) if mine[j][:1].islower()]
 
 
-def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
+def doors_of(program: Program, repo: Path, commit: str) -> list[_Door]:
     """Whoever starts a process of its own doesn't wait for it, so that is a door too. The name by which somebody calls a
     command goes before one that it asks for itself. Small constant tables of handlers count alongside a command table
     used by the same code in the same file. The first table supplies the name."""
@@ -358,6 +365,7 @@ class Repo(NamedTuple):
     db: sqlite3.Connection
     at: Path
     commit: str
+    sentences: Path
     prefix: str = ""
     """What stands before its files if there are several."""
 
@@ -390,8 +398,13 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
     for repo in repos:
         program = load(repo.db)
         doors: dict[int, _Door] = {}
-        for door in _doors(program, repo.at, repo.commit):
+        for door in doors_of(program, repo.at, repo.commit):
             doors.setdefault(door.place, door)
+        wanted = {(path, name): source for i in doors for path, name, _, _, source in [program.places[i]]}  # fmt: skip
+        known = where_says.lookup(repo.sentences, wanted)
+        for i in doors:
+            path, name, a, b, _ = program.places[i]
+            program.places[i] = path, name, a, b, known.get((path, name), "")
         keys[repo] = _keys(program, doors, repo.prefix)
         some.append((repo, program, doors))
 

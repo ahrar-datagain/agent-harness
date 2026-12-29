@@ -1,11 +1,5 @@
-"""The picture of a program for a person: its parts with a name each, how they hang together, what changed there this week, and which
-of them somebody works on now. Only the data. Somebody else draws it.
-
-The parts are found and named once, and from then on each new commit goes on from what is kept here (`where_parts`), so that whoever
-knows the picture by heart finds everything where it was. A small model gives a name and one sentence. It gets the names of files and
-the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until an answer arrives."""
-
 import hashlib
+import json
 import os
 import time
 from collections import Counter, defaultdict
@@ -24,6 +18,7 @@ from harness_core import (
     where,
     where_map,
     where_parts,
+    where_says,
     where_shared,
 )
 from harness_core.errors import HarnessError
@@ -43,7 +38,7 @@ WAIT_S: Final = 120.0
 AT_WORK: Final = ("running", "waiting", "starting")
 STILL_S: Final = 7200
 """A thread that has rested for less than this still counts as working there."""
-_SYSTEM: Final = """You name the parts of a program for the person who owns it. They don't read code. A program has already grouped the files. You get for each part its most central files with the first line of each.
+_SYSTEM: Final = """You name the parts of a program for the person who owns it. They don't read code. A program has already grouped the files. You get for each part its most central files and a short description of each when available.
 Give each part a name of two to four plain words that says what it does for the people who use the program (no file names, no technical words, no abbreviations, no two names alike, none that is taken), and one sentence of at most eighteen words that says what happens there. Say nothing that the lines don't show. If a part had a name before, keep that name as long as it still fits: people know it.
 Some parts are wide. Then you also get the subjects inside them. Give each subject a name of one to three plain words, and no sentence. It must not repeat the name of its part.
 Answer with JSON only: {"parts": [{"id": 0, "name": "...", "does": "..."}], "subjects": [{"id": 1000, "name": "..."}]}"""
@@ -63,6 +58,14 @@ def _moved(repo: Path, before: str, now: str, prefix: str) -> dict[str, str]:
     return {}
 
 
+def descriptions(one: where.Map, *, note: bool = False) -> dict[str, str]:
+    wanted = {(p, ""): names for p, names in one.db.execute("SELECT path, exports FROM files ORDER BY path") if not where.COPIED.search(p)}  # fmt: skip
+    known = where_says.lookup(one.sentences, wanted, note=note)
+    if not note:
+        return {p: known.get((p, ""), "") for p, _ in wanted}
+    return {p: known.get((p, "")) or (screen.line("Defines " + ", ".join(json.loads(names)) + ".", 100) if names != "{}" else "") for (p, _), names in wanted.items()}  # fmt: skip
+
+
 def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[str, str], where_parts.Links]:  # fmt: skip
     """Each file with its lines and what it says of itself, and how much each uses another one. Two repositories hang together by
     the names that one of them defines and the other one has."""
@@ -71,9 +74,10 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
     links: where_parts.Links = {}
     named: list[tuple[str, dict[str, list[str]], dict[str, list[str]]]] = []
     for prefix, one in maps:
-        for path, lines, said in one.db.execute("SELECT path, lines, says FROM files"):
+        for path, lines in one.db.execute("SELECT path, lines FROM files"):
             if not where.COPIED.search(path):
-                size[prefix + path], says[prefix + path] = lines, said
+                size[prefix + path] = lines
+        says.update({prefix + p: line for p, line in descriptions(one).items()})
         links |= {(prefix + a, prefix + b): much for (a, b), much in where_map.between_files(one.db).items()}  # fmt: skip
         if len(maps) > 1:
             named.append((prefix, *where_map.known(one.db)))
@@ -126,8 +130,21 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
     """Ask once for all parts and subjects that need a name. What the model gets: the names of files and what these say of themselves."""
     needs = [part for part in parts if not part["named"]]
     inside = [(part, one) for part in parts for one in part.get("within", ()) if not one["named"]]  # fmt: skip
+    count = len(needs) + len(inside)
+    needs = [
+        part
+        for part in needs
+        if all(says.get(p) for p in part["main_files"][:NAMED_BY])
+    ]
+    inside = [
+        (part, one)
+        for part, one in inside
+        if all(says.get(p) for p in one["main_files"][:NAMED_BY])
+    ]
+    left = count - len(needs) - len(inside)
+    pending = {"why_not": where_says.WAITING, "waiting": left} if left else {}
     if not needs and not inside:
-        return {}
+        return pending
     taken = [part["name"] for part in parts if part["named"]]
     said = [f"The program is called {screen.line(project, 80)}."]
     said += [f"Taken: {', '.join(taken)}."] if taken else []
@@ -143,7 +160,7 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
         called = f" ({part['name']})" if part["named"] else ""
         head = f"Subject {n} inside part {part['id']}{called}, {len(one['files'])} files:"  # fmt: skip
         said.append("\n".join([head, *lines(one["main_files"][:NAMED_BY])]))
-    reply = ask.ask(_SYSTEM, "\n\n".join(said), limit_s=60)
+    reply = where_says.question(_SYSTEM, "\n\n".join(said), limit_s=60)
     why, rows = reply.why, dict[int, tuple[str, str]]()
     try:
         for row in (reply.answer or {}).get("parts", []):
@@ -161,7 +178,7 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
     for n, (_, one) in enumerate(inside, SUBJECT):
         if name := rows.get(n, ("", ""))[0]:
             one.update({"name": name, "named": one["files"]})
-    return {"why_not": why, "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "seconds": reply.seconds}  # fmt: skip
+    return {**pending, "why_not": why or pending.get("why_not",""), "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "seconds": reply.seconds}  # fmt: skip
 
 
 def _within(near: where_parts.Around, size: Mapping[str, int], some: Collection[str], was: Sequence[Subject]) -> list[Subject]:  # fmt: skip
@@ -289,8 +306,7 @@ def picture(
                 says = {
                     prefix + path: said
                     for prefix, one in zip(prefixes.values(), maps, strict=True)
-                    # harness: allow-loop-io a single batch for each code repository
-                    for path, said in one.db.execute("SELECT path, says FROM files")
+                    for path, said in descriptions(one).items()
                 }
                 return {
                     **before,

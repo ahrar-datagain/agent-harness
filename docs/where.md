@@ -6,6 +6,7 @@ A wish names no file. `harness where` says which places of a program it is about
 harness where "a bill that was paid twice"   # the places that fit, the likeliest first
 harness where --show app/bills.py:pay        # one place whole, with everything that uses it
 harness where --show :pay                    # the same, without knowing the file
+harness where --files                        # files with a sentence or the names they define
 harness where --parts                        # what the program consists of, what changed this week, who works where
 harness where --ways                         # what happens in it from one end to the other, step by step
 ```
@@ -26,6 +27,46 @@ that was read, and how many files of your own were read on top of it.
   program is in other languages than in those, that stands first.
 - **If it can't answer,** it says why in one sentence: no Git here, a repository that Git can't read, no commit yet, nothing in a language that
   is read, no such word, more than 12 repositories in one folder, or more than 3,000 open files that are in no commit.
+
+## Where the sentences come from
+
+A function's description comes from its code. The map removes comments and stand-alone descriptions, keeps program strings,
+and removes credentials before it hashes the exact text of each item sent to the model. A file gets a description from
+its public names and their available sentences. Its key covers that input. SQLite keeps the answers beside the maps,
+outside Git. A changed file, even one still open in an editor, can use a sentence only when its key still matches.
+A question reads the local store. While a sentence is missing the answer shows callers, and `--files` lists definitions.
+
+Only a background process reads the main line to make missing sentences. It takes what answers named in the past seven days
+first, then workflow doors, then definitions another file uses, most used first. It also covers files named in answers or
+needed for the picture. The hourly visit picks up requests even if the main line has stood still. Machines exchange keys,
+recent requests and sentences through the same connection as the parts. They reserve one question at a time per program.
+A reservation expires after two minutes. A disconnected machine works locally and offers its answers when it can connect.
+While separated, machines can duplicate work and each has its own budget. A machine out of model capacity waits an hour
+before asking again. It can still read another machine's answers.
+
+**How well it worked on 29 December 2026.** We drew 30 functions with existing descriptions from each of this program
+and Colophon. Codex Astra 6.3 judged 180 shuffled pairs of code and description without knowing the source. It required
+a true statement that says what the function is for. Sonnet 5.6 passed 58 of 60, Haiku 5.5 passed 55 and the existing
+descriptions passed 41. Sonnet missed a qualification about control characters and one about typed links. The trial
+judged the full replies. Four Sonnet replies and 34 Haiku replies ran past the 100 characters the map keeps.
+Repeat that comparison if the model changes. Below 57 of 60, reconsider using its sentences.
+
+**What it costs.** Two questions of 30 functions to Sonnet at low effort took 28.9 seconds and 21,142 tokens in and 4,346 out.
+The worker takes up to 30 items together, splitting near 60,000 characters and taking a longer item alone. The limit of
+200 questions per program per UTC day lets both these programs start in a day and spreads a much larger one across days.
+Unfinished work stays eligible. The first run and a typical day below are estimates from real code, without private queries.
+
+| Program | When | Items | Questions | Tokens in | Tokens out |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Harness | First run | 3,728 | 126 | 1,002,000 | 270,000 |
+| Harness | Typical day | 674 | 26 | 355,000 | 49,000 |
+| Colophon | First run | 2,613 | 92 | 1,125,000 | 189,000 |
+| Colophon | Typical day | 78 | 4 | 62,000 | 5,700 |
+
+First runs use commits `439e58bf` and `17fdac4`. Typical means the median of each column over daily main-line snapshots
+from 22 to 28 December, starting with a warm store on the 21st. We counted changed inputs and batches, estimated file
+inputs using the trial's mean sentence length, and calibrated token estimates with the two replies. Intermediate commits,
+retries and places seen only in answers can add work. These figures exclude the separate naming of parts and ways.
 
 ## Everybody begins with the picture
 
@@ -208,7 +249,8 @@ the next time.
 ## The parts of a program
 
 A program groups the files by who uses whom, into 9 to 16 parts. A small model gives each one a name and a sentence, once. It
-gets the names of files and the first words of their first comment, never code. Until it answers, a part can take its name from a folder.
+gets the names and generated sentences of its central files, never code. A new part waits for those sentences before the
+model names it. Until then it takes its name from a folder. Changing the question alone keeps existing names.
 
 **No part swallows the program.** In the largest program one part had 41 % of the lines and half of all changes, and for most wishes the picture said no more than "in the large one". So of
 a part with more than a fourth of the lines the largest subjects become parts of their own, as long as there are at most 16. What a subject is, the links inside that part say. The one that the others hang on
@@ -269,11 +311,14 @@ Beside it, on none of these ways: analysis template (7), agent definition (5), â
 1. **Doors:** pages, routes, commands, scheduled jobs, messages that somebody waits for, and what a screen starts on the server. In a library its public
    calls. What each does with data is gathered along the calls behind it, up to the next door. What nearly every door goes through says nothing.
 2. **Groups:** doors belong together if one writes what another one reads. Doors that do the same are one.
-3. **The story:** a small model gets each group, with labels and names of data and never code. It picks three to eight doors, puts them in their
+3. **The story:** a small model gets each new group once the doors it can choose have their descriptions. It gets labels, names of data and those descriptions, never code. It picks three to eight doors, puts them in their
    order and names them, or says that there is no story. One call for the whole program. It can only pick doors that are there.
 4. **The order is checked:** `/lists/{id}/rows` needs `POST /lists` before it, and a job comes after whoever starts it. That overrules the model.
 
-Without a model the ways are there all the same, with names from the code, and in the order for which most speaks.
+While descriptions are missing or the model is unavailable the ways have names from the code, in the order for which most speaks.
+In a fresh comparison without descriptions a release command looked like opening a web page. With its sentence that mistake
+went away. A function that lists who can read an investigation still looked like a list of who had read it. Existing names
+survive, so a correct name already there stays.
 
 **One for all, and nobody edits it.** They are made by themselves after the picture of the program, for each new main line, and the first who asks before that makes
 them. Everybody else reads those. Twenty who asked at once in a new program got the

@@ -36,6 +36,7 @@ from harness_core import (
     waits,
     where_map,
     where_rank,
+    where_says,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID
@@ -126,6 +127,8 @@ class Map(NamedTuple):
     """The files that this checkout has otherwise than the commit, with their text. One that is gone has none."""
     gone: int
     of: Program
+    sentences: Path
+    checkout: tuple[Path, Path, str, str] | None = None
     pending: tuple[str, ...] = ()
     """For a message, the paths still to be checked against the names it mentions, including deletions."""
 
@@ -633,15 +636,16 @@ def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool
         except OSError:
             raise HarnessError("where_file_unreadable") from None
         there = {path: text for path, text in texts.items() if text is not None}
+        checkout = (repo, git, own, commit)
         if changed and not named:
             where_map.replace(
                 db,
                 changed,
                 ((path, "", text) for path, text in there.items()),
-                checkout=(repo, git, own, commit),
+                checkout=checkout,
             )
         large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]  # fmt: skip
-        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), tuple(changed) if named else ())  # fmt: skip
+        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), at.parent / "sentences.sqlite3", checkout, tuple(changed) if named else ())  # fmt: skip
     except BaseException:
         db.close()
         raise
@@ -663,7 +667,7 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequen
                     tips.get(repo) or tip(repo),
                 )
             _ready(folder)
-            found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of))  # fmt: skip
+            found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of, folder / "sentences.sqlite3"))  # fmt: skip
         yield found
     finally:
         for one in found:
@@ -675,9 +679,12 @@ def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
     blobs = dict(one.db.execute(f"SELECT path, blob FROM files WHERE path IN ({','.join('?' * len(wanted))})", [path for path, _, _ in wanted]))  # fmt: skip
     texts = dict(reach.texts(one.repo, [(path, blob) for path, blob in blobs.items() if blob]))  # fmt: skip
     texts |= {path: one.changed[path] for path in blobs.keys() & one.changed.keys()}
+    clean = {
+        path: reach.uncommented(path, text).split("\n") for path, text in texts.items()
+    }
     said: list[str] = []
     for path, a, b in wanted:
-        some = "\n".join(texts.get(path, "").split("\n")[a - 1 : b])
+        some = "\n".join(clean.get(path, [])[a - 1 : b])
         some = credential_text.without(some, credential_text.in_code(some))
         said.append("".join(c for c in some if c.isprintable() or c in "\n\t"))
     return said
@@ -715,10 +722,12 @@ def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, nea
             continue
         repo = one.repo.name if len(maps) > 1 else ""
         around = _around(one.db, ids, near)
-        rows = one.db.execute(f"SELECT p.id, f.path, p.name, p.a, p.b, p.doc FROM places p JOIN files f ON f.id = p.file WHERE p.id IN ({','.join('?' * len(ids))})", ids).fetchall()  # fmt: skip
+        rows = one.db.execute(f"SELECT p.id, f.path, p.name, p.a, p.b, p.source FROM places p JOIN files f ON f.id = p.file WHERE p.id IN ({','.join('?' * len(ids))})", ids).fetchall()  # fmt: skip
         shown = [(path, a, b) for i, path, _, a, b, _ in rows if (n, i) in first]
         lines = dict(zip(shown, _code(one, shown), strict=True))
-        for i, path, name, a, b, doc in rows:
+        docs = where_says.lookup(one.sentences, {(p, name): source for _, p, name, _, _, source in rows}, note=True)  # fmt: skip
+        for i, path, name, a, b, _ in rows:
+            doc = docs.get((path, name), "")
             uses, used_by = (around.get((i, how), []) for how in ("uses", "used_by"))
             found[n, i] = Place(repo, path, name, a, b, doc, uses, used_by, lines.get((path, a, b), ""))  # fmt: skip
     return [found[hit] for hit in hits]
@@ -767,9 +776,25 @@ def _mostly_unread(maps: Sequence[Map]) -> str:
 def callers(one: Map, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], list[tuple[str, str, int]]]:  # fmt: skip
     """Only a definition without a description needs callers. Include files that can bring its module in through another file."""
     if one.pending:
-        names = {name.rpartition(".")[2] for _, name in wanted} | {reach.module(path) for path, _ in wanted}  # fmt: skip
-        selected = ((p, "", text) for p, text in one.changed.items() if any(name in text for name in names))  # fmt: skip
-        where_map.replace(one.db, one.pending, selected)
+        names = {name.rpartition(".")[2] for _, name in wanted}
+        modules = {reach.module(path) for path, _ in wanted}
+        through = "SELECT DISTINCT m.name FROM names n JOIN brings b ON b.name=n.id JOIN files f ON f.id=b.file JOIN names m ON m.id=f.module WHERE n.name IN (SELECT value FROM json_each(?))"
+        indirect = {
+            name for (name,) in one.db.execute(through, (json.dumps(list(modules)),))
+        }
+        direct = {p for p, text in one.changed.items() if any(m in p or m in text for m in modules)}  # fmt: skip
+        indirect.update(reach.module(p) for p in direct)
+        selected = (
+            (p, "", text)
+            for p, text in one.changed.items()
+            if p in direct
+            or any(n in text for n in names)
+            and (
+                reach.module(p) in indirect
+                or any(n in indirect for pair in reach.brings(p, text) for n in pair)
+            )
+        )
+        where_map.replace(one.db, one.pending, selected, checkout=one.checkout)
     query = "SELECT f.path,p.name,p.id FROM places p JOIN files f ON f.id=p.file WHERE f.path IN (SELECT value FROM json_each(?))"
     ids = {i: (path, name) for path, name, i in one.db.execute(query, (json.dumps([p for p, _ in wanted]),)) if (path, name) in wanted}  # fmt: skip
     return {ids[i]: uses for (i, how), uses in _around(one.db, ids, 2).items() if how == "used_by"}  # fmt: skip

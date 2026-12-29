@@ -134,7 +134,12 @@ def _is_due(at: Path, around: Sequence[tuple[Path, Path]]) -> bool:
     """Whether there is a new commit. Its map is always made, and from it the text, as soon as that is old enough (`_is_old`)."""
     kept = _kept(at)
     commits = list(where.lines(around).values())
-    return not kept or kept["mapped"] != commits or _is_old(kept, commits)
+    return (
+        not kept
+        or kept["mapped"] != commits
+        or _is_old(kept, commits)
+        or time.time() - kept.get("sentences", kept["made"]) >= 3600
+    )
 
 
 def _is_old(kept: Row, commits: Sequence[str]) -> bool:
@@ -206,6 +211,12 @@ def keep(folder: str) -> None:
                 if not kept:
                     write({**made(None), "asks": True})
                 ways, retry = _ways(root, here, parts)
+                migration_view.away(
+                    "from harness_core.where_says import fill; fill(sys.argv[2])",
+                    folder,
+                    idle=True,
+                )
+                new["sentences"] = int(time.time())
                 if old:
                     write(
                         {
@@ -214,7 +225,7 @@ def keep(folder: str) -> None:
                         }
                     )
                 else:
-                    write({**kept, "mapped": commits})
+                    write({**kept, "mapped": commits, "sentences": new["sentences"]})
             except where.NoAnswer as exc:
                 if exc.code != "where_no_code":
                     raise

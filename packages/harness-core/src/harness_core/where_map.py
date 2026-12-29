@@ -9,13 +9,13 @@ import re
 import sqlite3
 import sys
 import threading
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
-from harness_core import calm_git, reach, where_facts
+from harness_core import calm_git, reach, where_facts, where_says
 
-FORM: Final = 3
+FORM: Final = 5
 """Which form a map has. Raise it with every change of the tables or of what goes into them, so that no old map is read as a new one."""
 SAID: Final = 4000
 """So many commits of the past say in their own words what they have changed."""
@@ -27,10 +27,10 @@ _TOGETHER: Final = 30
 
 _TABLES: Final = """
 CREATE TABLE about(name TEXT PRIMARY KEY, said) WITHOUT ROWID;
-CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, module INT, blob TEXT, lines INT, says TEXT);
+CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, module INT, blob TEXT, lines INT, exports TEXT);
 CREATE INDEX files_module ON files(module);
 CREATE TABLE brings(file INT, name INT, of INT, PRIMARY KEY(file, name, of)) WITHOUT ROWID;
-CREATE TABLE places(id INTEGER PRIMARY KEY, file INT, name TEXT, last INT, a INT, b INT, doc TEXT);
+CREATE TABLE places(id INTEGER PRIMARY KEY, file INT, name TEXT, last INT, a INT, b INT, source TEXT);
 CREATE INDEX places_file ON places(file);
 CREATE INDEX places_last ON places(last, file);
 CREATE TABLE names(id INTEGER PRIMARY KEY, name TEXT UNIQUE, defined INT DEFAULT 0, used INT DEFAULT 0);
@@ -57,8 +57,6 @@ _SHORT: Final = re.compile(r"(?<![\w$.\x01])([A-Za-z_$][\w$]{0,2})(?=\()")
 _BY_NAME: Final = re.compile(r"\bgetattr\(\s*([\w$]+)\s*,\s*[\"'](\w+)[\"']")
 _CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
 _SIGNS: Final = re.compile(r"[_./-]")
-_REMARK: Final = ("#", "//", "*", "/*")
-_DOC_PYTHON: Final = re.compile(r'\s*[rR]?"""(.*?)(?:"""|\n\s*\n)', re.S)
 _FIRST: Final = (
     re.compile(r'\A(?:#!.*\n)?\s*[rR]?"""(.*?)(?:\n\s*\n|""")', re.S),
     re.compile(
@@ -73,52 +71,21 @@ def apart(text: str) -> str:
     return _SIGNS.sub(" ", _CAMEL.sub(r"\1 \2", text))
 
 
-def _above(lines: Sequence[str], a: int) -> str:
-    """The remark right above a place."""
-    k = a - 2
-    while k >= 0 and lines[k].strip().startswith(_REMARK):
-        k -= 1
-    return " ".join(line.strip(" \t#/*") for line in lines[k + 1 : a - 1])
-
-
-def _below(lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
-    """The description of a Python place: right below the head of a function or class, or right below a constant. One of a field
-    or of a function inside is not its own. `plain` has the same lines without texts and remarks."""
-    deep = 0
-    at, begins = b, ""
-    for n in range(a, b + 1):
-        line = plain[n - 1]
-        begins = begins or line.strip()
-        deep += sum(map(line.count, "([{")) - sum(map(line.count, ")]}"))
-        if deep or not begins:
-            continue
-        if not begins.startswith("@"):
-            at = n if begins.startswith(("def ", "class ", "async def ")) else b
-            break
-        begins = ""
-    found = _DOC_PYTHON.match("\n".join(lines[at : at + 60]))
-    return found[1] if found else ""
-
-
-def says(text: str) -> str:
-    """What a file says about itself in its first words."""
-    head = text[:3000]
-    found = next((m for rule in _FIRST if (m := rule.match(head))), None)
-    return " ".join(found[1].replace("*", " ").split())[:200] if found else ""
-
-
-def description(
-    path: str, lines: Sequence[str], plain: Sequence[str], a: int, b: int
-) -> str:
-    below = _below(lines, plain, a, b) if path.endswith((".py", ".pyi")) else ""
-    return " ".join(f"{_above(lines, a)} {below}".split())
-
-
 def reads(path: str, text: str) -> set[int]:
     """The lines on which the map reads a remark: the first of the file, and the one right above each place."""
     first = next((m for rule in _FIRST if (m := rule.match(text[:3000]))), None)
     top = {text.count("\n", 0, first.start(1)) + 1} if first else set[int]()
     return top | {a - 1 for _, at in reach.read(path, text).places for a, _ in at}
+
+
+def _body(lines: list[str], ranges: list[reach.Lines]) -> str:
+    return "\n".join("\n".join(lines[a - 1 : b]) for a, b in ranges)
+
+
+def sources(path: str, text: str) -> dict[str, tuple[int, str]]:
+    clean = reach.uncommented(path, text)
+    lines = clean.split("\n")
+    return {place.name: (ranges[0][0], where_says.code(path, _body(lines, ranges))) for place, ranges in reach.read(path, clean).places}  # fmt: skip
 
 
 def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
@@ -177,7 +144,7 @@ class _Place(NamedTuple):
     name: str
     a: int
     b: int
-    said: str
+    source: str
     names: frozenset[str]
     through: frozenset[tuple[str, str]]
     weak: frozenset[str]
@@ -187,7 +154,7 @@ class _Place(NamedTuple):
 
 class _File(NamedTuple):
     lines: int
-    says: str
+    exports: str
     brings: frozenset[tuple[str, str]]
     places: tuple[_Place, ...]
     alone: frozenset[where_facts.Fact]
@@ -197,6 +164,7 @@ def _parse(path: str, text: str) -> _File:
     """Only what follows from the path and the text. All numbers in the store belong to this question alone. A name can stand
     for itself, for what it was called before `as`, and for the file that it comes from."""
     places: list[_Place] = []
+    text = reach.uncommented(path, text)
     lines = text.split("\n")
     some = reach.brings(path, text)
     stands: dict[str, set[str]] = {name: {name} for name, _ in some}
@@ -210,8 +178,8 @@ def _parse(path: str, text: str) -> _File:
     for one, at in whole.places:
         a, b = at[0]
         left.difference_update(*(range(n, m + 1) for n, m in at))
-        body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
-        said = description(path, lines, whole.lines, a, b)
+        body = _body(lines, at)
+        source = where_says.key(where_says.code(path, body))
         goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
         if "getattr(" in body:
             goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip
@@ -222,9 +190,10 @@ def _parse(path: str, text: str) -> _File:
         if maybe := one.names & mine - {n for n, _ in goes}:
             plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))  # fmt: skip
             weak = frozenset(maybe - plain)
-        places.append(_Place(one.name, a, b, said[:2000], one.names, frozenset(goes), weak, where_facts.of(path, body, some), apart(body[:60_000])))  # fmt: skip
+        places.append(_Place(one.name, a, b, source, one.names, frozenset(goes), weak, where_facts.of(path, body, some), apart(body[:60_000])))  # fmt: skip
     alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left)))
-    return _File(len(lines), says(text), some, tuple(places), alone)
+    exports = where_says.exports({p.name: p.source for p in places})
+    return _File(len(lines), exports, some, tuple(places), alone)
 
 
 _KEEP_BYTES: Final = 4 * 1024 * 1024
@@ -283,24 +252,26 @@ def _take(
         if size <= left:
             keep[key] = parsed, size
             left -= size
-        known.append((file, path, reach.module(path), blob, parsed.lines, parsed.says))
+        known.append(
+            (file, path, reach.module(path), blob, parsed.lines, parsed.exports)
+        )
         brings.append((file, parsed.brings))
         said_path = apart(path)
         for one in parsed.places:
             place += 1
-            rows.append((place, file, one.name, one.a, one.b, one.said[:600]))
+            rows.append((place, file, one.name, one.a, one.b, one.source))
             uses.append((place, one.names))
             through += [(place, n, of) for n, of in one.through]
             weak += [(place, n) for n in one.weak]
             does += [(place, fact.what, fact.name, fact.more) for fact in one.facts]
-            words.append((place, apart(one.name), said_path, one.said, one.words))
+            words.append((place, apart(one.name), said_path, "", one.words))
         does += [(-file, fact.what, fact.name, fact.more) for fact in parsed.alone]
     if checkout:
         _previous.checkout, _previous.parsed = checkout, keep
     ids = _name(db, (*(n for _, names in uses for n in names), *(n for _, some in brings for both in some for n in both if n), *(n for _, *both in through for n in both), *(row[2].rpartition(".")[2] for row in rows), *(row[2] for row in known)))  # fmt: skip
     db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])  # fmt: skip
     db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])  # fmt: skip
-    named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, doc) for i, f, name, a, b, doc in rows]  # fmt: skip
+    named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, source) for i, f, name, a, b, source in rows]  # fmt: skip
     db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?)", named)
     db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))  # fmt: skip
     db.executemany("INSERT INTO through VALUES(?,?,?)", [(i, ids[n], ids[of]) for i, n, of in through])  # fmt: skip

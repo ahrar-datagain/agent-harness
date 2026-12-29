@@ -14,7 +14,7 @@ STEPS = {
     "work": ("brief", "radar", "radar claim src/prices.py", "radar who src/prices.py", "work status", "radar threads"),  # fmt: skip
     "checks": ("verify src/prices.py", "sensors src/swallows.py", "verify-changed src/prices.py", "land-check src/prices.py", "leak status", "leak scan --tree"),  # fmt: skip
     "locks": ("lock acquire deploy", "lock status", "lock release deploy --force", "lock status", "migration status"),  # fmt: skip
-    "map": ("where the prices", "where --parts", "where --ways", "where --show src/prices.py:price", "reach HEAD~1..HEAD", "ui routes src/prices.py"),  # fmt: skip
+    "map": ("where the prices", "where --files", "where --parts", "where --ways", "where --show src/prices.py:price", "reach HEAD~1..HEAD", "ui routes src/prices.py"),  # fmt: skip
     "desk": ("desk", "desk open", "handed", "older", "readings --days 1", "tickets", "numbers", "bench label"),  # fmt: skip
     "machine": ("machines", "disk", "move", "gc", "copies status", "history status", "compact status", "listener texts", "live"),  # fmt: skip
     "people": ("rules", "roster", "vault list", "creds list", "memory status", "skills inventory", "ways", "ways last", "hooks loss status", "doctor"),  # fmt: skip

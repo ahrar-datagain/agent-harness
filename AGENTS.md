@@ -48,15 +48,11 @@ The captain owns analysis, code, writers, provider choices and checks. In a proj
 
 ## Where Code Lives
 
-The first line of every module says what it is for:
+Run `harness where --files` to list files with their descriptions, or `harness where --files | grep -i migration` for one subject.
+The map writes these from the code in the background. A change to the code it read takes the old description away immediately.
 
-```sh
-git grep -n -m1 '^"""' -- '*/src/*.py'                     # all of them
-git grep -n -m1 -i '^""".*migration' -- '*/src/*.py'       # one word
-```
-
-**Look there before you write a helper.** Much of it is the one place for its rule: text from outside, credentials, Git in somebody's
-checkout, who hears of a thread, timers. Keep that first line true when you change what a module does. It is the only map.
+**Look there before you write a helper.** Much of it is the one place for its rule, including text from outside, credentials, Git in somebody's
+checkout, who hears of a thread and timers.
 
 - `packages/harness-core/` is the library, `packages/harness-cli/` the commands, and the other packages are smaller parts.
 - `ways/` has the main ways.

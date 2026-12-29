@@ -43,7 +43,7 @@ KEPT: Final = 2
 TRY_S: Final = 60
 NAMES_S: Final = 600
 MAKING_S: Final = where.LIMIT_S + 120
-_ERRORS: Final = (
+ERRORS: Final = (
     HarnessError,
     OSError,
     ValueError,
@@ -348,6 +348,12 @@ def _answer(
     tips, kind = asked["tips"], asked["kind"]
     group = _group(tips, kind)
     folder = config.ensure_state_dir(config.state / "where" / "given" / group)
+    if kind == "sentences":
+        from harness_core import where_says
+
+        if incoming is None:
+            return "send", {}
+        return "sentences", where_says.exchange(folder, who, asked["allowed"], incoming)
     key = digest(tips if asked["v"] == _original(kind) else [tips, asked["v"]])
     at = folder / key
 
@@ -390,7 +396,7 @@ def _answer(
         if incoming is not None and not found:
             if not _valid(incoming, kind, tips, exact=True):
                 raise No("the picture does not match the question")
-            if draft and unfinished(incoming):
+            if draft and unfinished(incoming) and incoming["named"].get("waiting", 0) >= draft["named"].get("waiting", 0):  # fmt: skip
                 found = draft
             elif draft and asked.get("draft") != digest(draft):
                 incoming = None
@@ -452,9 +458,9 @@ def give(config: paths.HarnessPaths) -> int:
     signal.alarm(int(shared.ANSWER_S))
     try:
         asked = shared.hear(0)
-        if asked.get("kind") not in ("parts", "ways") or asked.get("v") != _version(
-            asked["kind"]
-        ):
+        if asked.get("kind") not in ("parts", "ways", "sentences") or asked.get(
+            "v"
+        ) != _version(asked["kind"]):
             raise No("another version of the picture")
         who = shared.caller(config, asked)
         here = _allowed(config, who, asked)
@@ -466,7 +472,7 @@ def give(config: paths.HarnessPaths) -> int:
         raw = _pack(row) if row else b""
         shared.say(1, {"action": action, "size": len(raw)})
         files.write_all(1, raw)
-    except _ERRORS as exc:
+    except ERRORS as exc:
         with suppress(BrokenPipeError):
             shared.say(
                 1,
@@ -498,7 +504,7 @@ def _visit(
             late.cancel()
 
 
-def _exchange(
+def exchange(
     config: paths.HarnessPaths,
     place: shared.Place | None,
     here: Program,
@@ -541,6 +547,8 @@ def _exchange(
         action, row = _visit(config, place, question, offer)
     except shared.Again:
         action, row = _visit(config, place, question, offer)
+    if kind == "sentences" and action == "sentences":
+        return action, row
     if action == "found" or (action == "make" and row):
         if not _valid(
             row, kind, here.tips, exact=action == "found", seed=action == "make"
@@ -648,7 +656,7 @@ def keep(
     action, why = "", ""
     if sharing and not (parts and parts.get("tried")):
         try:
-            action, row = _exchange(config, place, here, kind, offer, draft=draft)
+            action, row = exchange(config, place, here, kind, offer, draft=draft)
             if action == "make" and row and here.follows(row):
                 draft = digest(row) if unfinished(row) and here.matches(row) else ""
                 previous = row
@@ -657,7 +665,7 @@ def keep(
                 result = {**(row if action == "found" else offer), "shared": name}
                 save(result)
                 return result
-        except _ERRORS as exc:
+        except ERRORS as exc:
             why = shared.plain(exc) if isinstance(exc, No) else type(exc).__name__
     busy = action == "busy" or bool(parts and parts.get("busy"))
     with files.exclusive_lock(at.with_suffix(".lock"), timeout_s=wait_s):
@@ -693,11 +701,11 @@ def keep(
         save(pending)
     if action == "make":
         try:
-            action, row = _exchange(config, place, here, kind, offer, draft=draft)
+            action, row = exchange(config, place, here, kind, offer, draft=draft)
             if action not in ("found", "kept"):
                 raise No("the place did not take the picture")
             pending = {**(row if action == "found" else offer), "shared": name}
-        except _ERRORS as exc:
+        except ERRORS as exc:
             pending["why"] = (
                 shared.plain(exc) if isinstance(exc, No) else type(exc).__name__
             )
