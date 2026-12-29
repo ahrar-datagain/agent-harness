@@ -37,7 +37,9 @@ went for two hours, that is said too.
 The installed harness notes on every machine which lines of its own functions have run, in `~/.local/state/agent-harness/gone-through`:
 one file for each source file, one byte for each line. No argument, no text and no time goes in, and nothing leaves the machine by itself.
 What no machine has gone through in seven days is then looked at and taken out. It costs a hook 2 ms, stops by itself on 5 January at
-12:00 in India, and `harness_core/gone_through.py` leaves with the version after that.
+12:00 in India, and `harness_core/gone_through.py` leaves with the version after that. It doesn't see what runs from a checkout, what
+travels to another machine (`trip.CODE`, `ways_away.OWN`) and the scripts that load nothing of `harness_core`, such as
+`version_there.py`. No line of those counts as unused because of it.
 
 ## A row
 

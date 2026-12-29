@@ -10,63 +10,60 @@ from typing import Final
 
 _UNTIL: Final = 1_799_130_600
 """5 January 2027, 12:00 in India. From then on nothing is recorded, and this module leaves with the next version."""
-_PLACES: Final = ("/agent-harness/runtime/", "/code/harness_core/")
-"""The installed release, and what it takes along to another machine. A checkout or a build under test is no use of it."""
+_PLACE: Final = "/agent-harness/runtime/"
+"""The installed release. A checkout, a build under test and what travels to another machine are not recorded."""
 _MOST: Final = 8192
 """One byte for each line of a file. The longest has 3,600."""
 _ID: Final = 4
 
 
-def _empty(path: str) -> None:
-    """All of it is on the disk before anybody writes into it, so a full disk refuses here and ends no program later."""
-    first = f"{path}.{os.getpid()}"
+def _lines(path: str) -> mmap:
+    """Zeros only ever go to the end. So whoever comes at the same time takes nothing away, and a full disk refuses here and ends
+    no program later."""
+    kept = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        with open(first, "xb") as file:
-            file.write(bytes(_MOST))
-        with suppress(FileExistsError):
-            os.link(first, path)
+        if (there := os.fstat(kept).st_size) < _MOST:
+            os.write(kept, bytes(_MOST - there))
+        return mmap(kept, _MOST, trackfd=False)
     finally:
-        with suppress(FileNotFoundError):
-            os.unlink(first)
-
-
-def _lines(folder: str, file: str) -> mmap | None:
-    """The size tells one version of a file from the next, so what two releases have in common is counted once."""
-    name = file.rpartition("/site-packages/")[2].rpartition("/code/")[2]
-    if not name.startswith(("harness_core/", "harness_cli/")):
-        return None
-    path = f"{folder}/{name.replace('/', '.')}-{os.stat(file).st_size}"
-    if not os.path.exists(path):
-        _empty(path)
-    with open(path, "r+b") as kept:
-        return mmap(kept.fileno(), _MOST, trackfd=False)
+        os.close(kept)
 
 
 def _record() -> None:
+    """The size tells one version of a file from the next, so what two releases have in common is counted once. It is asked when
+    a file is loaded: a new release writes over it while older processes still run."""
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
     folder = f"{base}/agent-harness/gone-through"
     os.makedirs(folder, 0o700, exist_ok=True)
     see = sys.monitoring
     files: dict[str, mmap | None] = {}
+    before = (getattr(m, "__file__", None) or "" for m in [*sys.modules.values()])
+    sizes = {f: os.stat(f).st_size for f in before if "/harness_c" in f}
 
     def begins(code: CodeType, _at: int) -> object:
         """Only our own functions are looked at line by line. What a module does when it loads says nothing."""
         file = code.co_filename
-        if code.co_name == "<module>" or "/harness_c" not in file:
+        if "/harness_c" not in file or time.time() >= _UNTIL:
             return see.DISABLE
         try:
+            if code.co_name == "<module>":
+                sizes[file] = os.stat(file).st_size
+                return see.DISABLE
             if file not in files:
-                files[file] = _lines(folder, file)
+                name = file.rpartition("/site-packages/")[2].replace("/", ".")
+                files[file] = _lines(f"{folder}/{name}-{sizes[file]}")
             if files[file] is not None:
                 see.set_local_events(_ID, code, see.events.LINE)
         except Exception as exc:
-            files[file] = None
+            files.setdefault(file, None)
             with suppress(OSError):
                 open(f"{folder}/broken.{type(exc).__name__}", "ab").close()
         return see.DISABLE
 
     def runs(code: CodeType, line: int) -> object:
-        if (lines := files.get(code.co_filename)) is not None and line < _MOST:
+        """A process that goes on for weeks, such as the listener, stops here on the day."""
+        lines = files.get(code.co_filename)
+        if lines is not None and line < _MOST and time.time() < _UNTIL:
             lines[line] = 1
         return see.DISABLE
 
@@ -78,6 +75,6 @@ def _record() -> None:
 
 def begin() -> None:
     """Keeps only that a line has run: no argument, no text and no time. No program ends or says anything because of it."""
-    if time.time() < _UNTIL and any(place in __file__ for place in _PLACES):
+    if time.time() < _UNTIL and _PLACE in __file__:
         with suppress(Exception):
             _record()
