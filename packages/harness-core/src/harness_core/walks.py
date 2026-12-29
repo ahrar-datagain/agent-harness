@@ -43,7 +43,6 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 from harness_core.leak import media
 from harness_core.leak.review import WorkspaceScan
-from harness_core.leak.scan import regular_reader
 from harness_core.neighbours import Row
 from harness_core.stopping import Stopping
 from harness_core.walk_due import day, number
@@ -550,8 +549,7 @@ def due(
 
 def publish(call: Call) -> dict[str, Any]:
     subject, lines = call.subject, list[str]()
-    result: dict[str, Any] = {"state": "not_sent", "subject": subject, "lines": lines}
-    result |= {"deletable": [], "open_alone": []}
+    result: dict[str, Any] = {"state": "not_sent", "subject": subject, "lines": lines, "open_alone": []}
 
     def say(line: str) -> None:
         lines.append(line)
@@ -573,6 +571,7 @@ def publish(call: Call) -> dict[str, Any]:
                 call.config.ensure_state_dir(area)
                 walk = take(
                     *(call.folder, area / "site", call.everyone),
+                    kept=call.config.state / "pictures",
                     recordings_apart=workspace_policy.recordings_in_bucket(call.workspace),
                     look=call.stopping.look,
                 )
@@ -910,24 +909,11 @@ def _run(
         raise Stop(
             f"This address was changed in the meantime. It is {site.get('visibility', 'deleted')}, and this walk is {access}. Have this address checked now."
         )
-    ended = [day for day in (site["expires_at"], recordings.ends()) if day]
+    recordings.check_access()
     say(f"Signed out: {', '.join(tried)} {'open' if call.everyone else 'refused'}.")
-    free = [] if ended else _still_same(call.folder, walk.files)
     link = f"Link: {site['url']}"
-    told = [link]
-    if ended:
-        told.append(f"May be deleted here: nothing, the address ends {day(min(ended))}.")
-    else:
-        told.append(f"May be deleted here: {len(free)} of {len(walk.files)} files")
-        told += [f"  {path}" for path in free]
-        if recordings.sent and any(media.suffix(one) in RECORDINGS for one in free):
-            told.append("The only copy of these recordings is then the one in your bucket. After Disconnect at Colophon no walk plays them again.")
-    told.append(f"Nothing was deleted. Record: harness ui status --receipt walk-{call.subject}")
     proven = f"Proven on {day(datetime.now().astimezone().isoformat())}."
-    again = "For a fresh list of files you may delete, run harness ui publish again without --shows or --ran. Repeating --shows can move a pin."
-    if call.shows:
-        told.append(again)
-    lines = [*result["lines"], link, f"{proven} {again}"]
+    lines = [*result["lines"], link, proven]
     for one in proof.get("shows", []):
         one.setdefault("pin_version", now.version)
     report = {
@@ -940,9 +926,9 @@ def _run(
         "published_at": published_at,
     } | proof
     save(record | report | {"lines": lines}, row=row)
-    for line in told:
-        say(line)
-    result |= {"deletable": free} | report
+    say(link)
+    say(f"Record: harness ui status --receipt walk-{call.subject}")
+    result |= report
     return service
 
 
@@ -989,18 +975,3 @@ def _send(
     if refused:
         raise Refused(said)
     raise Stop(f"{said}. Colophon does not have the walk so far.")
-
-
-def _still_same(folder: Path, sent: Files) -> list[str]:
-    same: list[str] = []
-    top = folder.resolve()
-    for name, (_, digest) in sent.items():
-        try:
-            if (top / name).resolve() != top / name:
-                continue
-            with open(top / name, "rb", opener=regular_reader) as file:
-                if hashlib.file_digest(file, "sha256").hexdigest() == digest:
-                    same.append(str(folder.absolute() / name))
-        except OSError:
-            continue
-    return same
