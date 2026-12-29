@@ -655,6 +655,10 @@ class Go:
         self.stop = Stop()
 
     def all(self) -> list[Run]:
+        from harness_core import live_setup
+
+        if not live_setup.permitted(self.config, self.root, self.how):
+            raise Unseen("live_setup", live_setup.WAIT)
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
@@ -1233,12 +1237,13 @@ def mine(config: paths.HarnessPaths, how: Plan) -> bool:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    from harness_core import landing, older
+    from harness_core import landing, live_setup, older
 
-    config = paths.resolve()
-    for root in {*older.repositories(state).values()}:
+    config, roots = paths.resolve(), older.repositories(state)
+    live_setup.look(config, world, roots, now)
+    for root in {*roots.values()}:
         with suppress(HarnessError, OSError):
-            if how := _goes_live(root):
+            if (how := _goes_live(root)) and live_setup.permitted(config, root, how, world):
                 landing.begins(config, root, now)
                 if mine(config, how):
                     if how.put:
@@ -1247,7 +1252,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
 
 
 def hears(state: Path, now: float) -> None:
-    from harness_core import landing, neighbours_list, older, readings
+    from harness_core import landing, live_setup, neighbours_list, older, readings
 
     broken = (*neighbours.broken(), LookupError, TypeError)
     config, roots = paths.resolve(), set[Path]()
@@ -1262,7 +1267,7 @@ def hears(state: Path, now: float) -> None:
             roots = {*older.repositories(state).values()}
     for root in roots:
         with suppress(*broken):
-            if (how := _goes_live(root)) and mine(config, how):
+            if (how := _goes_live(root)) and mine(config, how) and live_setup.permitted(config, root, how):
                 # harness: allow-loop-io the few projects that go live by themselves, once for each yes
                 landing.due(config, root, now)
 

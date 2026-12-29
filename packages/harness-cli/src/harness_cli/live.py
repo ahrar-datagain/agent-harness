@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
-from harness_core import calm_git, desk, landing, live, paths, stays, workspace_policy
+from harness_core import calm_git, desk, landing, live, live_setup, paths, stays, workspace_policy
 from harness_core.errors import HarnessError
 
 _BEGIN = """\
@@ -29,6 +29,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace", type=Path, default=Path())
     parser.add_argument("--json", action="store_true")
     those = parser.add_subparsers(dest="action")
+    those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")
     go.add_argument("--unseen", action="store_true", help="You have looked yourself: send it even if nobody can go its main ways. That is written down.")
@@ -67,6 +68,17 @@ def run(argv: Sequence[str]) -> int:
     if not workspace_policy.load_section(root, live.SECTION):
         print(json.dumps({"live": None}) if args.json else _BEGIN)
         return 2 if args.action and not getattr(args, "by_itself", False) else 0
+    if args.action == "allow":
+        try:
+            live_setup.allow(config, root)
+        except (live.Unseen, desk.No) as exc:
+            print(exc.said, file=sys.stderr)
+            return 1
+        print("The lead approved the current deployment settings.")
+        return 0
+    if not live_setup.permitted(config, root, live.plan(root)):
+        print(json.dumps({"live": None, "wait": live_setup.WAIT}) if args.json else live_setup.WAIT)
+        return 1 if args.action else 0
     if args.action == "go":
         return _go(
             config,
