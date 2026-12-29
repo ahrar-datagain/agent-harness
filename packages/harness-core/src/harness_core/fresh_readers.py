@@ -450,6 +450,7 @@ class _Go:
 
     def settles(self, hands: Collection[Hand]) -> bool:
         ended: list[tuple[Any, ...]] = []
+        titles: dict[str, Verdict] = {}
         for hand in hands:
             one = self.own(hand)
             if not one or not _still(one) or not one.reader[1].startswith(readings.OURS):
@@ -460,6 +461,7 @@ class _Go:
                     continue
                 ran = [x for x in stand["ran"] if x]
                 model = "/".join(ran[-1]) if ran else one.model
+                titles[one.id] = said
                 ended.append((said.state, self.now, model, json.dumps(said.found), said.why, said.until, one.id))
         if not ended:
             return False
@@ -471,6 +473,7 @@ class _Go:
             ).rowcount
         if not changed:
             return False
+        readings.show(self.state, titles, self.now)
         for thread in {hand.thread for hand in hands}:
             readings.look(self.state, (self.here, thread), self.now, spreads=False)
         return True
