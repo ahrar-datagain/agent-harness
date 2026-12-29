@@ -1,0 +1,193 @@
+import re
+from collections.abc import Iterable, Iterator
+from itertools import chain
+from pathlib import Path
+from typing import Any, Final
+
+from harness_core import needs, said_once, unsaid
+from harness_core.guard import shell
+from harness_core.skills import header
+
+type Row = dict[str, Any]
+
+_FILES: Final = {
+    "centaur": "centaur/SKILL.md",
+    "impeccable": "impeccable/SKILL.md",
+    "craft-floor": "impeccable/reference/craft-floor.md",
+    "frontend-design": "frontend-design/SKILL.md",
+    "interface-design": "interface-design/SKILL.md",
+}
+_SCREEN: Final = (
+    ".tsx",
+    ".jsx",
+    ".vue",
+    ".svelte",
+    ".astro",
+    ".css",
+    ".scss",
+    ".sass",
+    ".less",
+    ".html",
+)
+_SKIP: Final = frozenset("node_modules vendor .git .venv .next .nuxt .output .svelte-kit .turbo dist build coverage out target".split())
+_APP: Final = frozenset("app apps application dashboard admin settings screens views".split())
+_SITE: Final = frozenset("marketing landing landingpage brand campaign campaigns".split())
+_COPY: Final = re.compile(r"""(?<=>)[^<>{}\n]+(?=<)|(?<=title=")[^"\n]+|(?<=aria-label=")[^"\n]+|(?<=placeholder=")[^"\n]+""")
+_COLOUR: Final = re.compile(r"#[\da-fA-F]{3,8}\b|\b(?:rgb|hsl)a?\([\d.,% /]+\)|(?<=color:)\s*[a-zA-Z]+\b")
+_REVIEW: Final = re.compile(
+    r"\s*(?:Act as the review sub-agent\b|(?:please )?(?:independently )?review (?:this|my|the|these|[0-9a-f]{7})\b)",
+    re.I,
+)
+
+
+def _small(old: str, new: str) -> bool:
+    if not old or not new or old == new:
+        return False
+    if re.fullmatch(r"[\w '.,!?-]+", old) and re.fullmatch(r"[\w '.,!?-]+", new):
+        return True
+    return _COPY.sub("TEXT", _COLOUR.sub("COLOUR", old)) == _COPY.sub("TEXT", _COLOUR.sub("COLOUR", new))
+
+
+def _minor(args: Row) -> bool:
+    patch = args.get("patch") or args.get("command")
+    if isinstance(patch, str):
+        lines = patch.splitlines()
+        if any(s.startswith(("*** Add File:", "*** Move to:")) for s in lines):
+            return False
+        return _small(*("\n".join(s[1:] for s in lines if s.startswith(sign)) for sign in "-+"))
+    if changes := args.get("edits") or args.get("Edits"):
+        return all(_minor(change) for change in changes)
+    return _small(args.get("old_string") or args.get("Target") or "", args.get("new_string") or args.get("Replacement") or "")
+
+
+def _opened(tool: str, args: Row, writes: list[str]) -> Iterator[str]:
+    if tool == "Skill":
+        yield str(args.get("skill") or args.get("name") or "").split(":")[-1]
+        return
+    if tool in ("Read", "read_file"):
+        paths = [str(args.get("file_path") or args.get("path") or args.get("Path") or "")]
+    elif tool in ("Bash", "exec_command", "run_command"):
+        command = str(args.get("command") or args.get("cmd") or args.get("CommandLine") or "")
+        if not any(word in command for word in ("SKILL.md", "craft-floor.md", ">", "tee ", "sed -i")):
+            return
+        paths = list[str]()
+        try:
+            shell.named_files(command, paths, writes)
+        except ValueError, RecursionError:
+            writes.clear()
+            return
+    else:
+        return
+    for name, relative in _FILES.items():
+        if any(p.endswith("/skills/" + relative) for p in paths):
+            yield name
+
+
+def _body(text: str) -> str:
+    lines = text.split("\n")
+    if end := header.closing_marker(lines):
+        text = "\n".join(lines[end + 1 :])
+    return said_once.foreign(text.strip())
+
+
+def _first(name: str, text: str) -> tuple[str, str]:
+    if name == "centaur":
+        first = re.search(r"^1\. .*?^2\. .*?(?=^3\. |^## |\Z)", text, re.M | re.S)
+        return (first[0] if first else text).strip()[:1_000], ""
+    if name == "interface-design" and (at := text.find("# Intent First\n")) >= 0:
+        first, rest = _cut(text[at:], 900)
+        return first, text[:at] + rest
+    room = {
+        "impeccable": 1_900,
+        "frontend-design": 500,
+        "interface-design": 900,
+        "craft-floor": 4_800,
+    }[name]
+    return _cut(text, room)
+
+
+def _cut(text: str, room: int) -> tuple[str, str]:
+    if len(text) <= room:
+        return text, ""
+    at = text.rfind("\n", 0, room)
+    if at < room // 2:
+        at = text.rfind(" ", 0, room)
+    if at < 1:
+        at = room
+    return text[:at].rstrip(), text[at:].lstrip()
+
+
+class Request:
+    def __init__(self, known: Iterable[str]) -> None:
+        self.known = set(known)
+        self.read: set[str] = set()
+        self.need: dict[str, bool] = {}
+
+    def review(self) -> None:
+        self.need["centaur"] = True
+
+    def prompt(self, data: Row, thread: str) -> None:
+        from harness_core import readings
+        from harness_core.memory import moments
+
+        prompt = moments.asked(data)
+        if not prompt and data.get("source") != "compact":
+            return
+        body = moments.sent(data)
+        if thread.startswith(readings.OURS) or readings.marked(body or prompt) or _REVIEW.match(body or prompt):
+            self.review()
+        elif thread and body and said_once.SKILL + "centaur" not in self.known and (came := moments.arrived(thread, body)) and moments.only_reads(came):
+            self.review()
+        if prompt.startswith("/"):
+            self.read.add(prompt.split()[0][1:].split(":")[-1])
+
+    def tool(self, tool: str, args: Row, changed: list[str]) -> None:
+        writes: list[str] = []
+        self.read.update(_opened(tool, args, writes))
+        full: bool | None = None
+        for path in chain(changed, writes):
+            lower = path.lower()
+            parts = lower.split("/")
+            if _SKIP.intersection(parts[:-1]):
+                continue
+            screen = lower.endswith(_SCREEN)
+            if screen or needs.HAS["a program"][1].search(lower):
+                self.review()
+            if not screen:
+                continue
+            if full is None:
+                full = not _minor(args)
+            parts[-1] = parts[-1].partition(".")[0]
+            app = not _SITE.intersection(parts) and (lower.endswith((".tsx", ".jsx", ".svelte", ".vue")) or _APP.intersection(parts))
+            for name in (
+                "impeccable",
+                "craft-floor",
+                "frontend-design",
+                "interface-design",
+            ):
+                if name != "interface-design" or app:
+                    self.need[name] = self.need.get(name, False) or full
+
+    def pages(self, home: Path) -> dict[str, str]:
+        out = {said_once.SKILL + name: "" for name in self.read if name in _FILES}
+        later: dict[str, str] = {}
+        for name, full in self.need.items():
+            key = said_once.SKILL + name
+            if key in out or key in self.known or (not full and key + ".0" in self.known):
+                continue
+            with unsaid.noted("skills"):
+                path = home / ".agents/skills" / _FILES[name]
+                first, rest = _first(name, _body(path.read_text(encoding="utf-8")))
+                if not first:
+                    raise ValueError
+                start = key + ".0" if rest else key
+                if start not in self.known:
+                    out[start] = f"## {name} (~/.agents/skills/{_FILES[name]})\n{first}"
+                index = 0
+                while rest and full:
+                    index += 1
+                    page, rest = _cut(rest, 8_000)
+                    part = key + (f".{index}" if rest else ".end")
+                    if part not in self.known:
+                        later[part] = f"## {name} (continued)\n{page}"
+        return out | later

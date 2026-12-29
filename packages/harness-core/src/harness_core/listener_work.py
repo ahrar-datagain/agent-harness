@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
-from harness_core import needs, unsaid
+from harness_core import needs, skill_advice, unsaid
 
 type Row = dict[str, Any]
 
@@ -39,6 +39,7 @@ class Ask(NamedTuple):
     spent: int
     deadline: float
     later: list[Callable[[], str]]
+    skills: skill_advice.Request
     goes_on: bool = False
     ready: Callable[[], None] = lambda: None
     cut: Callable[[str], object] = str
@@ -250,15 +251,29 @@ def _same(ask: Ask) -> str:
 
 def _written(ask: Ask) -> str:
     from harness_core import inbox, radar, rules_source, said_once
+    from harness_core.memory import moments
 
+    data = ask.payload
+    if ask.event in ("UserPromptSubmit", "PreInvocation", "SessionStart"):
+        ask.skills.prompt(data, os.environ.get("T3CODE_THREAD_ID", ""))
+        return ""
+    changed: list[str] = []
     if ask.provider == "antigravity":
-        data = ask.payload
         if radar.tool_failed(data):
             return ""
-        folder = data.get("cwd") or data["workspacePaths"][0]
-        changed = radar.edited_paths(inbox.guard_input(data, True, Path(folder)))
+        tool = data["toolCall"]
+        if tool["name"] in ("write_file", "edit_file"):
+            changed = radar.edited_paths(inbox.guard_input(data, True, Path(moments.folder(data))))
+        ask.skills.tool(tool["name"], tool["args"], changed)
     else:
-        changed = [one for call in edits(ask) if not radar.tool_failed(call) for one in radar.edited_paths(call)]
+        for call in calls(ask):
+            response = call.get("tool_response")
+            if radar.tool_failed(call) or isinstance(response, str) and response.startswith("<tool_use_error>"):
+                continue
+            names = radar.edited_paths(call)
+            changed.extend(names)
+            if isinstance(given := call.get("tool_input"), dict):
+                ask.skills.tool(call["tool_name"], cast(Row, given), names)
     if not changed:
         return ""
     files = dict.fromkeys(changed)
@@ -546,6 +561,7 @@ _STEP: Final = (_NEXT[0], _RULES, _SAME, *_NEXT[1:])
 _CAPTAINS: Final = ("captains", _captains)
 _PROMPT: Final = (
     _NEXT[0],
+    _RULES,
     ("lessons", _lessons),
     _CAPTAINS,
     *_NEXT[1:],
@@ -569,6 +585,7 @@ _TURN: Final = (
 )
 _BEGIN: Final = (
     ("leads", _leads),
+    _RULES,
     _CAPTAINS,
     ("checks", _checks),
     ("begins", _begins),
@@ -625,6 +642,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "antigravity": {
         "PreInvocation": (
+            _RULES,
             ("lessons", _lessons),
             _CAPTAINS,
             _SAME,
@@ -748,6 +766,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         spent,
         head.get("deadline", float("inf")),
         [],
+        skill_advice.Request(head.get("skills", ())),
         head.get("goes_on", False),
         lambda: says({"ready": True}),
         cut,
@@ -774,6 +793,23 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
                 text = ""
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
+        if part is _written:
+            if ask.skills.need or ask.skills.read:
+                began = _spent()
+                with unsaid.noted("skills"):
+                    for key, page in ask.skills.pages(paths.resolve().home).items():
+                        says(
+                            {
+                                "part": "skills",
+                                "page": key,
+                                "said": page,
+                                "more": {},
+                                "ms": round(_spent() - began, 3),
+                            }
+                        )
+                        began = _spent()
+            if provider == "antigravity" and event == "PostToolUse" and payload.get("toolCall", {}).get("name") not in ("write_file", "edit_file"):
+                break
         if part is _captains and event != "SessionStart" and time.monotonic() >= ask.deadline:
             ask.ready()
     if tried := head.get("looks"):

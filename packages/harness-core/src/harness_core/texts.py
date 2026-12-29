@@ -41,6 +41,7 @@ TEXTS: Final[dict[str, Text]] = {
         never=WORDS + "the result of a check",
     ),
     "written by a program": Text("rules", "", "A change goes where it stays", never=GRAVE + "a change that is lost with the next writing"),
+    "skills": Text("skills", "", "Writers and reviewers have the relevant installed guidance when they begin", never=WORDS + "the owner's required skills"),
     "migrations": Text("migrations", "", "Two don't take the same number", r"alembic|harness migration|/versions/|/migrations?/"),
     "captains": Text(
         "captains", "", "The project lead sends the owner's wish to the captain who handles it", never=WORDS + "the addresses for reaching the captains"

@@ -7,11 +7,15 @@ import sqlite3
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from invented import ENV, HOME, SHOP, git, harness, migration, note, put, shop, t3
 
 shop()
+skills = HOME / ".agents/skills"
+skills.mkdir(parents=True, exist_ok=True)
+(skills / "centaur").symlink_to(Path(__file__).resolve().parents[1] / "skills/centaur")
 store = t3(
     ("lead", "LEAD · the shop", ""),
     ("orders", "CAPTAIN · Orders · dispatch", "lead"),
@@ -114,6 +118,13 @@ try:
         shows(provider, "goes on, on another branch", asks(provider, "SessionStart", talk, source="resume"))
         shows(provider, "after a summary", asks(provider, "SessionStart", talk, source="compact"))
         shows(provider, "opens the migration again", asks(provider, step, talk, **opens))
+        price = (
+            after("Edit", {"file_path": "src/prices.py"})
+            if provider == "claude"
+            else after("apply_patch", {"command": "*** Begin Patch\n*** Update File: src/prices.py\n@@\n-    return n * 3\n+    return n * 4\n*** End Patch"})
+        )
+        for action in ("changes the price", "changes it again"):
+            shows(provider, action, asks(provider, step, talk, **price))
         excuse = SHOP / "src/wait.py"
         excuse.write_text("def wait() -> int:\n    # The other side is slow today.\n    return 1\n")
         says, until = "", time.monotonic() + 20

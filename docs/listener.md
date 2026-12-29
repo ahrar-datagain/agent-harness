@@ -16,7 +16,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale, the local clock and a picture of the program that came late |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
-| T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
+| T3 Antigravity | `PostToolUse` on file writes and edits, reads and commands | Record edits and skill reads. Advice waits for `PreInvocation` |
 | T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
 | All | `Stop`, also Claude `StopFailure` | Start pending checks and tell the other machines that the turn is over. |
 
@@ -89,6 +89,26 @@ conversation has one gate for it, `radar.build_brief(advisory=True)`.
 A start waits at most 15 seconds for its brief. Git gets half of that, and a repository that it doesn't answer for is named as `not read`.
 `harness brief` looks again and says more.
 
+## Skills at a review or edit
+
+On a review request or the first named code edit, the listener supplies the first two numbered questions from the installed
+`centaur`. A review can be a Harness reading, a reviewer assignment or a direct request to review a change.
+
+The first edit to a screen brings the setup from `impeccable`, its `reference/craft-floor.md` and the opening of
+`frontend-design`. App screens also get the questions about the person and task from `interface-design`. The listener
+recognises component files and app folders, and leaves marketing and landing pages out of that last group.
+It looks for .tsx, .jsx, .vue, .svelte, .astro, .css, .scss, .sass, .less and .html outside dependency and build folders.
+An identifiable text or colour substitution stops there. A larger change brings the remaining sections over the next steps.
+
+The listener reads the files under `~/.agents/skills` as needed. A successful skill call or a recognised read of its file
+counts for that skill alone. No model call or scan of the conversation is needed. Missing files leave the edit alone
+and can be tried again. When Claude's listener is registered, the two known forms of the old `require-design-skills.py`
+registration are retired. A modified group stays for inspection.
+
+Claude reports a batch and Codex reports a patch after it runs. Gemini receives advice before the next model call.
+This lets the agent check the change it just made. No reply can revise the arguments it already sent.
+Edits inside arbitrary commands can go unseen.
+
 ## Nothing is said twice
 
 Every text of a hook leaves through one place, `Front.reply`, on all three providers. There `said_once` remembers for each
@@ -101,10 +121,12 @@ times on two machines. Each part had decided by itself whether it speaks, and no
 | What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
 | What everybody is to know once | `picture`, in `said_once.WHOLE` | Once, as one piece, whatever it says by then |
 | Who handles each subject | `captains` | Once per owner prompt. A new turn replaces any remaining addresses from the previous one |
+| Installed skills | `skills` | Once per skill and helper. A summary clears delivered and pending sections. A manual read also cancels pending sections of that skill |
 | The time | `clock` | At the start of a turn, and after five minutes |
 
 It begins anew with a new conversation and after a summary. After a resume it goes on, so the brief says only what has changed.
-Gemini gives no sign of a summary, so there everything counts as new after three hours. What a listener knows it saves once a minute
+Gemini gives no sign of a summary. After three hours it hears ordinary notices again, but time alone does not repeat a skill.
+What a listener knows it saves once a minute
 and hands over to the next release. If that can't be read, everything is said. An answer that comes after whoever asked has given up
 doesn't count as told: it comes with the next step.
 

@@ -98,7 +98,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     },
     "antigravity": {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
-        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
+        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file|read_file|run_command)$"),
         "SessionStart": _START,
         "Stop": Limit(soon=0, waits=14),
         "PreToolUse": Limit(
@@ -167,6 +167,7 @@ class Asked:
     who: tuple[str, str]
     head: bytes
     body: bytes
+    began: float = 0
     texts: list[said_once.Text] = field(default_factory=list[said_once.Text])
     more: Row = field(default_factory=dict[str, Any])
     answered: bool = False
@@ -192,6 +193,7 @@ class Front:
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.routed = set[tuple[str, str]]()
+        self.summary = dict[said_once.Who, float]()
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
         self.last = dict[tuple[str, str], float]()
@@ -285,7 +287,14 @@ class Front:
                         asked.looked.set()
                     if "said" not in row:
                         continue
-                    if came == "rules" and asked.provider == "antigravity":
+                    if page := row.get("page"):
+                        if asked.began < self.summary.get(asked.who, 0):
+                            continue
+                        if not row["said"]:
+                            self.told.read(asked.who, page, time.time())
+                            continue
+                        row["part"] = page
+                    if came in ("rules", "skills") and asked.provider == "antigravity" and asked.event == "PostToolUse":
                         late = True
                     if late and asked.who[0] and row["said"] and row["part"] not in ("clock", "captains"):
                         self.late[asked.who].append((time.time(), row["part"], row["said"]))
@@ -320,7 +329,13 @@ class Front:
         who = (identity, agent)
         since = began - self.last[who] if who in self.last else None
         if event == "SessionStart" and (why := _SOURCE.search(body)) and why[1] != b"resume":
+            kept = [one for one in self.late.pop(who, ()) if not one[1].startswith(said_once.SKILL)]
+            if kept:
+                self.late[who] = kept
+            self.summary[who] = began
             self.told.begins(who)
+        skills = self.told.learned(who)
+        skills.update(part.removesuffix(".end") for _, part, _ in self.late.get(who, ()) if part.startswith(said_once.SKILL))
         known = LIMITS if provider == "claude" and event in LIMITS else ASKS.get(provider, {})
         limit = known.get(event, Limit())
         head: Row = dict(
@@ -330,13 +345,23 @@ class Front:
             n=len(body),
             since=since,
             goes_on=who in self.told.of,
+            skills=sorted(skills),
             deadline=began + limit.soon,
         )
         window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
         if window:
             head["looks"] = self.said.trial
         asked = Asked(
-            event, provider, limit, who, json.dumps(head).encode() + b"\n", body, gone=gone, thread=env.get("T3CODE_THREAD_ID") or identity, window=window
+            event,
+            provider,
+            limit,
+            who,
+            json.dumps(head).encode() + b"\n",
+            body,
+            began=began,
+            gone=gone,
+            thread=env.get("T3CODE_THREAD_ID") or identity,
+            window=window,
         )
         late = True
         checked = ""
@@ -528,6 +553,7 @@ class Front:
         self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
+            self.summary.pop(who, None)
             self.routed.discard(who)
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)
