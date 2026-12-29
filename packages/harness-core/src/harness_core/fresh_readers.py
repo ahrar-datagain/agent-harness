@@ -66,6 +66,7 @@ UNNAMED, UNSENT, NEVER, FAILED, SILENT, GONE = (
     "gone",
 )
 CAUSES: Final = {
+    "no_room": "no reader had room",
     UNNAMED: "nobody was named to read it",
     HUNG: "its lead has given up the one before, who said nothing",
     UNSENT: "its reader was never started",
@@ -161,10 +162,18 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Call
         else:
             levels = {(x.providerInstanceId, x.model, x.line.lower()): [x.effort, x.options] for x in consult.load_policy(folder).allowed_models}
             models = [[*spec, *levels[tuple(spec[:3])]] for spec in about["may"] if tuple(spec[:3]) in levels]
-    full = ((one.reader[0], one.target["providerInstanceId"], one.until, one.ended) for one in its.readings if one.state == VOID and one.why == readings.FULL)
+    renewed = its.renewed(its.world.now(hand.lead), hand.unit)
+    failed = (
+        (one.reader[0], one.target["providerInstanceId"], one.until if one.why == readings.FULL else None, one.ended)
+        for one in its.readings
+        if one.state == VOID and (one.why == readings.FULL or one.tip == hand.tip and one.why in readings.TRANSIENT)
+    )
     avoid: dict[tuple[str, str], float] = {}
-    for machine, who, until, at in chain(hand.avoid, full):
-        if not machine or not until or until > now:
+    for machine, who, until, at in chain(hand.avoid, failed):
+        if machine and until is None:
+            if at >= renewed:
+                avoid[machine, who] = now
+        elif not machine or not until or until > now:
             key = machine, who
             avoid[key] = max(avoid.get(key, 0), now if until else at)
 
@@ -216,8 +225,8 @@ _MESSAGES: Final = "orchestration_v2_projection_messages"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _SHAPE: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT") | {"ordinal": "INTEGER"},
-    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json", "run_id"), "TEXT"),
-    _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "payload_json"), "TEXT"),
+    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json", "run_id"), "TEXT") | {"streaming": "INTEGER"},
+    _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "status", "payload_json"), "TEXT"),
 }
 _BY: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
@@ -240,9 +249,18 @@ _ANSWER: Final = f"""
 
 
 _WHY: Final = f"""
-    SELECT i.type, json_extract(i.payload_json, '$.failure.message') FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = ?1 AND i.type IN ('run_interrupt_request', 'error')
+    SELECT i.type, json_extract(i.payload_json, '$.failure.message'),
+           i.status = 'failed' AND json_extract(i.payload_json, '$.failure.class') = 'transport_error'
+           AND json_extract(i.payload_json, '$.failure.code') IS NULL
+           AND json_extract(i.payload_json, '$.failure.refusal') IS NULL AND json_extract(i.payload_json, '$.refusal') IS NULL
+      FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
+     WHERE i.thread_id = ?1 AND i.type IN ('run_interrupt_request', 'error', 'refusal')
        AND i.run_id = ?2
+    UNION ALL
+    SELECT 'reply', NULL, m.streaming = 0 AND json_extract(m.payload_json, '$.text') = ''
+           AND json_extract(m.payload_json, '$.refusal') IS NULL AND json_extract(m.payload_json, '$.failure') IS NULL
+      FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
+     WHERE m.thread_id = ?1 AND m.run_id = ?2 AND m.role = 'assistant'
 """
 
 
@@ -354,7 +372,9 @@ def _end(thread: str, status: str, ended: float, run: str, id_: str) -> Row:
         replies: dict[str, str] = {}
         for which, text in db.execute(_ANSWER, (thread,)):
             replies.setdefault(which, text or "")
-        whys = dict(db.execute(_WHY, (thread, run)))
+        evidence = db.execute(_WHY, (thread, run)).fetchall()
+        whys = {kind: message for kind, message, _ in evidence}
+    confirmed = evidence[0][0] if ended and len(evidence) == 1 and evidence[0][2] else ""
     ran = t3_runs.model_at(thread, ended)
     until = t3_runs.full_until(thread) if status == "failed" else None
     answer = next((text for text in replies.values() if f"VERDICT {id_} " in text.replace("*", "").replace("`", "")), replies.get(run, ""))
@@ -363,6 +383,8 @@ def _end(thread: str, status: str, ended: float, run: str, id_: str) -> Row:
         return {"status": "waiting"}
     return {
         "answer": str(whys.get("error") or "") if status == "failed" else answer,
+        "empty": status == "completed" and not answer and confirmed == "reply",
+        "transport": status == "failed" and until is None and confirmed == "error",
         "ran": [[ran.instance, ran.model]] if ran else [],
         "until": until,
         "stopped": stopped_,
@@ -1099,9 +1121,10 @@ class _Go:
             its["place"]["target"]["providerInstanceId"],
         )
         until = failure.get("until") if failure else self.now + AGAIN_S
-        key = ("" if until is None else machine, "" if whole else who)
+        transient = failure and failure.get("transport")
+        key = ("" if until is None and not transient else machine, "" if whole else who)
         avoid = {(m, p): [m, p, end, at] for m, p, end, at in hand.avoid if not m or not end or end > self.now}
-        avoid[key] = [*key, until or 0, self.now]
+        avoid[key] = [*key, None if transient else until or 0, self.now]
         ends_ = [*hand.ends, *([_its(its)] if tells else [])]
         return self.tells_ends(_notes(self.state, hand, next={}, avoid=list(avoid.values()), ends=ends_))
 
@@ -1197,6 +1220,10 @@ def _judged(stand: Row, one: Reading) -> Verdict | None:
         return Verdict(VOID, [], readings.FULL, stand["until"])
     if stand["stopped"]:
         return Verdict(VOID, [], readings.STOPPED)
+    if stand.get("transport"):
+        return Verdict(VOID, [], readings.DISCONNECTED)
+    if stand.get("empty"):
+        return Verdict(VOID, [], readings.EMPTY_REPLY)
     by, model = one.model.partition("/")[::2]
     child = readings.Child(one.id, stand["status"], "", one.reader, by, model, "", stand["began"], stand["answer"])
     return readings.judged(child, one.tip, "")
