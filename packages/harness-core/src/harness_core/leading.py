@@ -61,6 +61,11 @@ def _fits(
     return exact, matches
 
 
+def _reads(who: Address, title: str) -> bool:
+    """Whether it reads what somebody has written. Whoever has begun it leads nobody by that."""
+    return who[1].startswith(readings.OURS) or goes_on.reads(title)
+
+
 def found(world: desk.World, me: Address, names: Collection[str], but: Collection[str], *, state: Path | None = None, hinting: bool = False) -> dict[str, list[One]]:  # fmt: skip
     """The open threads that somebody else leads. With `names` those that they fit, also a closed one that has left something open, or else
     those that this one has written to."""
@@ -84,7 +89,8 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         if who in called
     }
     lead |= {who: world.now(one.lead) for who, one in left.items() if not lead[who] and one.lead[1]}  # fmt: skip
-    leads, above, up = set(lead.values()), {me}, who_hears.leads(world, me)
+    leads = {by for who, by in lead.items() if not _reads(who, called[who])}
+    above, up = {me}, who_hears.leads(world, me)
     exact, chosen = _fits(world, names, called)
     _, excluded = _fits(world, but, called)
     leads.update(
@@ -102,7 +108,10 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
     leads.update(
         world.now(ask.lead)
         for ask in world.asks
-        if ask.route != desk.ONCE and world.open(ask)
+        if ask.route != desk.ONCE
+        and ask.kind in desk.KINDS
+        and desk.is_thread(ask.sender)
+        and world.open(ask)
     )
     whole = {world.now(old) for _, old, _ in world.heirs if old[0] == desk.PART}
     leads.update(world.now(old) for _, old, _ in world.heirs)
@@ -126,9 +135,9 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         if (names and not chosen(who)) or excluded(who):
             continue
         title, (many, last) = called[who], wrote.get(who, (0, 0.0))
-        if who[1].startswith(readings.OURS) or goes_on.reads(title):
+        if _reads(who, title):
             kind = READS
-        elif who in leads or (who not in exact and _LEADS.search(title)):
+        elif who in leads or (who not in exact and _LEADS.search(desk.unit_of(title))):  # fmt: skip
             kind = LEADS
         elif not lead[who]:
             continue
