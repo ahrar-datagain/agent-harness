@@ -171,6 +171,7 @@ nothing runs in `workspace_policy.only_shows()`.
   notes. See [notes found by asking](memory.md#who-gets-what).
 - `[migrations]` names the published lines and what a placeholder number looks
   like. See [everybody's migrations](migrations.md#settings).
+- `[travels]` names what also runs on another machine without the rest. See [the rule for it](code-rules.md#archtravels_without).
 - `[neighbours]` accepts `ignore`, the files that everybody touches. Who shares one of them is told nothing. See
   [who works where](neighbours.md#files-that-everybody-touches).
 - `[copies]` accepts `lines`, `old`, `paths`, `file_mb` and `piece_mb`: what counts as finished and how much goes into the
