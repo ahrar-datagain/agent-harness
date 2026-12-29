@@ -18,14 +18,13 @@ private names is, a sentence with one of them is refused.
 **Your thread is no piece.** Once what you have built is out, it stands under "Out", whatever you do next. The next part is a
 piece of its own: say what it is good for, with `--unit NAME` if it has another name. `harness desk say` reminds you of that too.
 
-**On the project page**, “Next” lists only changes with a sentence for people. To correct the title of the last change you handed
-in, run `harness desk say --people "…"` again, with the same `--unit NAME` if you gave one. The examples stay with it.
-With `[people]` and, for example, `our_words = ["reader", "hand-in"]` in the project's `.harness.toml`, the desk asks once
-per commit whether you can put those words in terms of what people can now do or see. The change goes through either way.
-
-**Say it before it goes out.** A sentence that comes later is about the next part, because nobody can tell whether it is about
-what is out. What went out without one stays a number, unless your lead writes it into the list of names. Only if a private name
-stood in your sentence do the words count that you say instead, however late.
+**On the project page**, “Next” lists only changes with a sentence for people. Even after a change goes out,
+`harness desk say --people "…"` corrects the last title you handed in under that name and keeps both examples.
+Give the same `--unit NAME` if you used one, and a new name for the next part. A repair marked `nothing` after a request
+for changes keeps the original title. To remove that title, say `--people nothing` on its own. The description on
+your lead’s board stays as it was. With `[people]` and, for example, `our_words = ["reader", "hand-in"]` in the project's
+`.harness.toml`, the desk asks once per commit whether you can describe what people can now do or see in their own words.
+The change goes through either way.
 
 ## As a lead
 

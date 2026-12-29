@@ -328,11 +328,15 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     if not opts.ready and (people or comes):
         if not board.adds(state, mine, unit, its, now) and comes:
             raise desk.No("desk_not_handed_in", f"No commit of {unit} is handed in here yet, so there is nothing to add them to. Say them with --ready, or name another one with --unit.")  # fmt: skip
-    noticed = people and not desk.NOTHING.match(people)
+    noticed = not board.unnoticed(people)
     other = noticed and board.describe(state, mine, unit, people, now)
     if not text and not asks:
         desk.spread(state, now)
-        out = [f"So people read it on the board of your lead: {people}"] if people else []  # fmt: skip
+        out = [f"So people read it on the board of your lead: {people}"] if noticed else []  # fmt: skip
+        if people and not noticed:
+            out.append(
+                "No title for this change on the project page. The description on your lead’s board stays as it was."
+            )
         out += [board.OTHER] if other else []
         out += [added, *cut] if comes else []
         return {"ok": True, "unit": unit, "people": people}, out
@@ -363,7 +367,9 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         directed=given is not None,
     )
     if opts.ready and tip:
-        board.handed(state, mine, unit, tip, now, its)
+        last = world.newest.get((mine, unit))
+        repair = last.tip if last and world.verdicts.get(last.tip) == core.FIX else ""
+        board.handed(state, mine, unit, tip, now, its, repair_of=repair)
         with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
             ticket_of.handed(state, mine[1], commit, now)
     desk.spread(state, now)
@@ -422,6 +428,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
             out = ["It lies on the desk, and that tells your lead what they have to know. Send them nothing."]  # fmt: skip
         after += lines
     out += after
+    if other and not opts.ready:
+        out.append(board.OTHER)
     if uncertain:
         answer["warning"] = (
             "The project of a report could not be confirmed. The last known lead stays in place."

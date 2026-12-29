@@ -324,10 +324,14 @@ def adds(state: Path, mine: Address, unit: str, its: Shown, now: float) -> bool:
     return last is not None
 
 
-def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Shown = Shown()) -> None:  # fmt: skip
+def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Shown = Shown(), *, repair_of: str = "") -> None:  # fmt: skip
     """This commit is of this unit, whatever a list of a version calls it later. The first time counts."""
     with desk.writing(state, also=_DDL) as db:
         row = mine[1], unit, tip[:SHORT], now
+        if repair_of and unnoticed(its.people):
+            ask = "SELECT people FROM desk_shown WHERE thread = ? AND unit = ? AND tip = ?"
+            if last := db.execute(ask, (mine[1], unit, repair_of[:SHORT])).fetchone():
+                its = its._replace(people=last[0])
         db.execute(
             "INSERT OR IGNORE INTO desk_handed(thread, unit, tip, at) VALUES(?, ?, ?, ?)",
             row,
@@ -1094,6 +1098,11 @@ def wanted(world: World, lead: Address, unit: str, mine: Address, state: Path) -
 OTHER: Final = "It takes the place of your last sentence, also for what you have handed in already. If it is about a new part, say both once more, this one with `--unit NAME`."  # fmt: skip
 NEW_S: Final = 180
 _ASK: Final = 'Say once in plain words what it is good for: `harness desk say --people "..."`, with `--unit NAME` if it is a new piece. No names of clients, no inner words.'  # fmt: skip
+
+
+def unnoticed(people: str) -> bool:
+    """A writer can give a reason after 'nothing'."""
+    return not people or bool(desk.NOTHING.match(people) or re.match(r"nothing(?:\s*[.:,;—–-]| to see\b| for people\b)", people, re.I))  # fmt: skip
 
 
 def fits(text: str) -> str:

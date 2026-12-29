@@ -264,7 +264,7 @@ class Look:
         self.shown = {
             (threads.follow(world.moves, who), unit, tip): shown.people
             for (who, unit, tip), shown in board.for_people(state, world).items()
-            if shown.people and not desk.NOTHING.match(shown.people)
+            if not board.unnoticed(shown.people)
         }
         self.hands: dict[tuple[Address, str], _Hand] = {}
         self.lines: dict[tuple[Address, str], desk.Line] = {}
