@@ -334,7 +334,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out += [board.OTHER] if other else []
         out += [added, *cut] if comes else []
         return {"ok": True, "unit": unit, "people": people}, out
-    naming = world if given and text and who_hears.names(world, mine, given) else None
+    naming = world if given and text and who_hears.names(world, mine, given) and (opts.ready or not who_hears.answers(world, mine, given)) else None  # fmt: skip
     uncertain = (
         not naming and (not given or text) and who_hears.uncertain(world, mine, given)
     )
