@@ -160,10 +160,16 @@ nothing of it is in Git, nobody edits it, and two agents can't clash over it.
   because it goes by the files.
 - **Your own changes cost only what they touch.** They go into a transaction on the map of all that is never ended. SQLite keeps those pages in
   memory, writes none of them, and refuses to end it. Before, each asker with one open file had the whole map in memory.
-- **The two that were used last stay.** The maps of a repository that is gone go too.
+- **A map stays for an hour after use.** Beyond that, the most recently used maps stay for up to a day within 512 MiB per repository.
+  The next build drops older maps and those of repositories that are gone.
 
-A checkout that differs from the main line in more than 150 files gets the map of the commit where it left the line, or of its own
-commit.
+When a checkout differs from the main line in more than 150 program files, the nearest saved map within 150 files answers.
+Only if none fits does the harness make a map of the commit where the checkout left the line, or of its own commit.
+The main line still gets its own map at each new commit.
+
+At the start of a turn the whole question has three seconds, including all repositories and retries. A build can finish in the background.
+For names in a message, the harness skips hits in changed files and looks for the names in their current text. Only a place without
+a description needs its callers. An order that starts a piece still gets the full search with all the checkout's changes.
 
 On a machine with little else to do:
 

@@ -8,11 +8,12 @@ is, what it does, and on which way through the program it lies."""
 import json
 import re
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from harness_core import screen, where, where_rank, where_start
+from harness_core import reach, screen, where, where_map, where_rank, where_start
 
 MOST: Final = 5
 """So many lines. A pasted report can name thirty things: then the first ones."""
@@ -22,16 +23,15 @@ HEAD: Final = "Named in this message, looked up by a program:"
 _NAME: Final = re.compile(r"_|/|\w\.\w|[a-z][A-Z]")
 """What no word of the language looks like. A plain word in backticks (`build`, `certify`) was hardly ever meant as the function with that name."""
 _FILE: Final = re.compile(r"\w\.\w{2,4}$")
-_HAS: Final = """SELECT n.name, p.name, f.path, f.id, p.id FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
+_HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.doc FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
     WHERE n.name IN (SELECT value FROM json_each(?))"""
 
 
 class _Found(NamedTuple):
     map: int
-    file: int
-    place: int = 0
-    """None if the file itself is named. Then that is what it is called and what it says about itself."""
-    path: str = ""
+    file: str
+    name: str = ""
+    line: int = 0
     says: str = ""
 
 
@@ -47,6 +47,29 @@ def _names(name: str, path: str) -> bool:
     return path.endswith(f"/{name}") or f"/{name}".endswith(path)
 
 
+def _changed(one: where.Map, names: Sequence[str]) -> Iterator[tuple[str, str, str, int, str]]:  # fmt: skip
+    """A qualified name can be a method, or a definition in the file of that name."""
+    parts = {name.rpartition(".") for name in names if "/" not in name}
+    lasts = {last for _, _, last in parts}
+
+    def possible(path: str, text: str, of: str, last: str) -> bool:
+        if last not in text:
+            return False
+        if not of or _is(f"{of}.{last}", "", path):
+            return True
+        return of in text and (f"{of}.{last}" in text or bool(re.search(rf"\bclass +{re.escape(of)}\b", text)))  # fmt: skip
+
+    for path, text in one.changed.items():
+        if not any(possible(path, text, of, last) for of, _, last in parts):
+            continue
+        whole, lines = reach.read(path, text), text.split("\n")
+        for place, ranges in whole.places:
+            if (last := place.name.rpartition(".")[2]) in lasts:
+                a, b = ranges[0]
+                doc = where_map.description(path, lines, whole.lines, a, b)
+                yield last, place.name, path, a, doc[:600]
+
+
 def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     """What has one of these names, as they come in the message, if it is few enough to say which one is meant. If the message
     names a file that has it too, that one is meant. Whoever names a file and something in it means that place."""
@@ -54,12 +77,15 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     lasts = json.dumps([name.rpartition(".")[2] for name in names if "/" not in name])
     files, places = defaultdict[str, list[tuple[str, _Found]]](list), defaultdict[str, list[tuple[str, str, _Found]]](list)  # fmt: skip
     for n, one in enumerate(maps):
-        for file, path, says in one.db.execute("SELECT id, path, says FROM files"):
+        skipped = set(one.pending)
+        saved = ((p, s) for p, s in one.db.execute("SELECT path, says FROM files") if p not in skipped)  # fmt: skip
+        current = ((p, where_map.says(text)) for p, text in one.changed.items() if p.rpartition("/")[2] in ends)  # fmt: skip
+        for path, says in chain(saved, current):
             if (end := path.rpartition("/")[2]) in ends:
-                whole = f"{one.repo.name}/{path}"
-                files[end].append((f"/{whole}", _Found(n, file, 0, whole if len(maps) > 1 else path, says)))  # fmt: skip
-        for last, place, path, file, id_ in one.db.execute(_HAS, (lasts,)):
-            places[last].append((place, path, _Found(n, file, id_)))
+                files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, says=says)))  # fmt: skip
+        previous = (row for row in one.db.execute(_HAS, (lasts,)) if row[2] not in skipped)  # fmt: skip
+        for last, place, path, line, doc in chain(previous, _changed(one, names)):
+            places[last].append((place, path, _Found(n, path, place, line, doc)))
     named = {name: [one for path, one in files[name.rpartition("/")[2]] if _names(name, path)] for name in names}  # fmt: skip
     near = {(one.map, one.file) for some in named.values() for one in some if len(some) <= where_rank.OWNERS}  # fmt: skip
     found = dict[_Found, None]()
@@ -69,8 +95,17 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
             some = some + ([one for one in its if (one.map, one.file) in near] or its)
         if len(some) <= where_rank.OWNERS:
             found |= dict.fromkeys(some)
-    inside = {(one.map, one.file) for one in found if one.place}
-    return [one for one in found if one.place or (one.map, one.file) not in inside][:MOST]  # fmt: skip
+    inside = {(one.map, one.file) for one in found if one.name}
+    return [one for one in found if one.name or (one.map, one.file) not in inside][:MOST]  # fmt: skip
+
+
+def _places(maps: Sequence[where.Map], rows: Sequence[_Found]) -> list[where.Place]:
+    callers: dict[int, dict[tuple[str, str], list[tuple[str, str, int]]]] = {}
+    for n, one in enumerate(maps):
+        missing = {(x.file, x.name) for x in rows if x.map == n and x.name and not x.says}  # fmt: skip
+        if missing:
+            callers[n] = where.callers(one, missing)
+    return [where.Place(maps[x.map].repo.name if len(maps) > 1 else "", x.file, x.name, x.line, x.line, x.says, [], callers.get(x.map, {}).get((x.file, x.name), []), "") for x in rows]  # fmt: skip
 
 
 def said(root: Path, message: str, wait_s: float) -> str:
@@ -79,15 +114,14 @@ def said(root: Path, message: str, wait_s: float) -> str:
     names = [name for name in where_rank.named(message) if _NAME.search(name) and f'"{name}"' not in message]  # fmt: skip
     if not names:
         return ""
-    with where.opened(root, wait_s, where.HALF) as maps:
+    with where.opened(root, wait_s, where.HALF, named=True) as maps:
         rows = _rows(maps, sorted(names, key=lambda name: (message.find(name), name)))
-        found = where.about(maps, [(one.map, one.place) for one in rows if one.place])
-    if not rows:
+        found = _places(maps, rows)
+    if not found:
         return ""
-    on = where.ways_at(root, [where.at(one) for one in found])
+    on = where.ways_at(root, [where.at(one) for one in found if one.name])
     for letters in (where.IN_A_LINE, 60, 30, 0):
-        places = iter(found)
-        lines = [_line(one, next(places) if one.place else None, on, letters) for one in rows]  # fmt: skip
+        lines = [_line(place, on, letters) for place in found]
         if where_start.tokens("\n".join([HEAD, *lines])) <= TOKENS:
             break
     while len(lines) > 1 and where_start.tokens("\n".join([HEAD, *lines])) > TOKENS:
@@ -95,8 +129,9 @@ def said(root: Path, message: str, wait_s: float) -> str:
     return "\n".join([HEAD, *lines])
 
 
-def _line(one: _Found, place: where.Place | None, on: Mapping[str, list[dict[str, Any]]], letters: int) -> str:  # fmt: skip
-    if not place:
-        return f"- {screen.name(one.path)}{f': {screen.line(one.says, letters)}' if one.says and letters else ''}"  # fmt: skip
+def _line(place: where.Place, on: Mapping[str, list[dict[str, Any]]], letters: int) -> str:  # fmt: skip
+    if not place.name:
+        path = f"{place.repo}/{place.path}" if place.repo else place.path
+        return f"- {screen.name(path)}{f': {screen.line(place.doc, letters)}' if place.doc and letters else ''}"  # fmt: skip
     way = next((f" (step {way['step']} of {way['of']} of {way['way']!r})" for way in on.get(where.at(place), ())), "")  # fmt: skip
     return f"- {where.in_a_line(place, letters)}{way}"
