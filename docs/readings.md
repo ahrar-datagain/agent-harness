@@ -197,9 +197,10 @@ above. **A yes that is missed costs a question, and a false one puts something l
   named by its last commit alone leaves the others open.
 - **Only a verdict of a reader whom the harness has asked lets a commit in,** onto the main line and out. There it is known that somebody of another
   provider has read it. This command also shows the lines that anybody can write.
-- **A no ends only with a later yes of the same reader,** or of the one whom the harness has put in their place and given its points: to the same commits, or to the same
-  piece, word for word, if its repair lies on top and all that this yes names is in the version. So name the old commits again beside the new ones. Whoever passes a no on has said
-  it too.
+- **A no ends only with a later yes from its reader or the replacement who got its points.** The replacement's GO counts,
+  and so does what they write by hand from that GO onward. The yes must name the refused commit or a repair on top of it
+  with exactly the same piece name. Everything the yes names must be in this version, even when the original reader
+  answers. To approve just one commit, name just that commit. Whoever passes a no on has said it too.
 - **If a yes and a no stand against each other, a person looks.** Both are shown with their places.
 - **"Read by nobody" is only said if every machine could be asked.** Otherwise it is "not known", with the machine and since when.
 
