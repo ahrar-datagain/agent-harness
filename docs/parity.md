@@ -131,15 +131,14 @@ content. Arbitrary patterns and paths are rejected.
 The machine that [brings the versions out](live.md) does it as soon as it hears of the yes from another one, or with its next [look](neighbours.md), if all
 of this holds:
 
-1. **Our own reader has said yes to exactly this commit,** or [it needs none](readings.md#as-a-lead). Everything that it brings along has a yes as
-   well. A `READY yes` that somebody has written into an answer lets nothing in, because nobody can tell who made the commit.
+1. **Each change has its reader's yes** or [needs none](readings.md#as-a-lead). When the next hand-in builds on an approved part, that part can go ahead while the rest waits.
+   A `READY yes` that somebody has written into an answer lets nothing in, because nobody can tell who made the commit.
 2. **Nobody holds it:** no refusal from [its reader](readings.md), no `harness desk stop`, and no *don't* about it, from its writer or to them. A machine of its writer,
    their lead or its reader that isn't heard could have one, so it waits for that too. The same for any machine that says of itself that it can't read
    right now what was said there. One that is only away for the night holds up nobody else's work.
    It waits as well if it shares commits with another open piece that somebody holds, unless that one is built on it. And "nobody has to read it"
    doesn't count for a commit that such a piece has handed in too, as long as that one has no yes.
-3. **It joins today's main line without a clash.** A join that nobody had to change by hand needs no reading of its own. A clash that somebody has
-   solved does, also if they took one side as it was: that can take out what the main line had.
+3. **It joins today's main line without a clash.** When you merge main into approved work, only what you change during the merge needs a reading, and words alone need none.
    Where `merge=union` in `.gitattributes` hid a clash and brought back what one side had taken out, that is one.
 4. **The full check is green on the joined state** (`check` in `[live]`, and what takes seconds). So the line only moves to what was checked, and the
    release doesn't check the same tree again, unless the command of the check names `$LIVE`. The main ways decide after that whether it goes out.

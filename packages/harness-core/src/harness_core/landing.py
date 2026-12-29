@@ -122,6 +122,22 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     return Said(world, reads, who_read.with_verdicts(words, reads), silent)
 
 
+def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> dict[str, tuple[str, ...]]:  # fmt: skip
+    root, now = piece.folder, reads.world.at
+    how = live.plan(root)
+    new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}  # fmt: skip
+    words, _ = who_read.known(state, now)
+    its = Said(reads.world, reads, who_read.with_verdicts(words, reads), {})
+    answers = who_read.answers(state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.answered())  # fmt: skip
+    return {
+        x: tuple(part.files) if len(part.parents) == 2 else ()
+        for x, part in new.items()
+        if answers[x].state in (who_read.NO, who_read.LOOK)
+        or answers[x].state == who_read.NOBODY
+        and not live.needs_nobody(how, part)
+    }
+
+
 def _some(names: Sequence[str]) -> str:
     return ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")  # fmt: skip
 
@@ -157,6 +173,20 @@ class Lands:
         open_ = parity.outside(self.root, found, [line]) if found else {}
         there = [x for tip in found.keys() - open_ - self.out.keys() for x in found[tip]]  # fmt: skip
         desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)  # fmt: skip
+        yes = (r for r in its.reads.readings if r.state == readings.GO and r.handed >= since and r.tip in open_)  # fmt: skip
+        approved = {(world.now(r.writer), r.unit, world.now(r.lead)): r for r in sorted(yes, key=lambda r: r.handed)}  # fmt: skip
+        for x in lines:
+            old = approved.get((world.now(x.sender), x.unit, world.now(x.lead)))
+            if not old or old.tip == x.tip or old.handed >= x.said:
+                continue
+            seen, todo = set[str](), [x.tip]
+            while todo and old.tip not in seen:
+                if (part := todo.pop()) in open_ and part not in seen:
+                    seen.add(part)
+                    todo.extend(open_[part])
+            earlier = x._replace(tip=old.tip, said=old.handed, when=old.handed, at=old.at - (old.when - old.handed))  # fmt: skip
+            if old.tip in seen and not world.dealt(earlier):
+                found.setdefault(old.tip, []).append(earlier)
         prior = {x.unit: self.out[x.tip] for x in (*its.reads.readings, *(x for x in world.lines if x.ready)) if x.tip in self.out}  # fmt: skip
         return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].unit)) for tip, lines in found.items() if tip in open_ or tip in self.out]  # fmt: skip
 
@@ -194,18 +224,29 @@ class Lands:
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
         """Each of these that has its yes or needs none, and why it can't go all the same."""
         found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line) if some else {}  # fmt: skip
+        picked = set[str]()
         for one in some:
+            if all(x.key in picked for x in one.lines):
+                continue
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
             plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
             nobody = all(x and not x.target and not x.joined for x in plans)
             if one.prior and one.tip != one.prior.tip and self._git("merge-base", one.tip, one.prior.tip) != one.prior.tip:  # fmt: skip
                 one = one._replace(prior=None)
-            if not one.prior and state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
+            if not one.prior and state in (readings.OPEN, readings.FIX):
                 continue
             mine = {(its.world.now(x.lead), x.unit) for x in one.lines}
             above = {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}  # fmt: skip
             others = {x: {who: why for who, (_, why) in on.get(x, {}).items() if who[:2] not in mine and who not in above} for x in new}  # fmt: skip
+            parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)  # fmt: skip
+            answers = who_read.answers(self.state, self.root, parts, [base], its.verdicts(), time.time(), lets_in=not (one.prior and one.tip == one.prior.tip and state == readings.FIX), answered=answered)  # fmt: skip
+            no = [x[:9] for x, a in answers.items() if a.state in (who_read.NO, who_read.LOOK)]  # fmt: skip
+            unread = [x[:9] for x in new if answers[x].state == who_read.NOBODY and (not nobody or others[x]) and not live.needs_nobody(self.how, new[x])]  # fmt: skip
+            if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):  # fmt: skip
+                continue
+            if state != readings.GO and (no or unread):
+                continue
             who, stuck = next(((who, why) for its_ in others.values() for who, why in its_.items() if why), (None, ""))  # fmt: skip
             if who:
                 title = threads.one_line(its.world.titles.get(who[0], ("", 0))[0], 60)
@@ -213,12 +254,6 @@ class Lands:
                 stuck = f"it shares commits with {who[1]}{of}: {stuck}"
             kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
-                parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)  # fmt: skip
-                answers = who_read.answers(self.state, self.root, parts, [base], its.verdicts(), time.time(), lets_in=not (one.prior and one.tip == one.prior.tip and state == readings.FIX), answered=answered)  # fmt: skip
-                if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):  # fmt: skip
-                    continue
-                no = [x[:9] for x, its_ in answers.items() if its_.state in (who_read.NO, who_read.LOOK)]  # fmt: skip
-                unread = [x[:9] for x, its_ in answers.items() if x in new and its_.state == who_read.NOBODY and (not nobody or others[x]) and not live.needs_nobody(self.how, new[x])]  # fmt: skip
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
                 kind = _ALONG if why else ""
             title = live.titled(new) or one.name
@@ -229,6 +264,8 @@ class Lands:
                 else:
                     kind, why = _RED, f"the piece is missing. Run `git revert {prior.back}` or record `This reverts commit {prior.back}.` if restored by hand"  # fmt: skip
             found.append(one._replace(title=title, why=why, kind=kind))
+            if not why:
+                picked.update(x.key for x in one.lines)
         return found
 
     def all(self) -> None:

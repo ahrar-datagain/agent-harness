@@ -31,6 +31,7 @@ from harness_core import (
     goes_on,
     handed,
     kept_messages,
+    landing,
     migration_view,
     move_t3,
     neighbours,
@@ -665,7 +666,7 @@ class _Go:
         if theirs and theirs.state in (GO, FIX) and not self.shares(hand, theirs):
             self.rests(hand, "", self.now + 30)
             return
-        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand):
+        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand) or (not one and (piece := _piece(hand)).folder.is_dir() and not landing.to_read(self.state, self.its, piece)):  # fmt: skip
             self.over(hand, own)
             return
         if hand.next and (why := self.unwanted(hand)) is not None:
