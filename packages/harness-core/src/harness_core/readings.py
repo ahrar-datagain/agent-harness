@@ -37,6 +37,7 @@ FIX: Final = "fix"
 VOID: Final = "void"
 STATES: Final = (OPEN, GO, FIX, VOID)
 ROUNDS: Final = 3
+ORIGINAL: Final = "waiting for the original reader on the required provider"
 GIVEN_UP: Final = "it was given up"
 NEEDLESS: Final = "nobody has to read it any more"
 STOPPED: Final = "it was stopped"
@@ -608,6 +609,8 @@ def chosen(
     place: Callable[[Row, set[str]], Place],
     *,
     anew: bool = False,
+    required: str = "",
+    returning: Mapping[Address, str] | None = None,
 ) -> Step:
     here, now = its.world.here, its.world.now
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
@@ -621,20 +624,32 @@ def chosen(
         if one.tip == piece.tip and one.state == VOID and one.why not in (GIVEN_UP, FULL, STOPPED, NEEDLESS) and not one.why.startswith(TAKEN)
     }
     verdicts = [one for one in before if one.state in (GO, FIX)]
-    old = verdicts[-1] if verdicts and not anew else None
-    if old and (not old.reader[1].startswith(OURS) or plan and plan.when >= old.when):
+    latest = verdicts[-1] if verdicts else None
+    if required:
+        old = latest if latest and latest.state == FIX else None
+    elif anew or not latest or not latest.reader[1].startswith(OURS) or plan and plan.when >= latest.when:
         old = None
+    else:
+        old = latest
     if old:
         named = {**old.target, "environmentId": old.reader[0]}
+        if required:
+            model = returning and returning.get(old.reader)
+            if not model or old.reader == mine or not old.reader[1].startswith(OURS):
+                return Step(ORIGINAL)
+            if (named.get("providerInstanceId"), named.get("model")) != (required, model):
+                named = {"environmentId": old.reader[0], "providerInstanceId": required, "model": model}
     got = place(named, failed)
     if not got.machine:
         return Step(got.why, place=got)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}
-    same = old and (old.reader[0], old.target["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])
+    same = old and (old.reader[0], named["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])
+    if required and old and (not same or named["model"] != got.target["model"]):
+        return Step(ORIGINAL, place=got)
     ended = _ended(its, now(lead), unit, before)
     return Step(
         *("", None, {**got.target, **there}, got, old if same else None),
-        last=verdicts[-1] if verdicts else None,
+        last=latest,
         had=_looked(verdicts),
         drops=tuple(one.id for one in before if one.state == OPEN and not one.began),
         gives_up=tuple(one.id for one in [*before, *([last] if last else [])] if one.why == GIVEN_UP),
