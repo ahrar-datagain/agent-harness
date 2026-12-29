@@ -195,9 +195,9 @@
         "sha256": "c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"
       },
       {
-        "bytes": 2614,
+        "bytes": 2588,
         "path": "references/example/observed.json",
-        "sha256": "358d7285bab1efb553df5e9197a73f6ac71f0afaa369a0b0c3a5509ac5277159"
+        "sha256": "8f67a6e89202ddcb26fd3c0e32025001f9e6cbf862b7d8c54f191a4071c8a04c"
       },
       {
         "bytes": 1093,
@@ -235,9 +235,9 @@
         "sha256": "8d051cf019647db18aa57eb590c665e28eeaa7db3c7b0175bac11d8ce3472b63"
       },
       {
-        "bytes": 5841,
+        "bytes": 6309,
         "path": "references/verification.md",
-        "sha256": "8f23e7a58281440d9bc82371dfce76637f118775d0e35c485f05810e6bbdd9a0"
+        "sha256": "fb4cde00f4d1a26837e380181f57e62a78db94417ca1201ef9632d07045aa5c2"
       },
       {
         "bytes": 4555,
@@ -250,9 +250,9 @@
         "sha256": "0a9ec70ce707997c2a039b5ed25c437f6c222971b2876d4e5cad677481176eb0"
       },
       {
-        "bytes": 5755,
+        "bytes": 6075,
         "path": "scripts/evidence_check.py",
-        "sha256": "9820472a9a22d2319b0b65c7d679f43d3e95f706f877020f539fcce7a263f761"
+        "sha256": "cff9ec1404ea9d61e09b35f1169d87d2b8f817b9ee073f669af88c2b31fc880b"
       },
       {
         "bytes": 7674,

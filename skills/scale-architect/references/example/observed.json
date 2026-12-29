@@ -12,7 +12,7 @@
   },
   "checks": {
     "outcome": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"},
-    "tenant_boundary": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"},
+    "access_boundary": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"},
     "whole_path": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"},
     "largest_case": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"},
     "actual_plan": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"},
@@ -23,5 +23,5 @@
     "cache_outage": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"},
     "permissions_changed": {"ok":true,"source":"c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"}
   },
-  "capacity": {"pools":{"api":{"replicas":2,"overlap":1,"processes":2,"size":6,"overflow":2}},"resources":{"cpu_ms_per_s":{"fixed":300,"per_op":40}},"workers":null,"backlog":600,"cost":{"amount":4,"completed":36000}}
+  "capacity": {"pools":{"api":{"replicas":2,"overlap":1,"processes":2,"size":6,"overflow":2}},"resources":{"cpu_ms_per_s":{"fixed":300,"per_op":40}},"workers":null,"backlog":600,"cost":null}
 }
