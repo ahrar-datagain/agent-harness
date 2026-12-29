@@ -23,6 +23,7 @@ names the situation, what the model says and what the program says. `mended` is 
 - **You didn't mean that:** your change breaks the rule in this order of events. Repair the change.
 - **The rule is to be another one:** change the model in the same piece, as below.
 - **A function has another name now:** enter it in the `program.py` that is named there.
+- **The model has changed, or has no answers:** ask it again, as in step 3 below.
 
 ## Change a model
 
@@ -31,13 +32,15 @@ names the situation, what the model says and what the program says. `mended` is 
 
    ```sh
    cd promises/yes-to-live
-   for x in *.cfg; do echo "$x: $(java -cp tla2tools.jar tlc2.TLC -cleanup -config $x YesToLive.tla | grep -E 'violated|No error')"; done; rmdir states
+   for x in *.cfg; do echo "$x: $(java -cp ~/.local/share/tla2tools.jar tlc2.TLC -cleanup -config $x YesToLive.tla | grep -E 'violated|No error')"; done; rmdir states
    ```
 
    In Lean `lean Readers.lean` says nothing if every proof holds.
-3. Take in the new answers with the command in `ANEW` of `program.py`.
+3. `uv run python promises/compare.py NAME` asks the model of this folder and takes in its answers. If Java or Lean isn't there or ends before
+   it is through, the answers from before stay, and it says so.
 
-TLA+ needs Java and [tla2tools.jar 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), Lean the version in `lean-toolchain`.
+TLA+ needs Java and `~/.local/share/tla2tools.jar` ([version 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)), Lean the version
+in `lean-toolchain`.
 The skill [`statechart`](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart) by Lauren Tan brings both along and tells the shortest
 way to a break in words.
 

@@ -128,6 +128,8 @@ LeadTakesOff ==     (* it clashes or is red, so the lead was told, and takes off
   /\ UNCHANGED <<said, bad, back, live, alone, out, tried, hands, again, wrong>>
 
 (* ---- live.Go ---- *)
+(* _tried: which version isn't tried again by itself, once this one was refused in the last question. 0: none. *)
+Remembers(k) == IF Does("tries it again once the no has ended") THEN 0 ELSE k
 Ready == Last({k \in live + 1..Len(line) : Good(k)})
 Picks ==            (* one: ready, _tried, and _wrong: all that takes minutes *)
   /\ out = Nothing /\ Ready > 0 /\ Ready # tried /\ out' = [to |-> Ready, step |-> "looked at"]
@@ -135,7 +137,7 @@ Picks ==            (* one: ready, _tried, and _wrong: all that takes minutes *)
 Asks ==             (* _goes: _refused, the last question *)
   /\ out.step = "looked at"
   /\ IF Does("asks before it is sent") /\ ~Good(out.to)
-     THEN out' = Nothing /\ tried' = (IF Does("tries it again once the no has ended") THEN 0 ELSE out.to) /\ UNCHANGED wrong
+     THEN out' = Nothing /\ tried' = Remembers(out.to) /\ UNCHANGED wrong
      ELSE out' = [out EXCEPT !.step = "sent"] /\ wrong' = wrong \cup {p \in Pieces : In(p, live) # In(p, out.to) /\ OwnNo(p, In(p, out.to))} /\ UNCHANGED tried
   /\ UNCHANGED <<said, bad, back, line, live, joined, alone, hands, again>>
 Puts ==             (* _goes: put, one to three minutes, until it is seen running *)
@@ -171,8 +173,10 @@ Few == Len(said["top"]) < 2 /\ hands + again < 2
 Tell(question, upto, runs, answer) == PrintT(ToString(<<question, said["piece"], said["top"], SubSeq(line, 1, upto), runs, answer>>))
 Named(some) == {x[1] \o "-" \o ToString(x[2]) : x \in some}
 Tells == Few =>
-  /\ Tell("may go onto the main line", Len(line), 0, Named({<<p, Goes(p)>> : p \in {x \in Pieces : MayGo(x)}}))
-  /\ Tell("comes off the main line", Len(line), 0, Named({<<p, OnLine(p)>> : p \in {x \in Pieces : ComesOff(x)}}))
-  /\ Tell("is on the main line", Len(line), 0, Named({<<p, n>> \in Pieces \X (1..Times) : n <= OnLine(p)}))
-  /\ \A k \in live + 1..Len(line) : Tell("may be sent", k, live, IF Good(k) THEN {"all of it"} ELSE {})
+  /\ Tell("What may go onto the main line?", Len(line), 0, Named({<<p, Goes(p)>> : p \in {x \in Pieces : MayGo(x)}}))
+  /\ Tell("What comes off the main line?", Len(line), 0, Named({<<p, OnLine(p)>> : p \in {x \in Pieces : ComesOff(x)}}))
+  /\ Tell("What is on the main line?", Len(line), 0, Named({<<p, n>> \in Pieces \X (1..Times) : n <= OnLine(p)}))
+  /\ Tell("How far does the next version go?", Len(line), live, {Ready} \ {0})
+  /\ \A k \in live + 1..Len(line) :
+       Tell("When may all of it be sent?", k, live, {IF Good(k) THEN "at once" ELSE IF Remembers(k) = 0 THEN "once the no has ended" ELSE "never again"})
 ===============================================================================

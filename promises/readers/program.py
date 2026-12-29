@@ -5,7 +5,7 @@ import random
 from harness_core import who_read
 
 MODEL, read = ("Readers.lean",), list
-ANEW = "uv run python program.py | lean --run Readers.lean | uv run python ../compare.py readers"  # fmt: skip
+ANEW = "lean --run Readers.lean"
 COMMIT, REPAIR, OTHER, NOT_THERE = "1234"
 
 
@@ -34,8 +34,8 @@ def ask(said):
         yield f"{what}. Is commit {COMMIT} approved, and may it go?", model, " ".join(str(x == who_read.YES).lower() for x in its)  # fmt: skip
 
 
-if __name__ == "__main__":
+def gives():
     for words, handed in histories():
         points = [(words[j].who, (i, words[j].at)) for i, j in handed]
         its = [dict(id=i, reader=int(w.who[1]), time=w.at, piece=int(w.unit or 0), yes=w.yes, asked=who_read._ours(w), names=[*map(int, w.ids)], above=[1] * (REPAIR in w.ids), points=[x for who, x in points if who == w.who]) for i, w in enumerate(words)]  # fmt: skip
-        print(json.dumps(dict(commit=1, version=[1, 2, 3], words=its)))
+        yield json.dumps(dict(commit=1, version=[1, 2, 3], words=its))

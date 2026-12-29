@@ -1,4 +1,5 @@
 import functools
+import itertools
 import json
 import os
 import subprocess
@@ -7,11 +8,11 @@ from unittest.mock import patch
 
 from harness_core import calm_git, desk, landing, live, parity, readings, who_read
 
-MODEL = "YesToLive.tla", "Answers.cfg"
-ANEW = "java -cp tla2tools.jar tlc2.TLC -config Answers.cfg YesToLive.tla | uv run python ../compare.py yes-to-live"  # fmt: skip
+MODEL, gives = ("YesToLive.tla", "Answers.cfg"), tuple
+ANEW = "java -cp ~/.local/share/tla2tools.jar tlc2.TLC -metadir \"$AT\" -config Answers.cfg YesToLive.tla"  # fmt: skip
 STATE = {"yes": readings.GO, "no": readings.FIX, "mended": readings.FIX, "open": readings.OPEN}  # fmt: skip
 SHOP = """git init -qb main shop; cd shop; git config user.name a; git config user.email a@example.org
-printf '[live]\nline = "main"\n' > .harness.toml; git add .; git commit -qm start; echo start $(git rev-parse HEAD)
+printf '[live]\nline = "main"\nread = "landed"\n' > .harness.toml; git add .; git commit -qm start; echo start $(git rev-parse HEAD)
 for x in piece-1:main piece-2:piece-1 top-1:piece-1; do git checkout -qb ${x%:*} ${x#*:}
 echo 1 > ${x%:*}; git add .; git commit -qm ${x%:*}; echo ${x%:*} $(git rev-parse HEAD); done"""
 
@@ -23,16 +24,15 @@ def read(lines):
 
 def ask(rows):
     home, me, found = Path(os.environ["HOME"]), ("here", "somebody"), []
-    made = subprocess.check_output(["sh", "-ec", SHOP], cwd=home, text=True)
-    tips = dict(x.split() for x in made.splitlines())
+    tips = dict(x.split() for x in subprocess.check_output(["sh", "-ec", SHOP], cwd=home, text=True).splitlines())  # fmt: skip
     named = {tip: name for name, tip in tips.items()}
     go = live.Go(home / "shop", "")
     lands = landing.Lands(go.config, go.root)
     lands.keeps(watch=tips["start"], since=0.0)
     who_read._keep(lands.state, "", {"": ""}, 0.0)
-    for where, name in (live, "begin"), (who_read, "hears"), (who_read, "_keep"):
+    for where, name in (live, "begin"), (live, "call"), (live, "_keep"), (live.Go, "_now_live"), (live.Go, "_says"), (live.Go, "_there"), (live.Go, "_watches"), (who_read, "hears"), (who_read, "_keep"):  # fmt: skip
         patch.object(where, name).start()
-    parity.read, calm_git.look = map(functools.cache, (parity.read, calm_git.look))
+    parity.read, calm_git.look, live.plan, live.store = map(functools.cache, (parity.read, calm_git.look, live.plan, live.store))  # fmt: skip
     patch.object(landing, "said", lambda *_: said).start()
     patch.object(landing.Lands, "line", lambda _: at).start()
     patch.object(landing.Lands, "_forward", lambda _, __, new: found.append(new) or "").start()  # fmt: skip
@@ -56,17 +56,21 @@ def ask(rows):
                 if n == len(words):
                     world.lines.append(desk.Line(me, name, me, True, "", "", "", tip, "", when, when, said=when))  # fmt: skip
         said = landing.Said(world, reads, who_read.with_verdicts([], reads), {})
-        old, at = (functools.reduce(then, map(tuple, x), tips["start"]) for x in (line[:runs], line))  # fmt: skip
+        steps = [*itertools.accumulate(map(tuple, line), then, initial=tips["start"])]
+        old, at = steps[runs], steps[-1]
         its = lands.joins(at)
         lands.out = {x.tip: x for x in its if x.back}
         found.clear()
-        if question == "may go onto the main line":
+        if question == "What may go onto the main line?":
             for x in reads.readings:
                 lands._moves(at, x.id, [landing.Piece(x.tip, world.lines)])
-        elif question == "comes off the main line":
+        elif question == "What comes off the main line?":
             found += [named[x] for x in lands.refused(said, at, its)]
-        elif question == "is on the main line":
+        elif question == "What is on the main line?":
             found += {*tips} & {*lands._git("ls-tree", "--name-only", at).split("\n")}
-        elif not go._refused(live.Run("", old, at, 0)):
-            found.append("all of it")
-        yield f"piece: {', '.join(piece)}. top: {', '.join(top)}. The main line: {line}, {runs} of it live. What {question}?", sorted(model), sorted(found)  # fmt: skip
+        elif question == "How far does the next version go?":
+            found += [steps.index(x) for x in {live.ready(go.config, go.root, go.how, old, 2e6, tip=at).commit} - {""}]  # fmt: skip
+        else:
+            go._goes(run := live.Run("", old, at, 0))
+            found.append("at once" if run.state != live.NOT_OUT else "never again" if live._tried([run], at) else "once the no has ended")  # fmt: skip
+        yield f"piece: {', '.join(piece)}. top: {', '.join(top)}. The main line: {line}, {runs} of it live. {question}", sorted(model), sorted(found)  # fmt: skip
