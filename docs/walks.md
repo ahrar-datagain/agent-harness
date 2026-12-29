@@ -33,12 +33,12 @@ publishes a new version.
 ## Which outcome the walk shows
 
 ```
-harness ui publish FOLDER --subject export-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd --check
-harness ui publish FOLDER --subject export-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd
+harness ui publish FOLDER --subject export-walk --shows EX-5:9bd6d814 --ran 3fb5b39fd --check
+harness ui publish FOLDER --subject export-walk --shows EX-5:9bd6d814 --ran 3fb5b39fd
 ```
 
 Repeat `--shows` for each outcome. Take at least eight characters of its ID from
-`colophon work list SHOP-5 --kind criterion --json`. It must identify one current outcome of the ticket itself.
+`colophon work list EX-5 --kind criterion --json`. It must identify one current outcome of the ticket itself.
 Project defaults don't count. The ticket must belong to the program's configured project. The named tickets take
 precedence over the ticket of this thread. The check reads back their words before anything is sent.
 
@@ -61,7 +61,7 @@ A general link moves when a new walk version is first reported. Rechecking the s
 build leaves the general link where you put it. A pin never marks the outcome as met.
 
 The writer saves the ticket text first. If Colophon refuses a page, the other links still go through.
-Run `harness tickets show SHOP-5` on the writing machine to see what it couldn't link and why.
+Run `harness tickets show EX-5` on the writing machine to see what it couldn't link and why.
 After restoring a page, or to add an outcome, repeat the publish command with `--shows`. An unchanged folder
 needs no new upload. If no thread is known for the ticket, the last lines give the command to pin it by hand.
 

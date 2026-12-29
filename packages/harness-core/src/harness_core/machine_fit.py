@@ -1,5 +1,3 @@
-"""Alternative estimates for more agents or one run, from this machine's measured use. No admission decisions."""
-
 import math
 import os
 import sqlite3
@@ -25,7 +23,6 @@ SELECT pid, started FROM sampled WHERE pid = coalesce(
  (SELECT min(pid) FROM sampled WHERE pid <= ?3 AND at > ?1 AND at <= ?2)
 )
 """
-"""In turn, of Claude's processes of late. `listener_cpu` has tied each PID to its start already."""
 
 
 class _Baseline(NamedTuple):
@@ -38,12 +35,10 @@ class _Baseline(NamedTuple):
 
 
 _last: _Baseline | None = None
-"""Never kept on disk: one listener has to see both ends of a stretch of CPU time."""
 _next: tuple[Path, float] | None = None
 
 
 def _point(pid: int, started: int) -> tuple[int, int] | None:
-    """CPU ticks include waited-for children once. RSS is the agent process alone. None: it is gone since the hook."""
     try:
         fields = (_PROC / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()
         if fields[0] not in (b"X", b"Z") and int(fields[19]) == started:
@@ -57,8 +52,6 @@ def _point(pid: int, started: int) -> tuple[int, int] | None:
 
 
 def _observe(config: paths.HarnessPaths, now: float) -> None:
-    """The time of a row is that of a hook, and not the start of our stretch. A process that is gone is kept all the same, so
-    the next turn goes past it. Without RSS it is no baseline."""
     global _last
     commands = listener_cost.folder(config.state) / "commands.sqlite3"
     if not commands.is_file():
@@ -89,8 +82,6 @@ def _observe(config: paths.HarnessPaths, now: float) -> None:
 
 
 def observe(config: paths.HarnessPaths, now: float) -> None:
-    """Called from the existing minute pass. Only Linux Claude sessions have attributable counters. If that fails there is no
-    reading for this minute. The load of the whole machine never stands in for it."""
     global _last, _next
     if config.platform == "linux" and _LOCK.acquire(blocking=False):
         try:
@@ -106,13 +97,7 @@ def observe(config: paths.HarnessPaths, now: float) -> None:
 
 
 def _budget(cores: float | None, memory: int | None) -> tuple[float, int] | None:
-    if (
-        cores is not None
-        and type(cores) in (int, float)
-        and 0 <= cores < math.inf
-        and type(memory) is int
-        and memory >= 0
-    ):
+    if cores is not None and type(cores) in (int, float) and 0 <= cores < math.inf and type(memory) is int and memory >= 0:
         return cores, memory
     return None
 
@@ -126,12 +111,6 @@ def capacity(
     run_cores: float | None = None,
     run_bytes: int | None = None,
 ) -> tuple[dict[str, int], dict[str, Evidence]]:
-    """Read-only. Pass Unix seconds and net budgets, with only unused promises subtracted from host headroom.
-
-    The two alternatives use the same host headroom. A run also has to
-    fit inside the remaining room allowance. Neither budget is subtracted
-    from the other. Only the first dictionary is for publication.
-    """
     try:
         history = evidence(config.state / "room" / "1", now)
     except UNAVAILABLE:
@@ -148,9 +127,7 @@ def capacity(
         )
     if (run := history.get("cores")) and (room := _budget(run_cores, run_bytes)):
         available, remaining = room
-        fit["cores"] = math.floor(
-            min(cores, available, min(memory, remaining) / run["bytes_per_core"])
-        )
+        fit["cores"] = math.floor(min(cores, available, min(memory, remaining) / run["bytes_per_core"]))
     return fit, history
 
 
@@ -163,7 +140,6 @@ def attach(
     run_cores: float | None = None,
     run_bytes: int | None = None,
 ) -> None:
-    """Size alternative uses of the same space. Keep evidence counts private to the table."""
     sample.pop("fits", None)
     sample.pop("intervals", None)
     idle, free = sample.get("idle_cores"), sample.get("memory_free_gb")

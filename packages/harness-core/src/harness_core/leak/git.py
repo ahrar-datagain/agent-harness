@@ -1,16 +1,3 @@
-"""Git objects: blobs, commits, tags and ref names, read through one ``git cat-file --batch`` process (G.2, G.3).
-
-Blobs: every blob's path is checked (path rules, binary rule) on every run; its content only when the scan cache has
-not already recorded it clean under this ruleset (one lookup statement, one record statement, whatever the count).
-
-Commit and tag metadata: message, author and committer (or tagger) name and email, tag name; ref names are given by
-the caller. **The configured identity**: an author, committer or tagger name or email that
-equals the matching part of ``identity`` (NFC; the name case-sensitive, the email case-insensitive) skips the
-deny-list only, since a dev's own name and handle are usually on their own deny-list. Every active built-in class still
-applies to it (in ``strict``, a real email is still refused; the vendor noreply addresses pass). Every other field is
-checked in full.
-"""
-
 import os
 import re
 import subprocess
@@ -31,12 +18,8 @@ from .scan import Scanner, Sink
 from .text import SEGMENT_BYTES, Reader, decode
 
 _OBJECT_ID: Final = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-_PERSON: Final = re.compile(
-    rb"(?P<name>.*) <(?P<email>[^<>]*)> (?P<when>-?\d+ [+-]\d{4})"
-)
-_SKIP_HEADERS: Final = frozenset(
-    (b"tree", b"parent", b"object", b"type", b"gpgsig", b"gpgsig-sha256", b"encoding")
-)
+_PERSON: Final = re.compile(rb"(?P<name>.*) <(?P<email>[^<>]*)> (?P<when>-?\d+ [+-]\d{4})")
+_SKIP_HEADERS: Final = frozenset((b"tree", b"parent", b"object", b"type", b"gpgsig", b"gpgsig-sha256", b"encoding"))
 _WAIT_S: Final = 30.0
 
 type Identity = tuple[str, str]
@@ -50,9 +33,6 @@ def _check_ids(ids: Sequence[str]) -> None:
 
 @final
 class _CatFile:
-    """One ``git cat-file --batch`` process. Requests go one at a time (write a name, read the whole answer), so the
-    pipes can never deadlock. The process is killed if anything goes wrong mid-object."""
-
     def __init__(self, repo: Path, *, originals: bool = False) -> None:
         try:
             self._proc = subprocess.Popen(
@@ -73,35 +53,26 @@ class _CatFile:
                 stderr=subprocess.DEVNULL,
             )
         except OSError:
-            raise LeakError(
-                "leak_git_failed", rule="G.2", detail={"reason": "spawn"}
-            ) from None
+            raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "spawn"}) from None
         assert self._proc.stdin is not None and self._proc.stdout is not None
         self._in = self._proc.stdin
         self._out = self._proc.stdout
 
     def request(self, oid: str) -> tuple[str, int] | None:
-        """Ask for an object: (type, size), or None when the repository does not have it. One that is missing comes back as it
-        was asked for, and a path can have spaces, so the end of the line says it."""
         try:
             self._in.write(os.fsencode(oid) + b"\n")
             self._in.flush()
             header = self._out.readline()
         except OSError:
-            raise LeakError(
-                "leak_git_failed", rule="G.2", detail={"reason": "pipe"}
-            ) from None
+            raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "pipe"}) from None
         if header.endswith(b" missing\n"):
             return None
         parts = header.split()
         if len(parts) != 3 or not parts[2].isdigit():
-            raise LeakError(
-                "leak_git_failed", rule="G.2", detail={"reason": "protocol"}
-            )
+            raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "protocol"})
         return parts[1].decode("ascii", "replace"), int(parts[2])
 
     def body(self, size: int) -> tuple[Reader, Reader]:
-        """A reader over the next ``size`` bytes, and a finisher that drains what is left and the closing newline."""
         left = size
 
         def read(n: int) -> bytes:
@@ -118,9 +89,7 @@ class _CatFile:
             while read(SEGMENT_BYTES):
                 pass
             if self._out.read(1) != b"\n":
-                raise LeakError(
-                    "leak_git_failed", rule="G.2", detail={"reason": "protocol"}
-                )
+                raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "protocol"})
             return b""
 
         return read, finish
@@ -158,7 +127,6 @@ class _CatFile:
 
 
 def object_batch(repo: Path) -> _CatFile:
-    """Share one batch across the new sides and any required old sides."""
     return _CatFile(repo, originals=True)
 
 
@@ -167,15 +135,10 @@ def _same_name(a: str, b: str) -> bool:
 
 
 def _same_email(a: str, b: str) -> bool:
-    return (
-        unicodedata.normalize("NFC", a).casefold()
-        == unicodedata.normalize("NFC", b).casefold()
-    )
+    return unicodedata.normalize("NFC", a).casefold() == unicodedata.normalize("NFC", b).casefold()
 
 
-def _person(
-    sc: Scanner, sink: Sink, role: str, raw: bytes, identity: Identity | None
-) -> None:
+def _person(sc: Scanner, sink: Sink, role: str, raw: bytes, identity: Identity | None) -> None:
     m = _PERSON.fullmatch(raw)
     if m is None:
         sc.field(sink, f"{role}", decode(raw), substring=True)
@@ -197,7 +160,6 @@ def scan_identity(
     path: str = "identity",
     evidence: Evidence | None = None,
 ) -> ScanResult:
-    """Check an author identity before a commit exists (from a commit hook), with the same identity rule as commit metadata."""
     sc = Scanner(rs, evidence=evidence)
     sink = Sink()
     own_name = identity is not None and _same_name(name, identity[0])
@@ -208,9 +170,7 @@ def scan_identity(
     return sc.result()
 
 
-def _metadata(
-    sc: Scanner, sink: Sink, raw: bytes, identity: Identity | None, *, tag: bool
-) -> None:
+def _metadata(sc: Scanner, sink: Sink, raw: bytes, identity: Identity | None, *, tag: bool) -> None:
     head, _, message = raw.partition(b"\n\n")
     headers: list[tuple[bytes, bytes]] = []
     for line in head.split(b"\n"):
@@ -246,8 +206,6 @@ def scan_git(
     batch: _CatFile | None = None,
     paths_only: Sequence[str] = (),
 ) -> ScanResult:
-    """Scan git objects in ``repo`` through one ``git cat-file --batch`` process: blob paths and contents, commit and tag
-    metadata, and ref names. With a cache: 1 lookup and 1 record statement for any number of blobs."""
     _check_ids([b.sha for b in blobs])
     _check_ids(commits)
     _check_ids(tags)
@@ -267,7 +225,6 @@ def scan_git(
     product = evidence is not None and rs.classes == PRODUCT
 
     def cache_key(ref: BlobRef) -> str:
-        """By the content alone, but for a kind that isn't text by the ending too: its first bytes are checked against that."""
         if product and media.binary_path(ref.path):
             return ref.sha + ":" + media.suffix(ref.path)
         return ref.sha
@@ -277,22 +234,14 @@ def scan_git(
         try:
             keys = [cache_key(ref) for ref in blobs] if product else shas
             missing = cache.unseen(keys, namespace)
-            todo = (
-                list(dict.fromkeys(k.partition(":")[0] for k in missing))
-                if product
-                else missing
-            )
+            todo = list(dict.fromkeys(k.partition(":")[0] for k in missing)) if product else missing
         except LeakError as exc:
             if evidence is None or exc.code != "leak_cache_unavailable":
                 raise
             cache = None
     clean: list[str] = []
     if todo or commits or tags:
-        with (
-            nullcontext(batch)
-            if batch is not None
-            else _CatFile(repo, originals=evidence is not None) as cat
-        ):
+        with nullcontext(batch) if batch is not None else _CatFile(repo, originals=evidence is not None) as cat:
             for sha in todo:
                 refs_here = by_sha[sha]
                 full = rs.mode == "local" or any(r.changed for r in refs_here)
@@ -328,9 +277,7 @@ def scan_git(
                     if cache is not None and full and not content.items and not refused:
                         if kind == "text" or (product and content.media):
                             clean.append(cache_key(ref))
-            for oid, is_tag in [(c, False) for c in commits] + [
-                (t, True) for t in tags
-            ]:
+            for oid, is_tag in [(c, False) for c in commits] + [(t, True) for t in tags]:
                 sink = Sink()
                 found = cat.request(oid)
                 if found is None:

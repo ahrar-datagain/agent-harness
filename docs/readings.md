@@ -15,9 +15,9 @@ Name a reader once. Otherwise automatic reading waits and you are asked once, te
 ```sh
 harness desk plan --reader '{"providerInstanceId": "codex", "model": "...", "options": {"reasoningEffort": "xhigh"}}'
 harness desk plan --reader any                       # whoever can begin now
-harness desk plan --reader TARGET --unit ORDERS      # only this unit
-harness desk plan --with LISTS --unit ORDERS         # one reader for both: it begins for whoever says "ready" for LISTS
-harness desk plan --nobody --unit ORDERS             # nobody has to read it
+harness desk plan --reader TARGET --unit SEARCH      # only this unit
+harness desk plan --with LISTS --unit SEARCH         # one reader for both: it begins for whoever says "ready" for LISTS
+harness desk plan --nobody --unit SEARCH             # nobody has to read it
 harness desk plan                                    # what holds now
 harness desk stop UNIT ...                           # the piece is dropped: it leaves every desk, and nobody reads it
 harness desk stop                                    # no reader begins any more, for all units

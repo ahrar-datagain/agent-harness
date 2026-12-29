@@ -1,5 +1,3 @@
-"""The harness command-line tool. A command receives only its own arguments."""
-
 import json
 import sys
 import time
@@ -66,13 +64,11 @@ _COMPAT_COMMANDS = {
     "compact": ("harness_cli.compact", "run"),
 }
 
-# These work and stand in no list: `verify-changed` and `vault` are the names to learn.
 _SECOND_NAMES = {
     "verify": ("harness_cli.radar", "run_verify_changed"),
     "creds": ("harness_cli.creds", "run"),
 }
 
-# Nobody types these. Another machine of the same owner starts them over ssh.
 _BETWEEN_MACHINES = {
     "neighbours": ("harness_core.neighbours_meet", "serve"),
     "handed-there": ("harness_core.handed", "serve"),
@@ -143,11 +139,10 @@ def _usage() -> str:
 
 
 def _called(argv: Sequence[str]) -> None:
-    """Somebody needs this command. The time of its file is that of the last call, to the hour. `since` is when it began."""
     from harness_core import files, paths
 
     with suppress(HarnessError, OSError):
-        if (its := paths.resolve().state / "called").parent.is_dir() and {*argv[:1]} & _COMMANDS.keys() and not {"-h", "--help", "--dry-run"} & {*argv}:  # fmt: skip
+        if (its := paths.resolve().state / "called").parent.is_dir() and {*argv[:1]} & _COMMANDS.keys() and not {"-h", "--help", "--dry-run"} & {*argv}:
             if not its.is_dir():
                 files.ensure_private_dir(its, base=its.parent)
                 (its / "since").touch()
@@ -173,9 +168,7 @@ def _dispatch(argv: Sequence[str]) -> int:
         help_requested = bool(argv and argv[0] in ("-h", "--help"))
         stream = sys.stdout if help_requested else sys.stderr
         print(
-            _usage()
-            if help_requested
-            else "usage: harness {" + ",".join(_CORE_COMMANDS) + "} ...",
+            _usage() if help_requested else "usage: harness {" + ",".join(_CORE_COMMANDS) + "} ...",
             file=stream,
         )
         return 0 if help_requested else 2
@@ -209,11 +202,7 @@ def _dispatch(argv: Sequence[str]) -> int:
         if not isinstance(exc, workspace_policy.InDoubt):
             raise
         told = {"ok": False, "code": exc.code, "folder": exc.name}
-        print(
-            json.dumps({**told, "message": exc.said})
-            if "--json" in argv
-            else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}"
-        )
+        print(json.dumps({**told, "message": exc.said}) if "--json" in argv else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}")
         return 3
     if type(result) is not int:
         raise HarnessError("command_status_invalid")
@@ -221,8 +210,6 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Without a home folder the command itself says so. The name of a file need not be UTF-8, and printing it must not end the
-    command. Status 2 is a command that doesn't exist like this, and `doctor` and `onboard` name an old Git themselves."""
     if argv is None:
         given = sys.argv[1:]
         with suppress(HarnessError):
@@ -242,7 +229,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _name_an_old_git() -> None:
-    """A call to Git can fail far below, where nobody asks which one it is."""
     from harness_core import git_version
 
     if old := git_version.too_old():
