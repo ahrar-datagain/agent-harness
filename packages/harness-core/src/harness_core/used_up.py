@@ -6,8 +6,9 @@ news each hour."""
 
 import json
 import os
+import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, Required, TypedDict, cast
@@ -95,30 +96,33 @@ def accounts(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
                     continue
                 kind, key = f"{provider}/{window}/", ""
                 for other in [one for one in weeks if one.startswith(kind)]:
-                    # Some read it a few seconds apart.
                     if abs(weeks[other]["until"] - until) < _SAME_S:
                         key = other
                     elif name in weeks[other].get("of", {}):
                         left.add(other)
                 if not key and until - now > _ITSELF_S:
-                    # It becomes an ID on a desk, so no space.
                     key = f"{kind}{round(until / 1000)}"
                     weeks[key] = {"until": until}
                 if key:
-                    # A machine with an older harness doesn't say when it was read.
                     read = offer.get("read", {}).get(provider, now)
                     spoken[key][name] = _Said(percent, min(read, now))
     new: dict[str, _Week] = {}
     for key, one in weeks.items():
         says, of = spoken[key], one.get("of", {})
         if key in left:
-            # Somebody has switched. Then it is still in use only where that is said now, and not where a machine sleeps.
             of = {name: n for name, n in of.items() if name in says}
         if of or says:
             new[key] = _account(key, {**one, "of": of}, says, now)
+    awake = {name for _, name in rows}
     for key, one in new.items():
-        if "text" in one:
-            yield Late(ACCOUNT + key, one["text"], _PLAN)
+        if "text" not in one:
+            continue
+        named = awake.intersection(re.findall(r"[\w.-]+", one["text"]))
+        if not (of := one.get("of", {})):
+            continue
+        if not named <= of.keys():
+            one["text"] = re.sub(r"account of .+? is used up", lambda _: f"account of {_where(of)} is used up", one["text"])  # fmt: skip
+        yield Late(ACCOUNT + key, one["text"], _PLAN)
     _keep(config, "accounts_used.json", new)
 
 
@@ -126,6 +130,11 @@ class _Said(NamedTuple):
     percent: float
     # When T3 has read it. While nobody uses T3, one number can stand there for hours, and it is one reading all the same.
     at: float
+
+
+def _where(of: Collection[str]) -> str:
+    names = sorted(of)
+    return ", ".join(names[:2]) + f" and {len(names) - 2} more" * (len(names) > 2)
 
 
 def _account(key: str, kept: _Week, all_: dict[str, _Said], now: float) -> _Week:
@@ -169,11 +178,10 @@ def _account(key: str, kept: _Week, all_: dict[str, _Said], now: float) -> _Week
     provider, window = key.rpartition("/")[0].split("/", 1)
     from harness_core import words
 
-    whose, names = _NAMES.get(provider, provider), sorted(kept["of"])
+    whose = _NAMES.get(provider, provider)
     whose += "" if window in _ALL_MODELS else f" ({window})"
-    where = ", ".join(names[:2]) + f" and {len(names) - 2} more" * (len(names) > 2)
     pace = f" at about {words.told_at(ends)} at this pace ({percent:.0f} % at {words.told_at(read, '%H:%M')})"  # fmt: skip
-    text = f"The {whose} account of {where} is used up{pace if percent < _ALL else ''}. It begins again on {day(until)}."  # fmt: skip
+    text = f"The {whose} account of {_where(kept["of"])} is used up{pace if percent < _ALL else ''}. It begins again on {day(until)}."  # fmt: skip
     return {**kept, "ends": ends, "text": text, "lines": lines + 1}
 
 

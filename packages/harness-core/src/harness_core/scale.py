@@ -154,18 +154,14 @@ def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
     return new
 
 
-def _update_advisory(
-    slot: Path, change: Callable[[files.JSON], files.JSON], payload: dict[str, Any]
-) -> bool:
+def _update_advisory(slot: Path, change: Callable[[files.JSON], files.JSON]) -> bool:
+    """False while somebody else writes there. Nothing is noted then, so a later step says it."""
     try:
         files.update_state(slot, change, timeout_s=LOCK_S)
         return True
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             raise
-        from harness_core import inbox
-
-        inbox.record_hook("scale", payload, skipped_busy=True)
         return False
 
 
@@ -278,8 +274,6 @@ def context(
         elif queued:
             new.update(_claim(slot, fresh))
         elif fresh:
-            # Pending topics suppress repeats until acknowledge transfers them to .seen.
-            # Prompts take this same slot lock, so the history read cannot race a claim.
             new.update(
                 fresh - _seen(files.read_state(slot.with_suffix(".seen"), default=[]))
             )
@@ -292,7 +286,7 @@ def context(
         return result
 
     files.ensure_private_dir(slot.parent, base=state)
-    if not _update_advisory(slot, record, data) or not new:
+    if not _update_advisory(slot, record) or not new:
         return ""
     if event == "UserPromptSubmit":
         return f"{PLAN} {describe(new)}"
@@ -342,7 +336,7 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
                     ready.update(_claim(slot, unpack(data)[0]))
                 return data
 
-            if not _update_advisory(slot, take, payload):
+            if not _update_advisory(slot, take):
                 return ""
             if ready:
                 return f"Scale Architect review hint. {describe(ready)} {REVIEW}"
@@ -396,18 +390,13 @@ def hook() -> None:
         print("Scale Architect could not read this event or session.", file=sys.stderr)
         message = ""
     if isinstance(data, dict):
-        # This process runs at every turn anyway, so it brings the migrations along.
-        # It brings what is to be said about other threads as well, also after an edit.
-        # And it says that there may be a new commit, which then goes to the one place by itself.
         from harness_core import migration_view, neighbours, shared_wake
 
         payload, state = cast(dict[str, Any], data), Path(sys.argv[3]).parent
         shared_wake.at_event(state)
         said = _beside("Migrations", lambda: migration_view.at_event(event, payload, state))  # fmt: skip
-        # After an edit Antigravity can take no text.
         tells = not acp or event != "PostToolUse"
         others = _beside("Other threads", lambda: neighbours.at_event(payload, state, tells))  # fmt: skip
-        # Claude has a hook of its own for this after every step. Codex has this one after an edit.
         waits = ""
         if os.environ.get("T3CODE_THREAD_ID") and (
             event in ("UserPromptSubmit", "PreInvocation")
@@ -421,4 +410,4 @@ def hook() -> None:
     if message or acp:
         from harness_core import inbox, said_once
 
-        inbox.emit("scale", data, inbox.context(event, acp, said_once.plain(message)))
+        inbox.emit(inbox.context(event, acp, said_once.plain(message)))

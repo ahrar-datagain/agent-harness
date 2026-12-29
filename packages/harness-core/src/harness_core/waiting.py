@@ -1289,7 +1289,6 @@ def unread(state: Path, now: float) -> None:
 def hook() -> None:
     """After a step of Claude or Codex, and after a message was sent. It can only say something, and never stops anything."""
     event, state = sys.argv[2], Path(sys.argv[3]).parent
-    # Behind it stands whose hook it is, where that counts (`review_hooks.entry`).
     acp = sys.argv[4:5] == ["acp"]
     agent = "".join(sys.argv[5 if acp else 4 :][:1])
     payload: Row = {}
@@ -1297,7 +1296,6 @@ def hook() -> None:
         said: object = json.load(sys.stdin.buffer)
         payload = cast(Row, said) if isinstance(said, dict) else {}
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    # Codex can run the send hook outside the listener, with only a provider session id.
     if (
         not me
         and agent == "codex"
@@ -1311,7 +1309,6 @@ def hook() -> None:
         got = [payload.get("tool_response"), payload.get("result")]
         later = text = _card(call[1], got, payload, agent)
     elif acp and me and neighbours.switched_on():
-        # The others hear that from the listener, which knows what it has said.
         later = said_once.once(_in_time(lambda: _sent(payload, state, me, time.time())))
     if acp and later and not _helper(payload) and neighbours.switched_on():
         _in_time(lambda: "" if tell(state, me, later) else "")
@@ -1321,7 +1318,7 @@ def hook() -> None:
         print("{}")
     elif text:
         name = "PostToolUse" if event == STEP else event
-        inbox.emit("waiting", payload, inbox.context(name, False, said_once.plain(text)))  # fmt: skip
+        inbox.emit(inbox.context(name, False, said_once.plain(text)))  # fmt: skip
 
 
 def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> str:

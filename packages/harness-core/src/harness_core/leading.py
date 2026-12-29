@@ -85,14 +85,12 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
     leads, above, up = set(lead.values()), {me}, who_hears.leads(world, me)
     exact, chosen = _fits(world, names)
     _, excluded = _fits(world, but)
-    # A desk can still hold work after its last writer has settled. An addressed note alone appoints nobody.
     leads.update(
         world.now(line.lead)
         for line in world.latest()
         if line.route != desk.ONCE
         and not line.sender[1].startswith(desk.NOTICED)
-        and world.mark(line.key).over < line.at
-        # Before routes were recorded, a lead also left postponements on its writer's desk.
+        and not world.dealt(line)
         and (
             line.route
             or line.ready
@@ -111,7 +109,6 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         up = who_hears.leads(world, up)
     all_ = defaultdict[str, list[One]](list)
     for who in lead if names else wrote:
-        # Whoever is above this one can't be led by it.
         if who in above or who in whole or lead.get(who, me) == me or who in world.done:
             continue
         if who in world.moving or world.machines.get(who[0]) or world.now(who) != who:
@@ -126,12 +123,10 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         elif who in leads or (who not in exact and _LEADS.search(title)):
             kind = LEADS
         elif not lead[who]:
-            # Neither an owner conversation nor missing lineage is evidence of an assignable writer.
             continue
         else:
             kind = OFFERED if names or many >= SURE else DOUBT
         all_[kind].append(One(who, desk.unit_of(title), lead[who], many, last))
-    # A shared reader may have an ordinary title. A hook needs the reader list only for a viable suggestion.
     offered = all_.get(OFFERED, [])
     if state and len(offered) >= (HINT if hinting else 1):
         its = readings.known(state, world, world.at, wait=desk.HOOK_S if hinting else 1)

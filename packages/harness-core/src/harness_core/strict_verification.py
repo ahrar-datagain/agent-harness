@@ -236,9 +236,7 @@ class StrictCheck:
         grouped: dict[Path, list[str]],
         *,
         deleted: dict[Path, set[str]],
-        submit: bool,
     ) -> None:
-        self.submit = submit
         self.ws = ws
         self.config = config
         self.grouped = grouped
@@ -335,8 +333,6 @@ class StrictCheck:
         self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None
     ) -> bool:
         """Return False on an unusable cached step so the caller can refresh once."""
-        if self.submit and proof_plan.settings_unproved(receipt):
-            return False
         recorded = cast(dict[str, Any], receipt.get("proof_plan") or {})
         if gaps is None and _compared(recorded, self.beside) is None:
             return False
@@ -363,7 +359,6 @@ class StrictCheck:
         self._assess(observed, gaps)
         self.satisfied = valid and not self.failures
         if self.satisfied and gaps is None:
-            # A cache hit can establish coverage without proving the checked inputs.
             self.check_inputs(receipt.get("proof_plan") or {})
         if self.satisfied and self.required:
             self.note = (
@@ -386,16 +381,12 @@ class StrictCheck:
         proof = proof_plan.describe(reason, {"proof_plan": plan})
         names = cast(list[str], proof["paths"])
         if unread:
-            # A repository that has gone away since the start is the reason, not what was beside it.
             names = [n for n in self._without_git() if n not in self.beside] or names
             message = (
                 "Git could not read the tree, so nothing shows that the tests read what is"
                 " being checked."
             )
-            # An old Git is a case of its own. That a part of the history is missing stays
-            # beside it, because nothing shows which of the two it is.
             reason = "git_too_old" if git_version.older() else reason
-            # The folder around a repository holds its files too, so the innermost one counts.
             repos = sorted(self.grouped, key=lambda r: len(r.parts), reverse=True)
             at = [self.ws / name for name in names[:1]]
             near = [r for r in repos if at and at[0].is_relative_to(r)]
@@ -406,18 +397,14 @@ class StrictCheck:
             fix = "Check file access and Git clean filters before trying again."
         else:
             message = "The tests used inputs that did not match the tree being checked."
-            args = shlex.join(
-                f"--files={name}" if self.submit else name for name in names
-            )
+            args = shlex.join(names)
             fix = f"Include {args} in this check, or commit or revert the edits."
             if proof["path_count"] > len(names):
                 fix += f" Only {len(names)} of {proof['path_count']} inputs are shown."
         self.failures.append(
             dict(
                 category="verify",
-                rule=reason
-                if self.submit
-                else "strict." + reason.removeprefix("proof_"),
+                rule="strict." + reason.removeprefix("proof_"),
                 path=names[0] if names else ".",
                 line=1,
                 message=message,
@@ -435,7 +422,6 @@ class StrictCheck:
             self.plans,
             self.policy,
             selected_imports=self.selected_imports,
-            read_only=self.submit,
         )
 
     def _assess(self, observed: set[str], gaps: dict[str, Any] | None) -> None:

@@ -22,8 +22,7 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 ## What The Machine Needs
 
 - **Git 2.54.0 or newer** (`git --version`) and uv 0.13.7 or newer. If Git is older, update it yourself first:
-  [commands for macOS and Ubuntu](README.md#what-the-machine-needs). With an older Git `harness work done`
-  refuses.
+  [commands for macOS and Ubuntu](README.md#what-the-machine-needs).
 
 ## Which Command When
 
@@ -77,9 +76,8 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Daily text of what was said: [docs/history.md](docs/history.md)
 - Rules for code as YAML, ours and a project's, and which comments may stay: [docs/code-rules.md](docs/code-rules.md)
 - Scale advisory hooks: [docs/scale.md](docs/scale.md)
-- Work items, required ticket fields and refused ticket calls, and what a ticket shows by itself: [docs/work-tickets.md](docs/work-tickets.md#what-happens-shows-on-the-ticket-by-itself)
+- Tickets, refused ticket calls, and what a ticket shows by itself: [docs/work-tickets.md](docs/work-tickets.md#what-happens-shows-on-the-ticket-by-itself)
 - A ticket that a person marks and that starts its agent by itself: [docs/ticket-starts.md](docs/ticket-starts.md)
-- What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)
 - Notes found by asking, and which of them still hold: [docs/memory.md](docs/memory.md)
 - Everybody's migrations, what is red and what to do: [docs/migrations.md](docs/migrations.md)
 - Who works where, on all machines, and how they are told: [docs/neighbours.md](docs/neighbours.md)

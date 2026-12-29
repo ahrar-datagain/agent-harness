@@ -297,7 +297,7 @@ def _ready(world: World) -> list[tuple[desk.Line, Address]]:
     for line in world.latest():
         if (
             not line.ready
-            or world.mark(line.key).over >= line.at
+            or world.dealt(line)
             or world.at - line.when >= who_hears.OLD_S
         ):
             continue
@@ -325,47 +325,29 @@ def _acts_for(world: World, sender: Address, hears: Hears) -> bool:
     return world.now(by)[0] == world.here
 
 
-def _still_holds(world: World) -> None:
-    """What a thread has said stays. What was only seen of one here holds no longer once it goes on or is settled."""
-    still = {desk.STOPPED: ("failed",), desk.LIMIT: ("failed",), desk.RESTS: desk.ENDED}
-    world.asks = [
-        ask
-        for ask in world.asks
-        if ask.kind in (*desk.KINDS, desk.WENT)
-        or ask.sender[0] != world.here
-        or world.states.get(ask.sender) in still[ask.kind]
-    ]
-
-
 def tells(state: Path, now: float) -> None:
     """Wake a lead of this machine that rests, and tell the owner what nobody else can hear. Each of it once. Then see to it
     that somebody looks again when the next thing is due."""
-    # In the middle of an update that is left to the look that comes after it. It would start others who have half of each.
     if stays.touched() or not (here := threads.machine()):
         return
     cannot = ""
     try:
         world = desk.world(state, here)
-        # First, so that nobody is woken for what goes on by itself.
         goes = _goes_on(state, world, now)
         due = any(_acts(world, *one) and _due(one[0]) <= world.at for one in _unheard(world))  # fmt: skip
         due = due or any(now - line.when >= desk.GRACE_S for line, _ in _ready(world))
         if not due or who_hears.fresh(world):
-            _still_holds(world)
-            # Also if nothing is due: then nobody is deaf any more, and no phone waits for more.
             cannot = _tells(state, world, now)
         else:
             cannot = "Nobody can be woken from here: T3 can't be read."
         try:
             promised = words.wake(state, world, now)
         except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
-            # A busy list must not delay an earlier alarm for something else.
             promised = now + EACH_S
             cannot = (
                 cannot or f"Promised times could not be checked ({type(exc).__name__})."
             )
         _blind(state, "look", cannot, now)
-        # Whoever has just been told waits for nothing more.
         at = _next(state, desk.world(state, here), now)
         at = min(filter(None, (at, goes, promised)), default=0)
         if cannot:
@@ -376,7 +358,6 @@ def tells(state: Path, now: float) -> None:
             # harness: allow-private-unlink The mark in our own private state that nobody waits for any more.
             alarm(state).unlink(missing_ok=True)
     except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
-        # The desk says it, if at least that can be written. And somebody tries it again.
         with suppress(OSError, sqlite3.Error, HarnessError):
             _blind(state, "look", f"Nobody can be woken from here right now ({type(exc).__name__}).", now)  # fmt: skip
         with suppress(OSError, HarnessError):

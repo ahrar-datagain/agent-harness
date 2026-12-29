@@ -303,11 +303,9 @@ def cleanup_worktrees_and_branches(
     """Remove what the line has: checkouts and branches of which it holds every commit."""
     cfg = config or paths.resolve()
     if snapshot is not None:
-        parity.require_workspace(snapshot)
         snap = snapshot
     else:
         snap = parity.leftovers_snapshot(cfg, workspace)
-        parity.require_workspace(snap)
     report: dict[str, Any] = {
         "applied": apply,
         "stale_worktrees": [],
@@ -330,7 +328,6 @@ def cleanup_worktrees_and_branches(
     try:
         ws = radar.canonical_workspace(parity.checked_workspace(workspace))
         if apply:
-            # A caller may hold an old snapshot. Check the original spelling again.
             for repo in snap["repos"]:
                 _recheck_registrations(ws, repo)
     except parity.UnsafeCheckout as exc:
@@ -360,7 +357,6 @@ def cleanup_worktrees_and_branches(
         )
         if not apply:
             continue
-        # A fresh lease read is required before applying a previously displayed plan.
         claims, _ = radar.active_claims(cfg, ws)
         unknown = any(not c.checkout for c in claims)
         claimed = {c.checkout for c in claims}
@@ -447,14 +443,11 @@ def cleanup_worktrees_and_branches(
                                     {**wt, "skip_reason": "unverified_registration"}
                                 )
                                 continue
-                        # Git can remove several members from one task. Do not
-                        # discover its identity or its mirrors after that change.
                         task_plan = None
                         if (
                             root != ws
                             and path.name == root.name
                             and (boundary := parity.task_folder(path.parent, cfg))
-                            # A prunable member can still be the last record of a task.
                             and (not missing or os.path.lexists(path.parent))
                         ):
                             task_plan = folders.get(path.parent)
@@ -620,7 +613,6 @@ def run_gc(
         config, ws, include_scratch=True, shm_root=shm_root, now=int(ts)
     )
 
-    parity.require_workspace(snap["leftovers"])
     if any(
         i["code"] == "parity_unsafe_checkout" or parity.is_config_error(i["code"])
         for i in snap["leftovers"]["issues"]
@@ -747,20 +739,6 @@ def run_gc(
                 files.atomic_write(cache_file, b"{}\n")
         except OSError:
             pass
-    telemetry.record(
-        config,
-        ws,
-        radar.current_actor(),
-        "gc_run",
-        ok=True,
-        count=len(cleaned),
-        meta={
-            "applied": apply,
-            "worktrees": include_worktrees,
-            "branches": include_branches,
-        },
-        now=int(ts),
-    )
 
     inventory = snap["leftovers"]
     if apply and wt_branch_report:

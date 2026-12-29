@@ -155,7 +155,7 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
         if ask.id not in numbers:
             continue
         mark = world.marks.get(ask.id)
-        stands = "it was taken back" if ask.over else "it is open"
+        stands = "it was taken back" if ask.over else "it is open" if world.open(ask) else "it no longer holds"  # fmt: skip
         if mark and mark.over >= ask.at:
             stands = f"the answer: {mark.said}" if mark.said else "it is closed"
         left.discard(ask.id)
@@ -165,8 +165,6 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
             left.discard(number)
             ready = "handed in" if line.ready else "said"
             yield number, f"{number} is what {line.unit} has {ready}, {since(now - line.when)} ago: {line.text}"  # fmt: skip
-    # A unit has only its last state in the list. The ones before are known by when they were said, on the machine of whoever said them.
-    # The desk forgets them itself after some weeks.
     left = {one for one in left if len(one) == desk.SHORT}
     if not left:
         return
@@ -219,10 +217,9 @@ def _commits(state: Path, numbers: Sequence[str], here: Path) -> Iterator[Line]:
 
 
 def _items(items: Collection[str], here: Path) -> Iterator[Line]:
-    # It takes long to load, and nearly no number is one.
     from harness_core import paths, work
 
-    with work.open_db(paths.resolve(), radar.resolve_workspace(here), write=False) as db:  # fmt: skip
+    with work.open_db(paths.resolve(), radar.resolve_workspace(here)) as db:  # fmt: skip
         ask = "SELECT id, title, status FROM work_items WHERE id IN (SELECT value FROM json_each(?))"  # fmt: skip
         for id_, title, status in db.execute(ask, (json.dumps([*items]),)) if db else ():  # fmt: skip
             yield id_, f"{id_} is a work item of this folder: {threads.one_line(str(title), 160)} ({status})."  # fmt: skip

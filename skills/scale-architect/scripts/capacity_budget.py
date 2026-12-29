@@ -72,7 +72,7 @@ def calculate(budget: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
         else:
             require(worker["hottest_share"] is None)
         rates["worker_slots"] = n * speed
-    bottleneck = min(rates, key=rates.get) if rates else None
+    bottleneck = min(rates, key=rates.__getitem__) if rates else None
     throughput = rates[bottleneck] if bottleneck else None
     backlog = count(inputs["backlog"])
     drain = None

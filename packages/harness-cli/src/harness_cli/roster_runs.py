@@ -254,21 +254,6 @@ def _show(result: dict[str, Any]) -> None:
             f"first clean {row['clean']}/{row['handbacks']} · rounds/landed {rounds} · "
             f"confirmed C/H/M/L {counts} (n={row['assessed']})"
         )
-    _show_hand_ins(result)
-
-
-def _show_hand_ins(result: dict[str, Any]) -> None:
-    """What the hand-ins themselves showed. The marks above are the lead's, and are never mixed with it."""
-    for row in result["first_hand_ins"]:
-        reasons = f" ({row['reasons']})" if row["reasons"] else ""
-        print(
-            f"{row['instance']}/{row['line'] or '?'} · {row['kind'] or '?'} · first hand-ins with harness work submit: "
-            f"{row['accepted']} accepted, {row['returned']} returned, {row['unknown']} not known{reasons}"
-        )
-    if result["without_hand_in"]:
-        print(
-            f"{result['without_hand_in']} threads with writing handed nothing in that way."
-        )
 
 
 def _stale() -> dict[str, str]:

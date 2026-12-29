@@ -14,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from harness_core import (
     damaged_names,
@@ -429,6 +429,7 @@ LINE_REMEDY = (
 )
 POLICY_DIRTY = "proof_policy_dirty"
 LEGACY = "proof_identity_missing"
+_AGAIN: Final = "harness verify-changed --no-cache"
 
 
 def unread_tree() -> str:
@@ -439,10 +440,6 @@ def unread_tree() -> str:
 def _plan(row: Row) -> Row:
     raw = row.get("proof_plan")
     return cast(Row, raw) if isinstance(raw, dict) else {}
-
-
-def settings_unproved(row: Row, *, gap_only: bool = False) -> bool:
-    return bool(_plan(row).get("settings_gap" if gap_only else "settings_issue"))
 
 
 def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str], int]:
@@ -490,7 +487,6 @@ def explain(
     receipt: Row | None = None,
     *,
     targets: Sequence[str] = (),
-    command: str = "harness work verify --no-cache",
 ) -> str:
     """One local explanation for verification, landing and certification."""
     if not reason:
@@ -502,12 +498,9 @@ def explain(
     if paths and count > len(paths):
         names += f" and {count - len(paths)} more"
     detail = str(plan.get("detail", "")) if "reason" in plan else ""
-    rerun = f"In the source checkout, run {command}" if targets else f"Run {command}"
+    rerun = f"In the source checkout, run {_AGAIN}" if targets else f"Run {_AGAIN}"
     if targets:
-        if command.startswith("harness work verify"):
-            rerun += " " + shlex.join(f"--files={p}" for p in targets)
-        else:
-            rerun += " -- " + shlex.join(targets)
+        rerun += " -- " + shlex.join(targets)
     rerun += "."
     gap = requirement_advice(reason, row)
     need = f" {gap}" if gap else ""
@@ -566,8 +559,7 @@ def explain(
         if plan.get("scope") == "plain":
             told = f"No Git tree covers {names}. Verify these paths in a Git checkout."
             if plan.get("settings_issue"):
-                # The repositories checked with them have settings of their own to answer for.
-                told += " " + explain(LOCAL, row, targets=targets, command=command)
+                told += " " + explain(LOCAL, row, targets=targets)
             return told
         if plan.get("scope") == "unbound":
             if plan.get("batch_failed"):
@@ -607,7 +599,6 @@ def describe(
     receipt: Row | None = None,
     *,
     targets: Sequence[str] = (),
-    command: str = "harness work verify --no-cache",
 ) -> Row:
     """Local only. Never include these paths in a ticket or a sync payload."""
     grade = None
@@ -618,7 +609,7 @@ def describe(
         "code": reason,
         "paths": paths,
         "path_count": count,
-        "message": explain(reason, receipt, targets=targets, command=command),
+        "message": explain(reason, receipt, targets=targets),
         "grade": grade,
     }
 
@@ -630,9 +621,7 @@ def recorded(row: Row, targets: Sequence[str]) -> Row | None:
     reason = _precheck(row, True)
     if reason is None:
         reason = "" if row["proof_plan"]["scope"] == "tree" else LOCAL
-    return describe(
-        reason, row, targets=targets, command="harness verify-changed --no-cache"
-    )
+    return describe(reason, row, targets=targets)
 
 
 def observe(

@@ -36,7 +36,6 @@ from harness_core import (
     radar,
     sensors,
     t3_runs,
-    work,
     work_scope,
     workspace_policy,
 )
@@ -55,7 +54,7 @@ DROPPED_S: Final = 3 * 86_400
 READER_S: Final = 60
 _HEADS: Final = "refs/heads/"
 _LACKING: Final = "Git does not have it"
-_NOBODY: Final[Row] = {"unit": "", "threads": [], "files": {}}
+_NOBODY: Final[Row] = {"threads": [], "files": {}}
 _ERRORS: Final = (HarnessError, OSError, ValueError, KeyError, sqlite3.Error)
 
 
@@ -904,7 +903,6 @@ class _Folder:
             edited=sorted(one.edited),
             written=one.written,
             owner=owner,
-            unit=who["unit"],
             threads=who["files"].get(one.file) or who["threads"],
         )
 
@@ -1298,30 +1296,15 @@ def _dropped(
 
 
 def _people(config: paths.HarnessPaths, ws: Path, look: _Look) -> dict[str, Row]:
-    """Which work item and threads belong to each branch, as far as anybody wrote it down."""
+    """Which threads belong to each branch, as far as anybody wrote it down."""
     found: dict[str, Row] = {}
     for p in look.places:
         about = dict(checkout=p.checkout, branch=p.branch)
-        found[p.name] = {**about, "unit": "", "threads": [], "files": {}}
-    by_branch = {p.branch: found[p.name] for p in look.places if p.branch}
+        found[p.name] = {**about, "threads": [], "files": {}}
     by_folder = {p.checkout: found[p.name] for p in look.places if p.checkout}
     for folder, threads in t3_runs.working_in(by_folder).items():
         by_folder[folder]["threads"] = threads
     try:
-        with work.open_db(config, ws) as db:
-            ask = """SELECT id, thread_id, scope_json FROM work_items
-                     WHERE status NOT IN ('done', 'landed', 'closed_unverified') ORDER BY updated_at, id"""
-            items: list[Any] = db.execute(ask).fetchall() if db else []
-        for item in items:
-            scope = work_scope.decode(item["scope_json"] or "{}")
-            for source in scope.get(radar.repo_key(look.repo, ws), []):
-                one = by_folder.get(source["checkout"]) or by_branch.get(
-                    source["branch"], {}
-                )
-                one["unit"] = item["id"]
-                one["threads"] = [*filter(None, [item["thread_id"]])] or one.get(
-                    "threads", []
-                )
         for claim in radar.active_claims(config, ws, include_expired=True)[0]:
             path = Path(claim.checkout, claim.path)
             if claim.checkout and sensors.migration_folder(path.as_posix()):

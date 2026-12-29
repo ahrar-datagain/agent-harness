@@ -185,7 +185,6 @@ hold 0.9 GB now. They have their answer after 4.6 seconds instead of 6.4.
 where.places(root, [wish], above)
 where.parts(root)
 where.working(root)
-where.ways(root)
 where.ways_at(root, ["app/bills.py:pay"])
 ```
 
@@ -194,7 +193,7 @@ where.ways_at(root, ["app/bills.py:pay"])
 - **`parts`** gives the picture as data: each part with its name, sentence, files and week, and how much each uses the others.
 - **`working`** says who is at work now, and in which parts. It is the list of `harness radar threads`.
 
-- **`ways` and `ways_at`** read [the ways](#the-ways-through-a-program) that are kept, in about 5 ms, and are empty as long as there are none. `ways_found.keep(root)`
+- **`ways_at`** reads [the ways](#the-ways-through-a-program) that are kept, in about 5 ms, and is empty as long as there are none. `ways_found.keep(root)`
   makes them, for whoever may wait. `ways_found.data(root)` is what `harness where --ways --json` prints.
 
 The first question about a new program can come back empty after those five seconds. The map is then made all the same, and is there

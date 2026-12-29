@@ -6,13 +6,13 @@ unrelated dirty files in a shared checkout and never triggers repo-wide test sui
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Container, Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +30,7 @@ from harness_core import (
     verify_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import git
 from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.rules import Ruleset
 from harness_core.mapped_runner import StepResult, run_tool
@@ -196,16 +197,20 @@ def _run_step(
     cmd: list[str],
     *,
     timeout: int = 60,
+    only: str = "",
 ) -> StepResult:
+    """With `only`, a tool that got to its end has found nothing but the lines that fit."""
     t0 = time.monotonic()
     repo_label = (
         repo.name if repo == workspace else repo.relative_to(workspace).as_posix()
     )
     try:
         passed, stdout, stderr = run_tool(cmd, repo, timeout)
+        if only and re.search(r"^\d+ errors?, ", stdout, re.M):
+            rows = [row for row in stdout.splitlines() if re.search(only, row)]
+            passed, stdout, stderr = not rows, "\n".join(rows), ""
         dt = round((time.monotonic() - t0) * 1000.0, 1)
         combined = (stdout + "\n" + stderr).strip()
-        # Keep failure output concise and actionable.
         if len(combined) > 3000:
             combined = combined[:2900] + "\n... (truncated)"
         return StepResult(
@@ -313,6 +318,27 @@ def compare_paths(
         ruleset=ruleset,
         local_rules=owner.ruleset,
     )
+
+
+def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
+    """Who still imports a Python file that is gone. Whatever else is wrong with those files isn't of this change."""
+    lost = [t for t in targets if t.endswith(".py") and not (ws / t).exists()]
+    steps: list[StepResult] = []
+    for repo, files in group_by_repo(ws, lost, include_missing=True).items():
+        pyright = _find_tool(repo, "pyright")
+        if not pyright or not needs.fits("pyright", repo):
+            continue
+        paths_ = map(Path, files)
+        stems = {p.parent.name if p.stem == "__init__" else p.stem for p in paths_}
+        names = f"({'|'.join(map(re.escape, sorted(stems)))})"
+        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+{names}( as [[:alnum:]_]+)?,?$"  # fmt: skip
+        asked = "grep", "--untracked", "-lzwE", "-e", lines[0], "-e", lines[1], "--", "*.py"  # fmt: skip
+        if found := [
+            *filter(None, git(repo, *asked, missing=True).decode().split("\0"))
+        ]:
+            only = rf'"([\w.]+\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
+            steps.append(_run_step("still-imported", repo, ws, [*pyright, *found], timeout=90, only=only))  # fmt: skip
+    return steps
 
 
 def verify_changed(
@@ -464,15 +490,6 @@ def verify_changed(
     known_flaky: set[tuple[str, str, str]] = (
         receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
     )
-    pending: list[Callable[[], None]] = []
-
-    def record_retry[**P](
-        write: Callable[P, None], *args: P.args, **kwargs: P.kwargs
-    ) -> None:
-        if strict_check and strict_check.submit:
-            pending.append(partial(write, *args, **kwargs))
-        else:
-            write(*args, **kwargs)
 
     def _run_test_with_flaky_retry(plan: verify_plan.Plan) -> StepResult:
         name = plan.name
@@ -482,8 +499,7 @@ def verify_changed(
             and retry_flaky
             and (res.repo, name, fingerprint.targets_hash) in known_flaky
         ):
-            record_retry(
-                receipts.record_step_attempt,
+            receipts.record_step_attempt(
                 config,
                 ws,
                 repo=res.repo,
@@ -494,17 +510,6 @@ def verify_changed(
                 duration_ms=res.duration_ms,
             )
             retry_res = plan.execute().after_retry(res)
-            record_retry(
-                telemetry.record,
-                config,
-                ws,
-                actor,
-                "flaky_test_retry",
-                ok=retry_res.ok,
-                duration_ms=retry_res.duration_ms,
-                rule=name,
-                meta={"repo": res.repo, "recovered": retry_res.ok},
-            )
             if retry_res.ok:
                 flaky_warnings.append(
                     f"FLAKY TEST RECOVERED ON RETRY: {res.repo}/{name} failed first attempt "
@@ -518,6 +523,7 @@ def verify_changed(
             return retry_res
         return res
 
+    steps += _still_imported(ws, targets)
     for repo, repo_paths in sorted(grouped.items()):
         py_files = [p for p in repo_paths if p.endswith(".py")]
         ts_js_files = [
@@ -634,8 +640,6 @@ def verify_changed(
         strict_check.validate(
             {"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps
         )
-        if strict_check.submit and all_ok and not strict_check.satisfied:
-            return {"ok": False, "steps": step_dicts, "receipt_id": None}
     live_plan = (
         proof_plan.record(
             ws,
@@ -653,36 +657,8 @@ def verify_changed(
         if tests_executed
         else None
     )
-    if (
-        strict_check
-        and strict_check.submit
-        and all_ok
-        and live_plan
-        and live_plan.get("settings_issue")
-    ):
-        strict_check.satisfied = False
-        strict_check.note = ""
-        strict_check.failures.append(
-            dict(
-                category="verify",
-                rule=proof_plan.POLICY_DIRTY,
-                path=".harness.toml",
-                line=1,
-                message=proof_plan.explain(
-                    proof_plan.LOCAL,
-                    {"proof_plan": live_plan},
-                    targets=targets,
-                    command="harness verify --no-cache",
-                ),
-                fix="Satisfy the checks required by the landing line before submitting.",
-                command="",
-            )
-        )
-        return {"ok": False, "steps": step_dicts, "receipt_id": None}
     if strict_check and live_plan and not strict_check.check_inputs(live_plan):
         return {"ok": False, "steps": step_dicts, "receipt_id": None}
-    for write in pending:
-        write()
     failed_in = {"" if s.name == "test-plan" else s.repo for s in steps if not s.ok}
     if comparison.errors:
         failed_in.add("")

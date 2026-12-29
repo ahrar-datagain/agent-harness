@@ -359,19 +359,19 @@ def left(repo: Path, oids: Collection[str]) -> dict[str, Commit]:
     return _read(repo, "--no-walk=unsorted", data=lines(found)) if found else {}
 
 
-def copies(repo: Path, published: Collection[str], now: float) -> set[str]:
-    """What the published lines have, so that a copy of it on a branch is no open change any more."""
+def copies(repo: Path, published: Collection[str], now: float) -> dict[str, str]:
+    """What the published lines have and as which commit, so that a copy of it on a branch is no open change any more."""
     if not published:
-        return set()
+        return {}
     raw = ask(
         repo,
         *("log", "--stdin", "--no-merges", "--no-show-signature"),
-        # As a filter: one commit with an old date hides nothing that is below it.
-        *(f"--since-as-filter=@{int(now - COPIES_S)}", "--format=%an%x00%at%x00%s"),
+        f"--since-as-filter=@{int(now - COPIES_S)}",
+        "--format=%H%x00%an%x00%at%x00%s",
         data=lines(sorted(published)),
     )
-    rows = (line.split("\0", 2) for line in raw.splitlines() if line.count("\0") >= 2)
-    return {key_of(*row) for row in rows}
+    rows = (line.split("\0", 3) for line in raw.splitlines() if line.count("\0") >= 3)
+    return {key_of(*row): oid for oid, *row in rows}
 
 
 class Log(NamedTuple):
