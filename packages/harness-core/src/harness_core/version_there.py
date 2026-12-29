@@ -192,7 +192,7 @@ def pretend(home: Path, real: Path = HOME, all_: bool = False) -> Path:
     program = data(home) / "runtime/program"
     program.mkdir(parents=True)
     (program / "release.json").write_text(json.dumps({"installed_revision": NOWHERE, "previous_revision": ""}))
-    git = ["git", "-c", "user.name=a", "-c", "user.email=a@example.org"]
+    git = ["git", "-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "maintenance.auto=false"]
     for words in (["init", "-qb", "main"], ["add", "."], ["commit", "-qm", "First"]):
         run([*git, *words], shop, home)
     return shop
