@@ -640,7 +640,6 @@ class _Repo:
         pending = self.store.pending = set[str]()
         try:
             found = self.run()
-            self.coverage = copies_pieces.recheck(self.work)
             previous = self.before.get("gone", {}) | self.before.get("pieces", {})
             held: dict[str, str] = {}
             for text, checkout in self.checkouts.items():
@@ -655,8 +654,6 @@ class _Repo:
                     self.pieces[text] = _warn(
                         self.store, self.pieces[text], checkout.trouble
                     )
-            # A shared commit can now be relative to a different server or common line.
-            # Do not replace any of its dependencies when the earlier piece still needs them.
             conflict = any(previous[key]["line"] for key in held) and any(
                 name.startswith("lines/")
                 and name.endswith(".files")
@@ -922,7 +919,7 @@ class _Repo:
         twice: list[File] = []
         changes: list[_Change] = []
         has, last = 0, 0.0
-        if not at or not at.unchanged(self.work.repo, scanning=True):
+        if not at or not at.unchanged(self.work.repo):
             return [], [], 0, 0
         for one in sorted(at.files):
             file, size, when = self._loose(at, one)
@@ -931,7 +928,6 @@ class _Repo:
                 file = file._replace(state=OUT, why=self._full(size))
             has += size if file.state != OUT else 0
             found.append(file)
-            # Identical raw bytes need no patch. They prove nothing about a missing clean filter.
             same = (file.mode, file.oid) == (one.was, one.before)
             if not (same and copies_text.unchecked(file)):
                 changes.append(_Change(file, one.path, one.was, one.before))

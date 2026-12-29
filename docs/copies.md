@@ -152,6 +152,10 @@ The copy checks the checkout's `.git` file, the return path in the registration 
 from the verified folder under the same rules as before. A link earlier in either path, a different checkout or
 a registration that changes during the scan makes the copy incomplete. Keep the original and check the registration.
 
+**Somebody can go on working meanwhile.** Git names the open files of a checkout and the commit that they stand on in one answer, and those files are
+read from the disk, also if they were staged or committed since. Only if they are put aside or the checkout goes to another branch before that, the
+copy lacks them and says so.
+
 Of a branch the copy has its last state and not those in between. So a folder without a branch and an old state are pieces of their
 own as soon as they stand on another commit than the last one of a piece, also if a branch went on from there.
 
