@@ -75,6 +75,8 @@ AGAIN: Final = os.EX_TEMPFAIL
 """`put` and `check` end with this if nobody could look at the version and nothing was sent. Then it stays and is tried again by itself."""
 LATE_S: Final = 600
 """After so long whoever sent a version, and the lead, hear that it doesn't run yet."""
+REMOTE: Final = "origin/"
+"""So begins a main line that lies at GitHub."""
 LOOKS: Final = (0, 60, 120)
 """So many seconds after a version is seen running it is looked at."""
 LATER_S: Final = (1800, 3600, 7200)
@@ -1283,7 +1285,8 @@ def look(state: Path, world: desk.World, now: float) -> None:
             if how := _goes_live(root):
                 landing.begins(config, root, now)
                 if mine(config, how):
-                    due(config, root, how, world, now)
+                    if how.put:
+                        due(config, root, how, world, now)
                     landing.due(config, root, now)
 
 
@@ -1310,13 +1313,18 @@ def hears(state: Path, now: float) -> None:
                 landing.due(config, root, now)
 
 
+def goes_by_itself(how: Plan) -> bool:
+    """Whether a yes is enough here: the harness brings it out, or merges its pull request at GitHub."""
+    return bool(how.put and how.seen) or how.line.startswith(REMOTE)
+
+
 def _goes_live(root: Path) -> Plan | None:
     """How this project goes live by itself, if it says that."""
     file = root / ".harness.toml"
     if not file.is_file() or b"[live]" not in file.read_bytes():
         return None
     how = plan(root)
-    return how if how.put and how.seen else None
+    return how if goes_by_itself(how) else None
 
 
 def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, now: float) -> None:  # fmt: skip
