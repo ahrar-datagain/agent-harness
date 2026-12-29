@@ -72,6 +72,7 @@ _REFRESH: Final = machine_sample.STALE - 3 * machine_sample.PERIOD
 ONCE_MORE_S: Final = 30
 AGAIN_S: Final = 300
 """How long a machine is left alone that did not answer: at first shortly, then twice as long each time, up to this."""
+HURRY: Final = "hurry"
 OPEN_S: Final = 120
 """How long the other end waits for the next meeting before it ends by itself."""
 LIFE_S: Final = 600
@@ -416,8 +417,9 @@ def _lines(db: Any) -> dict[str, list[Any]]:
     return {name: rest for name, *rest in db.execute(asked)}
 
 
-def _due(line: Sequence[Any] | None, news: str, now: float) -> float:
-    """In how many seconds a machine is to be met. Infinite where nothing calls for it now. After a failure the second try is
+def _due(line: Sequence[Any] | None, news: str, now: float, hurry: float = 0) -> float:
+    """In how many seconds a machine is to be met. Infinite where nothing calls for it now. What was said in a `hurry` since the last
+    visit doesn't wait until the other one has rested: that is a few dozen visits a day more. After a failure the second try is
     waited for: it may only have been busy, and nobody may work here afterwards. A quiet machine is asked before its readings
     are too old, but only at a look that comes anyway, and never before it wants to be met again."""
     if not line:
@@ -428,7 +430,7 @@ def _due(line: Sequence[Any] | None, news: str, now: float) -> float:
         soon = ago >= rest or rest <= ONCE_MORE_S
         return max(0.0, rest - ago) if soon else float("inf")
     if sent != news:
-        return max(0.0, rest - ago)
+        return 0.0 if hurry > tried else max(0.0, rest - ago)
     return 0.0 if ago >= max(rest, _REFRESH) else float("inf")
 
 
@@ -464,14 +466,15 @@ class Teller:
         others = _others(self.config)
         known = others or {}
         with neighbours.writing(self.state) as db:
-            ask = "SELECT coalesce(max(at), 0) FROM kept WHERE name = 'news'"
-            news, lines = str(db.execute(ask).fetchone()[0]), _lines(db)
+            ask = "SELECT name, at FROM kept WHERE name IN ('news', ?)"
+            when = dict[str, float](db.execute(ask, (HURRY,)).fetchall())
+            news, lines = str(when.get("news", 0)), _lines(db)
             if others is not None:
                 gone = [(name,) for name in lines.keys() - known.keys()]
                 db.executemany("DELETE FROM lines WHERE name = ?", gone)
         now = time.time()
         waits = {
-            name: _due(lines.get(name), news, now)
+            name: _due(lines.get(name), news, now, when.get(HURRY, 0))
             for name in known.keys() - self.under_way.keys()
         }
         for name in [name for name, wait in waits.items() if not wait]:
