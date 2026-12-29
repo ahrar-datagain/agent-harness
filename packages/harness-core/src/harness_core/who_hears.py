@@ -520,11 +520,11 @@ def answers(world: World, mine: Address, to: Address) -> bool:
     from harness_core.leading import reads
 
     known = _known(world)
+    sender, recipient = whose(world, mine), whose(world, to)
+    if recipient in known.subjects:
+        return sender in known.subjects and leads(world, sender) == leads(world, recipient)
     starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
     if starter == NOBODY or not same(world, starter, other):
-        return False
-    sender, recipient = whose(world, mine), whose(world, to)
-    if recipient in known.subjects and sender not in known.subjects:
         return False
     lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}
     return lead.isdisjoint((sender, recipient))
