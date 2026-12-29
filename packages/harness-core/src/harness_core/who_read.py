@@ -333,7 +333,8 @@ def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str,
 
 def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
     """Who has read each of these commits, or who had by the time that `until` names for it: a repair counts if it was there by then as well.
-    If nobody has named a commit, a no counts to another one with its title that isn't here: it was changed on the way to the line.
+    If nobody has named a commit, a no counts to another one with its title that isn't here: it was changed on the way to the line. A yes to
+    that one never counts for it, because nobody has read what was changed.
     A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the answer only a reader that the harness
     has asked says yes, because only there it is known that somebody else has written it. A line that anybody can write still says no, and
     takes back a no of its own. `answered` are the readings of which one repairs the other (`readings.answered`)."""
@@ -410,7 +411,7 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
 
     laid = {
         w for w, (its, unclear) in names.items()
-        if w.yes and its and not unclear and lies(its) and have.issuperset(x for one in w.ids for x in one.split(".."))
+        if w.yes and its & inside and not unclear and lies(its) and have.issuperset(x for one in w.ids for x in one.split(".."))
     }  # fmt: skip
     readers = {w.place.removeprefix(_OURS): w.who for w in words if _ours(w)}
     heirs = {(no, readers[its]) for no, its in answered if its in readers}
@@ -421,12 +422,15 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         found = {w: way for w, (its, _) in names.items() for x, way in reversed(ways.items()) if bit[x] & its}  # fmt: skip
         found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}  # fmt: skip
         end = until.get(c, float("inf"))
-        gone = 0 if found else sum(bit[x] for x in twins[c] if not bit[x] & inside)
-        found |= {w: "the same title, and changed since then" for w, (its, _) in names.items() if not w.yes and its & gone}  # fmt: skip
         found = {w: way for w, way in found.items() if w.at <= end}
+        gone = 0 if found else sum(bit[x] for x in twins[c] if not bit[x] & inside)
+        about_it = {w: its for w, (its, _) in names.items() if its & gone and w.at <= end}  # fmt: skip
+        over = max((w.at for w, its in about_it.items() if w.yes and lies(its)), default=0.0)  # fmt: skip
+        found |= {w: "the same title, and changed since then" for w in about_it if not w.yes and w.at > over}  # fmt: skip
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
         upon = {w for w in laid if max(w.at, *(until.get(one.split("..")[-1], 0) for one in w.ids)) <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in (*ways, *twins[c]))}  # fmt: skip
-        out[c] = _decided(found, yes, upon, lets_in, answered, heirs)._replace(title=title)  # fmt: skip
+        its = _decided(found, yes, upon, lets_in, answered, heirs)
+        out[c] = (Answer(NOBODY, "", []) if gone and its.state != NO else its)._replace(title=title)  # fmt: skip
     return out
 
 
