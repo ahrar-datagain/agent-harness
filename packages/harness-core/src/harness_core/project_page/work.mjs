@@ -1,24 +1,25 @@
-// The work that is going on, drawn as routes over the land: every ticket is a strip of it, every piece a way from "begun" on the left coast to "live" on the right one.
-// `lay` is numbers and words in, geometry out: no DOM, no clock, the same answer for the same question. `draw` puts it on the page.
+// The work that goes on: each ticket is a strip of the land, each piece a way from coast to coast.
 
 export const STATIONS = ['Begun', 'Built', 'Read by another', 'Repaired', 'Going live', 'Live'];
-const AT = { building: .1, reading: .4, repair: .6, ready: .7, 'going live': .8, live: 1 }; // where a piece stands between "begun" (0) and "live" (1)
+// Where a piece stands between "begun" (0) and "live" (1).
+const AT = { building: .1, reading: .4, repair: .6, ready: .7, 'going live': .8, live: 1 };
 const DOES = { waits: 'Not begun yet', building: 'Being built', reading: 'Being read by another', repair: 'Being repaired', ready: 'Ready to go live', 'going live': 'Going live', live: 'Live', stuck: 'Stuck' };
 const THEN = { building: 'read by another', reading: 'going live, or repaired and read again', repair: 'read again', ready: 'going live', 'going live': 'live' };
 const TIMES = ['', '', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth', 'Tenth'];
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
 const word = n => WORDS[n] ?? String(n), low = s => s[0].toLowerCase() + s.slice(1), text = v => typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '';
 const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
-const CROWD = 14, ROOM = 36; // above so many open pieces what only waits is folded, and never more than so many moving ones are drawn at once
+// Above CROWD open pieces what only waits is folded, and at most ROOM moving ones are drawn.
+const CROWD = 14, ROOM = 36;
 
 const calm = s => s.length > 1 && s === s.toUpperCase() && /\p{L}/u.test(s) && !/^[A-Z][A-Z0-9]*-\d+$/.test(s) ? s[0] + s.slice(1).toLowerCase() : s;
-// A name that is still a thread's title ("STOPPED · one place decides (KEY-29) · Opus 5.6 max …") without its marks: "Stopped: one place decides". Any other name stays letter for letter.
+// The title of a thread without its marks: "Stopped: one place decides". Any other name stays.
 function named(s, ticket) {
   if (!s.includes(' · ')) return s; const cut = s.split(/\s+·\s+/).map(x => x.replace(/\s*\([A-Z][A-Z0-9]*-\d+(, *[A-Z0-9-]+)*\)/g, '').replace(/\.\.\.$/, '…').trim()).filter((x, i) => x && !(i && /^(Claude|Opus|Sonnet|Haiku|Fable|Codex|Gemini|gpt)\b/i.test(x)));
   if (cut[0] === ticket) cut.shift(); const [a, ...b] = cut.map((x, i) => i && calm(x) !== x ? x.toLowerCase() : calm(x)); return (b.length ? `${a}: ${b.join(', ')}` : a ?? '').replace(/^./, c => c.toUpperCase());
 }
 
-/** The body as it came, made safe to draw: no field is trusted to be there, a second piece with the same id is left out and counted. */
+// Made safe to draw: no field has to be there, and a second piece with the same id is only counted.
 export function read(data) {
   const units = new Map(), twice = [];
   for (const raw of Array.isArray(data?.units) ? data.units : []) {
@@ -37,11 +38,10 @@ export function read(data) {
     else if (a && b && a !== b && (kind === 'same files' || kind === 'part of')) { a.beside.push({ id: b.id, kind, why }); b.beside.push({ id: a.id, kind: kind === 'part of' ? 'holds' : kind, why }); }
   }
   for (const u of units.values()) { u.open = u.needs.filter(n => units.get(n.id).state !== 'live'); }
-  // A circle: a piece that comes back to itself over what it still waits for.
   const reach = id => { const seen = new Set(), todo = [id]; while (todo.length) for (const n of units.get(todo.pop()).open) if (!seen.has(n.id)) { seen.add(n.id); todo.push(n.id); } return seen; };
   const far = new Map(); for (const u of units.values()) if (u.open.length) far.set(u.id, reach(u.id));
   for (const [id, s] of far) if (s.has(id)) units.get(id).ring = [...s].filter(o => o !== id && far.get(o)?.has(id));
-  const open = []; for (const w of Array.isArray(data?.waits) ? data.waits : []) { // a question belongs to a piece when its id or its link names one
+  const open = []; for (const w of Array.isArray(data?.waits) ? data.waits : []) {
     if (!w || typeof w !== 'object') continue; const id = text(w.id), link = text(w.link), names = u => u.id === id || link && (link === u.who?.link || link.split(/[/#?=&]/).includes(u.id));
     const u = [...units.values()].find(names); if (u) u.asks = { asks: text(w.asks), since: +w.since || 0 }; else open.push(w);
   }
@@ -52,20 +52,19 @@ export function read(data) {
 const KIND = [['waits for you', 'wait for you'], ['is stuck', 'are stuck'], ['is moving', 'are moving'], ['is quiet', 'are quiet'], ['is ready to go live', 'are ready to go live'], ['waits to begin', 'wait to begin'], ['is live already', 'are live already']];
 const tally = (us, more) => { const n = KIND.map((_, r) => us.filter(u => u.rank === r).length); return list(n.map((k, r) => k ? `${low(word(k))}${more ? ' more' : ''} ${KIND[r][k > 1 ? 1 : 0]}` : '').filter(Boolean)); };
 const brief = us => [['wait', u => u.rank === 5 || u.rank === 0], ['ready', u => u.rank === 4], ['moving', u => u.rank < 4 && u.rank > 0], ['live', u => u.rank === 6]].map(([s, f]) => [us.filter(f).length, s]).filter(x => x[0]).map(([n, s]) => `${n} ${s === 'wait' && n === 1 ? 'waits' : s}`).join(', ');
-export const place = u => u.state in AT ? AT[u.state] : u.state === 'stuck' ? u.round > 1 ? .4 : .1 : null; // null: before "begun"
+// null: before "begun".
+export const place = u => u.state in AT ? AT[u.state] : u.state === 'stuck' ? u.round > 1 ? .4 : .1 : null;
 
 const wave = (t, k) => 2.8 * Math.sin(t / 61 + k) + 2 * Math.sin(t / 27 + 2.1 * k) + 1.1 * Math.sin(t / 11 + 3 * k), f1 = v => v.toFixed(1), line = p => 'M' + p.map(([x, y]) => f1(x) + ' ' + f1(y)).join('L');
 
-/** opt: width; sizes: { id: { name, words, wide, pill, high } }, heads: { ticket: height } and folds: { key: height } in px as measured (guessed when missing); unfolded: keys of opened folds; open: the chosen piece. */
+// Geometry from numbers and words, without a page. What `opt` hasn't measured in px is guessed.
 export function lay(data, opt = {}) {
   const { units, twice } = read(data), all = [...units.values()], W = Math.max(280, opt.width ?? 1200), tall = W < 620, unfolded = new Set(opt.unfolded ?? []), chosen = units.get(opt.open);
   const live = all.filter(u => u.rank === 6), crowd = all.length - live.length > CROWD;
   const groups = new Map(); for (const u of all) { const key = u.ticket || ''; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(u); }
-  // The strips that need a look first, then those where most moves; pieces without a ticket stand last among equals.
   const score = us => [Math.min(...us.map(u => u.rank)), -us.filter(u => u.rank === 2).length], G = [...groups].map(([key, us], i) => ({ key, us, i, s: score(us) })).sort((a, b) => Math.max(a.s[0], 0) - Math.max(b.s[0], 0) || a.s[1] - b.s[1] || !a.key - !b.key || a.i - b.i);
   let room = ROOM; const shown = [], rest = [];
   for (const g of G) {
-    // Who waits stands right below what it waits for, when both are in the same strip.
     const sorted = g.us.map((u, i) => ({ u, i })).sort((a, b) => a.u.rank - b.u.rank || a.i - b.i).map(x => x.u), order = [], put = u => { if (order.includes(u)) return; order.push(u); for (const h of u.holds) { const v = units.get(h.id); if (v.rank === 5 && sorted.includes(v)) put(v); } };
     sorted.forEach(put);
     const folds = u => u.rank === 6 || crowd && (u.rank === 5 || u.rank === 4 || u.rank > 1 && room-- <= 0), hide = order.filter(folds), keep = order.filter(u => !hide.includes(u)), wide = unfolded.has('ticket ' + g.key) || hide.includes(chosen);
@@ -73,12 +72,10 @@ export function lay(data, opt = {}) {
     if (keep.length || !G.some(o => o !== g) && !crowd && wide) shown.push(it); else rest.push(it);
   }
   const restWide = unfolded.has('rest') || rest.some(g => g.folded.includes(chosen)); if (restWide) for (const g of rest) shown.push({ ...g, rows: g.folded, folded: [], wide: false });
-  // Only between pieces that are drawn, and only while the one it waits for isn't live. One lane for everything that hangs on the same piece.
   const rowOf = new Map(); let k = 0; for (const g of shown) for (const u of g.rows) rowOf.set(u.id, k++);
   const from = new Map(); for (const u of all) if (rowOf.has(u.id) && u.state !== 'live') for (const n of u.open) if (rowOf.has(n.id)) { if (!from.has(n.id)) from.set(n.id, []); from.get(n.id).push(u.id); }
   const most = tall ? 3 : 7, lanes = [], hidden = [], trunks = [...from].map(([a, bs]) => { const r = [a, ...bs].map(i => rowOf.get(i)); return { a, bs, top: Math.min(...r), end: Math.max(...r) }; }).sort((a, b) => a.end - a.top - (b.end - b.top) || a.top - b.top);
   for (const t of trunks) { let l = lanes.findIndex(o => o.every(x => x.end < t.top || x.top > t.end)); if (l < 0) l = lanes.length; if (l >= most) { hidden.push(t); continue; } (lanes[l] ??= []).push(t); t.lane = l; }
-  // Columns. The words of a piece on the left, the way on the right; on the phone the way lies under the name.
   const pad = tall ? 18 : W < 1000 ? 32 : 44, step = tall ? 8 : 11, gut = lanes.length ? tall ? lanes.length * step - 2 : lanes.length * step + 22 : 0, inner = W - 2 * pad, aside = crowd && !tall ? W < 1000 ? 108 : 118 : 0;
   const nameW = tall ? inner - gut : Math.round(Math.min(440, Math.max(210, inner * (aside ? .31 : .35)))), headX = tall ? pad + gut : pad, nameX = headX + aside;
   const start = tall ? pad + gut + 9 : nameX + nameW + 24 + gut, x0 = start + (tall ? 20 : 34), x1 = W - pad - (tall ? 8 : Math.min(96, inner * .08)), X = f => f === null ? start : x0 + f * (x1 - x0), right = W - pad, wordsW = tall ? nameW : Math.min(420, right - start + 6);
@@ -91,7 +88,6 @@ export function lay(data, opt = {}) {
       const ly = tall ? t + s.name + 8 + over + 11 : t + over + 11, x = X(p), pillX = Math.max(nameX, Math.min(x - 12, right - s.pill)), wx = tall ? nameX : Math.max(start - 6, Math.min(x - 6, right - s.wide)), wy = ly - 11 + Math.max(22, s.high ?? 22) + (tall ? 5 : 4);
       const end = Math.max(tall ? 0 : t + over + s.name, wy + s.words); y = end;
       const back = loop ? { path: `M${f1(X(.6))} ${f1(ly - 13)}q0 -10 -12 -10H${f1(X(.4) + 12)}q-12 0 -12 8`, tip: `M${f1(X(.4))} ${f1(ly - 11)}l-4.6 -7.4h9.2Z`, done: u.state !== 'repair' } : null;
-      // Read again after a repair: the line behind it goes as far as the repair did.
       const been = loop && p !== null ? Math.max(p, .6) : p;
       rows.push({ id: u.id, ticket: g.key, behind: u.state === 'live' ? 0 : u.holds.filter(h => !rowOf.has(h.id)).length, y: t, h: end - t, name: { x: nameX, y: tall ? t : t + over, w: nameW }, at: { x, y: ly }, pill: { x: pillX, y: ly - 11 }, words: { x: wx, y: wy, w: wordsW },
         done: p === null ? '' : `M${f1(x0)} ${f1(ly)}H${f1(X(been))}`, ahead: been === 1 ? '' : `M${f1(X(been))} ${f1(ly)}H${f1(x1)}`, back,
@@ -106,7 +102,6 @@ export function lay(data, opt = {}) {
   });
   let more = null; if (rest.length) { const us = rest.flatMap(g => g.folded), n = rest.length, top = y; y += shown.length ? 10 : 22; more = { key: 'rest', x: headX, y, w: tall ? nameW : inner, wide: restWide, top, says: restWide ? 'Fold them again' : `${n === 1 ? rest[0].key ? `In ${rest[0].key}` : 'Without a ticket' : `In ${low(word(n))} ${shown.length ? 'more ' : ''}tickets`} ${tally(us)}` }; y += Math.max(tall ? 44 : 28, opt.folds?.rest ?? 0) + (tall ? 18 : 22); strips.push({ key: '\u0000rest', name: '', top, end: y, heat: 0, rows: [], fold: null }); }
   const H = y;
-  // The coast: straight enough to write on, never quite straight.
   const rx = Math.min(tall ? 26 : 58, W / 8), ry = Math.min(tall ? 30 : 46, H / 2.3 || 1), bend = d => d >= ry ? 0 : rx * (1 - (1 - (1 - Math.max(0, d) / ry) ** 2.6) ** (1 / 2.6)), amp = tall ? .62 : 1, soft = (v, len) => Math.min(1, v / 40, (len - v) / 40);
   const L = v => bend(Math.min(v, H - v)) + amp * wave(v, 1) * soft(v, H), R = v => W - bend(Math.min(v, H - v)) + amp * wave(v, 5) * soft(v, H), T = (v, h, k, a = 1) => h + a * amp * wave(v, k) * Math.max(0, soft(v - rx, W - 2 * rx));
   const run = (a, b) => { const n = Math.max(1, Math.round(Math.abs(b - a) / 9)); return Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n); };
@@ -132,7 +127,7 @@ export function draw(el, data, ctx) {
   const pill = u => u.who ? `<span class="who ${u.stuck ? 'stuck' : u.who.state}">${icon[u.stuck ? 'stuck' : u.who.state]}<span>${esc(u.who.name ? u.who.name + (u.stuck ? ', stuck' : u.who.state === 'quiet' ? ', quiet' : '') : u.stuck ? 'Stuck' : u.who.state === 'quiet' ? 'Quiet' : 'At work')}</span></span>` : u.stuck ? `<span class="who stuck">${icon.stuck}<span>Stuck</span></span>` : '';
   const you = '<span class="who work-you">' + YOU + '<span>Waits for you</span></span>';
   const does = u => u.state === 'odd' ? `It says “${u.said}”` : u.state === 'none' ? 'Nobody has said how far it is' : DOES[u.state], time = u => u.round > 1 && u.state !== 'live' ? `${TIMES[u.round] ?? u.round + 'th'} time` : '';
-  function waitsFor(u) { // in words, whatever the arrows show
+  function waitsFor(u) {
     const out = []; if (u.self) out.push('It is said to wait for itself, so it cannot begin.'); if (u.ring?.length) out.push(`It and ${list(u.ring.map(i => `“${short(U(i))}”`))} wait for each other, so none of them can go on.`);
     const other = u.open.filter(n => !u.ring?.includes(n.id)); if (other.length) out.push(`Waits for ${list(other.map(n => `“${short(U(n.id))}”`))}.`);
     if (u.lost.length) out.push(`Waits for ${u.lost.length > 1 ? low(word(u.lost.length)) + ' pieces that are' : 'a piece that is'} not in this list.`); return out;
@@ -168,7 +163,7 @@ export function draw(el, data, ctx) {
     const behind = new Map(g.rows.map(r => [r.id, r.behind])), piece = id => { const u = U(id), p = pill(u) || (u.asks ? you : ''); return `<li><button type="button" class="work-piece${id === open ? ' self' : near.has(id) ? ' near' : ''}" data-id="${esc(id)}" aria-expanded="${id === open}" aria-label="${esc(tell(u))}"><span class="work-name">${esc(u.name)}</span><span class="work-pill">${p}</span><span class="work-words">${pill(u) && u.asks ? you + ' ' : ''}${words(u, g.tall, behind.get(id))}</span></button></li>`; };
     const fold = (f, c = '') => `<button type="button" class="work-fold${c}" data-fold="${esc(f.key)}" aria-expanded="${f.wide}" aria-label="${esc((f.tells ?? f.says).replace(/^./, c => c.toUpperCase()))}" style="${f.end ? `right:${g.width - f.x - f.w}px` : `left:${f.x}px`};top:${f.y}px;max-width:${f.w}px"><span>${esc(f.says.replace(/^./, c => c.toUpperCase()))}</span>${FOLD}</button>`;
     const html = () => '<svg class="work-svg work-ground" aria-hidden="true"></svg><svg class="work-svg work-ways" aria-hidden="true"></svg>' + g.strips.map((s, i) => s.name ? `<section class="h${s.heat}" aria-labelledby="${me}-${i}"><h2 id="${me}-${i}" class="work-ticket">${esc(s.name)}</h2><ul>${s.rows.map(piece).join('')}</ul>${s.fold ? fold(s.fold) : ''}</section>` : '').join('') + (g.more ? fold(g.more, ' rest') : '');
-    land.innerHTML = html(); // written once to be measured, then laid out with what the letters really need
+    land.innerHTML = html();
     const sizes = {}; for (const b of land.querySelectorAll('.work-piece')) { const [n, p, w] = b.children; n.style.width = g.nameW + 'px'; w.style.maxWidth = g.wordsW + 'px'; w.style.width = g.tall ? g.nameW + 'px' : 'max-content'; sizes[b.dataset.id] = { name: n.offsetHeight, pill: p.offsetWidth, wide: w.offsetWidth, words: w.offsetHeight, high: p.offsetHeight }; }
     const heads = {}, folds = {}; g.strips.forEach((s, i) => { const h = document.getElementById(`${me}-${i}`); if (h) { h.style.maxWidth = (s.fold?.end ? s.w - 150 : s.w) + 'px'; heads[s.key] = h.offsetHeight; } }); for (const f of land.querySelectorAll('.work-fold')) folds[f.dataset.fold] = f.offsetHeight;
     g = lay(now, { ...o, sizes, heads, folds }); land.style.height = g.height + 'px';
@@ -194,7 +189,7 @@ export function draw(el, data, ctx) {
   function warm(id) { for (const a of land.querySelectorAll('.work-arrows > g')) a.classList.toggle('hot', id !== null && (a.dataset.from === id || a.dataset.to === id)); land.classList.toggle('some', id !== null && !!land.querySelector('.hot')); }
 
   const long = s => { const m = Math.max(1, Math.round(s / 60)), h = Math.floor(m / 60), d = Math.floor(h / 24), n = (k, w) => `${k} ${w}${k > 1 ? 's' : ''}`; return d > 1 ? n(d, 'day') : h > 0 ? n(h, 'hour') + (h < 6 && m % 60 ? ' and ' + n(m % 60, 'minute') : '') : n(m, 'minute'); };
-  function tellAll() { // the opened piece
+  function tellAll() {
     const u = U(open), to = n => `<button type="button" data-to="${esc(n.id)}">${esc(U(n.id).name)}</button>${n.why ? `<span class="m">${esc(stop(n.why[0].toUpperCase() + n.why.slice(1)))}</span>` : ''}`, group = (t, a) => a.length ? `<dt>${t}</dt><dd>${a.map(n => `<span class="work-to">${to(n)}</span>`).join('')}</dd>` : '';
     const from = u.state === 'stuck' && u.who?.last || u.since, ago = from ? ctx.now() - from : 0, w = u.who, href = w ? ctx.href(w.link) : '', parts = u.parts.filter(i => ctx.parts?.[i]), was = u.needs.filter(n => !u.open.includes(n)), scroll = panel.dataset.id === u.id ? panel.scrollTop : 0;
     const ties = group('Waits for', u.open) + (u.lost.length ? `<dt>${u.open.length ? 'And for' : 'Waits for'}</dt><dd>${u.lost.map(y => `<span class="work-to">A piece that is not in this list${y ? `<span class="m">${esc(stop(y[0].toUpperCase() + y.slice(1)))}</span>` : ''}</span>`).join('')}</dd>` : '') + group('Waited for, live now', was) + group('Waits for it', u.state === 'live' ? [] : u.holds) + group('Same files', u.beside.filter(b => b.kind === 'same files')) + group('Part of', u.beside.filter(b => b.kind === 'part of')) + group('Holds', u.beside.filter(b => b.kind === 'holds'));
@@ -210,7 +205,7 @@ export function draw(el, data, ctx) {
     id = id === null || id === undefined ? null : String(id); if (id !== null && !lay(now, { width: 1200 }).units.has(id)) id = null; const was = open; if (id === was && how !== 'start') return; open = id; paint(); ctx.keep?.(open);
     if (open === null) { if (was !== null) row(was)?.focus({ preventScroll: true }); return; }
     if (how !== 'start') panel.querySelector('h2').focus({ preventScroll: true });
-    const r = row(open).getBoundingClientRect(), sheet = panel.classList.contains('sheet'), free = innerHeight * (sheet ? .38 : 1); // on the phone the sheet lies over the lower part: the piece moves into what is left
+    const r = row(open).getBoundingClientRect(), sheet = panel.classList.contains('sheet'), free = innerHeight * (sheet ? .38 : 1);
     if (sheet || r.top < 90 || r.bottom > innerHeight) scrollBy({ top: r.top + r.height / 2 - 52 - (free - 52) / 2, behavior: how === 'start' || still() ? 'instant' : 'smooth' });
   }
   const at = e => e.target.closest?.('.work-piece')?.dataset.id ?? null, on = (n, f) => el.addEventListener(n, f);
@@ -224,7 +219,7 @@ export function draw(el, data, ctx) {
     if (e.key === 'Escape' && open !== null) { e.preventDefault(); e.stopPropagation(); choose(null); return; } if (e.altKey || e.ctrlKey || e.metaKey || !land.contains(e.target)) return;
     const all = [...land.querySelectorAll('.work-piece, .work-fold')], i = all.indexOf(e.target.closest('button')), id = at(e); let to;
     if (e.key === 'ArrowDown') to = all[i + 1]; else if (e.key === 'ArrowUp') to = all[i - 1]; else if (e.key === 'Home') to = all[0]; else if (e.key === 'End') to = all.at(-1);
-    else if (id !== null && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) to = (e.key === 'ArrowLeft' ? U(id).open : U(id).holds).map(n => row(n.id)).find(Boolean); else return; // left: what it waits for, right: what waits for it
+    else if (id !== null && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) to = (e.key === 'ArrowLeft' ? U(id).open : U(id).holds).map(n => row(n.id)).find(Boolean); else return;
     e.preventDefault(); if (to) { to.focus({ preventScroll: true }); to.scrollIntoView({ block: 'nearest' }); } },
   pointerover(e) { if (e.pointerType === 'mouse') warm(at(e) ?? open); }, pointerleave() { warm(open); }, focusin(e) { if (e.target.matches?.(':focus-visible') && at(e) !== null) warm(at(e)); }, focusout() { warm(open); } };
   for (const [n, f] of Object.entries(listen)) on(n, f);

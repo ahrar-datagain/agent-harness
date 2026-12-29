@@ -229,9 +229,12 @@ class _PyModuleInfo:
     rel_path: str
     constants: dict[str, str]
     settings_attrs: dict[str, str]
-    routers: dict[str, str]  # var_name -> router own prefix
-    apps: set[str]  # FastAPI() app var names
-    imports: dict[str, tuple[str, str]]  # alias -> (module_name, attr_or_empty)
+    routers: dict[str, str]
+    """The name of the variable, and the router's own prefix."""
+    apps: set[str]
+    """Names of the variables that hold a `FastAPI()`."""
+    imports: dict[str, tuple[str, str]]
+    """The name here, its module, and what was taken from that. Empty: the module itself."""
     routes: list[_PyRouteDef]
     includes: list[_PyInclude]
 
@@ -288,7 +291,6 @@ def _eval_str_expr(
     if isinstance(node, ast.Name):
         return constants.get(node.id)
     if isinstance(node, ast.Attribute):
-        # e.g. settings.API_V1_STR or config.API_PREFIX
         if node.attr in all_settings:
             return all_settings[node.attr]
         key = (
@@ -337,7 +339,6 @@ def _is_di_default(default: ast.expr | None) -> bool:
 def _is_di_annotation(ann: ast.expr | None) -> bool:
     if ann is None:
         return False
-    # Handle Annotated[T, Depends(...)] or Request / Response / Session / *Dep types.
     if isinstance(ann, ast.Subscript):
         if _call_name(ann.value) == "Annotated" and isinstance(ann.slice, ast.Tuple):
             for elt in ann.slice.elts[1:]:
@@ -372,7 +373,6 @@ def _type_names_from_expr(expr: ast.expr | None) -> list[str]:
         if tok and tok not in _PRIMITIVE_TYPES and tok[:1].isupper():
             found.append(tok)
     elif isinstance(expr, ast.Subscript):
-        # Unwrap list[Model], Optional[Model], Annotated[Model, ...], Page[Model]
         outer = _call_name(expr.value)
         if (
             outer == "Annotated"
@@ -721,7 +721,6 @@ def _parse_python_module(
     routes: list[_PyRouteDef] = []
     includes: list[_PyInclude] = []
 
-    # Pass 1: collect imports, string constants, Settings class attributes, and FastAPI/APIRouter vars.
     for node in tree.body:
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -756,8 +755,9 @@ def _parse_python_module(
 
     merged_settings = {**global_settings, **settings_attrs}
 
-    # Walk module body in order so variable prefixes defined right before `include_router` resolve!
     def _inspect_stmts(stmts: Sequence[ast.stmt]) -> None:
+        """In the order of the file, so that a prefix that stands right before `include_router` is known there. It looks into
+        functions only in files that build an app."""
         for node in stmts:
             if (
                 isinstance(node, ast.Assign)
@@ -810,7 +810,6 @@ def _parse_python_module(
                 _inspect_call(node.value)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 _inspect_function(node)
-                # Only scan inside function bodies in files that mount routers / build apps.
                 if has_factory_hint:
                     _inspect_stmts(node.body)
             elif isinstance(node, (ast.If, ast.Try, ast.With)):
@@ -823,7 +822,8 @@ def _parse_python_module(
                     _inspect_stmts(node.finalbody)
 
     def _resolve_target_ref(expr: ast.expr) -> tuple[str, str] | None:
-        """Resolve an include_router(target, ...) expression to (module_name, router_var)."""
+        """Resolve an include_router(target, ...) expression to (module_name, router_var). An import can bring a router
+        (`from pkg.sub import router as sub_router`) or a module (`from pkg import sub`)."""
         if isinstance(expr, ast.Name):
             var = expr.id
             if var in routers:
@@ -831,7 +831,6 @@ def _parse_python_module(
             if var in imports:
                 imp_mod, imp_attr = imports[var]
                 if imp_attr:
-                    # Could be `from pkg.sub import router as sub_router` OR `from pkg import sub`
                     return imp_mod, imp_attr
                 return imp_mod, "router"
             return mod_name, var
@@ -939,8 +938,9 @@ def _resolve_python_routes(
     py_sources: Mapping[str, str],
     repo_label: str,
 ) -> list[RouteEntry]:
-    """Parse all candidate Python files and recursively resolve FastAPI/Starlette prefix chains."""
-    # First quick scan for Settings/config string constants (e.g. API_V1_STR = "/api/v1").
+    """Parse all candidate Python files and recursively resolve FastAPI/Starlette prefix chains. It begins with the apps, and
+    with each router that includes others and is never included itself. Those that nobody mounts come last, with their own
+    prefix."""
     global_settings: dict[str, str] = {}
     candidates: list[tuple[str, str]] = []
     for rel, text in sorted(py_sources.items()):
@@ -958,9 +958,9 @@ def _resolve_python_routes(
         if info is not None:
             modules[info.module] = info
 
-    # Map every (module, router_var) node -> its own prefix, routes, and outgoing includes.
     def _lookup_node(target_mod: str, target_var: str) -> tuple[str, str] | None:
-        # Case 1: exact module match with var
+        """The router in that module, one that the module imports itself, a module of that name below it, or the same with
+        `src/` before it."""
         mod_info = modules.get(target_mod)
         if mod_info is not None:
             if (
@@ -969,7 +969,6 @@ def _resolve_python_routes(
                 or any(inc.parent_var == target_var for inc in mod_info.includes)
             ):
                 return target_mod, target_var
-            # Case 1b: target_var was re-exported inside `target_mod` via import
             if target_var in mod_info.imports:
                 im, ia = mod_info.imports[target_var]
                 if im and ia:
@@ -978,11 +977,9 @@ def _resolve_python_routes(
                         return sub, "router"
                     if im in modules:
                         return im, ia
-        # Case 2: `from pkg.routes import users` -> `users` is a submodule `pkg.routes.users`
         sub_mod = f"{target_mod}.{target_var}" if target_mod else target_var
         if sub_mod in modules:
             return sub_mod, "router"
-        # Case 3: suffix match when source root sits under `src/` (e.g. `src.app.routes.x` vs `app.routes.x`)
         suffix = "." + target_mod
         for mname, minfo in modules.items():
             if mname.endswith(suffix):
@@ -1014,7 +1011,6 @@ def _resolve_python_routes(
                 mounted_targets.add(dst)
                 all_nodes.add(dst)
 
-    # Roots: FastAPI app instances, plus any parent router with outgoing includes that is never included itself.
     app_roots = {
         (mname, app_var) for mname, info in modules.items() for app_var in info.apps
     }
@@ -1084,7 +1080,6 @@ def _resolve_python_routes(
     for root in roots:
         _walk(root, "", set(), mounted=True)
 
-    # Emit any standalone/unmounted routers with their own APIRouter(prefix=...).
     for node in sorted(all_nodes - visited_nodes):
         _walk(node, "", set(), mounted=False)
 
@@ -1109,10 +1104,10 @@ def _nextjs_url_from_rel(rel_path: str) -> str | None:
     segments: list[str] = []
     for seg in parts[app_idx + 1 : -1]:
         if seg.startswith("(") and seg.endswith(")"):
-            # Route groups do not contribute to URL paths.
+            # A route group is no part of the address: https://nextjs.org/docs/app/api-reference/file-conventions/route-groups
             continue
         if seg.startswith("@"):
-            # Parallel route slot names do not contribute to URL paths.
+            # A slot is no part of it either: https://nextjs.org/docs/app/api-reference/file-conventions/parallel-routes
             continue
         segments.append(seg)
     return "/" + "/".join(segments) if segments else "/"
@@ -1326,7 +1321,8 @@ def _read_working_tree_sources(
 def _read_git_ref_sources(
     repo: Path, ref: str, *, include_schemas: bool = False
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Read candidate route/schema source files directly from `ref` in O(1) subprocesses (ls-tree + cat-file --batch)."""
+    """Read candidate route/schema source files directly from `ref` in O(1) subprocesses (ls-tree + cat-file --batch). Without
+    one of them nobody can say which routes there are."""
     ls = subprocess.run(
         ["git", "-C", str(repo), "ls-tree", "-r", ref],
         capture_output=True,
@@ -1338,7 +1334,7 @@ def _read_git_ref_sources(
     if ls.returncode != 0:
         raise HarnessError("invalid_git_ref", detail={"repo": repo.name, "ref": ref})
 
-    blobs: list[tuple[str, str, str]] = []  # (sha, rel, kind)
+    blobs: list[tuple[str, str, str]] = []
     for line in ls.stdout.splitlines():
         if "\t" not in line:
             continue
@@ -1388,7 +1384,6 @@ def _read_git_ref_sources(
         header = raw[pos:nl].decode("utf-8", errors="replace").split()
         pos = nl + 1
         if header[-1:] == ["missing"]:
-            # Without it nobody can say which routes there are.
             raise HarnessError(
                 "git_object_missing",
                 paths=(repo, rel),
@@ -1591,6 +1586,10 @@ def _extract_ts_schemas(rel: str, text: str) -> dict[str, _PySchemaDef]:
     return found
 
 
+_SCHEMA_STEPS: Final = 3
+"""So far from a model to its base and nested ones, without parsing files that have nothing to do with it."""
+
+
 def _build_schema_index(
     py_sources: Mapping[str, str],
     js_sources: Mapping[str, str],
@@ -1600,8 +1599,7 @@ def _build_schema_index(
     index: dict[str, list[_PySchemaDef]] = {}
     parsed_files: set[str] = set()
     frontier = set(needed_names)
-    # Up to 3 hops to pull in base classes & nested models cleanly without parsing unrelated files.
-    for _ in range(3):
+    for _ in range(_SCHEMA_STEPS):
         if not frontier:
             break
         next_frontier: set[str] = set()
@@ -1643,12 +1641,12 @@ def _pick_schema_def(
     route_file: str,
     index: Mapping[str, list[_PySchemaDef]],
 ) -> _PySchemaDef | None:
+    """One in the same file comes first, then one in the same folder."""
     cands = index.get(name)
     if not cands:
         return None
     if len(cands) == 1:
         return cands[0]
-    # Prefer definition in the exact same file, then same directory.
     for c in cands:
         if c.file == route_file:
             return c
@@ -1670,6 +1668,7 @@ def _resolve_schema_dict(
     max_inherit_depth: int = 16,
     visited: frozenset[str] = frozenset(),
 ) -> dict[str, Any] | None:
+    """The fields of its bases come first, so that its own take their place."""
     if (
         not name
         or name in visited
@@ -1682,7 +1681,6 @@ def _resolve_schema_dict(
         return None
     next_visited = visited | {name}
 
-    # Inherit fields from parent models first (child overrides parent field with same name).
     fields_by_name: dict[str, dict[str, Any]] = {}
     for base in sdef.bases:
         if base in ("BaseModel", "BaseSettings", "TypedDict", "SQLModel", "object"):
@@ -1792,7 +1790,8 @@ def scan_routes(
     include_schema: bool = False,
     preloaded_sources: dict[str, tuple[dict[str, str], dict[str, str]]] | None = None,
 ) -> dict[str, Any]:
-    """Scan FastAPI/Starlette, Next.js App Router, and Express/Hono routes with optional payload schemas."""
+    """Scan FastAPI/Starlette, Next.js App Router, and Express/Hono routes with optional payload schemas. Schemas are only read
+    for the models that the found routes name."""
     t0 = time.monotonic()
     ws = workspace.resolve()
     targets = _select_repos(ws, repo_rel)
@@ -1832,7 +1831,6 @@ def scan_routes(
 
     if include_schema and all_entries:
         enriched: list[RouteEntry] = []
-        # Build per-repo schema index only for models referenced by matched routes!
         by_repo_needed: dict[str, set[str]] = {}
         for e in all_entries:
             bucket = by_repo_needed.setdefault(e.repo, set())
@@ -1915,14 +1913,13 @@ def _route_template_regex(route_path: str) -> re.Pattern[str]:
 
 
 def _normalize_fe_call_path(raw: str) -> str | None:
+    """What JavaScript puts in (`${...}`) is a `{param}`. Right behind a word or another value it is a question, as in
+    `/orders${query}`."""
     text = raw.strip().split("?", 1)[0].split("#", 1)[0]
     if not text.startswith("/") or len(text) < 2:
         return None
-    # Replace JS template literal expressions `${...}` with `{param}`
     text = re.sub(r"\$\{[^}]+\}", "{param}", text)
-    # What is put in right behind a word or another value is a question, as in `/orders${query}`.
     text = re.sub(r"(?<=[A-Za-z0-9_}])\{param\}$", "", text)
-    # Skip obvious static files / wildcards / single-char paths
     low = text.lower()
     if low.endswith(
         (
@@ -1946,16 +1943,16 @@ def _normalize_fe_call_path(raw: str) -> str | None:
 
 @dataclass(slots=True)
 class _RouteNode:
-    # None consumes one parameter. A star is a literal in the template regex.
     children: dict[str | None, _RouteNode] = field(
         default_factory=dict[str | None, "_RouteNode"]
     )
+    """None takes one parameter. A star is a plain letter in the pattern of a route."""
     endpoint: tuple[re.Pattern[str], dict[int | None, set[str]]] | None = None
 
     def matching_children(self, segment: str, last: bool) -> Iterator[_RouteNode]:
         if literal := self.children.get(segment):
             yield literal
-        # The regex ends in /?$ and can also finish before a final newline.
+        # The pattern ends in /?$, and `$` also matches before a last newline: https://docs.python.org/3/library/re.html
         if last and segment.endswith("\n"):
             if segment == "\n":
                 yield self
@@ -1970,6 +1967,7 @@ class _RouteIndex:
     """Exact paths plus a trie that visits only compatible template prefixes."""
 
     def __init__(self, path_methods: dict[str, set[str]]) -> None:
+        """The length is the one from before the pattern joins the path again, which can strip blanks that a slash had kept."""
         self.exact: dict[str, set[str]] = {}
         self.dynamic = _RouteNode()
         for path, methods in path_methods.items():
@@ -1986,20 +1984,18 @@ class _RouteIndex:
                 node = node.children[key]
             if node.endpoint is None:
                 node.endpoint = _route_template_regex(norm), {}
-            # Preserve the old length check before the regex's second path
-            # normalization (which can strip whitespace exposed by a slash).
             unrestricted = _is_parameter(parts[0]) or "*" in norm or "..." in norm
             length = None if unrestricted else len(parts)
             _, methods_by_length = node.endpoint
             methods_by_length.setdefault(length, set()).update(methods)
 
     def match(self, call_path: str) -> tuple[bool, set[str]]:
+        """A plain name and a parameter may both match. Each place that can be reached is visited once, and no others beside
+        it."""
         norm = _join_paths(call_path)
         exact = self.exact.get(norm)
         matched = exact is not None
         methods = set(exact or ())
-        # A literal and a parameter may both match. Visit each reachable node
-        # once, without recursion or a scan of unrelated literal siblings.
         nodes = [self.dynamic]
         parts = norm.split("/")[1:]
         for i, segment in enumerate(parts):
@@ -2191,7 +2187,7 @@ def broken_by(workspace: Path, changed: Mapping[Path, Sequence[str]]) -> list[di
         return {name(one): one for one in calls}, {row["path"] for row in rows}
 
     def meant(call: str, paths: set[str]) -> bool:
-        # What a program puts in at run time can be any word, or a question behind the address.
+        """What a program puts in at run time can be any word, or a question behind the address."""
         shape = re.escape(call).replace(re.escape("{param}"), "[^/]*")
         return any(re.fullmatch(shape, path) for path in paths)
 
