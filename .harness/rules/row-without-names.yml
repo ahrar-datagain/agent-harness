@@ -6,5 +6,10 @@ note: "Name them: `INSERT INTO t(a, b) VALUES(?, ?)`. Several versions share a s
 files: ["packages/*/src/**"]
 ignores: ["**/where.py", "**/where_map.py", "**/where_rank.py", "**/review_hooks.py"]
 rule:
-  kind: string
-  regex: '(?i)\b(INSERT(\s+OR\s+\w+)?|REPLACE)\s+INTO\s+[\w{}.]+["\s]*(VALUES|SELECT)\b'
+  any:
+    - kind: concatenated_string
+    - kind: string
+      not:
+        inside:
+          kind: concatenated_string
+  regex: '(?i)\b(INSERT(\s+OR\s+\w+)?|REPLACE)\s+INTO\s+["`\[]?[\w{}.]+(\\n|["''`\]\s]|\b[frbu]+["''])*(VALUES|SELECT)\b'
