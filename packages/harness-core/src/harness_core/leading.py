@@ -75,6 +75,20 @@ def _in_project(world: desk.World, me: Address, candidates: set[Address], wait: 
     return shared
 
 
+def _writer_units(world: desk.World, latest: Collection[desk.Line], known: readings.Known) -> set[tuple[Address, str]]:
+    handed = {
+        (threads.follow(world.moves, line.sender), line.unit, line.tip)
+        for line in latest
+        if line.ready and line.tip and line.route != desk.ONCE and threads.TICKET.fullmatch(line.unit) and not world.dealt(line)
+    }
+    writers = set[tuple[Address, str]]()
+    for one in known.readings:
+        who = threads.follow(world.moves, one.writer)
+        if one.state != readings.VOID and (who, one.unit, one.tip) in handed and who_hears.started_by(world, who) not in (None, desk.NOBODY):
+            writers.add((who, one.unit))
+    return writers
+
+
 def found(
     world: desk.World, me: Address, names: Collection[str], but: Collection[str], *, state: Path | None = None, hinting: bool = False
 ) -> dict[str, list[One]]:
@@ -96,9 +110,10 @@ def found(
     above, up = {me}, who_hears.leads(world, me)
     exact, chosen = _fits(world, names, called)
     _, excluded = _fits(world, but, called)
+    latest = world.latest()
     leads.update(
         world.now(line.lead)
-        for line in world.latest()
+        for line in latest
         if line.route != desk.ONCE
         and not line.sender[1].startswith(desk.NOTICED)
         and not world.dealt(line)
@@ -123,12 +138,19 @@ def found(
         candidates.append(who)
     wait = desk.HOOK_S if hinting else 1
     confirmed = exact | _in_project(world, me, set(candidates) - exact, wait)
+    readers, writers = set[Address](), set[tuple[Address, str]]()
+    if state and len(confirmed.intersection(candidates)) >= (HINT if hinting else 1):
+        its = readings.known(state, world, world.at, wait=wait)
+        readers = {threads.follow(world.moves, one.reader) for one in its.readings if one.reader[1]}
+        writers = _writer_units(world, latest, its)
     all_ = defaultdict[str, list[One]](list)
     for who in candidates:
         if who not in confirmed:
             continue
         title, (many, last) = called[who], wrote.get(who, (0, 0.0))
-        if reads(who, title):
+        unit, _, rest = title.partition(" · ")
+        writer = (who, unit) in writers and not reads(who, rest)
+        if who in readers or (not writer and reads(who, title)):
             kind = READS
         elif who in leads or (who not in exact and _LEADS.search(desk.unit_of(title))):
             kind = LEADS
@@ -137,14 +159,6 @@ def found(
         else:
             kind = OFFERED if names or many >= SURE else DOUBT
         all_[kind].append(One(who, desk.unit_of(title), lead[who], many, last))
-    offered = all_.get(OFFERED, [])
-    if state and len(offered) >= (HINT if hinting else 1):
-        its = readings.known(state, world, world.at, wait=wait)
-        readers = {threads.follow(world.moves, one.reader) for one in its.readings if one.reader[1]}
-        if readers:
-            del all_[OFFERED]
-            for one in offered:
-                all_[READS if one.who in readers else OFFERED].append(one)
     for its in all_.values():
         its.sort(key=lambda one: (-one.many, one.called))
     return all_
