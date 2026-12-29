@@ -24,7 +24,7 @@ from harness_core import (
 )
 from harness_core import words as words_
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import lines
+from harness_core.leak.repository import OID, lines
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import READ, READ_BEFORE
 from harness_core.threads import Address
@@ -255,23 +255,40 @@ def _about(repo: Path, ids: Collection[str]) -> dict[str, _About]:
     return {row[0]: _About(row[1], tuple(_PICKED.findall(row[2]))) for row in rows if len(row) == 3}
 
 
+def _commits(repo: Path, asked: dict[str, str]) -> dict[str, str]:
+    if not asked:
+        return {}
+    data = lines([f"{query} {n}" for n, query in enumerate(asked.values())])
+    raw = parity.read(repo, "cat-file", "--batch-check=%(rest) %(objectname) %(objecttype)", "--buffer", data=data)
+    rows = raw.decode("ascii", "replace").split("\n")
+    if rows.pop() or len(rows) != len(asked):
+        raise HarnessError("leak_git_failed", detail={"reason": "eof"})
+    found = dict[str, str]()
+    for n, (name, query) in enumerate(asked.items()):
+        row = rows[n]
+        if row in (f"{query} missing", f"{query} ambiguous"):
+            continue
+        index, _, result = row.partition(" ")
+        oid, _, kind = result.partition(" ")
+        if index != str(n) or not OID.fullmatch(oid) or kind not in ("commit", "tree", "blob", "tag"):
+            raise HarnessError("leak_git_failed", detail={"reason": "protocol"})
+        if kind == "commit":
+            found[name] = oid
+    return found
+
+
 def _here(state: Path, repo: Path, ids: Collection[str], now: float | None) -> set[str]:
-    about, apart = str(parity.store(repo)), defaultdict[str, list[str]](list)
-    with migration_view.opened(store(state)) as db:
-        for of, x in db.execute("SELECT about, id FROM read_ids WHERE about NOT IN (?, ?) ORDER BY at DESC", (_PATCH, about)) if db else ():
-            apart[of].append(x)
-    some = {of: {*its[:20], *its[-20:]} for of, its in apart.items()}
-    asked = {*ids}.difference(*apart.values()).union(*some.values())
-    found = {x for x in who_has.commits_of(repo, [*asked]) if x} if asked else set[str]()
-    if shared := [x for of, its in apart.items() if some[of] & found for x in its if x not in some[of]]:
-        found |= {x for x in who_has.commits_of(repo, shared) if x}
-    _keep(state, about, dict.fromkeys(found, ""), now)
-    return found & {*ids}
+    found = _commits(repo, {x: x for x in ids if OID.fullmatch(x)})
+    return {x for x, oid in found.items() if x == oid}
 
 
 def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None) -> dict[str, str]:
+    if not ids:
+        return {}
+    known = dict[str, str]()
     with migration_view.opened(store(state)) as db:
-        known: dict[str, str] = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)).fetchall()) if db else {}
+        if db and db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'read_ids'").fetchone():
+            known = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)))
     if new := [x for x in ids if x not in known]:
         raw = parity._patch_ids(repo, new)  # pyright: ignore[reportPrivateUsage]
         said = (row.split() for row in raw.decode().splitlines())
@@ -317,7 +334,7 @@ def answers(
 ) -> dict[str, Answer]:
     until = until or {}
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:
-        full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
+        full = _commits(repo, {x: f"{x}^{{commit}}" for x in short})
         words = [w._replace(ids=tuple("..".join(full.get(x) or x for x in one.split("..")) for one in w.ids)) for w in words]
     about = _about(repo, commits)
     todo, have = {x for one in about.values() for x in one.came} - about.keys(), {*about}
