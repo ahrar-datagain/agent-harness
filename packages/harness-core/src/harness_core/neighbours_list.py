@@ -1060,6 +1060,7 @@ def keep_roles(db: Any, now: float, received: Sequence[str] = ()) -> None:
                 if name in candidates
             },
             "heirs": own.get("heirs", ()),
+            "left": own.get("left", {}),
             "lines": lines,
             "marks": {k: v for k, v in own.get("marks", {}).items() if k in keys},
         }
