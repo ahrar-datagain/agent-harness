@@ -35,7 +35,7 @@ A missing listener gives an empty answer immediately (`{}` for Antigravity). Sta
 
 T3 runs all its Codex threads in one program whose environment names none of them. The worker finds the thread of a session in
 T3's own store (`t3_runs.thread_of`). Without that a Codex thread hears nothing of what waits for it.
-**The hourly look begins an hour after the last one began or ended,** whoever did it, and not at the full hour. So a new release, a
+**The listener starts each hourly look an hour after it began the last one,** even if the disk timer ran in between. So a new release, a
 listener that was away and a laptop that slept lose none: it comes within a minute after they are back. After more than two and a
 half hours everything looks late, so that look says and changes nothing, and the next one comes ten minutes later.
 Once an hour the last finished step of each running thread is compared with our last look at it (`waiting.unheard`). If that is
