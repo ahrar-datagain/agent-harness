@@ -13,8 +13,8 @@ is something, gets the list as JSON, and decides itself what has to stay. What i
 **A command over ssh** goes on when its caller is gone: without a terminal sshd doesn't end it. On 26 December 2026 two such
 searches read for 19 and 10 minutes, and everybody else there waited 2.3 times as long. One is forgotten if it hangs on whoever
 adopts such programs, runs in a session of ssh, and nothing of what it says can reach anybody (`_unheard`). After a minute it is
-ended if it only reads. Everything else is never ended, and named once if it goes on. What writes into a file, or to a program
-that is still there, isn't forgotten."""
+ended if it only reads and came from one of our machines, and what it was is written down. Everything else is never ended, and named
+once if it goes on. What writes into a file, or to a program that is still there, isn't forgotten."""
 
 import json
 import os
@@ -170,7 +170,10 @@ NAMED_S: Final = 600
 is there and has no line, it is tried again after the same time."""
 POLITE_S: Final = 10
 KEPT: Final = 50
-_READERS: Final = frozenset(("grep", "egrep", "fgrep", "rg", "ugrep", "ug", "find", "bfs", "du"))  # fmt: skip
+COMMAND: Final = 400
+"""So many letters of an ended command are written down."""
+STRANGE: Final = "nobody here knows the machine that it came from"
+_READERS: Final = frozenset(("grep", "egrep", "fgrep", "rg", "ugrep", "ug", "find", "bfs", "du", "journalctl"))  # fmt: skip
 _FILTERS: Final = frozenset(("head", "tail", "cut", "tr", "wc", "uniq", "sort", "cat"))
 _SMALL: Final = frozenset(("cd", "echo", "ls", "date", "pwd", "true", ":"))
 _SHELLS: Final = frozenset(("bash", "dash", "sh"))
@@ -179,6 +182,7 @@ _FOLDERS: Final = frozenset(("", "/bin", "/usr/bin", "/usr/local/bin", "~/.local
 _OPTIONS: Final = {
     **dict.fromkeys(("find", "bfs"), re.compile(r"-(exec|ok|delete|rm|fprint|fls)")),
     "rg": re.compile(r"--(pre|hostname-bin)"),
+    "journalctl": re.compile(r"--(vac|rot|fl|syn|rel|sm|se|up|cursor-)"),
     **dict.fromkeys(
         ("ugrep", "ug"),
         re.compile(r"--(filter|save-config|pager|view|query|index)|-[^-]*Q"),
@@ -226,7 +230,7 @@ class Program(NamedTuple):
     words: tuple[str, ...]
 
 
-def _program(pid: int) -> Program | None:
+def program(pid: int) -> Program | None:
     at = _PROC / str(pid)
     try:
         if at.stat().st_uid != os.getuid():
@@ -271,7 +275,7 @@ def forgotten() -> list[Program]:
                 continue
             if b"\0SSH_CONNECTION=" not in b"\0" + (at / "environ").read_bytes():
                 continue
-            if _unheard(at / "fd/1") and (one := _program(pid)):
+            if _unheard(at / "fd/1") and (one := program(pid)):
                 out.append(one)
     return out
 
@@ -280,7 +284,7 @@ def together(session: int) -> list[Program]:
     """All that this command has started, but what has left its session. Whatever can't be looked at is in it without a name.
     Whoever could start something else comes first. What has no beginning any more only waits to be cleared away."""
     pids = [int(name) for name in os.listdir(_PROC) if name.isdigit()]
-    found = [_program(pid) or Program(pid, _started(pid), 0, session, "?", ()) for pid in pids if _session(pid) == session]  # fmt: skip
+    found = [program(pid) or Program(pid, _started(pid), 0, session, "?", ()) for pid in pids if _session(pid) == session]  # fmt: skip
     return sorted((one for one in found if one.began), key=lambda one: one.name not in _SHELLS)  # fmt: skip
 
 
@@ -396,12 +400,17 @@ def _reads(words: Sequence[str]) -> bool:
     return name != "uniq" or not several
 
 
+def _text(one: Program) -> str:
+    """What a shell was given to do. Empty if it reads that from somewhere else, and for every other program."""
+    given = one.name in _SHELLS and len(one.words) == 3 and one.words[1] in ("-c", "-lc")  # fmt: skip
+    return one.words[2] if given else ""
+
+
 def _does_more(all_: Sequence[Program]) -> str:
     """What of these does more than read, or could do more later. Empty if nothing does."""
     for one in all_:
         if one.name in _SHELLS:
-            text = one.words[2] if len(one.words) == 3 and one.words[1] in ("-c", "-lc") else ""  # fmt: skip
-            commands = _commands(text)
+            commands = _commands(_text(one))
             if not commands or not all(map(_reads, commands)):
                 return "its shell may still do something else than read"
         elif one.name == "timeout" or one.name in _READERS | _FILTERS:
@@ -468,7 +477,7 @@ def ends(ask: str) -> None:
     """End those of them that only read, and name the others once. An end takes twenty seconds at most, and there can be
     several, so it waits long for its lock. Its programs are asked for before it is ended, and whatever is said waits until all
     of them are."""
-    from harness_core import files, paths
+    from harness_core import files, neighbours, paths
     from harness_core.errors import HarnessError
 
     config, asked = paths.resolve(), cast(dict[str, list[str]], json.loads(ask))
@@ -483,17 +492,35 @@ def ends(ask: str) -> None:
             if not (one := _still(key)) or key in kept["named"]:
                 continue
             programs, came = _programs(one)
-            why = _end(one)
+            why = _end(one, neighbours.name_of(config.state, came) != came)
             if why is not None and (not why or key in asked["named"]):
                 went.append((one, programs, came, why))
         for one, programs, came, why in went:
             what = _what(config.state, one, programs, came)
             if not why:
-                kept["ended"] = [*kept["ended"], {"what": what, "at": time.time()}][-KEPT:]  # fmt: skip
+                _add(kept, what, one)
             elif _names(config.state, one, what, why):
                 kept["named"].append(_key(one))
         if json.dumps(kept) != before:
             files.atomic_write(note, json.dumps(kept).encode())
+
+
+def _add(kept: dict[str, Any], what: str, one: Program) -> None:
+    from harness_core import screen
+
+    command = screen.line(_text(one) or " ".join(one.words), COMMAND)
+    kept["ended"] = [*kept["ended"], {"what": what, "command": command, "at": time.time()}][-KEPT:]  # fmt: skip
+
+
+def ended(state: Path, what: str, one: Program) -> None:
+    """Write down what another part has ended for the same reason, with the command. Nobody gets a line for it."""
+    from harness_core import files
+
+    note = _note(state)
+    with files.exclusive_lock(note.with_suffix(".lock"), timeout_s=300):
+        kept = cast(dict[str, Any], files.read_state(note, default={"named": [], "ended": []}))  # fmt: skip
+        _add(kept, what, one)
+        files.atomic_write(note, json.dumps(kept).encode())
 
 
 def _still(key: str) -> Program | None:
@@ -544,7 +571,7 @@ def _names(state: Path, one: Program, what: str, why: str) -> bool:
     return who_hears.matter(state, f"forgotten.{_key(one)}", "OUR MACHINES", text[: desk.LETTERS], about="machines", folder=folder)  # fmt: skip
 
 
-def _end(one: Program) -> str | None:
+def _end(one: Program, ours: bool) -> str | None:
     """End it with all that it has started, politely, and after ten seconds for good. Empty if it is gone, otherwise why not, and
     None if somebody hears it after all. A number can belong to somebody else a moment later, and a handle can't. So all of it
     is looked at once more behind the handles."""
@@ -558,7 +585,7 @@ def _end(one: Program) -> str | None:
             return "it was no longer the same when it was looked at again"
         if heard(all_):
             return None
-        if why := _does_more(all_):
+        if why := _does_more(all_) or ("" if ours else STRANGE):
             return why
         for how in (signal.SIGTERM, signal.SIGKILL):
             for each in all_:

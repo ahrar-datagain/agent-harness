@@ -167,15 +167,17 @@ T3 writes into a log beside its store (`statev2.sqlite-wal`) and clears it whene
 whose ssh connection was gone read the whole store for 18 minutes. The log grew to 1.4 GB, and T3 answered up to 4.6 seconds late.
 
 Each look asks for the size of that log, and for nothing else. Over 300 MB it finds out once a minute who is reading at that moment.
-Whoever has read for two minutes without a break is named on the desk of whoever leads the machines:
+Whoever has read for two minutes without a break is ended if that is safe. Everybody else is named on the desk of whoever leads the
+machines, with the reason:
 
-> On MACHINE T3's write log is over 300 MB, so T3 answers late. `python3.15` (process 4711, from OTHER, since 11:31 IST) read without a
-> break, and nobody waited for it: ENDED.
+> On MACHINE T3's write log is over 300 MB, so T3 answers late. `python3.15` (process 4711, from OTHER, since 11:31 IST) reads without a
+> break. Not ended: process 4700 `bash` waits for it.
 
-**It ends a program only if all of this is so.** Everything else is only named, with the reason:
+**It ends a program only if all of this is so.** Then nobody gets a message, and [its command is written
+down](listener.md#a-command-over-ssh-that-nobody-waits-for-any-more):
 
 - It belongs to the same user, and its parent is gone. So nobody waits for it.
-- It was started over ssh, in a login session. A service, for example a backup, also has no parent.
+- It was started over ssh from one of our machines, in a login session. A service, for example a backup, also has no parent.
 - It has the store open for reading only. With the log that says nothing: SQLite opens that for writing also for a mere reader.
 - Nobody can receive or find what it writes: no file, no program that is still there, no connection. The same holds for all that came
   with it, as in `export | gzip > FILE &`. Whoever left an export running in the background wants to have it.
@@ -185,8 +187,7 @@ The reason is looked at again once a minute. So a reader whose caller goes away 
 
 T3 itself and what it has started itself never count. Whoever only has the store open holds up nobody, and isn't named either. If the
 log is over 500 MB and nobody is seen reading, the line says that. It goes away by itself once the log is small again, after ten minutes
-at the earliest. Only the name of a program is written down, never
-what it was started with, because a password can stand anywhere in that.
+at the earliest. It has only the name of a program, because a password can stand anywhere in what that was started with.
 
 Neither the store nor the log is opened for this. Who reads stands in `/proc/locks`. A Mac has no such list, so there only the line
 about 500 MB can come.
