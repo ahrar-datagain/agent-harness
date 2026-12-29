@@ -9,7 +9,8 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
-from itertools import chain
+from heapq import merge
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -32,7 +33,8 @@ _NAME: Final = re.compile(r"_|/|\w\.\w|[a-z][A-Z]")
 _FILE: Final = re.compile(r"\w\.\w{2,4}$")
 _HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.source FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
     WHERE n.name IN (SELECT value FROM json_each(?))
-    UNION ALL SELECT '', '', path, 0, exports FROM files WHERE ?"""
+    UNION ALL SELECT '', '', path, 0, exports FROM files WHERE ?
+    ORDER BY f.path, p.a, p.name"""
 
 
 class _Found(NamedTuple):
@@ -56,7 +58,6 @@ def _names(name: str, path: str) -> bool:
 
 
 def _changed(one: where.Map, names: Sequence[str], ends: set[str]) -> Iterator[tuple[str, str, str, int, str]]:  # fmt: skip
-    """A qualified name can be a method, or a definition in the file of that name."""
     parts = {name.rpartition(".") for name in names if "/" not in name}
     lasts = {last for _, _, last in parts}
 
@@ -90,8 +91,10 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     for n, one in enumerate(maps):
         skipped = set(one.pending)
         previous = (row for row in one.db.execute(_HAS, (lasts, bool(ends))) if row[2] not in skipped)  # fmt: skip
-        for last, place, path, line, source in chain(
-            previous, _changed(one, names, ends)
+        by_location = itemgetter(2, 3, 1)
+        changed = sorted(_changed(one, names, ends), key=by_location)
+        for last, place, path, line, source in merge(
+            previous, changed, key=by_location
         ):
             if last:
                 places[last].append((place, path, _Found(n, path, place, line, source)))
