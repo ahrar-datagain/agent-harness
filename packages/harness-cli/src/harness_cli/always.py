@@ -25,6 +25,7 @@ from harness_core import (
     history_night,
     history_state,
     installation,
+    live,
     neighbours,
     paths,
     processes,
@@ -37,6 +38,7 @@ from harness_core import (
     typescript,
     user_timer,
     vault_over,
+    version_there,
     versions,
     who_hears,
 )
@@ -310,8 +312,9 @@ def show(config: paths.HarnessPaths) -> bool:
 
 
 def nightly(config: paths.HarnessPaths) -> None:
-    if (keeper := shared.place(config)) and keeper.here:
-        processes.apart([sys.executable, "-m", "harness_cli.newest"])
+    with suppress(HarnessError, OSError):
+        if neighbours.name_here(config.state) and (root := version_there.checkout()) and live.mine(config, live.plan(root)):
+            processes.apart([sys.executable, "-m", "harness_cli.newest"])
     with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
         rules_look.nightly(config)
     with suppress(FileNotFoundError):

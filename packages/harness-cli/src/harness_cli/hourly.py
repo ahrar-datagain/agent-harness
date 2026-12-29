@@ -92,6 +92,8 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
         for one in (file, listener_cost.folder(config.state) / "hour"):
             with suppress(FileNotFoundError):
                 os.utime(one, (now, now - listener_cost.HOUR_S + SETTLED_S))
+    with suppress(OSError, ValueError):
+        version_there.retry()
 
 
 def _joined(all_: Iterable[Line]) -> dict[str, Line]:
@@ -108,8 +110,6 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
-    with suppress(OSError, ValueError):
-        version_there.retry()
     everywhere.put_right(config)
     rules_bring.put_right(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
