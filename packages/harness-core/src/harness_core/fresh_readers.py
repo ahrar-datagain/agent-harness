@@ -11,6 +11,7 @@ seen from here, so that lead is asked, once. Whoever hands in and their lead rea
 
 import json
 import re
+import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -294,7 +295,7 @@ _TURNS: Final = f"""
     SELECT r.status, json_extract(r.payload_json, '$.startedAt', '$.completedAt'),
            CASE WHEN coalesce(json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
                               json_extract(r.payload_json, '$.restartContinuationOfRunId')) IS NULL
-                THEN instr(coalesce(json_extract(m.payload_json, '$.text'), ''), ?2) > 0 END
+                THEN instr(coalesce(json_extract(m.payload_json, '$.text'), ''), ?2) BETWEEN 1 AND ?3 END
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
      WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 20
@@ -347,9 +348,10 @@ def begins(state: Path, said: Row) -> Row:
 
 
 def _turns(thread: str, mark: str) -> list[tuple[str, str, bool]]:
-    """The newest first."""
+    """The newest first. An order for one of ours begins with its mark. Further down it is a finding that quotes an earlier one."""
+    first = 1 if thread.startswith(readings.OURS) else sys.maxsize
     with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract", "instr", "coalesce")) as db:  # fmt: skip
-        rows = db.execute(_TURNS, (thread, mark)).fetchall()
+        rows = db.execute(_TURNS, (thread, mark, first)).fetchall()
     found, mine = list[tuple[str, str, bool]](), False
     for status, times, begun in reversed(rows):
         mine = mine if begun is None else bool(begun)

@@ -73,7 +73,7 @@ NUMBERS: Final = "numbers"
 TEXTS: Final = "texts"
 """What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
 PACKETS: Final = "packets"
-"""Until 29 December 2026 each machine said here what its emptied conversations had cost. An older one still does, and it comes in here empty. All of them go once, with that of this machine."""
+"""Until 29 December 2026 each machine said here what its emptied conversations had cost. An older one still does. It isn't taken in here, so nobody gets it from this machine."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
@@ -850,8 +850,6 @@ def plain(name: str, said: Row) -> Row:
             return _numbers(said)
         if name == TEXTS:
             return _tried(said)
-        if name == PACKETS:
-            return {}
         if name == HANDED:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
@@ -945,7 +943,7 @@ def greeting(said: Row) -> Row:
 
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     """Keep the parts that somebody has brought and that are newer, or the same with fewer gaps. One that does not get
-    through the door is left out, and said of its machine. True if there was anything."""
+    through the door is left out, and said of its machine. True if there was anything. Whoever writes here has the only lock."""
     refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get(
         "refused", {}
     )
@@ -956,7 +954,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         try:
             machine, name, number, age, raw = row
             machine, name = _id(machine), _id(name)
-            if machine == here:
+            if machine == here or name == PACKETS:
                 continue
             said = unpacked(bytes.fromhex(raw))
             made = _time(said["made"])
@@ -972,7 +970,6 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             if len(bad) < MOST:
                 bad[threads.one_line(name, 80)] = why
     has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
-    # Nobody else writes in between: whoever writes here has the only lock.
     better = [
         row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
     ]

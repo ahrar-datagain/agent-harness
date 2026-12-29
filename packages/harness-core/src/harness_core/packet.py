@@ -162,11 +162,11 @@ _CAME: Final = f"""
       FROM {_T3}messages m WHERE m.thread_id = ? AND m.role = 'user' ORDER BY m.created_at
 """
 _OPENED: Final = f"""
-    SELECT substr(coalesce(json_extract(payload_json, '$.input'), json_extract(payload_json, '$.fileName'), ''), 1, 4000)
-      FROM (SELECT type, payload_json FROM {_T3}turn_items INDEXED BY {_T3}turn_items_thread_ordinal_idx WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1000)
-     WHERE type IN ('command_execution', 'file_change', 'dynamic_tool')
+    SELECT substr(coalesce(json_extract(i.payload_json, '$.input'), json_extract(i.payload_json, '$.fileName'), ''), 1, 20000)
+      FROM {_T3}turn_items i INDEXED BY {_T3}turn_items_thread_ordinal_idx
+     WHERE i.thread_id = ? AND i.type IN ('command_execution', 'file_change', 'dynamic_tool') ORDER BY i.ordinal DESC LIMIT 1000
 """
-"""Its last steps. All 13,000 of a long thread took eight seconds, and the first of them are about something else by now."""
+"""Its last 1,000 steps with a file. All 13,000 of a long thread took eight seconds, and the first of them are about something else by now."""
 _FILE: Final = re.compile(r"(?<![\w/.-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")  # fmt: skip
 _GOES: Final = re.compile(r"\bcd\s+[\"']?([^\s\"';&]+)")
 
