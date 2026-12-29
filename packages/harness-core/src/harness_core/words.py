@@ -127,14 +127,16 @@ BROUGHT: Final = f"""json_valid(m.payload_json) AND coalesce({_json("m", "create
 _BY_AGENT: Final = f"""coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")},
        {_json("m", "delegatedCompletion")}) IS NOT NULL"""
 _PROMPT: Final = f"""
-    SELECT {TYPED} AND NOT ({_BY_AGENT}) AND {_json("m", "createdBy")} = 'user'
+    SELECT {TYPED}
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
       LEFT JOIN {_MESSAGES} m ON m.thread_id = r.thread_id AND m.run_id = r.run_id AND m.role = 'user'
        AND m.message_id = coalesce((
-           SELECT coalesce({_json("i", "messageId")}, '') FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
+           SELECT {_json("i", "messageId")} FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
             WHERE i.run_id = r.run_id AND i.thread_id = r.thread_id AND i.type = 'user_message'
+              AND trim({_json("i", "text")}, ?4) IN (?2, ?3)
             ORDER BY i.ordinal DESC LIMIT 1), {_json("r", "userMessageId")})
-     WHERE r.thread_id = ? AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+       AND trim({_json("m", "text")}, ?4) IN (?2, ?3)
+     WHERE r.thread_id = ?1 AND r.status IN ('preparing', 'starting', 'running', 'waiting')
      ORDER BY r.ordinal DESC LIMIT 1
 """
 # By when a message came in, because its own time is that of the owner's device.
@@ -271,7 +273,19 @@ def store(state: Path) -> Path:
     return state / "words" / "all.sqlite3"
 
 
-def owner_prompt(thread: str) -> bool:
+def owner_prompt(thread: str, prompt: str) -> bool:
+    whole = prompt.strip()
+    body = re.sub(
+        r"^<(t3_code(?:_orchestration)?_instructions)>.*?</\1>\s*",
+        "",
+        whole,
+        count=1,
+        flags=re.S,
+    )
+    if body.startswith("<user_request>") and "</user_request>" in body:
+        body = (
+            body.removeprefix("<user_request>").rpartition("</user_request>")[0].strip()
+        )
     columns = {
         _RUNS: {**_COLUMNS[_RUNS], "run_id": "TEXT"},
         _ITEMS: {
@@ -289,10 +303,10 @@ def owner_prompt(thread: str) -> bool:
     with t3_runs.table_reader(
         columns,
         indexes,
-        functions=("json_valid", "json_extract", "coalesce", "glob"),
+        functions=("json_valid", "json_extract", "coalesce", "glob", "trim"),
         wait=0,
     ) as db:
-        return db.execute(_PROMPT, (thread,)).fetchone() == (1,)
+        return db.execute(_PROMPT, (thread, whole, body, " \t\r\n")).fetchone() == (1,)
 
 
 def _any(state: Path) -> bool:

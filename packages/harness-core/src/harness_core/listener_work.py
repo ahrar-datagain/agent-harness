@@ -204,9 +204,9 @@ def _owner_prompt(ask: Ask) -> bool:
     from harness_core import words
     from harness_core.memory import moments
 
-    if ask.event != "SessionStart" and moments.asked(ask.payload):
+    if ask.event != "SessionStart" and (prompt := moments.asked(ask.payload)):
         with unsaid.noted("captains"):
-            return words.owner_prompt(os.environ["T3CODE_THREAD_ID"])
+            return words.owner_prompt(os.environ["T3CODE_THREAD_ID"], prompt)
     return False
 
 

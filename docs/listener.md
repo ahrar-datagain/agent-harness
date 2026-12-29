@@ -25,8 +25,8 @@ The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules eve
 **When the owner writes to a project lead with captains,** the answer starts with who handles each subject, what they are doing and
 the T3 call that reaches each one. The lead passes the request to the right captain at once. The captain investigates and directs the writers.
 The list comes once with each owner prompt. At session start and on messages from agents the lead gets neither the list nor the code map.
-The hook checks who sent the latest message delivered to the active T3 turn, including messages sent while it runs.
-Quoting another agent at the start of a request still counts as the owner's words. A message in the queue waits for its own turn.
+The hook matches the prompt to its message in the active T3 turn and checks who sent it. This keeps the sender right even when
+several messages arrive together or a notification follows the owner's request. The owner can quote another agent at the start of a request.
 The subject description stays visible beside an open report. A completed hand-in drops out.
 The hook checks the thread and the repositories of its folder together. It uses the same current assignments as the [desk](desk.md).
 The list replaces the code map, file suggestions, test commands and advice about scaling the requested change. Checks after edits still run.
