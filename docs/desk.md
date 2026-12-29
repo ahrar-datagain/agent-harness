@@ -124,7 +124,8 @@ notices were still true.
 **A hand-in is on the main line** as it is or as the same change under another number. Where the harness [brings it there](parity.md#onto-the-line), it has
 noted as which commit, also for a pull request that was squashed. Only in a project without such a line, or if it was handed in before the project had one, it is compared, because somebody can have put
 it together anew. Then at least half the lines that were new with each of its commits stand there, each counted once, or stood there when the commit came in under its
-old name. What the file had before proves nothing. It stays if a commit adds nothing that can be looked for, if a small one isn't there whole, or if
+old name. What the file had before proves nothing. That stays a guess: a piece that has the same few lines again and
+again can count as there although they differ. It came up in none of 1,380 commits (29 December 2026). It stays if a commit adds nothing that can be looked for, if a small one isn't there whole, or if
 all of it is less than ten lines. `harness desk units --all` says what became of it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
 machine that can see what runs says that it is live, and none that can't takes that back.
 
