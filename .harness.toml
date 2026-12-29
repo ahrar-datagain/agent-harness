@@ -43,6 +43,7 @@ strange = ".venv/bin/python ways/strange.py"
 
 [ways.room]
 cores = 3
+wait = "2m"
 
 [live]
 # docs/live.md. What lands here has its reader's yes (docs/parity.md), so nothing waits for a second one. `aside`: what no machine runs.
