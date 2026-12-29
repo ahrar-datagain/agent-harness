@@ -583,10 +583,8 @@ def _compact_ast_skeleton(text: str) -> tuple[str, list[int]]:
         line = lines[i]
         stripped = line.strip()
 
-        # Track top-level multiline string literals / module docstrings so prose inside them is skipped.
         if in_doc is not None:
             if in_doc in line:
-                # Count unescaped occurrences to see if closed on this line.
                 if line.count(in_doc) % 2 == 1:
                     in_doc = None
             i += 1
@@ -666,7 +664,6 @@ def _compact_ast_skeleton(text: str) -> tuple[str, list[int]]:
 
         if _TOP_INCLUDE_RE.match(line) or _TOP_ASSIGN_RE.match(line):
             chunk, i = _collect_balanced(i)
-            # Only emit simple string/router/app assignments (skip multiline triple-quoted prose)
             if not any('"""' in s or "'''" in s for s, _ in chunk):
                 for s, ln in chunk:
                     _emit(s, ln)
@@ -1132,7 +1129,6 @@ def _resolve_js_ts_routes(
     entries: list[RouteEntry] = []
     seen: set[tuple[str, str, str, str, int]] = set()
 
-    # Track basic Express/Hono mount prefixes: router_var -> mounted prefix
     mount_prefixes: dict[str, str] = {}
     for _rel, text in js_sources.items():
         if ".use(" in text or ".route(" in text:
@@ -1219,7 +1215,6 @@ def _resolve_js_ts_routes(
                     continue
                 prefix = mount_prefixes.get(var_name, "")
                 full = _join_paths(prefix, sub)
-                # Inspect the same line (+ next 2 lines) for typed TS request/response models.
                 window = "\n".join(text.splitlines()[lineno - 1 : lineno + 2])
                 req_m = ""
                 resp_m = ""

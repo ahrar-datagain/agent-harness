@@ -864,7 +864,6 @@ def discover_design_specs(
                 s_toks = set(_TOKEN_SPLIT_RE.split(site["slug"].lower()))
                 overlap = len(r_toks.intersection(s_toks))
                 if overlap == 0:
-                    # Also match singular/plural prefix (e.g. registry vs registries)
                     for rt in r_toks:
                         stem = rt[:5] if len(rt) >= 6 else rt
                         if any(st.startswith(stem) for st in s_toks if len(st) >= 4):
