@@ -1,5 +1,3 @@
-"""Hold a session's recording route across turns. No browser or network calls."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ def decide(
     card: str | None = None,
     at: datetime | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """The host verifies the human answer and its timestamp. Never infer consent."""
     host = {"route": "host"}
     if action == "host":
         return host, "use_host"
@@ -99,7 +96,6 @@ def choose(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """A helper of T3 on another model goes on with the file of its parent's thread."""
     fallback = {
         "route": "host",
         "action": "use_host",
@@ -187,7 +183,9 @@ def choose(
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(
+        description="Hold a session's recording route across turns. No browser or network calls."
+    )
     cli.add_argument(
         "action", choices=("status", "begin", "shown", "yes", "host", "resume")
     )

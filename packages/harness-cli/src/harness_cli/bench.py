@@ -1,5 +1,3 @@
-"""`harness bench`: a change of the harness is tried on work that really happened, in several projects, before any agent gets it."""
-
 import argparse
 import json
 import sys
@@ -197,7 +195,7 @@ def _when(text: str) -> float:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="harness bench",
-        description=__doc__,
+        description="`harness bench`: a change of the harness is tried on work that really happened, in several projects, before any agent gets it.",
         epilog=_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,

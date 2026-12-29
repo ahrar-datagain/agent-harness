@@ -69,9 +69,10 @@ harness desk                                                      # what your le
 - **What can't wait stays open,** whatever line follows: the lead's *word*, that you are *stuck*, and a *don't*, because
   something the lead relies on is wrong or must not happen yet. Say it with a line in one call, or alone.
 - **A don't about a piece that is dropped or wrong** names it with `--unit`, and its thread with `--to`:
-  `harness desk say --dont "ORDERS is dropped, don't build on it" --unit ORDERS --to THREAD`. Each thread whose branch has
-  commits of that piece reads it once between two steps, also if it has rebased them. Say it while the thread of that piece
-  is still open: afterwards nobody knows any more whose commits they are.
+  `harness desk say --dont "ORDERS is dropped, don't build on it" --unit ORDERS --to THREAD`. Writers whose branches have
+  commits of that piece read it once between two steps, even after a rebase. Say it while the thread is still open so
+  the harness knows whose commits they are. A captain's hold addressed to their writer stays with the captain when
+  the writer settles. It still blocks automatic landing. The project lead hears it when the captain addresses it to them.
 - **With `--word` say what you do until then,** and do it. Wait only if it can't be undone.
 - Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
@@ -85,8 +86,9 @@ harness desk                                                      # what your le
   A shared repository counts even if project names differ. You can also return to a former lead, including whoever
   started you in another project or took over that desk. Each previous lead hears once when responsibility changes.
   If both sides have known repositories and none match, matching project titles do not establish a relationship.
-  If the same one began you both and neither of you leads a writer, your line is an answer and your lead stays the same. They lead you from
-  the first commit you hand in to them, or once they say `harness desk mine`.
+  A report to a confirmed subject captain names them as your lead even if you are their first writer.
+  Between writers who started under the same lead and have no writers of their own, a report is an answer.
+  To change leads, hand in with `--ready --to THREAD` or have the other writer take the work with `harness desk mine`.
 - An addressed question or warning stays with its recipient, even when they used to lead you. A report to one of
   your writers, including those several levels below you, or to another project is for that recipient alone.
   It lies on their desk as "ORDERS (note)", beside what you have said of ORDERS itself, and neither replaces the other.
@@ -176,7 +178,7 @@ them is busy. A number that isn't on the desk yet is looked up in the messages t
 **`harness run --on` and `harness handed run --on` name an open don't and go on.**
 Nothing is blocked. If it can't be read whether there is one, they say that. It doesn't have to be your own desk: they name
 what lies with you or with a lead above you, and what anybody has said who works in the same repository. So whoever puts
-versions together hears it too, and a person at a shell.
+versions together hears it too, and a person at a shell. The project lead skips holds between a captain and their writers.
 
 **Whoever leads a whole project says so once:** `harness desk take-over project`, in their own thread. What is about the project and
 nobody's own piece comes to them then, from every machine, and wakes nobody else: known faults, tickets that nothing reaches, what

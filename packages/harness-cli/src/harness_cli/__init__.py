@@ -97,7 +97,7 @@ def _usage() -> str:
         f"Core autonomous workflow:\n"
         f"  brief       Compact (<10-line) situational project brief for session start\n"
         f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
-        f"  work        Tickets: who holds something already, put in what was found, look (place, add, show, status, context)\n"
+        f"  work        Tickets: who holds something already, put in what was found, look (place, add, show, status/list)\n"
         f"  verify-changed  Format, lint, types and the tests of the changed files, remembered for this exact content\n"
         f"  land-check  Whether changed files can go onto the line: rules, secrets, clashes and what has not been run\n"
         f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"

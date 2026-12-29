@@ -1,4 +1,3 @@
-// The same function runs in a preview tab and in a browser controlled by a walk.
 (() => {
   function arm({event = "click", buttons, target, area, feedback, ready, timeoutMs}, onExpiry) {
     if ("walkTiming" in window) return "Finish the previous action first";

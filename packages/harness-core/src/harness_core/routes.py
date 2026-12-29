@@ -21,7 +21,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from operator import itemgetter
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from harness_core import radar
 from harness_core.errors import HarnessError
@@ -74,10 +74,6 @@ _PY_FAST_TOKENS: Final[tuple[str, ...]] = (
     "include_router",
     "BaseSettings",
 )
-_DI_CALL_NAMES: Final[frozenset[str]] = frozenset({"Depends", "Security"})
-_SKIP_PARAM_NAMES: Final[frozenset[str]] = frozenset(
-    {"self", "cls", "request", "response", "background_tasks", "bg_tasks"}
-)
 _NEXT_HANDLER_RE: Final = re.compile(
     r"^\s*export\s+(?:async\s+)?(?:function|const|let)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
 )
@@ -89,41 +85,6 @@ _EXPRESS_ROUTE_RE: Final = re.compile(
 )
 _EXPRESS_MOUNT_RE: Final = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)\.(?:use|route)\s*\(\s*(['\"`])([^'\"`]+)\2\s*,\s*([A-Za-z_][A-Za-z0-9_.]*)"
-)
-_PRIMITIVE_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "str",
-        "int",
-        "float",
-        "bool",
-        "bytes",
-        "None",
-        "Any",
-        "object",
-        "dict",
-        "list",
-        "set",
-        "tuple",
-        "UUID",
-        "Decimal",
-        "date",
-        "datetime",
-        "time",
-        "UploadFile",
-        "File",
-        "Form",
-        "Query",
-        "Path",
-        "Header",
-        "Cookie",
-    }
-)
-_TS_INTERFACE_RE: Final = re.compile(
-    r"(?:export\s+)?(?:interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=\s*)?\{([^}]{0,4000})\}",
-    re.S,
-)
-_TS_FIELD_RE: Final = re.compile(
-    r"^\s*(?:readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*([^;,\n]+)"
 )
 _FE_API_CALL_RE: Final = re.compile(
     r"""(?:\b(?:fetch|apiFetch|apiRequest|request|client|api|axios|http)\s*(?:\.\s*(get|post|put|patch|delete|request)\s*)?\(\s*|\bpath\s*:\s*)(['"`])(\/(?:api\/)?[A-Za-z0-9_./:${}?=&%-]+)\2"""
@@ -139,19 +100,6 @@ _FETCH_METHOD_OPT_RE: Final = re.compile(
     r"""\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]""",
     re.I,
 )
-_TS_EXPRESS_REQ_RES_RE: Final = re.compile(
-    r"""(?:Request\s*<[^>]*,\s*[^>]*,\s*([A-Z][A-Za-z0-9_]*)\s*[,>]|(?:req|body|payload)\s*:\s*([A-Z][A-Za-z0-9_]*)\b)"""
-)
-_TS_RETURN_MODEL_RE: Final = re.compile(
-    r"""(?:NextResponse|Response)\s*<\s*([A-Z][A-Za-z0-9_]*)\s*>|Promise\s*<\s*(?:NextResponse\s*<\s*)?([A-Z][A-Za-z0-9_]*)\s*>"""
-)
-_SCHEMA_CLASS_HINT_BYTES: Final[tuple[bytes, ...]] = (
-    b"BaseModel",
-    b"TypedDict",
-    b"@dataclass",
-    b"dataclass(",
-    b"SQLModel",
-)
 
 
 @dataclass(frozen=True)
@@ -159,28 +107,11 @@ class RouteEntry:
     method: str
     path: str
     handler: str
-    params: tuple[str, ...]
     file: str
     line: int
     repo: str
     framework: str
     mounted: bool = True
-    request_model: str = ""
-    response_model: str = ""
-    request_schema: dict[str, Any] | None = None
-    response_schema: dict[str, Any] | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        if not self.request_model:
-            d.pop("request_model", None)
-        if not self.response_model:
-            d.pop("response_model", None)
-        if self.request_schema is None:
-            d.pop("request_schema", None)
-        if self.response_schema is None:
-            d.pop("response_schema", None)
-        return d
 
 
 @dataclass
@@ -189,30 +120,8 @@ class _PyRouteDef:
     methods: tuple[str, ...]
     subpath: str
     handler: str
-    params: tuple[str, ...]
     file: str
     line: int
-    request_model: str = ""
-    response_model: str = ""
-
-
-@dataclass
-class _PySchemaField:
-    name: str
-    type: str
-    required: bool
-    default: str = ""
-    ref_models: tuple[str, ...] = ()
-
-
-@dataclass
-class _PySchemaDef:
-    name: str
-    module: str
-    file: str
-    line: int
-    bases: tuple[str, ...]
-    fields: tuple[_PySchemaField, ...]
 
 
 @dataclass
@@ -326,152 +235,6 @@ def _call_name(node: ast.expr) -> str:
     if isinstance(node, ast.Attribute):
         return node.attr
     return ""
-
-
-def _is_di_default(default: ast.expr | None) -> bool:
-    if default is None:
-        return False
-    if isinstance(default, ast.Call) and _call_name(default.func) in _DI_CALL_NAMES:
-        return True
-    return False
-
-
-def _is_di_annotation(ann: ast.expr | None) -> bool:
-    if ann is None:
-        return False
-    if isinstance(ann, ast.Subscript):
-        if _call_name(ann.value) == "Annotated" and isinstance(ann.slice, ast.Tuple):
-            for elt in ann.slice.elts[1:]:
-                if _is_di_default(elt):
-                    return True
-    name = _call_name(ann)
-    if name.endswith("Dep") or name in (
-        "Request",
-        "Response",
-        "BackgroundTasks",
-        "WebSocket",
-        "Session",
-        "AsyncSession",
-    ):
-        return True
-    return False
-
-
-def _type_names_from_expr(expr: ast.expr | None) -> list[str]:
-    """Extract referenced model class names from a type annotation (skipping primitives & containers)."""
-    if expr is None:
-        return []
-    found: list[str] = []
-    if isinstance(expr, ast.Name):
-        if expr.id not in _PRIMITIVE_TYPES and expr.id[:1].isupper():
-            found.append(expr.id)
-    elif isinstance(expr, ast.Attribute):
-        if expr.attr not in _PRIMITIVE_TYPES and expr.attr[:1].isupper():
-            found.append(expr.attr)
-    elif isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-        tok = expr.value.strip().split("[", 1)[0].split(".", 1)[-1]
-        if tok and tok not in _PRIMITIVE_TYPES and tok[:1].isupper():
-            found.append(tok)
-    elif isinstance(expr, ast.Subscript):
-        outer = _call_name(expr.value)
-        if (
-            outer == "Annotated"
-            and isinstance(expr.slice, ast.Tuple)
-            and expr.slice.elts
-        ):
-            found.extend(_type_names_from_expr(expr.slice.elts[0]))
-        else:
-            if (
-                outer
-                not in (
-                    "list",
-                    "List",
-                    "Sequence",
-                    "Optional",
-                    "Union",
-                    "dict",
-                    "Dict",
-                    "set",
-                    "Set",
-                    "tuple",
-                    "Tuple",
-                )
-                and outer[:1].isupper()
-                and outer not in _PRIMITIVE_TYPES
-            ):
-                found.append(outer)
-            found.extend(_type_names_from_expr(expr.slice))
-    elif isinstance(expr, ast.Tuple):
-        for elt in expr.elts:
-            found.extend(_type_names_from_expr(elt))
-    elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
-        found.extend(_type_names_from_expr(expr.left))
-        found.extend(_type_names_from_expr(expr.right))
-    return found
-
-
-def _extract_request_model(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    """Identify the primary Pydantic/dataclass/TypedDict request body model on a route handler."""
-    args = fn.args
-    pos_args = list(args.posonlyargs) + list(args.args)
-    defaults = [None] * (len(pos_args) - len(args.defaults)) + list(args.defaults)
-    for arg, default in zip(pos_args, defaults, strict=False):
-        if arg.arg in _SKIP_PARAM_NAMES:
-            continue
-        if _is_di_default(default) or _is_di_annotation(arg.annotation):
-            continue
-        names = _type_names_from_expr(arg.annotation)
-        if names:
-            return names[0]
-    for kwarg, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
-        if kwarg.arg in _SKIP_PARAM_NAMES:
-            continue
-        if _is_di_default(default) or _is_di_annotation(kwarg.annotation):
-            continue
-        names = _type_names_from_expr(kwarg.annotation)
-        if names:
-            return names[0]
-    return ""
-
-
-def _extract_response_model(
-    dec: ast.Call, fn: ast.FunctionDef | ast.AsyncFunctionDef
-) -> str:
-    rm_expr = _extract_keyword(dec, "response_model")
-    if rm_expr is not None:
-        names = _type_names_from_expr(rm_expr)
-        if names:
-            return names[0]
-    if fn.returns is not None:
-        names = _type_names_from_expr(fn.returns)
-        if names:
-            return names[0]
-    return ""
-
-
-def _extract_handler_params(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[str, ...]:
-    args = fn.args
-    pos_args = list(args.posonlyargs) + list(args.args)
-    defaults = [None] * (len(pos_args) - len(args.defaults)) + list(args.defaults)
-    params: list[str] = []
-
-    for arg, default in zip(pos_args, defaults, strict=False):
-        if arg.arg in _SKIP_PARAM_NAMES:
-            continue
-        if _is_di_default(default) or _is_di_annotation(arg.annotation):
-            continue
-        params.append(arg.arg)
-
-    for kwarg, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
-        if kwarg.arg in _SKIP_PARAM_NAMES:
-            continue
-        if _is_di_default(default) or _is_di_annotation(kwarg.annotation):
-            continue
-        params.append(kwarg.arg)
-
-    return tuple(params[:8])
 
 
 def _extract_keyword(call: ast.Call, name: str) -> ast.expr | None:
@@ -912,11 +675,8 @@ def _parse_python_module(
                     methods=tuple(methods),
                     subpath=subpath,
                     handler=fn.name,
-                    params=_extract_handler_params(fn),
                     file=rel_path,
                     line=orig_line,
-                    request_model=_extract_request_model(fn),
-                    response_model=_extract_response_model(dec, fn),
                 )
             )
 
@@ -1056,14 +816,11 @@ def _resolve_python_routes(
                         method=method,
                         path=full_path,
                         handler=rdef.handler,
-                        params=rdef.params,
                         file=rdef.file,
                         line=rdef.line,
                         repo=repo_label,
                         framework="fastapi",
                         mounted=mounted,
-                        request_model=rdef.request_model,
-                        response_model=rdef.response_model,
                     )
                 )
 
@@ -1150,7 +907,6 @@ def _resolve_js_ts_routes(
                                     method=method,
                                     path=url,
                                     handler=method,
-                                    params=(),
                                     file=rel,
                                     line=lineno,
                                     repo=repo_label,
@@ -1179,7 +935,6 @@ def _resolve_js_ts_routes(
                             method="PAGE",
                             path=url,
                             handler=handler,
-                            params=(),
                             file=rel,
                             line=lineno,
                             repo=repo_label,
@@ -1210,33 +965,6 @@ def _resolve_js_ts_routes(
                     continue
                 prefix = mount_prefixes.get(var_name, "")
                 full = _join_paths(prefix, sub)
-                window = "\n".join(text.splitlines()[lineno - 1 : lineno + 2])
-                req_m = ""
-                resp_m = ""
-                rm = _TS_EXPRESS_REQ_RES_RE.search(window)
-                if rm:
-                    cand = (rm.group(1) or rm.group(2) or "").strip()
-                    if cand not in (
-                        "Request",
-                        "Response",
-                        "NextRequest",
-                        "NextResponse",
-                        "Context",
-                        "Any",
-                    ):
-                        req_m = cand
-                resm = _TS_RETURN_MODEL_RE.search(window)
-                if resm:
-                    cand = (resm.group(1) or resm.group(2) or "").strip()
-                    if cand not in (
-                        "Request",
-                        "Response",
-                        "NextRequest",
-                        "NextResponse",
-                        "Void",
-                        "Promise",
-                    ):
-                        resp_m = cand
                 key = (method, full, var_name, rel, lineno)
                 if key not in seen:
                     seen.add(key)
@@ -1245,36 +973,27 @@ def _resolve_js_ts_routes(
                             method=method,
                             path=full,
                             handler=f"{var_name}.{method.lower()}",
-                            params=(),
                             file=rel,
                             line=lineno,
                             repo=repo_label,
                             framework="express/hono",
                             mounted=True,
-                            request_model=req_m,
-                            response_model=resp_m,
                         )
                     )
     return entries
 
 
-def _py_bytes_relevant(
-    raw: bytes, fname: str, *, include_schemas: bool = False
-) -> bool:
+def _py_bytes_relevant(raw: bytes, fname: str) -> bool:
     if fname in ("config.py", "settings.py"):
         return True
     if any(tok in raw for tok in _PY_FAST_BYTES):
-        return True
-    if include_schemas and any(tok in raw for tok in _SCHEMA_CLASS_HINT_BYTES):
         return True
     if b"@" in raw and any(m in raw for m in _PY_ROUTE_METHOD_BYTES):
         return _PY_DECORATOR_BYTES_RE.search(raw) is not None
     return False
 
 
-def _read_working_tree_sources(
-    repo: Path, *, include_schemas: bool = False
-) -> tuple[dict[str, str], dict[str, str]]:
+def _read_working_tree_sources(repo: Path) -> tuple[dict[str, str], dict[str, str]]:
     """Fast working-tree read of candidate .py and .ts/.tsx/.js/.jsx/.mjs files."""
     py_sources: dict[str, str] = {}
     js_sources: dict[str, str] = {}
@@ -1311,7 +1030,7 @@ def _read_working_tree_sources(
                 continue
             rel = f"{rel_dir}/{fname}" if rel_dir else fname
             if suffix == ".py":
-                if _py_bytes_relevant(raw, fname, include_schemas=include_schemas):
+                if _py_bytes_relevant(raw, fname):
                     py_sources[rel] = raw.decode("utf-8", errors="replace")
             else:
                 js_sources[rel] = raw.decode("utf-8", errors="replace")
@@ -1319,10 +1038,8 @@ def _read_working_tree_sources(
 
 
 def _read_git_ref_sources(
-    repo: Path, ref: str, *, include_schemas: bool = False
+    repo: Path, ref: str
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Read candidate route/schema source files directly from `ref` in O(1) subprocesses (ls-tree + cat-file --batch). Without
-    one of them nobody can say which routes there are."""
     ls = subprocess.run(
         ["git", "-C", str(repo), "ls-tree", "-r", ref],
         capture_output=True,
@@ -1398,7 +1115,7 @@ def _read_git_ref_sources(
             continue
         if kind == "py":
             fname = rel.rsplit("/", 1)[-1]
-            if _py_bytes_relevant(body_bytes, fname, include_schemas=include_schemas):
+            if _py_bytes_relevant(body_bytes, fname):
                 py_sources[rel] = body_bytes.decode("utf-8", errors="replace")
         else:
             js_sources[rel] = body_bytes.decode("utf-8", errors="replace")
@@ -1407,332 +1124,6 @@ def _read_git_ref_sources(
 
 load_repo_sources_from_fs = _read_working_tree_sources
 load_repo_sources_at_ref = _read_git_ref_sources
-
-
-def _extract_class_blocks_for_schemas(text: str) -> tuple[str, list[int]]:
-    """Extract only top-level `class ...` blocks (with decorators) into a compact snippet preserving line numbers."""
-    lines = text.splitlines()
-    out: list[str] = []
-    line_map: list[int] = [0]
-    n = len(lines)
-    i = 0
-    while i < n:
-        line = lines[i]
-        if line.startswith("@dataclass") or line.startswith("@pydantic"):
-            start = i
-            while i < n and lines[i].startswith("@"):
-                out.append(lines[i])
-                line_map.append(i + 1)
-                i += 1
-            if i < n and lines[i].startswith("class "):
-                out.append(lines[i])
-                line_map.append(i + 1)
-                i += 1
-                added = False
-                while i < n and (not lines[i].strip() or lines[i][0] in (" ", "\t")):
-                    if lines[i].strip():
-                        out.append(lines[i])
-                        line_map.append(i + 1)
-                        added = True
-                    i += 1
-                if not added:
-                    out.append("    pass")
-                    line_map.append(start + 1)
-            continue
-        if line.startswith("class "):
-            cls_start = i
-            out.append(line)
-            line_map.append(i + 1)
-            i += 1
-            added = False
-            while i < n and (not lines[i].strip() or lines[i][0] in (" ", "\t")):
-                if lines[i].strip():
-                    out.append(lines[i])
-                    line_map.append(i + 1)
-                    added = True
-                i += 1
-            if not added:
-                out.append("    pass")
-                line_map.append(cls_start + 1)
-            continue
-        i += 1
-    return "\n".join(out) + "\n", line_map
-
-
-def _field_default_info(val: ast.expr | None) -> tuple[bool, str]:
-    """Return (required, default_repr) for a Pydantic/dataclass field assignment value."""
-    if val is None:
-        return True, ""
-    if isinstance(val, ast.Call) and _call_name(val.func) in ("Field", "field"):
-        if val.args:
-            first = val.args[0]
-            if isinstance(first, ast.Constant) and first.value is Ellipsis:
-                return True, ""
-            return False, ast.unparse(first)[:60]
-        def_kw = _extract_keyword(val, "default")
-        if def_kw is not None:
-            if isinstance(def_kw, ast.Constant) and def_kw.value is Ellipsis:
-                return True, ""
-            return False, ast.unparse(def_kw)[:60]
-        fac_kw = _extract_keyword(val, "default_factory")
-        if fac_kw is not None:
-            return False, f"factory({ast.unparse(fac_kw)[:40]})"
-        return True, ""
-    if isinstance(val, ast.Constant) and val.value is Ellipsis:
-        return True, ""
-    return False, ast.unparse(val)[:60]
-
-
-def _extract_python_schemas(rel: str, text: str) -> dict[str, _PySchemaDef]:
-    """Parse Pydantic BaseModel / dataclass / TypedDict / SQLModel classes from a Python module via AST."""
-    if "class " not in text:
-        return {}
-    skel, lmap = _extract_class_blocks_for_schemas(text)
-    if not skel.strip():
-        return {}
-    line_map: list[int] | None = lmap
-    try:
-        tree = ast.parse(skel, filename=rel)
-    except SyntaxError:
-        try:
-            tree = ast.parse(text, filename=rel)
-            line_map = None
-        except SyntaxError:
-            return {}
-    mod = _path_to_module(rel)
-    found: dict[str, _PySchemaDef] = {}
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        bases = tuple(_call_name(b) for b in node.bases if _call_name(b))
-        is_dc = any(
-            _call_name(d) == "dataclass"
-            or (isinstance(d, ast.Call) and _call_name(d.func) == "dataclass")
-            for d in node.decorator_list
-        )
-        if not is_dc and not bases:
-            continue
-        fields: list[_PySchemaField] = []
-        for stmt in node.body:
-            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                fname = stmt.target.id
-                if fname.startswith("_") or fname in ("model_config", "Config"):
-                    continue
-                ann_str = ast.unparse(stmt.annotation)
-                if ann_str.startswith("ClassVar"):
-                    continue
-                required, default_s = _field_default_info(stmt.value)
-                refs = tuple(_type_names_from_expr(stmt.annotation))
-                fields.append(
-                    _PySchemaField(
-                        name=fname,
-                        type=ann_str,
-                        required=required,
-                        default=default_s,
-                        ref_models=refs,
-                    )
-                )
-        orig_line = (
-            line_map[node.lineno]
-            if line_map is not None and 0 <= node.lineno < len(line_map)
-            else node.lineno
-        )
-        found[node.name] = _PySchemaDef(
-            name=node.name,
-            module=mod,
-            file=rel,
-            line=orig_line,
-            bases=bases,
-            fields=tuple(fields),
-        )
-    return found
-
-
-def _extract_ts_schemas(rel: str, text: str) -> dict[str, _PySchemaDef]:
-    """Parse TypeScript interface/type object shapes for JS/TS schema inspection."""
-    if "interface " not in text and "type " not in text:
-        return {}
-    found: dict[str, _PySchemaDef] = {}
-    for m in _TS_INTERFACE_RE.finditer(text):
-        name = m.group(1)
-        body = m.group(2)
-        line = text[: m.start()].count("\n") + 1
-        fields: list[_PySchemaField] = []
-        for bline in body.splitlines():
-            fm = _TS_FIELD_RE.match(bline)
-            if not fm:
-                continue
-            fname = fm.group(1)
-            opt = bool(fm.group(2))
-            ftype = fm.group(3).strip().rstrip(";,")
-            fields.append(
-                _PySchemaField(
-                    name=fname,
-                    type=ftype,
-                    required=not opt,
-                    default="undefined" if opt else "",
-                    ref_models=(),
-                )
-            )
-        if fields:
-            found[name] = _PySchemaDef(
-                name=name,
-                module="",
-                file=rel,
-                line=line,
-                bases=(),
-                fields=tuple(fields),
-            )
-    return found
-
-
-_SCHEMA_STEPS: Final = 3
-"""So far from a model to its base and nested ones. Files that have nothing to do with it stay unread."""
-
-
-def _build_schema_index(
-    py_sources: Mapping[str, str],
-    js_sources: Mapping[str, str],
-    needed_names: set[str],
-) -> dict[str, list[_PySchemaDef]]:
-    """Index schemas from files that mention any referenced model (or inherit/nest from them)."""
-    index: dict[str, list[_PySchemaDef]] = {}
-    parsed_files: set[str] = set()
-    frontier = set(needed_names)
-    for _ in range(_SCHEMA_STEPS):
-        if not frontier:
-            break
-        next_frontier: set[str] = set()
-        for rel, text in py_sources.items():
-            if rel in parsed_files or "class " not in text:
-                continue
-            if not any(f"class {name}" in text for name in frontier):
-                continue
-            parsed_files.add(rel)
-            for sname, sdef in _extract_python_schemas(rel, text).items():
-                index.setdefault(sname, []).append(sdef)
-                for base in sdef.bases:
-                    if base not in index and base not in (
-                        "BaseModel",
-                        "BaseSettings",
-                        "TypedDict",
-                        "SQLModel",
-                        "object",
-                    ):
-                        next_frontier.add(base)
-                for fld in sdef.fields:
-                    for ref in fld.ref_models:
-                        if ref not in index:
-                            next_frontier.add(ref)
-        for rel, text in js_sources.items():
-            if rel in parsed_files:
-                continue
-            if not any(name in text for name in frontier):
-                continue
-            parsed_files.add(rel)
-            for sname, sdef in _extract_ts_schemas(rel, text).items():
-                index.setdefault(sname, []).append(sdef)
-        frontier = next_frontier - set(index)
-    return index
-
-
-def _pick_schema_def(
-    name: str,
-    route_file: str,
-    index: Mapping[str, list[_PySchemaDef]],
-) -> _PySchemaDef | None:
-    """One in the same file comes first, then one in the same folder."""
-    cands = index.get(name)
-    if not cands:
-        return None
-    if len(cands) == 1:
-        return cands[0]
-    for c in cands:
-        if c.file == route_file:
-            return c
-    route_dir = route_file.rsplit("/", 1)[0] if "/" in route_file else ""
-    for c in cands:
-        if route_dir and c.file.startswith(route_dir + "/"):
-            return c
-    return cands[0]
-
-
-def _resolve_schema_dict(
-    name: str,
-    route_file: str,
-    index: Mapping[str, list[_PySchemaDef]],
-    *,
-    depth: int = 0,
-    max_depth: int = 3,
-    inherit_depth: int = 0,
-    max_inherit_depth: int = 16,
-    visited: frozenset[str] = frozenset(),
-) -> dict[str, Any] | None:
-    """The fields of its bases come first, so that its own take their place."""
-    if (
-        not name
-        or name in visited
-        or depth > max_depth
-        or inherit_depth > max_inherit_depth
-    ):
-        return None
-    sdef = _pick_schema_def(name, route_file, index)
-    if sdef is None:
-        return None
-    next_visited = visited | {name}
-
-    fields_by_name: dict[str, dict[str, Any]] = {}
-    for base in sdef.bases:
-        if base in ("BaseModel", "BaseSettings", "TypedDict", "SQLModel", "object"):
-            continue
-        parent_dict = _resolve_schema_dict(
-            base,
-            sdef.file,
-            index,
-            depth=depth,
-            max_depth=max_depth,
-            inherit_depth=inherit_depth + 1,
-            max_inherit_depth=max_inherit_depth,
-            visited=next_visited,
-        )
-        if parent_dict:
-            for pf in cast(list[dict[str, Any]], parent_dict["fields"]):
-                fields_by_name[str(pf["name"])] = pf
-
-    for fld in sdef.fields:
-        entry: dict[str, Any] = {
-            "name": fld.name,
-            "type": fld.type,
-            "required": fld.required,
-        }
-        if not fld.required and fld.default:
-            entry["default"] = fld.default
-        if depth < max_depth and fld.ref_models:
-            nested: dict[str, Any] = {}
-            for ref in fld.ref_models:
-                if ref in next_visited:
-                    nested[ref] = {"cycle": True}
-                    continue
-                sub = _resolve_schema_dict(
-                    ref,
-                    sdef.file,
-                    index,
-                    depth=depth + 1,
-                    max_depth=max_depth,
-                    visited=next_visited,
-                )
-                if sub is not None:
-                    nested[ref] = sub
-            if nested:
-                entry["nested"] = nested
-        fields_by_name[fld.name] = entry
-
-    return {
-        "name": sdef.name,
-        "file": sdef.file,
-        "line": sdef.line,
-        "fields": list(fields_by_name.values()),
-    }
 
 
 def _select_repos(workspace: Path, repo_rel: str) -> list[tuple[Path, str]]:
@@ -1759,26 +1150,11 @@ def _select_repos(workspace: Path, repo_rel: str) -> list[tuple[Path, str]]:
 
 def load_workspace_source_snapshot(
     workspace: Path,
-    *,
-    repo_rel: str = "",
-    ref: str = "",
-    include_schemas: bool = True,
 ) -> dict[str, tuple[dict[str, str], dict[str, str]]]:
-    """Load Python and JS/TS sources across selected repositories ONCE for shared AST analyses."""
-    ws = workspace.resolve()
-    targets = _select_repos(ws, repo_rel)
-    snapshot: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
-    clean_ref = ref.strip()
-    for repo_path, repo_label in targets:
-        if clean_ref:
-            snapshot[repo_label] = _read_git_ref_sources(
-                repo_path, clean_ref, include_schemas=include_schemas
-            )
-        else:
-            snapshot[repo_label] = _read_working_tree_sources(
-                repo_path, include_schemas=include_schemas
-            )
-    return snapshot
+    return {
+        label: _read_working_tree_sources(repo)
+        for repo, label in _select_repos(workspace.resolve(), "")
+    }
 
 
 def scan_routes(
@@ -1786,106 +1162,36 @@ def scan_routes(
     *,
     repo_rel: str = "",
     ref: str = "",
-    filter_text: str = "",
-    include_schema: bool = False,
     preloaded_sources: dict[str, tuple[dict[str, str], dict[str, str]]] | None = None,
 ) -> dict[str, Any]:
-    """Scan FastAPI/Starlette, Next.js App Router, and Express/Hono routes with optional payload schemas. Schemas are only read
-    for the models that the found routes name."""
     t0 = time.monotonic()
     ws = workspace.resolve()
     targets = _select_repos(ws, repo_rel)
     all_entries: list[RouteEntry] = []
-    repo_sources: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
 
     for repo_path, repo_label in targets:
         if preloaded_sources is not None and repo_label in preloaded_sources:
             py_src, js_src = preloaded_sources[repo_label]
         elif ref.strip():
-            py_src, js_src = _read_git_ref_sources(
-                repo_path, ref.strip(), include_schemas=include_schema
-            )
+            py_src, js_src = _read_git_ref_sources(repo_path, ref.strip())
         else:
-            py_src, js_src = _read_working_tree_sources(
-                repo_path, include_schemas=include_schema
-            )
-        if include_schema:
-            repo_sources[repo_label] = (py_src, js_src)
+            py_src, js_src = _read_working_tree_sources(repo_path)
         if py_src:
             all_entries.extend(_resolve_python_routes(py_src, repo_label))
         if js_src:
             all_entries.extend(_resolve_js_ts_routes(js_src, repo_label))
 
     all_entries.sort(key=lambda e: (e.repo, e.path, e.method, e.file, e.line))
-    total_before_filter = len(all_entries)
-    needle = filter_text.strip().lower()
-    if needle:
-        all_entries = [
-            e
-            for e in all_entries
-            if needle in e.path.lower()
-            or needle in e.handler.lower()
-            or needle in e.file.lower()
-            or needle in e.method.lower()
-        ]
-
-    if include_schema and all_entries:
-        enriched: list[RouteEntry] = []
-        by_repo_needed: dict[str, set[str]] = {}
-        for e in all_entries:
-            bucket = by_repo_needed.setdefault(e.repo, set())
-            if e.request_model:
-                bucket.add(e.request_model)
-            if e.response_model:
-                bucket.add(e.response_model)
-        repo_indexes: dict[str, dict[str, list[_PySchemaDef]]] = {}
-        for rlabel, needed in by_repo_needed.items():
-            if needed and rlabel in repo_sources:
-                py_s, js_s = repo_sources[rlabel]
-                repo_indexes[rlabel] = _build_schema_index(py_s, js_s, needed)
-        for e in all_entries:
-            idx = repo_indexes.get(e.repo, {})
-            req_s = (
-                _resolve_schema_dict(e.request_model, e.file, idx)
-                if e.request_model
-                else None
-            )
-            resp_s = (
-                _resolve_schema_dict(e.response_model, e.file, idx)
-                if e.response_model
-                else None
-            )
-            enriched.append(
-                RouteEntry(
-                    method=e.method,
-                    path=e.path,
-                    handler=e.handler,
-                    params=e.params,
-                    file=e.file,
-                    line=e.line,
-                    repo=e.repo,
-                    framework=e.framework,
-                    mounted=e.mounted,
-                    request_model=e.request_model,
-                    response_model=e.response_model,
-                    request_schema=req_s,
-                    response_schema=resp_s,
-                )
-            )
-        all_entries = enriched
-
     duration_ms = round((time.monotonic() - t0) * 1000.0, 1)
     return {
         "ok": True,
         "workspace": str(ws),
         "repos": [label for _, label in targets],
         "ref": ref.strip() or "working-tree",
-        "filter": filter_text.strip(),
-        "include_schema": include_schema,
-        "total_routes": total_before_filter,
+        "total_routes": len(all_entries),
         "matched_routes": len(all_entries),
         "duration_ms": duration_ms,
-        "routes": [e.to_dict() for e in all_entries],
+        "routes": [asdict(e) for e in all_entries],
     }
 
 
@@ -2169,7 +1475,7 @@ def broken_by(workspace: Path, changed: Mapping[Path, Sequence[str]]) -> list[di
         new = git(repo, "--literal-pathspecs", "ls-files", "-oz", "--", *files)
         texts = ((repo / os.fsdecode(one)).read_text(errors="replace") for one in new.split(b"\0") if one)  # fmt: skip
         if touched or any(re.search(_TOUCHES, text) for text in texts):
-            now = now or load_workspace_source_snapshot(workspace, include_schemas=False)  # fmt: skip
+            now = now or load_workspace_source_snapshot(workspace)
             before[label] = tuple(
                 {path: text for path, text in here.items() if path not in files}
                 | {path: text for path, text in was.items() if path in files}

@@ -1,125 +1,28 @@
-"""Who has a commit: what Git and the store say of it, and no word on whose it is.
-
-Each version that concluded that sent somebody to the wrong place on an ordinary day. So a
-line here is one fact that is written down somewhere: on which branch Git's log says that a
-commit was made, on which it lies, and which item handed it in.
-Those with a time come in that order. Whoever reads them judges.
-
-No line says that something did not happen. Git throws commits away, the store forgets, and
-there are other machines. What may have had the commit too, and nobody can look into any
-more, is named once, in `unread`.
-
-The number of commands and of reads does not depend on how many commits are asked about.
-"""
-
-import json
 import os
-import sqlite3
 import time
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import suppress
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple
 
 from harness_core import (
     damaged_names,
     neighbours,
     own_changes,
     parity,
-    paths,
     radar,
     receipts,
     screen,
     shared,
-    work,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, lines
 
 type Row = dict[str, Any]
-type When = tuple[int, int]
-"""The second in which something was written down, and the number of that entry. Two can have the same second."""
-
 _HEADS: Final = "refs/heads/"
-# Every other state of an item is an open one, also one that a later version adds.
-_CLOSED: Final = {
-    **{"done": "closed", "landed": "closed"},
-    "closed_unverified": "closed unverified",
-}
 _COMMITS: Final = 5
-"""So many commits, and so many facts, are printed of one block."""
-_FACTS: Final = 8
 BLOCKS: Final = 20
-"""So many blocks are printed of which the store says something, and `_SILENT` others."""
-_SILENT: Final = 5
-# By so much the clocks of two machines can differ.
-_CLOCKS: Final = 86_400
-
-
-@dataclass
-class _Item:
-    name: str
-    """Its ticket, or its own ID without one."""
-    state: str
-    ticket: str
-    """What the ticket was last seen as."""
-    began: Mapping[str, Sequence[str]] | None = None
-    """What was checked out at its first start, by repository. Empty where nobody wrote it down."""
-    given: list[tuple[When, Mapping[str, str]]] = field(
-        default_factory=list[tuple[When, Mapping[str, str]]]
-    )
-    """Each hand-in with its commit by repository. No commit, or no repository: nobody knows it."""
-
-
-def _table(said: object) -> Row:
-    return cast(Row, said) if isinstance(said, dict) else {}
-
-
-def _id(said: object) -> str:
-    """The ID of a commit. Empty where an entry holds anything else, or nothing."""
-    return said if isinstance(said, str) and OID.fullmatch(said) else ""
-
-
-def _items(config: paths.HarnessPaths, ws: Path) -> dict[str, _Item]:
-    """All items of this workspace with what they handed in, in two reads for any number.
-
-    Only what an entry says itself counts. An older version wrote down less, and one that is
-    damaged says nothing at all.
-    One that is opened again begins with its own commits.
-    """
-    with work.open_db(config, ws) as db:
-        if db is None:
-            return {}
-        rows = db.execute(
-            "SELECT id, colophon_key, status, remote_status FROM work_items"
-        ).fetchall()
-        history = db.execute(
-            "SELECT work_id, kind, meta_json, created_at, id FROM work_events"
-            " WHERE kind IN ('start', 'submit') ORDER BY id"
-        ).fetchall()
-    items = {
-        wid: _Item(key or wid, _CLOSED.get(status, "open"), ticket)
-        for wid, key, status, ticket in rows
-    }
-    for wid, kind, raw, at, number in history:
-        if not (item := items.get(wid)):
-            continue
-        entry, when = dict[str, Any](), (at, number)
-        with suppress(ValueError):
-            entry = _table(json.loads(raw))
-        if kind == "submit":
-            commits = _table(entry.get("commits"))
-            where = _table(entry.get("trees"))
-            item.given.append((when, {repo: _id(commits.get(repo)) for repo in where}))
-        elif item.began is None:
-            item.began = {
-                repo: [_id(one) for one in cast(list[object], some)]
-                for repo, some in _table(entry.get("heads")).items()
-                if isinstance(some, list)
-            }
-    return items
+_LOCAL_BLOCKS: Final = 5
 
 
 class _Range(NamedTuple):
@@ -216,7 +119,7 @@ class _Git:
         self.broken |= damaged_names.headless(self.folders)
         tips = own_changes.here(repo, {*self.branches.values(), *others})
         self.bit = {tip: 1 << n for n, tip in enumerate(tips)}
-        self.parents, self.times = parity.history(repo, tips)
+        self.parents, _ = parity.history(repo, tips)
         self.has = dict(self.bit)
         for commit, parents in self.parents.items():
             for parent in parents:
@@ -344,46 +247,6 @@ def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
     return made
 
 
-@dataclass
-class _Store:
-    """What the store says of one repository."""
-
-    items: Mapping[str, _Item]
-    given: Mapping[str, Sequence[tuple[When, str]]]
-    began: Mapping[str, Sequence[str]]
-
-    def tips(self) -> set[str]:
-        found = {commit for some in self.given.values() for _, commit in some}
-        return found.union(*self.began.values()) - {""}
-
-    def said(
-        self, git: _Git, bits: int, made: int, unread: dict[str, None]
-    ) -> list[Row]:
-        """What it says of a commit with these bits that was made then: the oldest first, and last what has no time.
-
-        What may have had it too, and nobody can look into any more, goes to `unread`. `again` is when it was handed in once
-        more, if nobody knows whether that still has this commit.
-        """
-        found = list[tuple[When | None, Row]]()
-        for wid, given in self.given.items():
-            item = self.items[wid]
-            for (at, _), commit in given:
-                if commit not in git.bit and at >= made:
-                    why = (
-                        "its commit is not in Git here" if commit else "names no commit"
-                    )
-                    unread[f"a hand-in of {item.name} from {clock(at)} ({why})"] = None
-            if had := [when for when, commit in given if git.holds(commit, bits)]:
-                begun = any(git.holds(head, bits) for head in self.began[wid])
-                last, now = given[-1]
-                row = {"kind": "hand-in", "item": item.name, "state": item.state}
-                row |= {"ticket": item.ticket, "there_at_its_start": begun or None}
-                row |= {"again": None if git.holds(now, bits) else last[0]}
-                found.append((had[0], row))
-        found.sort(key=lambda one: (one[0] is None, one[0] or (0, 0)))
-        return [{"at": when[0] if when else None, **row} for when, row in found]
-
-
 def published(repo: Path) -> str:
     """The published line of this repository, by its short name. Empty where none is known."""
     broken: dict[str, parity.Way] = {}
@@ -396,9 +259,7 @@ def published(repo: Path) -> str:
     return (line or "").removeprefix(_HEADS).removeprefix(parity.REMOTE)
 
 
-def _blocks(
-    git: _Git, store: _Store, asked: Sequence[_Range], unread: dict[str, None]
-) -> Row:
+def _blocks(git: _Git, asked: Sequence[_Range], unread: dict[str, None]) -> Row:
     """What is known of these commits. Those of which the same is known are one block."""
     ranges = [one for one in asked if one.low]
     single = {one.high for one in asked if not one.low}
@@ -431,21 +292,10 @@ def _blocks(
                 "made_on": where,
                 "on": git.on(bits),
                 "under": name,
-                "said": store.said(
-                    git, bits, min(git.times[one] for one in some) - _CLOCKS, unread
-                ),
             }
             for (bits, where, name), some in blocks.items()
         ],
     }
-
-
-def _shut(what: str, at: Path, error: Exception) -> str:
-    why = getattr(error, "sqlite_errorname", "") or type(error).__name__
-    return (
-        f"The {what} of this workspace can't be read ({why}), so what they say is missing"
-        f" here. Run the command again. If it says the same, look at {at}."
-    )
 
 
 def _unanswered(name: str, repo: Path, exc: Exception) -> str:
@@ -453,41 +303,11 @@ def _unanswered(name: str, repo: Path, exc: Exception) -> str:
     return f"{name} ({why}): {parity.unreadable(repo)}"
 
 
-def _store(name: str, items: Mapping[str, _Item]) -> _Store:
-    given = {
-        wid: [
-            (when, said.get(name, ""))
-            for when, said in item.given
-            if name in said or not said
-        ]
-        for wid, item in items.items()
-    }
-    return _Store(
-        items,
-        given,
-        {wid: (one.began or {}).get(name, ()) for wid, one in items.items()},
-    )
-
-
 def listing(
-    config: paths.HarnessPaths,
     ws: Path,
     words: Sequence[str],
-    asks: str = "",
     only: Mapping[str, Collection[str]] | None = None,
 ) -> Row:
-    """What Git and the store say of these commits, by repository.
-
-    A word is a commit, or a range as `git log` takes it. `asks` is the item for which
-    somebody wants to know. Its own lines are marked, so nobody is sent back to it.
-
-    A list for another machine is made with `only`: the repositories that it may hear of, each with the names that are meant
-    for it. Nothing else is looked into, or named. That Git can't read a name is then for the caller to say.
-    A quoted list of commits is one word with a line for each. In a worktree `HEAD` is what is checked out there.
-    What Git says beside its names, such as that a word can be two, is left out. A repository that gives no answer can be the
-    one that has them, so no word is called unknown then. A word that nobody knows can be a branch that Git leaves out without a
-    word.
-    """
     words = [
         one
         for word in words
@@ -498,17 +318,6 @@ def listing(
     repos = {n: repo for n, repo in repos.items() if only is None or n in only}
     typed = {receipts.canonical_repo_key(r, ws): r for r in parity.members(ws)}
     unread, shut = dict[str, None](), list[str]()
-    items = dict[str, _Item]()
-    try:
-        items = _items(config, root)
-        if asks:
-            names = {wid: item.name for wid, item in items.items()}
-            names |= {name: name for name in names.values()}
-            asks = names.get(asks) or names.get(asks.upper(), "")
-            if not asks:
-                raise HarnessError("work_item_not_found")
-    except (sqlite3.Error, OSError) as exc:
-        shut.append(_shut("work items", work.db_path(config, root), exc))
     policy = parity.policy(root)
     found, known = list[Row](), set[str]()
     for name, repo in repos.items():
@@ -522,10 +331,9 @@ def listing(
             if not asked:
                 continue
             known |= {one.word for one in asked}
-            store = _store(name, items)
             ends = {end for one in asked for end in (one.low, one.high) if end}
             setting = parity.line_override(policy, repo.name)
-            git = _Git(repo, setting, ends | store.tips(), meant)
+            git = _Git(repo, setting, ends, meant)
             if git.cut:
                 unread[f"the older history of {name} (a shallow clone)"] = None
             unread |= _left_out(repo, git.broken, meant)
@@ -534,7 +342,7 @@ def listing(
                 for ref, tip in git.branches.items()
                 if tip not in git.bit
             }
-            found.append({"repo": name, **_blocks(git, store, asked, unread)})
+            found.append({"repo": name, **_blocks(git, asked, unread)})
         except (HarnessError, OSError, ValueError) as exc:
             known |= {*words}
             shut.append(_unanswered(name, repo, exc))
@@ -547,7 +355,9 @@ def listing(
             shut.append(_unanswered(name, repo, exc))
         unread |= _left_out(repo, broken, None if only is None else only[name])
     return {
-        **{"repos": found, "asks": asks, "unread": [*unread], "shut": shut},
+        "repos": found,
+        "unread": [*unread],
+        "shut": shut,
         "unknown": unknown,
     }
 
@@ -568,32 +378,6 @@ def clock(at: int) -> str:
     return time.strftime("%d %b %H:%M" if this_year else "%d %b %Y", then)
 
 
-def _sentence(one: Row, asks: str, several: bool) -> str:
-    """One fact of the store in words."""
-    who = ", which asks" if one["item"] == asks != "" else ""
-    it, were = ("them", "They were") if several else ("it", "It was")
-    item, state = screen.line(one["item"]), screen.line(one["state"])
-    said = f"{item}{who}{',' * bool(who)} handed {it} in, {state}"
-    seen = one["ticket"] and screen.line(one["ticket"])
-    said += f", ticket last seen as '{seen}'." if seen else "."
-    if one["there_at_its_start"]:
-        said += f" {were} already there when {item} started."
-    if one["again"] is not None:
-        since = clock(one["again"])
-        said += f" Its last hand-in, from {since}, is not known to have {it}."
-    return said
-
-
-def _after(one: Row) -> bool:
-    """Whether it is about an item that was started on top of the commit."""
-    return one["kind"] == "hand-in" and bool(one["there_at_its_start"])
-
-
-def _others(block: Row, asks: str) -> list[Row]:
-    """What the store says of anybody but the item that asks."""
-    return [one for one in block["said"] if not asks or one["item"] != asks]
-
-
 def _sent(one: Row) -> str:
     """One name at the shared place in words: from whom the commit has come, and which thread works there."""
     what = {shared.HEADS: "branch", shared.OPEN: "open work of the folder"}
@@ -611,12 +395,7 @@ def _sent(one: Row) -> str:
     return f"{said}."
 
 
-def block_lines(
-    block: Row, asks: str, *, alone: bool, more_below: bool = False
-) -> list[str]:
-    """Commits of which the same is known. `alone`: the shared place was not asked. `more_below`: it says more of them. Of a
-    name at the shared place the line below says more, so it isn't named twice. On an unpublished root every later item has what
-    is below. Those are left out first, the newest of them before the others."""
+def block_lines(block: Row, *, alone: bool, more_below: bool = False) -> list[str]:
     some, made, on = block["commits"], block["made_on"], block["on"]
     name = block["under"]
     it = "them" if len(some) > 1 else "it"
@@ -631,20 +410,11 @@ def block_lines(
     where += [f"Git has {it} under {_name(name)}."] * bool(name and not told)
     if where:
         out.append(f"    {' '.join(where)}")
-    said, over = block["said"], max(0, len(block["said"]) - _FACTS)
-    last = sorted(range(len(said)), key=lambda n: (not _after(said[n]), -n))[:over]
-    for n, one in enumerate(said):
-        if n not in last:
-            when = "time not stored" if one["at"] is None else clock(one["at"])
-            fact = _sentence(one, asks, len(some) > 1)
-            out.append(f"    {when:<15}  {fact}")
-    if over:
-        out.append(f"    and {over} more from the store. `--json` has them all.")
     sent = block.get("sent", ())
     out += [f"    {_sent(one)}" for one in sent]
     if more := block.get("more_sent"):
         out.append(f"    And {more} more names there that have it.")
-    if not sent and not more_below and not _others(block, asks):
+    if not sent and not more_below:
         where = "the branches and " if on else "that name and " if name else ""
         more = ", and run this on the other machines" if alone else ""
         out.append(
@@ -656,7 +426,7 @@ def block_lines(
 def lines_of(found: Row) -> list[str]:
     """The list for whoever reads it in a terminal. What it leaves out, it counts. If the shared place was asked too, it has the
     commits of all machines, and nobody is sent to the others."""
-    out, left = list[str](), [0, 0]
+    out, left = list[str](), 0
     there: Row | None = found.get("there")
     alone = not there or not there["name"] or bool(there["why"])
     told = {
@@ -668,21 +438,14 @@ def lines_of(found: Row) -> list[str]:
     for repo in found["repos"]:
         if len(found["repos"]) > 1:
             out.append(f"{screen.name(repo['repo'])}:")
-        asks = found["asks"]
-        said = [one for one in repo["blocks"] if _others(one, asks)]
-        rest = [one for one in repo["blocks"] if not _others(one, asks)]
-        for block in (*said[:BLOCKS], *rest[:_SILENT]):
+        for block in repo["blocks"][:_LOCAL_BLOCKS]:
             below = told.issuperset(one["commit"] for one in block["commits"])
-            out += block_lines(block, asks, alone=alone, more_below=below)
+            out += block_lines(block, alone=alone, more_below=below)
         if repo["empty"]:
             out.append(f"There is no commit in {_named(repo['empty'])}.")
-        for n, some in enumerate((said[BLOCKS:], rest[_SILENT:])):
-            left[n] += sum(len(one["commits"]) for one in some)
-    if any(left):
-        out.append(
-            f"Commits left out here: {left[0]} of which the store says more, and {left[1]}"
-            " others. `--json` has them all."
-        )
+        left += sum(len(one["commits"]) for one in repo["blocks"][_LOCAL_BLOCKS:])
+    if left:
+        out.append(f"Commits left out here: {left}. `--json` has them all.")
     if found["unread"]:
         out.append(
             f"Nobody can look into this, so something can be missing above: {screen.few(found['unread'])}."
