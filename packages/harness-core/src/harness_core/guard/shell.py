@@ -381,20 +381,29 @@ def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
 
 def named_files(text: str, reads: list[str], writes: list[str]) -> None:
     commands, _ = _scan(text, outputs=writes)
+    loop: list[str] = []
     for words, operator in commands:
         args, _ = _unwrap(words, None, locate=False)
         if not args:
             continue
         tool = os.path.basename(args[0])
-        if tool in ("bash", "sh", "dash", "zsh", "ksh"):
+        if tool == "for" and args[2:3] == ["in"]:
+            loop = args
+        elif tool == "done":
+            loop = []
+        elif tool in ("bash", "sh", "dash", "zsh", "ksh"):
             if script := _script(args):
                 named_files(script, reads, writes)
         elif tool == "tee":
             writes.extend(args[1:])
         elif tool == "sed" and any(a.startswith("-i") for a in args[1:]):
             writes.extend(args[2:])
-        elif tool in ("cat", "sed", "less", "bat") and operator != "|" and not writes:
-            reads.extend(args[1:])
+        elif tool in ("cat", "sed") and operator != "|" and not writes:
+            if loop and args == ["cat", "$" + loop[1]]:
+                reads.extend(loop[3:])
+                loop = []
+            else:
+                reads.extend(args[1:])
 
 
 def literal_commands(text: str) -> list[list[str]]:
