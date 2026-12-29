@@ -513,8 +513,10 @@ def _current_git_context(workspace: Path) -> tuple[str, str]:
     repos = radar.discover_repos(workspace)
     if not repos:
         return "", ""
-    st = radar.git_repo_status(repos[0], workspace)
-    return st.name, st.branch
+    with suppress(HarnessError):
+        st = radar.git_repo_status(repos[0], workspace)
+        return st.name, st.branch
+    return repos[0].name, "unknown"
 
 
 # An assignee is personal data: it is stored and sent, and every view of the store shows this instead.
