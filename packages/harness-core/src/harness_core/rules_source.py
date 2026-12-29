@@ -306,10 +306,7 @@ def _read(file: Path) -> Source | None:
         stamp, raw = now, host.read(file)
     if raw is None:
         return None
-    try:
-        one = read(raw.decode())
-    except UnicodeDecodeError as exc:
-        raise Wrong(f"{file.name} is not UTF-8") from exc
+    one = read(raw.decode())
     _loaded = file, stamp, one
     return one
 
@@ -349,8 +346,6 @@ def lines_of(text: str, note: Mapping[str, str]) -> list[str]:
         one = re.sub(r"\s+", " ", one).strip()
         return re.sub(r"\s\|\s", " / ", one).replace("-->", "->").replace("<!--", "<-")
 
-    if WHEN in note and not note[WHEN]:
-        raise Wrong(f"{WHEN} needs an event")
     said = " | ".join(f"{word}: {safe(note[word])}" for word in WORDS if note.get(word))
     text = _NOTE.sub("", text).strip()
     return [*(text if text.startswith("- ") else f"- {text}").split("\n"), f"  <!-- {said} -->"]
