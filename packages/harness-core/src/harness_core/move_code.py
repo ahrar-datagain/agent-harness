@@ -131,7 +131,8 @@ def _store_proof(
 
 
 def entry(folder: Path, record: Mapping[str, Any]) -> Source | None:
-    """Only a link-free container can be explored without first proving a Git registration."""
+    """Only a link-free container can be explored without first proving a Git registration. A link, also one earlier in the
+    name, only the proof for a move can let in."""
     name = record.get("folder", str(folder))
     if not isinstance(name, str) or str(folder) != name.rstrip("/"):
         raise No(_CHANGED)
@@ -140,7 +141,6 @@ def entry(folder: Path, record: Mapping[str, Any]) -> Source | None:
     try:
         parity.checked_path(folder)
     except parity.UnsafeCheckout:
-        # Only the moving proof can admit a link, including one earlier in the name.
         return _source(folder)
     return _source(folder) if os.path.lexists(folder / ".git") else None
 
@@ -148,7 +148,8 @@ def entry(folder: Path, record: Mapping[str, Any]) -> Source | None:
 def check(
     record: Mapping[str, Any], *, folder: Path | None = None
 ) -> hidden_files.IndexStamp | None:
-    """Keep the first registration, even if another checkout stands on exactly the same commit."""
+    """Keep the first registration, even if another checkout stands on exactly the same commit. An old record proves only a real
+    folder whose registration is older than the request."""
     if record.get("kind") == "many" and "checkout" not in record:
         return None
     try:
@@ -176,7 +177,6 @@ def check(
             ):
                 raise No(_CHANGED)
         else:
-            # Old records can prove only a physical path whose registration predates the request.
             old = record["old"][-1]
             evidence = (
                 at / ".git",
@@ -310,7 +310,9 @@ def _source(repo: Path, before: hidden_files.IndexStamp | None = None) -> Source
 
 
 def describe(repo: Path, kind: str, *, source: Source | None = None) -> dict[str, Any]:
-    """Where a repository stands and all that is open in it, as commits. Nothing in the checkout changes."""
+    """Where a repository stands and all that is open in it, as commits. Nothing in the checkout changes. If somebody writes
+    with Git meanwhile, the scan itself can fail before the next check, so then that is checked first. T3 takes the open work of
+    a single repository along itself. What can't go along is asked for both."""
     before, home = source or _source(repo)
     if source:
         unchanged(repo, before)
@@ -336,11 +338,9 @@ def describe(repo: Path, kind: str, *, source: Source | None = None) -> dict[str
     try:
         found = _open_work(repo, commit, before)
     except No:
-        # A concurrent Git write can make the scan itself fail before the next check.
         if kind == "one":
             unchanged(repo, before, commit=commit)
         raise
-    # T3 takes the open work of a single repository along itself. What can't go along is asked for both.
     return row | (found if kind == "many" else {})
 
 
@@ -349,8 +349,7 @@ def _index(repo: Path) -> hidden_files.IndexStamp:
         before = hidden_files.index_stamp(repo, moving=True)
         if before.folder == before.root / ".git":
             return before
-        # Reftable leaves a dummy HEAD file in place even on a detach and reattach.
-        # The slot's table list changes with its refs. Keep this in the HEAD key only.
+        # With reftable HEAD is a dummy that stays as it is, so the slot's list of tables counts in its place: https://git-scm.com/docs/reftable
         tables = before.folder / "reftable" / "tables.list"
         try:
             info = parity.checked_path(
@@ -375,6 +374,8 @@ def _index(repo: Path) -> hidden_files.IndexStamp:
 def _open_work(
     repo: Path, commit: str, before: hidden_files.IndexStamp | None = None
 ) -> dict[str, str]:
+    """Git loses the warnings of a submodule's submodule, so each checkout is asked itself. A repository without a commit is
+    passed over by Git without a word, and any other one ends with a slash in this list."""
     before = before or _source(repo)[0]
     repo = before.root
 
@@ -387,7 +388,6 @@ def _open_work(
 
     if run_git(repo, "ls-files", "--unmerged", scan=True):
         raise No(f"{repo.name} has conflicts that nobody has resolved yet.")
-    # A Git run in the parent loses warnings from a grandchild. Check each checkout directly.
     parts: list[Path] = []
     pending = [repo]
     while pending:
@@ -410,7 +410,6 @@ def _open_work(
             raise No(
                 f"{repo.name}: a submodule has work that would stay behind. Save it there first."
             )
-    # A repository without a commit is passed over by Git without a word. Any other shows as one below.
     lies = run_git(repo, "ls-files", "--others", "--exclude-standard", "-z", scan=True)
     if inner := [one for one in lies.split("\0") if one.endswith("/")]:
         raise No(
@@ -614,6 +613,8 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
 
     `own` is what the names of this thread's work have in them. A project can have a thousand names of other work, and
     those stay where they are for everybody.
+    Nothing is said of snapshots of open work and what somebody has fetched (`refs/harness/`), of what other machines have sent
+    (`refs/shared/`, docs/commits.md), and of what an earlier move has brought for some thread.
     """
     repo, name = Path(row["path"]), row["name"]
     names = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
@@ -624,10 +625,10 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
         "refs/tags/",
         "refs/stash",
         "refs/t3",
-        "refs/harness/",  # Snapshots of open work, and what somebody has fetched.
-        "refs/shared/",  # What other machines have sent (docs/commits.md).
+        "refs/harness/",
+        "refs/shared/",
         AREA,
-        KEPT,  # Brought for some thread by an earlier move.
+        KEPT,
     )
     odd = {ref: one for one, ref in refs if not ref.startswith(common)}
     goes = [row["commit"], row["open"], row["staged"], *row["named"]]
@@ -680,9 +681,9 @@ def pack(
 
     Commits that only the conversation or the notes name go along too, if no branch or name over there reaches them. That
     the commit itself lies there says nothing: without a name Git clears it away one day.
+    Here Git needs only the shared objects and names. So it is never asked through a checkout that somebody could replace
+    between the making and the end of the names.
     """
-    # These commands use only shared objects and refs. Never rediscover their store
-    # through a checkout that could be replaced between making and dropping the refs.
     repo = checkout.folder.parent.parent if checkout else Path(row["path"])
     store = parity.checked_path(repo).lstat() if checkout else None
     if checkout:
@@ -754,14 +755,14 @@ class Again(No):
 
 
 def freeze(row: Mapping[str, Any]) -> None:
-    """The open work becomes what HEAD says, on no branch. T3 then sees a repository without open work."""
+    """The open work becomes what HEAD says, on no branch. T3 then sees a repository without open work. The copy of the index
+    knows every file as it lies there, so that Git need not read them all again."""
     if row["open"] == row["commit"]:
         return
     repo = Path(row["path"])
     index = _git_folder(repo) / "index"
     kept, fresh = index.with_name(_KEPT_INDEX), index.with_name(f"{_KEPT_INDEX}.new")
     try:
-        # An index that knows every file as it lies there, so that Git need not read them all again.
         shutil.copy2(index, fresh)
         env = {"GIT_INDEX_FILE": str(fresh)}
         run_git(repo, "add", "--all", env=env, scan=True)
@@ -781,6 +782,8 @@ def thaw(row: Mapping[str, Any], *, release: bool) -> str:
     """As it was before. With `release` the folder also lets go of its branch, so that the thread can come back to it.
 
     Returns a sentence if somebody has worked here in the meantime. Then their state is left alone.
+    HEAD goes first. As long as the kept index lies there, whoever comes next sees that there is more to do. Only the index that
+    `freeze` made gives way: any other is the first one still, or somebody has staged since.
     """
     repo = Path(row["path"])
     if not is_repo(repo):
@@ -789,11 +792,9 @@ def thaw(row: Mapping[str, Any], *, release: bool) -> str:
     head = run_git(repo, "rev-parse", "HEAD")
     if kept.exists():
         branch = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False)
-        # HEAD goes first. As long as the kept index lies there, whoever comes next sees that there is more to do.
         if head == row["open"] and not branch:
             _back(repo, row)
             head = row["commit"]
-        # Only the index that `freeze` made gives way. Any other is the first one still, or somebody staged since.
         made = run_git(repo, "rev-parse", f"{row['open']}^{{tree}}")
         if head == row["commit"] and run_git(repo, "write-tree", check=False) == made:
             os.replace(kept, kept.with_name("index"))
@@ -822,7 +823,9 @@ def _missing(path: Path) -> bool:
 
 
 def _removed(record: Mapping[str, Any]) -> bool:
-    """A missing folder alone may still have a slot, or the whole project may have moved."""
+    """A missing folder alone may still have a slot, or the whole project may have moved. The end of the last slot changes the
+    times of the store, and `worktrees` goes with it. A store that was made anew can have the same inode, but not a `config`
+    from before the move."""
     if "source_store" not in record or record.get("kind") != "one":
         return False
     (row,) = record["repos"]
@@ -841,8 +844,6 @@ def _removed(record: Mapping[str, Any]) -> bool:
     name, inode = record["source_slot"]
     with directory(store) as fd:
         info = os.fstat(fd)
-        # Removing the last slot changes the store's timestamps. Recreating
-        # the entire store can reuse its inode, but not its pre-move config.
         config = os.stat("config", dir_fd=fd, follow_symlinks=False)
         if not stat.S_ISREG(config.st_mode) or config.st_ctime > record["at"]:
             return False
@@ -850,7 +851,6 @@ def _removed(record: Mapping[str, Any]) -> bool:
             record, at, root, project, (info.st_dev, info.st_ino)
         ):
             return False
-        # Git removes the worktrees directory too if this was its last linked checkout.
         count = 0
         if not _missing(store / "worktrees"):
             with os.scandir(store / "worktrees") as entries:
@@ -966,12 +966,12 @@ def _table_release(repo: Path, record: Mapping[str, Any], current: str) -> bool:
 
 
 def _git_directory(fd: int, expected: tuple[int, ...], name: Path) -> Path:
-    """Git makes a relative lock path absolute, even when aborting. Keep that path on the opened directory."""
+    """Git makes a relative lock path absolute, even when aborting. Keep that path on the opened directory. A Mac's Git can't
+    take a lock below an open directory, neither by /dev/fd nor by volume and file ID. It gets the name there, and the checkout
+    is verified once more while Git holds its locks."""
     held = os.fstat(fd)
     if (held.st_dev, held.st_ino) != expected:
         raise No(_CHANGED)
-    # A Mac's Git can't take a lock below an open directory, neither by /dev/fd nor by volume and file ID.
-    # It gets the name there, and the checkout is verified once more while Git holds its locks.
     path = name if sys.platform == "darwin" else Path(f"/dev/fd/{fd}")
     try:
         if not os.path.samestat(os.stat(f"{path}/."), held):
@@ -986,7 +986,9 @@ def _git_directory(fd: int, expected: tuple[int, ...], name: Path) -> Path:
 def _table_view(
     stack: ExitStack, before: hidden_files.IndexStamp
 ) -> tuple[Path, Path, tuple[int, int]]:
-    """Git resolves the common directory before appending 'reftable'. Bind that last component too."""
+    """Git resolves the common directory before appending 'reftable'. Bind that last component too. Nothing is made but these
+    two links and Git's fixed placeholders. Each goes by its name, the last one first, and nobody ever goes down into either
+    folder of tables."""
     repo = before.folder
     store = stack.enter_context(directory(repo.parent.parent / "reftable"))
     slot = stack.enter_context(directory(repo / "reftable"))
@@ -994,8 +996,6 @@ def _table_view(
     shared = _git_directory(store, head[-4:-2], repo.parent.parent / "reftable")
     local = _git_directory(slot, head[-2:], repo / "reftable")
 
-    # Only these two links and Git's fixed placeholders. Remove each by name,
-    # in reverse order, without ever descending into either table directory.
     base = Path(tempfile.mkdtemp(prefix="harness-move-"))
     stack.callback(base.rmdir)
     here = base / "slot"
@@ -1036,7 +1036,11 @@ def let_go(
     checked: tuple[Path, hidden_files.IndexStamp, dict[str, Any]] | None = None,
     remember: Callable[[], None] | None = None,
 ) -> None:
-    """The folder stays on its commit, and its branch is free to move forward when the thread comes back."""
+    """The folder stays on its commit, and its branch is free to move forward when the thread comes back. Git refuses to check
+    what HEAD points to in the same transaction, so that is held from the common store while Git works in the slot. The identity
+    of `before` ends with the store, its worktrees, the slot and HEAD. With reftable the prepared list is empty, and Git can put
+    it together under a second name. So a mark without a meaning goes along, but only if Git has a log of HEAD already. Once Git
+    has confirmed both, that is kept, also without a log."""
     if checked:
         unchanged(checked[0], checked[1])
         repo = checked[1].folder
@@ -1078,8 +1082,6 @@ def let_go(
     if remember is None:
         raise _Unconfirmed("the release cannot be recorded locally")
 
-    # The prepared table list is empty and Git can compact it under a second
-    # name during commit. Leave an opaque marker only if Git already logs HEAD.
     marker = secrets.token_hex(32) if table else ""
     logging = _logging(repo) if table else ""
 
@@ -1096,8 +1098,8 @@ def let_go(
         return tuple(held)
 
     def prepared() -> None:
-        # Upgrade older records only after checking their original evidence. A
-        # crash after commit must leave the proof in the local move record.
+        """An older record is brought up to date only after its first proof was checked. If this breaks off after the commit,
+        the proof has to be in the record on this machine."""
         lock = repo / "HEAD.lock"
         record["checkout"] = registration(at, before)
         record["source_head"] = original
@@ -1118,14 +1120,11 @@ def let_go(
             raise No(_CHANGED)
         same()
 
-    # Git refuses verification of HEAD's referent in the same transaction.
-    # Hold its exact value from the common store while Git works in the slot.
     with (
         directory(repo.parent.parent) as shared,
         directory(repo) as slot,
         ExitStack() as stack,
     ):
-        # The final keys in the moving stamp are store, worktrees, slot, HEAD.
         store = _git_directory(shared, before.identity[-4], repo.parent.parent)
         here = _git_directory(slot, before.identity[-2], repo)
         verify = store
@@ -1155,7 +1154,6 @@ def let_go(
             common=store,
         )
     if table:
-        # Git acknowledged both commits. Keep this result even with reflogs off.
         after = check(record)
         if (
             after is None

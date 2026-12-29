@@ -64,8 +64,8 @@ class Merged(NamedTuple):
     content: str
     clean: bool
     clashes: list[tuple[str, str]]
-    # Whether the first side had some of what the other one has done already, so that it is no change any more.
     had: bool = False
+    """If the first side had some of what the other one has done already, so that it is no change any more."""
 
 
 class Merger:
@@ -111,7 +111,8 @@ class Merger:
     def merge(
         self, asked: Sequence[Three], *more: str, had: bool = False
     ) -> list[Merged]:
-        """All at once: each file has the number of its question as its name. With `had` it is also asked for that."""
+        """All at once: each file has the number of its question as its name. With `had` it is also asked for that. That is so
+        if the merge changes another number of lines in the first side than the other one has changed."""
         if not asked:
             return []
         names = [
@@ -136,7 +137,6 @@ class Merger:
         clashes = self._where(tree, one, other) if any(stuck) else {}
         less = set[str]()
         if had:
-            # What the other side has done, before and after.
             much = self._much(trees[0], trees[2]) - self._much(trees[1], tree)
             less = {name for name, _ in much}
         return [
@@ -165,14 +165,13 @@ class Merger:
     def _where(
         self, tree: str, one: str, other: str
     ) -> dict[str, list[tuple[str, str]]]:
-        """Git names the function as it does in the head of a hunk. A file that it cannot merge by lines has no marks."""
+        """Git names the function as it does in the head of a hunk. A file that it cannot merge by lines has no marks. In a file
+        that is no text there is nothing to be found either."""
         begins, ends = f"<<<<<<< {one}", f">>>>>>> {other}"
         asked = ("grep", "-z", "-n", "-p", "-I", "-e", f"^{begins}", "-e", f"^{ends}")
         found: dict[str, list[tuple[str, str]]] = defaultdict(list)
         last, first = "", ""
-        # Of each file its lines in turn: a function, and then the marks in it.
         file = ""
-        # Of a file that is no text there is nothing to be found.
         said = self.ask(*asked, *self._commits([tree]), missing=True)
         for row in said.split("\n"):
             if row.count("\0") < 2:
@@ -206,13 +205,13 @@ class History:
     those of all that is below it."""
 
     def __init__(self, repo: Path, heads: Collection[str]) -> None:
+        """The parents come first. One that does not is one too many, and what is below it does not matter."""
         self.parents: dict[str, list[str]] = {}
         self.bit: dict[str, int] = {}
         self.has: dict[str, int] = {}
         asked = "--topo-order", "--reverse", "--parents", f"--max-count={COMMITS}"
         rows = own_changes.ask(repo, "rev-list", *asked, *sorted(set(heads)))
         for one, *of in map(str.split, rows.splitlines()):
-            # The parents come first. One that does not is one too many, and what is below it does not matter.
             for parent in of:
                 self._add(parent, [])
             self._add(one, of)
@@ -352,7 +351,7 @@ def _merges(
 
     @lru_cache(None)
     def made(at: str, other: str) -> frozenset[str]:
-        # What the other one has as well is taken over by both, whoever made it.
+        """What the other one has as well is taken over by both, whoever made it."""
         has = history.has[heads[other]]
         return frozenset(
             one
@@ -376,13 +375,13 @@ def _merges(
     )
 
     def began(at: str, file: _File) -> tuple[str, bool]:
-        """The content with which a side began, and whether all that it has done to the file came after it."""
+        """The content with which a side began, and whether all that it has done to the file came after it. If others have not
+        changed the file in between, its own work goes on below."""
         some, whole = steps.get((at, file), ([], False))
         if not some:
             return "", False
         (_, last), *more = some
         for top, below in more:
-            # If others have not changed the file in between, its own work goes on below.
             if not (now := known.get((last, file[2]))) or now != known.get(
                 (top, file[2])
             ):
@@ -396,7 +395,6 @@ def _merges(
             (there[path] or known.get((heads[at], path), "")) if path in there else ""
         )
 
-    # Each file as the one side began with it, and as the other one did.
     both: dict[_File, tuple[Three, Three]] = {}
     doubt = set[_File]()
     for file in files_:
@@ -418,7 +416,9 @@ def _compared(
 ) -> Iterable[tuple[_File, set[str] | None]]:
     """Where the two began with the same content, Git merges what each has made of it. Otherwise it first carries what the
     one has done over to what the other one began with, and the other way round. What stands right beside a change that was
-    taken over is left out then: nobody can tell whose clash it would be. Where there is `doubt` Git is not said to merge."""
+    taken over is left out then: nobody can tell whose clash it would be. Where there is `doubt` Git is not said to merge. What
+    a side did can be there already, from others. If that is so of both, a clash between the two is seen in neither
+    direction."""
     questions = {(file, 0): a for file, (a, b) in began.items() if a.base == b.base}
     carried = {
         (file, n): (
@@ -430,8 +430,6 @@ def _compared(
         if a.base != b.base
         for n in (0, 1)
     }
-    # What a side did can be there already, from others. If that is so of both, a clash between the two is seen in neither
-    # direction.
     had: dict[_File, int] = defaultdict(int)
     left = carried
     for how in ((), ("-X", "ours")):
@@ -494,7 +492,8 @@ def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
     it would be without Git. What was never answered comes first, and what is too much comes back.
 
     Only the one process that looks here asks, so no answer comes after a later one. What came back has waited for its
-    turn, and an answer counts from `now`."""
+    turn, and an answer counts from `now`. Where many files have changed at once, nobody knows yet whether what lies there will
+    stay, so that is not asked."""
     here, compared, asks = asked
     now = compared if now is None else now
     if not asks:
@@ -512,7 +511,6 @@ def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
         for checkout, made in repo["own"].items()
     }
     known = Here(folders, kept.get("ids", {}), own)
-    # Where many files have changed at once, nobody knows yet whether what lies there will stay.
     many = {one for folder in folders.values() for one in folder.get("many", ())}
     asks = [
         ask

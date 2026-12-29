@@ -47,8 +47,8 @@ FOLDERS: Final = ("alembic/versions", "migrations/versions")
 FRESH_S: Final = 180
 LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
-# First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
 _ORDER: Final = "held ring clash alike numbers function far out parent older again table unseen".split()
+"""First what goes wrong when branches are joined, then old copies, then what is only good to know."""
 MOVED: Final = "_moved"
 """As `radar.MOVED`, which a turn loads only where it is needed."""
 
@@ -67,15 +67,15 @@ def store(state: Path, git: Path) -> Path:
 def writing(
     state: Path, at: Path, wait: float = 5, also: str = ""
 ) -> Generator[sqlite3.Connection]:
-    """`also` are the tables of another list that is kept in the same way. Whoever reads finds all of them or none."""
+    """`also` are the tables of another list that is kept in the same way. Whoever reads finds all of them or none. Mostly all
+    tables are there. One that an update adds is made under the lock that every writer takes here, by whoever gets it first, and
+    nobody waits twice."""
     files.ensure_private_dir(at.parent, base=state)
     with files.connection(at, wait, write=True) as db:
         files.share_sqlite(db)
-        # Both lists can be read again, so nobody waits for the disk. They stay whole all the same.
+        # Both lists can be read again, so nobody waits for the disk: https://www.sqlite.org/pragma.html#pragma_synchronous
         db.execute("PRAGMA synchronous=NORMAL")
         at.chmod(0o600)
-        # Mostly all tables are there. One that an update adds is made under the lock that every writer takes here, by
-        # whoever gets it first, and nobody waits twice.
         names = json.dumps(re.findall(r"IF NOT EXISTS (\w+)", tables := _DDL + also))
         lacks = "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT name FROM sqlite_schema)"
         missing = db.execute(lacks, (names,)).fetchall()
@@ -197,11 +197,11 @@ def suggestion(m: Row, numbers: Collection[str], proposed: str = "") -> str:
 
 
 def _next(m: Row) -> str:
+    """A machine that keeps the list is not the person who gives numbers. A thread ID is no name either."""
     if not m["rules"]["placeholder"] or m["unsure"]:
         return f"next free {m['next']}"
     if not m["next"].startswith("use placeholder "):
         return m["next"]
-    # A machine that keeps the list is not the person who gives numbers. A thread ID is no name either.
     names = {s["given_by"] for s in m["reserved"] if s["given_by"] and not s["now"]}
     by = next(iter(names)) if len(names) == 1 else ""
     if not by or re.fullmatch(r"\S+:\S+", by):
@@ -232,7 +232,8 @@ def highest(rules: Row, top: int, numbers: Iterable[str]) -> int:
 def free(m: Row, numbers: Collection[str]) -> str:
     """The first number above all that were ever seen, or words that say why nobody can tell.
 
-    A placeholder does not count, and is never given out either. What is far above the line does not count either."""
+    A placeholder does not count, and is never given out either. What is far above the line does not count either. That far
+    above begins another group: placeholders that no setting names."""
     if m["unsure"]:
         return f"not clear, {m['unsure'][0]}"
     if there := m.get("giver"):
@@ -241,7 +242,6 @@ def free(m: Row, numbers: Collection[str]) -> str:
     ever = {0, *(int(n) for n in numbers if not is_placeholder(rules, n))}
     high = highest(rules, m["top"], numbers)
     for a, b in pairwise(() if rules["set"] else sorted(ever)):
-        # Far above the line begins another group: placeholders that no setting names.
         if 0 < m["top"] <= a and b > reach(a):
             return f"not clear, {a + 1} or {high + 1}, set `[migrations]`"
     found = str(high + 1).zfill(rules["width"])
@@ -358,11 +358,11 @@ def ends(rows: Iterable[Row]) -> list[str]:
 
 
 def ring(rows: Iterable[Row]) -> list[str]:
-    """Numbers that follow each other round and round, so that none of them can run."""
+    """Numbers that follow each other round and round, so that none of them can run. Whoever follows nobody here is in no ring,
+    and neither is whoever nobody follows."""
     up: dict[str, set[str]] = defaultdict(set)
     for row in rows:
         up[row["number"]] |= {*row["parents"]}
-    # Whoever follows nobody here is in no ring, and neither is whoever nobody follows.
     down: dict[str, set[str]] = defaultdict(set)
     for n, parents in up.items():
         parents.intersection_update([p for p in parents if p in up])
@@ -385,9 +385,9 @@ def ring(rows: Iterable[Row]) -> list[str]:
 
 
 def own_ends(m: Row, place: str) -> list[str]:
-    """What a new migration on this branch has to follow. More than one means that nobody can tell."""
+    """What a new migration on this branch has to follow. More than one means that nobody can tell. An older map lacks the full
+    count, and the open migrations alone can't prove a split."""
     if place in m["places"]:
-        # Older maps lack the full count. The open migrations alone cannot prove a split.
         return list(m["places"][place].get("heads", ()))
     return ends(r for r in m["migrations"] if not r["places"])
 
@@ -445,7 +445,7 @@ def _follows(near: list[Row], rows: list[Row]) -> Callable[[Row], bool]:
     unique = {r["number"] for r in near} - shared.keys()
 
     def follows(row: Row) -> bool:
-        # Two can have one number. Then only a branch that has mine as well follows mine.
+        """Two can have one number. Then only a branch that has mine as well follows mine."""
         if "after" in row:
             return not indices.isdisjoint(row["after"])
         return any(
@@ -491,7 +491,8 @@ def _involved(w: Row, mine: set[str]) -> bool:
 
 
 def _hints(m: Row, me: Collection[str] | None = None) -> Row:
-    """Filter before sorting or taking two, even on the first turn with an older map. Status keeps the whole part."""
+    """Filter before sorting or taking two, even on the first turn with an older map. Status keeps the whole part. The giver and
+    the holder still hear of their reservation, even where the file belongs to somebody else."""
     place = next(iter(m["places"]), "")
     mine = {r["number"] for r in _mine(m, me)}
     inherited = m.get("inherited", 0)
@@ -503,7 +504,6 @@ def _hints(m: Row, me: Collection[str] | None = None) -> Row:
             warnings.append(w)
             continue
         if "slot" in w:
-            # The giver and holder still hear of their reservation, even where the file belongs to somebody else.
             warnings.append(w | {"places": [], "red": False})
         inherited += place in w["places"]
     return m | {"warnings": warnings, "inherited": inherited}
@@ -850,7 +850,8 @@ def _note(
 ) -> tuple[bool, bool]:
     """Whether this turn can show the new warnings and whether it should start the reader.
 
-    Two hooks can read the same old mark. Check it again under the write lock before claiming the warnings."""
+    Two hooks can read the same old mark. Check it again under the write lock before claiming the warnings. A busy store leaves
+    the warning for the next turn. A broken one needs a new map."""
     import sqlite3
 
     keep = "INSERT INTO kept(name, at, said) VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3"
@@ -864,7 +865,6 @@ def _note(
                 gap and db.execute(first, ("asked", now, "{}", gap)).rowcount
             )
     except sqlite3.DatabaseError as exc:
-        # A busy store leaves the warning for the next turn. A broken one needs a new map.
         return False, not isinstance(exc, sqlite3.OperationalError)
 
 
@@ -878,7 +878,8 @@ def _changed_since(m: Row) -> bool:
 def _told(
     state: Path, at: Path, git: Path, who: str = ""
 ) -> tuple[list[Row] | None, Row]:
-    """What is kept for one checkout, and what this agent has read of it. None where nobody has read a map."""
+    """What is kept for one checkout, and what this agent has read of it. None where nobody has read a map. If the store is
+    broken or busy, the next reading brings it."""
     import sqlite3
 
     mine = f"at:{at.resolve()}"
@@ -895,7 +896,6 @@ def _told(
             m["reserved"] = found["reserved"][m["folder"]]
         return parts, found.get(who, {})
     except sqlite3.Error, OSError, ValueError, LookupError:
-        # Broken or busy. The next reading brings it.
         return [], {}
 
 
@@ -934,7 +934,8 @@ def _lines(
     who: str = "",
     touched: bool = True,
 ) -> list[str] | None:
-    """Give a new clash room even when the workspace has several repositories. Only an agent at work starts a reading."""
+    """Give a new clash room even when the workspace has several repositories. Only an agent at work starts a reading. What was
+    not shown is new the next time as well."""
     known = False
     notes: list[tuple[Path, Path, Row, Row, bool]] = []
     told: list[tuple[tuple[bool, bool], Row, list[str], Row, Row, Path]] = []
@@ -960,7 +961,6 @@ def _lines(
     hidden = 0
     for (ordinary, _), mark, said, m, news, git in sorted(told, key=lambda one: one[0]):
         if len(said) > room:
-            # What was not shown is new the next time as well.
             hidden += 1
             continue
         shown.append((said, None if ordinary else git))
@@ -992,14 +992,14 @@ def _lines(
 def _tell(
     m: Row, me: Collection[str], seen: Row | str | None, now: float, touched: bool
 ) -> tuple[Row, list[str], bool]:
-    """What to remember, the lines and whether a clash needs room."""
-    # Old readers remembered one string for the whole folder.
+    """What to remember, the lines and whether a clash needs room. Old readers remembered one string for the whole folder. An
+    old copy would call everything new that was published since then, and `harness migration status` still shows it. A new
+    neighbour or a changed count is no new clash, and only the ones that fit this time are remembered. What is new here is said,
+    also if the same was red before and wasn't for a while."""
     prior: Row = seen if isinstance(seen, dict) else {}
     if m.get("old_copy"):
-        # It would call everything new that was published since then. `harness migration status` still shows it.
         return prior, [], False
     mine = four(_hints(m, me), me)
-    # A new neighbour or a changed count is no new clash. Remember only the ones that fit this time.
     shown: set[str] = set(prior.get("red", ()))
     alerts: dict[str, str] = dict(zip(mine["marks"], mine["red"], strict=True))
     fresh = [key for key in alerts if key not in shown]
@@ -1019,7 +1019,6 @@ def _tell(
     out[0] += copied(m.get("giver"), now) if mine["reserved"] else ""
     if alerts:
         first = [*fresh, *(key for key in alerts if key in shown)]
-        # What is new here is said, also if the same was red before and wasn't for a while.
         new = said_once.EVERY if fresh else ""
         out.append(f"{new}Migrations RED: {some([alerts[key] for key in first])}")
     elif mine["plain"]:
@@ -1066,7 +1065,9 @@ def _note_of(state: Path, conversation: object) -> Path:
 
 
 def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
-    """For a hook. Whatever goes wrong or takes long here, the turn goes on without this text."""
+    """For a hook. Whatever goes wrong or takes long here, the turn goes on without this text. Of several calls the last one
+    counts: mostly all are in one folder. Gemini takes no text after a tool, so what it has touched is said at its next step. A
+    helper has the address of its parent, and must not read its warnings for it."""
     folder = payload.get("cwd")
     if not isinstance(folder, str) or not folder:
         return ""
@@ -1077,12 +1078,10 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
         calls: object = payload["tool_calls"]
         for call in cast(list[object], calls) if isinstance(calls, list) else ():
             if isinstance(call, dict):
-                # The last one counts: mostly all are in one folder.
                 has = touched(cast(Row, call), folder) or has
     elif event == "PostToolUse":
         has = touched(payload, folder)
     if event == "PreInvocation":
-        # Gemini takes no text after a tool. What it has touched is said at its next step.
         note = _note_of(state, conversation)
         with suppress(OSError):
             has = note.read_text()
@@ -1096,7 +1095,6 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
         return ""
     from harness_core.actor import actor_ids, current_actor, is_native_child
 
-    # A helper inherits the parent's address and must not read its warnings for it.
     root = payload.get("rootConversationId")
     if (
         payload.get("agent_id")
@@ -1106,8 +1104,8 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
         return ""
 
     def said() -> str:
+        """A provider that starts anew can give the same thread another session ID."""
         session = conversation or payload.get("session_id")
-        # A provider restart can give the same thread a new session ID.
         actor = current_actor(session_id=session)
         return turn(state, Path(has or folder), actor_ids(actor), time.time(), actor.thread_id, bool(has))  # fmt: skip
 
@@ -1115,7 +1113,9 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
 
 
 def in_time(ask: Callable[[], str], what: str) -> str:
-    """The answer, or nothing where it goes wrong or takes too long for a hook."""
+    """The answer, or nothing where it goes wrong or takes too long for a hook. The time can be up in the very moment of the
+    answer, and that counts all the same. Once `over` is set, a signal that arrives late does nothing, so the old handler always
+    comes back."""
     import signal
     import sys
 
@@ -1131,8 +1131,6 @@ def in_time(ask: Callable[[], str], what: str) -> str:
             signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
             found = ask()
         finally:
-            # The time can be up in this very moment. Before this line `late` still comes from here, and the answer is there
-            # all the same. After it a signal that arrives late does nothing, so the old handler always comes back.
             over = True
             signal.setitimer(signal.ITIMER_REAL, 0)
     except (Exception, Late) as exc:

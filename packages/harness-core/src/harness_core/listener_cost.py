@@ -82,11 +82,11 @@ def measured(old: Row) -> Row:
 
 
 def locked(proc: Path, shared: int) -> set[int]:
-    """Who is reading at this moment, by the locks on the shared file with this number."""
+    """Who is reading at this moment, by the locks on the shared file with this number. Who only waits for a lock has an arrow
+    in the line. The kernel makes one range of locks that lie side by side."""
     found = set[int]()
     for line in (proc / "locks").read_text().splitlines():
-        # `7: POSIX  ADVISORY  READ 4711 fd:01:131 124 125`. Who only waits for a lock has an arrow there. The kernel makes one
-        # range of locks that lie side by side.
+        # `7: POSIX  ADVISORY  READ 4711 fd:01:131 124 125`: https://man7.org/linux/man-pages/man5/proc_locks.5.html
         words = line.split()
         if len(words) != 8 or words[3] != "READ" or not words[5].endswith(f":{shared}"):
             continue

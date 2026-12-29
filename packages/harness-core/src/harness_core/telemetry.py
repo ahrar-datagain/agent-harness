@@ -56,13 +56,13 @@ def db_path(config: paths.HarnessPaths) -> Path:
 def open_db(
     config: paths.HarnessPaths, *, write: bool = False, timeout: float = 2.0
 ) -> Any:
+    """The listener uses the connection again, but each answer ends its transaction."""
     path = db_path(config)
     if not write and not path.is_file():
         yield None
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    # A listener reuses the connection but ends the transaction for every answer.
     with files.connection(path, timeout, write=write) as conn:
         conn.row_factory = sqlite3.Row
         try:

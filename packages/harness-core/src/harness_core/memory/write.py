@@ -96,11 +96,10 @@ def render(draft: Draft, *, now_ns: int, supersedes: str = "") -> str:
 
 def _place(draft: Draft, text: str, line: int) -> dict[str, int | str]:
     """A line of the file, as whoever writes the note knows it: they have seen the body and never the file. Line 0 is the
-    file's name."""
+    file's name. What is only seen as the note is shown has no line."""
     head = text.index("\n---\n") + len("\n---\n")
     above = text.count("\n", 0, head) + 1
     if (shown := line - text.count("\n") - 1) > 0:
-        # Seen only as it is shown, and not on its line.
         return {"in": {1: "name", 2: "description"}.get(shown, "body")}
     if line <= above:
         return {"in": {0: "name", 2: "name", 3: "description"}.get(line, "head")}
@@ -148,12 +147,12 @@ def _acceptable(
 
 def ready(draft: Draft, rules: policy.MemoryPolicy) -> None:
     """Refuse here what the machine that keeps the notes of all would not give to anybody: so a secret never leaves this
-    machine."""
+    machine. One that is only seen with name and description side by side has no line of its own, and counts for the
+    description."""
     check(draft)
     text = render(draft, now_ns=0)
     _fits(draft, text, rules)
     if notes.read(text, file=f"{draft.name}.md").hidden:
-        # One that is only seen with name and description side by side has no line of its own.
         first = min(notes.visible(text)[1], default=3)
         raise _refuse("memory_note_stays", **_place(draft, text, first))
 
@@ -188,7 +187,8 @@ def add(
     clock: Clock = SYSTEM,
 ) -> Written:
     """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it, and
-    ``seen`` is the number of its text as the writer knows it, or how that begins."""
+    ``seen`` is the number of its text as the writer knows it, or how that begins. On some machines two names that differ only
+    in capital letters are one file."""
     check(draft)
     stores.usable(store)
     new = f"{draft.name}.md"
@@ -207,7 +207,6 @@ def add(
     text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
     _acceptable(config, store, draft, text)
     with folders.opened(store) as top:
-        # On some machines two names that differ only in capital letters are one file.
         taken = {rel.lower() for rel in folders.listing(top).notes}
     if new.lower() in taken or os.path.lexists(path):
         raise _refuse("memory_note_exists")

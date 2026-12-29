@@ -46,7 +46,8 @@ _DEF = re.compile(r"(?m)^[ \t>]*\[((?:\\.|[^\[\]\\\r\n])+)\]:[ \t]*(?:\r?\n[ \t]
 
 
 def _inline(text: str, start: int, end: int) -> Iterator[Span]:
-    # Index the next equal run once. A missing closer never rescans a paragraph.
+    """The next run of the same length is looked up once for all, so one that is never closed doesn't read the paragraph again
+    and again."""
     runs = [m for m in _RUN.finditer(text, start, end) if text[m.start()] == "`"]
     following: dict[int, int] = {}
     last: dict[int, int] = {}
@@ -113,6 +114,8 @@ def _list_continuation(line: str, lead: int, indent: int) -> tuple[int, str] | N
 
 
 def _structure(text: str) -> Iterator[Span]:
+    """In an open fence further marks of a quote are text. A heading ends its block, so what is indented below it doesn't go on
+    with it, and its backticks count by themselves. Tabs count in columns, but places in the source in characters."""
     offset = paragraph = 0
     fence: Fence | None = None
     depth = indent = 0
@@ -124,7 +127,6 @@ def _structure(text: str) -> Iterator[Span]:
         level = line.count(">", 0, lead)
         body = line[lead:]
         if fence and level > depth:
-            # Further quote markers are literal content inside an open fence.
             offset = end
             continue
         if level != depth:
@@ -151,16 +153,14 @@ def _structure(text: str) -> Iterator[Span]:
         else:
             marker = _LIST.match(body)
             if marker and paragraph < offset and not indent and marker[1]:
-                # Only a list starting at one can interrupt a paragraph.
+                # To interrupt a paragraph a list has to begin with 1: https://spec.commonmark.org/0.31.2/#list-items
                 if int(marker[1]) != 1:
                     marker = None
             initial_code = False
             if marker:
                 yield from _inline(text, paragraph, offset)
                 paragraph = offset
-                # CommonMark list items, rule 2. At five or more columns,
-                # only one separates the marker. Four belong to the code.
-                # Count tabs in columns but keep source offsets in characters.
+                # From five columns on one belongs to the marker and the rest to the code, as in rule 2: https://spec.commonmark.org/0.31.2/#list-items
                 pad = marker.start(2)
                 col = len(line[: lead + pad].expandtabs(4))
                 width = len(line[: lead + marker.end()].expandtabs(4)) - col
@@ -185,8 +185,6 @@ def _structure(text: str) -> Iterator[Span]:
             elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", body) or (
                 paragraph < offset and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", body)
             ):
-                # A heading ends the block. The next indented line cannot be
-                # a hanging paragraph continuation. Isolate backticks too.
                 yield from _inline(text, paragraph, offset)
                 yield from _inline(text, offset, end)
                 paragraph = end
@@ -218,12 +216,12 @@ def unescape(value: str) -> str:
 
 
 def _regions(text: str) -> list[Span]:
+    """Code with the beginning of a comment in it goes first. A comment can have what looks like a fence in it, so code is read
+    once more with the comments hidden, behind letters, because blanks could make an indented block."""
     initial = sorted(_structure(text), key=lambda item: item.start)
     if "<!--" not in text:
         return initial
 
-    # Code containing an opener takes precedence. An earlier comment can itself
-    # contain apparent fence markers, so parse code again with comments hidden.
     def outside_code(code: list[Span]) -> list[Span]:
         comments: list[Span] = []
         end = 0
@@ -238,7 +236,6 @@ def _regions(text: str) -> list[Span]:
     comments = outside_code(initial)
     if not comments:
         return initial
-    # Non-space placeholders cannot create an indented block after a comment.
     chars = list(text)
     for region in comments:
         chars[region.start : region.end] = re.sub(
@@ -277,8 +274,9 @@ def _destination(text: str, start: int, end: int) -> Span | None:
 
 
 def _links(text: str) -> Iterator[Span]:
-    # Match brackets with a stack, including parentheses inside destinations.
-    # Mask escaped delimiters without changing their source width.
+    """Brackets are matched with a stack, also parentheses in a destination, and escaped ones are hidden at the same width. Two
+    side by side that lead nowhere are plain text, as in `matrix[i][j]`. Parentheses are text in a destination between angle
+    brackets, and in a title that is complete and ends the link."""
     plain = _ESCAPED.sub("xx", text)
 
     def label(start: int, end: int) -> str:
@@ -292,7 +290,6 @@ def _links(text: str) -> Iterator[Span]:
             definitions.add(label(*m.span(1)))
             yield Span("definition", m.start(1), m.end(1))
             yield found
-    # Unresolved adjacent brackets are ordinary prose, e.g. matrix[i][j].
     if definitions:
         for m in _REF.finditer(plain):
             start, end = m.span(2 if m[2] else 1)
@@ -318,12 +315,9 @@ def _links(text: str) -> Iterator[Span]:
                 parens.append(start)
                 if start:
                     active = True
-                    # An angle destination can contain literal parentheses.
                     if angle := _ANGLE.match(plain, start):
                         literal_end = angle.end()
             case '"' | "'" if active and parens[-1] and plain[p - 1].isspace():
-                # Escapes are already masked. Only a complete quoted title
-                # at the outer link level shields its delimiters.
                 title = _TITLE.match(plain, p - 1)
                 if (
                     title

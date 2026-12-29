@@ -46,10 +46,10 @@ from harness_core.leak.repository import lines
 
 type Row = dict[str, Any]
 type Files = dict[str, str]
-# Number, name, content and parents. A migration has several of these while it is being written.
 type State = tuple[str, str, str, tuple[str, ...]]
-# When a branch had something, whether it was made there, and its name.
+"""Number, name, content and parents. A migration has several of these while it is being written."""
 type Home = tuple[int, bool, str]
+"""When a branch had something, whether it was made there, and its name."""
 DROPPED_S: Final = 3 * 86_400
 READER_S: Final = 60
 _HEADS: Final = "refs/heads/"
@@ -98,14 +98,14 @@ class Facts(NamedTuple):
 
     number: str
     parents: tuple[str, ...]
-    # The content without comments, docstrings, number and parents.
     logic: str
-    # Whether it does anything. Two empty ones are not the same migration.
+    """The content without comments, docstrings, number and parents."""
     acts: bool
+    """Whether it does anything. Two empty ones are not the same migration."""
     tables: tuple[str, ...]
     functions: tuple[str, ...]
-    # Why it cannot be read, and whether the name of a table or function is computed.
     problem: str = ""
+    """Why it can't be read. `computed`: whether the name of a table or function is."""
     computed: bool = False
 
 
@@ -181,13 +181,13 @@ def _touched(tree: ast.Module) -> tuple[set[str], set[str], bool]:
 
 
 def facts(source: bytes) -> Facts:
+    """In the middle of a merge it mostly still says its number, and only one."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             tree = ast.parse(source)
     except SyntaxError, ValueError, RecursionError, MemoryError:
         mark = hashlib.sha256(source).hexdigest()[:16]
-        # In the middle of a merge it mostly still says its number, and only one.
         said = {*re.findall(rb"^revision\b[^=\n]*=\s*['\"](\w+)['\"]", source, re.M)}
         number = said.pop().decode() if len(said) == 1 else ""
         return Facts(number, (), mark, False, (), (), "it cannot be parsed")
@@ -236,19 +236,20 @@ class _Place:
     commit: str
     branch: str = ""
     checkout: str = ""
-    # The Git ID of each file in the commit, and now. With the time of the change where it is in no commit yet.
-    # `names` are all that lie on disk, also those that are not read.
     held: Files = field(default_factory=dict[str, str])
+    """The Git ID of each file in the commit. `files` has those of now."""
     files: Files = field(default_factory=dict[str, str])
     loose: dict[str, int] = field(default_factory=dict[str, int])
+    """When those were changed that are in no commit yet."""
     names: set[str] = field(default_factory=set[str])
+    """All that lie on disk, also those that are not read."""
 
 
 class _Commit(NamedTuple):
     when: int
     parents: list[str]
-    # The path, the Git IDs before and the one after.
     changes: list[tuple[str, list[str], str]]
+    """The path, the Git IDs before and the one after."""
 
 
 @dataclass
@@ -260,24 +261,24 @@ class _Look:
     unread: list[str]
     facts: dict[str, Facts]
     kept: Row
-    # Why nobody can tell the next number.
     unsure: list[str] = field(default_factory=list[str])
-    # Where the branches stand that are only known from the server. Their numbers count, and nothing else of them.
+    """Why nobody can tell the next number."""
     away: set[str] = field(default_factory=set[str])
-    # Of each branch: where it stands, and when it got which commit, and whether that made the branch.
+    """Where the branches stand that only the server has. Their numbers count, and nothing else of them."""
     logs: Row = field(default_factory=dict[str, Any])
-    # Per folder, a shared tree and just the differences of each immutable tip.
+    """Of each branch: where it stands, and when it got which commit, and whether that made the branch."""
     trees: Row = field(default_factory=dict[str, Any])
-    # What the line means, which ref it is and where that stands. The last one is the furthest ahead.
+    """Per folder, a tree that all share and just the differences of each tip, which never change."""
     lines: list[tuple[str, str, str]] = field(
         default_factory=list[tuple[str, str, str]]
     )
+    """What the line means, which ref it is and where that stands. The last one is the furthest ahead."""
     places: list[_Place] = field(default_factory=list[_Place])
     history: dict[str, _Commit] = field(default_factory=dict[str, _Commit])
     past: Row = field(default_factory=dict[str, Any])
     comparisons: Row = field(default_factory=dict[str, Any])
-    # What this look needed. All other facts are forgotten.
     used: set[str] = field(default_factory=set[str])
+    """What this look needed. All other facts are forgotten."""
 
     def shut(self, what: str) -> None:
         """What nobody can read can have any number, whatever its name says."""
@@ -304,6 +305,8 @@ def _find_lines(look: _Look, refs: Mapping[str, str], root: Mapping[str, str]) -
 
 
 def _find_places(look: _Look, refs: Mapping[str, str], trees: Sequence[Row]) -> None:
+    """Before the first commit there are only files. In a workspace of several repositories every worktree ends with the name of
+    the repository, so it is called by what stands before that."""
     look.away = {tip for ref, tip in refs.items() if ref.startswith(parity.REMOTE)}
     at = {
         ref: _Place(ref.removeprefix(_HEADS), tip, ref.removeprefix(_HEADS))
@@ -315,12 +318,10 @@ def _find_places(look: _Look, refs: Mapping[str, str], trees: Sequence[Row]) -> 
         folder = str(tree["worktree"])
         there = "prunable" not in tree and os.path.isdir(folder)
         place = at.get(tree.get("branch", ""))
-        # Before the first commit there are only files.
         tip = tree.get("HEAD", "").strip("0") and tree["HEAD"]
         if there and place and not place.checkout:
             place.checkout = folder
         elif there:
-            # In a workspace of several repositories every worktree ends with the name of the repository.
             name = next(p for p in Path(folder).parts[::-1] if p != look.repo.name)
             taken = any(name == other.name for other in look.places)
             look.places.append(_Place(folder if taken else name, tip, checkout=folder))
@@ -332,12 +333,12 @@ def _find_places(look: _Look, refs: Mapping[str, str], trees: Sequence[Row]) -> 
 def _log(
     look: _Look, *asked: str, tips: Iterable[str], exact: bool = False
 ) -> dict[str, _Commit]:
-    """Commits with their parents, and what each did to the migrations that are asked for."""
+    """Commits with their parents, and what each did to the migrations that are asked for. A merge that lost a file or changed
+    one says so only with `--full-history -c`."""
     raw = parity.read(
         look.repo,
         *("-c", "core.quotePath=false", "log", "--stdin"),
         "--no-walk=unsorted" if exact else "--topo-order",
-        # A merge that lost a file or changed one says so only with these.
         *("--full-history", "-c", "--raw", "--no-renames", "--no-abbrev"),
         *("--no-color", "--no-show-signature", "--format=%H %at %P", *asked),
         data=lines([*tips]),
@@ -364,7 +365,9 @@ def _log(
 
 
 def _history(look: _Look, folders: set[str]) -> None:
-    """Git decides what is still reachable. Only read file changes for commits we have not read in these folders."""
+    """Git decides what is still reachable. Only read file changes for commits we have not read in these folders. Only a change
+    to a published line can move the boundary for old tips. Otherwise only new commits are walked, and all goes that no branch
+    can reach any more, even after a rewrite. The new ones stand before their parents, as in Git's own order."""
     tips = {p.commit for p in look.places} - {""}
     if not tips:
         return
@@ -379,8 +382,6 @@ def _history(look: _Look, folders: set[str]) -> None:
             look.history = {oid: _Commit(*row) for oid, row in old.items()}
             look.past = past
             return
-        # Only a change to a published line can change the boundary for old tips. Otherwise walk the new ones
-        # and discard everything that no branch can reach any more, even after a rewrite.
         same = not any(tip.startswith("^") for tip in tips ^ previous)
         roots = tips - previous - old.keys() if same else tips
         graph: dict[str, list[str]] = {}
@@ -417,7 +418,6 @@ def _history(look: _Look, folders: set[str]) -> None:
                             todo.extend(old[oid][1])
                         elif oid in fresh:
                             todo.extend(fresh[oid].parents)
-                # The new commits precede their parents, as they do in Git's topological order.
                 look.history = fresh | {
                     oid: _Commit(*row) for oid, row in old.items() if oid in live
                 }
@@ -439,6 +439,9 @@ def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
     """Which branch had a commit first, and which one actually made it, by the logs of the branches.
 
     Whoever writes a commit has it first. A line that merges it has it as the second parent, and never counts.
+    Of two in one second the one had it that got it by a commit, and not by being made there. A log names the end of a rebase
+    and not each commit that was made again, so only one counts that matches a commit which the branch made itself, and nothing
+    below the new base. Those of all branches are read together.
     """
     from harness_core import own_changes
 
@@ -478,13 +481,10 @@ def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
                 look.unread.append(f"the log of {place.name}")
             look.logs[place.name] = [place.commit, moves]
             for commit, when, made in moves:
-                # Of two in one second the one that got it by a commit, and not by being made there.
                 note(commit, (when, made, place.name))
     for commit, about in look.history.items():
         if commit in first and about.parents:
             note(about.parents[0], first[commit])
-    # A branch log names the end of a rebase, not each replayed commit. Only a match to one it made itself counts.
-    # Read the commit identities for all changed branches together. Nothing below the new base is a candidate.
     if rebased:
         asked = {oid for pair in rebased.values() for group in pair for oid in group}
         commits = own_changes.left(look.repo, asked)
@@ -688,8 +688,8 @@ class _Open:
     file: str
     oids: set[str] = field(default_factory=set[str])
     places: list[str] = field(default_factory=list[str])
-    # Where it is in no commit yet.
     loose: list[str] = field(default_factory=list[str])
+    """Where it is in no commit yet."""
     edited: set[str] = field(default_factory=set[str])
     written: int = 0
 
@@ -708,16 +708,17 @@ class _Folder:
     """The migrations of one folder, compared."""
 
     def __init__(self, look: _Look, folder: str, people: dict[str, Row]) -> None:
+        """The ends are counted before the published files are left out of the comparison, because an unchanged file can follow
+        a changed one."""
         self.look, self.folder = look, folder
-        # The latest time each content came by a commit that is on no line. All else is an earlier state of a line.
         self.new: dict[str, int] = {}
-        # Who brought a file in, by its name. Two can have done that, each with one of their own.
+        """The latest time each content came by a commit that is on no line. All else is an older state of one."""
         self.homes: dict[str, set[Home]] = defaultdict(set)
-        # A branch can change a migration that it did not introduce. Keep the exact file and content it wrote.
+        """Who brought a file in, by its name. Two can have done that, each with one of their own."""
         self.edits: set[tuple[str, str, str]] = set()
+        """The exact file and content that a branch wrote into a migration that it did not bring in."""
         steps = self._history()
         self.held, self.numbers = _fill(look, folder)
-        # An unchanged file can follow a changed one. Count ends before leaving the published files out of the comparison.
         nodes = {
             oid: {"number": fact.number, "parents": fact.parents}
             for oid, fact in look.facts.items()
@@ -733,8 +734,8 @@ class _Folder:
                 )
             self.people[p.name] = dict(people[p.name], heads=heads[key])
         self.known: dict[str, State] = {}
-        # What a line means, where a state is on one.
         self.line: dict[State, str] = {}
+        """What a line means, where a state is on one."""
         self.said: dict[State, Facts] = {}
         self.open: dict[State, _Open] = {}
         self.computed: list[str] = []
@@ -743,17 +744,17 @@ class _Folder:
             steps += [
                 (place.held[f], place.files[f]) for f in place.loose if f in place.held
             ]
-        # Which state was changed into which other one, by a commit or on disk.
         self.links: dict[State | str, set[State | str]] = defaultdict(set)
+        """Which state was changed into which other one, by a commit or on disk."""
         for before, after in steps:
             self.links[self.known.get(before, before)].add(self.known.get(after, after))
         self.groups = self._same()
         self.warnings: list[Row] = []
-        # What each one was made into, and which numbers have another one on the line by now.
         self.later: dict[State, set[State | str]] = {}
+        """What each one was made into. `to`: which numbers have another one on the line by now."""
         self.to: dict[str, str] = {}
-        # The numbers of all that each open one follows. It was written after those.
         self.above: dict[State, set[str]] = {}
+        """The numbers of all that each open one follows. It was written after those."""
         self.of = {state: self._row(state) for state in (*self.line, *self.open)}
         self.rows = [*self.of.values()]
         self.by_number: dict[str, set[State]] = defaultdict(set)
@@ -763,6 +764,7 @@ class _Folder:
             self.on[state] = set(row["places"])
 
     def _history(self) -> list[tuple[str, str]]:
+        """Whoever gives the same file another number has not brought it in."""
         first, written = _written_on(self.look)
         steps: list[tuple[str, str]] = []
         renamed: dict[str, set[str]] = defaultdict(set)
@@ -784,7 +786,6 @@ class _Folder:
                     gone[name] = file, olds[0]
             for name, (file, after) in come.items():
                 if name in gone:
-                    # The same file under another number. Whoever does that has not brought it in.
                     steps.append((gone[name][1], after))
                     renamed[file].add(gone[name][0])
                 elif home := first.get(commit):
@@ -801,6 +802,7 @@ class _Folder:
         return self.known.setdefault(oid, state)
 
     def _states(self) -> None:
+        """If only a comment is changed, the commit counts."""
         look = self.look
         for label, held in self.held.items():
             for file, oid in sorted(held.items()):
@@ -823,7 +825,6 @@ class _Folder:
                 state, about = self._state(file, oid), look.facts[oid]
                 before = place.held.get(file, "")
                 if loose and before in self.new and self._state(file, before) == state:
-                    # Only a comment is changed. What counts is the commit.
                     loose, oid = False, before
                 nameless = "" if state[0] else "it names no number"
                 if problem := about.problem or nameless:
@@ -867,11 +868,10 @@ class _Folder:
         return group
 
     def _owner(self, one: _Open) -> str:
-        """Who brought it in and still has it so. Whoever joins everything never did."""
+        """Who brought it in and still has it so. Whoever joins everything never did. A branch with a log would have said so."""
         homes = [home for home in self.homes.get(one.file, ()) if home[2] in one.places]
         if homes:
             return min(homes)[2]
-        # A branch with a log would have said so.
         alone = len(one.places) == 1 and (
             one.loose or one.places[0] not in self.look.logs
         )
@@ -913,17 +913,19 @@ class _Folder:
         self.warnings.append({**about, "places": sorted({*places}), **more})
 
     def compare(self, given: Mapping[str, Row], last: Row) -> list[Row]:
-        """What does not fit together. Each one names every place it concerns."""
+        """What does not fit together. Each one names every place it concerns. If the line gave one another number, an open
+        one with the old number is what it had before that. A new commit need not change any migration. So they are compared
+        again only when a state, its relatives, the people who hold it or its assigned number changed. Warnings from
+        reservations are always made anew. The file and its changes count too, so that no comparison from before is taken,
+        which doesn't say what differed under a shared number. Published history is followed once from each entry, and only
+        until it can depend on the branch which version of a parent to follow."""
         named = {s[1]: s for s in self.line if s[1]}
         taken = {n: named[p["name"]] for n, p in given.items() if p["name"] in named}
         to = self.to = {number: state[0] for number, state in taken.items()}
         for state, one in self.open.items():
             if state[0] in to and one.oids & {*given[state[0]]["oids"]}:
-                # The line gave it another number, and this is what it had before that.
                 self.links[state].add(taken[state[0]])
         self.later = {state: _reach(self.links, state) for state in self.of}
-        # A new commit need not change any migration. Compare again only when a state, its relatives, the people
-        # who hold it or its assigned number changed. Warnings from reservations are always made anew.
         index = {s: i for i, s in enumerate(self.of)}
         relatives = [
             sorted(index[v] for v in self.later[s] if v in index) for s in self.of
@@ -942,7 +944,6 @@ class _Folder:
             )
             for s, row in self.of.items()
         ]
-        # Earlier comparisons have no record of what differed under a shared number.
         key = hashlib.sha256(
             json.dumps([participants, relatives, to]).encode()
         ).hexdigest()
@@ -952,8 +953,6 @@ class _Folder:
             for row, prior in zip(self.rows, last["migrations"], strict=True):
                 row["out"] = prior["out"]
             return self.warnings + last["warnings"][old[1] :]
-        # Follow an unambiguous stretch of published history once, from each entry point. Stop as soon as
-        # which version of a parent to follow can depend on the branch.
         fixed = {s[0]: s for s in self.line if len(self.by_number[s[0]]) == 1}
         up = {n: set(s[3]) for n, s in fixed.items()}
         joins = {p for s in self.of if s[0] not in fixed for p in s[3] if p in fixed}
@@ -1015,7 +1014,10 @@ class _Folder:
         return self.warnings
 
     def _versions(self, sides: list[State]) -> None:
-        """Several contents under one number. Only what another one was made of is older. All others stand side by side."""
+        """Several contents under one number. Only what another one was made of is older. All others stand side by side. A
+        published successor counts even if a branch changed it again. A join can give the same migration another parent, so a
+        group alone doesn't prove that the contents match. Whoever wrote it first still has a stake when another branch updated
+        their file and a third used its number."""
         newer = {
             s: [o for o in sides if o in self.later[s] and s not in self.later[o]]
             for s in sides
@@ -1027,7 +1029,6 @@ class _Folder:
         }
         for state in sides:
             if state in self.open and newer[state]:
-                # A published successor matters even if a branch changed it again.
                 last = next((o for o in newer[state] if o in published), None)
                 if last is None:
                     last = next(o for o in newer[state] if not newer[o])
@@ -1048,7 +1049,6 @@ class _Folder:
             rows = [self.of[s] for s in tips]
             on = {place for row in rows for place in row["places"]}
             both = [f"{r['name'] or 'without a name'} ({view.at(r)})" for r in rows]
-            # A join can give the same migration another parent. A group alone doesn't prove the bodies match.
             versions = sorted(
                 {
                     (
@@ -1066,7 +1066,6 @@ class _Folder:
                 and not any(r["problem"] for r in rows)
                 and sum(len(r["places"]) for r in rows) == len(on)
             )
-            # The original writer still has a stake when another branch updated their file and a third used its number.
             for places in older.values():
                 on.update(places)
             self.warn(
@@ -1142,9 +1141,9 @@ class _Folder:
         return a[0] != b[0] and b[0] not in above[a] and a[0] not in above.get(b, ())
 
     def _several(self, still: list[State]) -> None:
-        """Several numbers for one migration, for one content or for one name."""
+        """Several numbers for one migration, for one content or for one name. Only what shares a name, a content or a group can
+        match, and those keep their order. First comes what is open, and there first what has its real number."""
         found: dict[tuple[str, object], dict[str, Row]] = defaultdict(dict)
-        # Only a shared name, content or group can match. Preserve the original order within those candidates.
         candidates: dict[object, set[int]] = defaultdict(set)
         states = [*self.line, *still]
         for i, state in enumerate(states):
@@ -1171,7 +1170,6 @@ class _Folder:
                     continue
                 found[what] |= {a[0]: self.of[a], b[0]: self.of[b]}
         for (kind, _), sides in found.items():
-            # First what is open, and there first what has its real number.
             rows = sorted(
                 sides.values(),
                 key=lambda r: (not r["places"], r["placeholder"], r["number"]),
@@ -1243,13 +1241,13 @@ class _Folder:
 
 def _given(look: _Look, folder: _Folder, kept: Row) -> dict[str, Row]:
     """What the line did with numbers that it has no more: under which name it gave the file another one in the same
-    commit, and all that was in that file on the line."""
+    commit, and all that was in that file on the line. What was found stays so. What was not found can come with the next commit
+    on the line."""
     names = {state[1]: state[0] for state in folder.line if state[1]}
     asked = {p for state in folder.open for p in state[3]}
     asked -= {row["number"] for row in folder.rows}
     asked |= {s[0] for s in folder.open if names.get(s[1], s[0]) != s[0]}
     tips = [tip for *_, tip in look.lines]
-    # What was found stays so. What was not found can come with the next commit on the line.
     before = kept.get("given", {}).items()
     known = {n: p for n, p in before if p["name"] or kept["tips"] == tips}
     found = {n: known.get(n, {"name": "", "oids": []}) for n in asked}
@@ -1328,12 +1326,12 @@ def read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str = "") -> li
     """The maps of one repository, one for each folder of migrations. They are kept for whoever asks next.
 
     `also` names a folder that is read even if nothing says that it holds migrations.
+    A history that is rewritten meanwhile takes commits away. The next try sees the new one.
     """
     for left in (2, 1, 0):
         try:
             return _read(config, ws, repo, also)
         except HarnessError as exc:
-            # A history that is rewritten meanwhile takes commits away. The next try sees the new one.
             if exc.code != "leak_git_failed" or not left:
                 raise
     raise AssertionError
@@ -1353,6 +1351,14 @@ def _names(repo: Path) -> tuple[dict[str, str], list[str]]:
 
 
 def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[Row]:
+    """What an older harness has kept doesn't have everything. If it is broken it begins anew, because nothing in it is
+    missed. Where the commits go to another machine and nothing published is here, the local line is as old as this copy.
+    Whoever makes the list of reservations has the file a moment before its tables, so that is waited for. What another
+    machine keeps is shown here, and nothing is decided by it. That one doesn't know what nobody can read here, so then its
+    next number doesn't count. An older reservation doesn't say its folder: where there are several, what it follows does. It
+    stays at its number when its migration moves on. Once that is on the line it is over, so nobody has to close it, but
+    where nobody saw whose it is, somebody has to look once. Whose it was at the last look is kept, because a line and a
+    closed ticket no longer say so."""
     from harness_core.migration_giver import giver
 
     began = time.time()
@@ -1366,7 +1372,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             rows_ = (
                 view.kept(db, "look", "giver", "history", "trees", "logs") if db else {}
             )
-            # One of an older harness does not have everything.
             copy |= rows_.get("giver", {})
             kept = rows_.get("look", {})
             if kept.get("version") == view.READER:
@@ -1381,7 +1386,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                 known[oid] = Facts(number, tuple(parents), *rest)
     except _ERRORS as exc:
         if not isinstance(exc, (OSError, sqlite3.OperationalError)):
-            # It is broken. Nothing in it is missed, so it begins anew.
             for end in ("", "-wal", "-shm"):
                 Path(f"{store}{end}").unlink(missing_ok=True)
             return _read(config, ws, repo, also)
@@ -1410,11 +1414,9 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     key = radar.repo_key(repo, ws)
     slots: list[Row] = []
     there: Row = {}
-    # Where the commits go to another machine and nothing published is here, the local line is as old as this copy.
     old = all(label.startswith("local ") for label, *_ in look.lines)
     with suppress(*_ERRORS):
         old = old and bool(machines.keeper(machines.load(config)))
-    # Whoever makes the list has the file a moment before its tables. This waits for them.
     with suppress(*_ERRORS):
         locks.remember_numbers(config, repo, min(folders), ())
     try:
@@ -1422,7 +1424,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             config, ws, repo_rel=key, include_closed=True, strict=True
         )
         if machine := giver(config):
-            # They are shown here, and nothing is decided by them.
             there = {"machine": machine, "at": copy.get("at", 0)}
             slots += [slot | {"copied": True} for slot in copy.get("slots", ())]
     except _ERRORS as exc:
@@ -1435,7 +1436,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         folder = _Folder(look, name, people)
         here: list[Row] = []
         for slot in slots:
-            # The older ones do not say their folder. Where there are several, what they follow does.
             up = digits(slot["parent_revision"])
             mine = up in folder.numbers or len(folders) == 1
             if slot["folder"] == name or (mine and not slot["folder"]):
@@ -1460,10 +1460,8 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         seen_open = {
             digits(r["number"]) for r in last.get("migrations", ()) if r["places"]
         }
-        # What was somebody else's at the last look. A line and a closed ticket no longer say so.
         others = {w["number"] for w in last.get("warnings", ()) if w["kind"] == "held"}
         for slot in filter(is_open, here):
-            # A reservation stays at its number when its migration moves on.
             row = names.get(slot["slug"] or slot["revision"])
             if row and slot["given_by"]:
                 if view.foreign(slot["owner_thread"], row, slot["revision"] in others):
@@ -1471,7 +1469,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                     folder.warn("held", row, row["places"], slot=slot, at=of)
                     row = None
                 elif not row["places"]:
-                    # So nobody has to close it. Where nobody saw whose it is, somebody has to look once.
                     seen_ = slot["status"] == "reserved" and (
                         slot["revision"] in seen_open or "copied" in slot
                     )
@@ -1521,7 +1518,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             computed=folder.computed,
         )
         fresh = copy.get("at", 0) > began - 60
-        # That machine does not know what nobody can read here.
         sure = there and fresh and not look.unsure
         number = copy["next"].get(name) if sure else ""
         maps.append(m | {"next": view.suggestion(m, seen, number)})
@@ -1572,7 +1568,10 @@ def _published(look: _Look) -> list[str]:
 def _keep(
     config: paths.HarnessPaths, ws: Path, store: Path, look: _Look, maps: list[Row]
 ) -> str:
-    """Keep the map, and for each folder the part that a turn there is told, so that it need not read everything."""
+    """Keep the map, and for each folder the part that a turn there is told, so that it need not read everything. What is
+    reserved is kept once for all, as it can be long. In the parts it is empty, for the version before. The clock moves even if
+    no file did, so it has a small row of its own, and a look doesn't write every worktree anew. An older reader only sees the
+    time inside a part, and gets a cautious one there."""
     try:
         with radar.open_db(config, ws) as settings:
             quiet = not radar.effective_settings(settings)["enabled"]
@@ -1584,13 +1583,10 @@ def _keep(
         rows["at:"] = [view.part(m, "") for m in maps]
         rows = {"at:": []} if quiet else rows
         rows["ledger"] = str(locks.db_path(config, look.repo))
-        # Once for all, as it can be long. In the parts it is empty, for the version before.
         rows["reserved"] = {
             m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps
         }
-        # The clock moves even if no file did. A small row for that keeps a refresh from rewriting every worktree.
         at = maps[0]["at"]
-        # An older reader only sees the time inside a summary. Give it a conservative date during the upgrade.
         since = look.kept.get("since", at)
         for key, parts in rows.items():
             if key.startswith("at:"):
@@ -1657,9 +1653,9 @@ def each(
     config: paths.HarnessPaths, ws: Path, only: str = "", git: Path | None = None
 ) -> tuple[list[Row], dict[Path, parity.Broken]]:
     """These maps, and the repositories that Git cannot read, each with the reason. Any other trouble, such as a setting
-    that makes no sense, is refused all the same."""
+    that makes no sense, is refused all the same. Where only a worktree of a repository lies here, the map is that of the
+    repository, by either name."""
     ws = radar.canonical_workspace(ws)
-    # Where only a worktree of a repository lies here, the map is that of the repository, by either name.
     names: dict[Path, set[str]] = {}
     for at in parity.members(ws):
         main = radar.repo_owner(at) or at
@@ -1668,7 +1664,7 @@ def each(
     asked = (repo for repo, called in names.items() if only in called)
 
     def maps(repo: Path) -> list[Row]:
-        # Where `.git` is a folder, only reading in it shows whether Git can.
+        """Where `.git` is a folder, only reading in it shows whether Git can."""
         return read(config, ws, repo) if git in (None, parity.store(repo)) else []
 
     found, broken = parity.apart(asked, maps)
@@ -1691,7 +1687,9 @@ def _compact(store: Path) -> None:
 
 
 def _report(config: paths.HarnessPaths, at: Path, git: Path, maps: list[Row]) -> None:
-    """One desk line for this repository, from the machine that keeps the commits. Only the background reader writes it."""
+    """One desk line for this repository, from the machine that keeps the commits. Only the background reader writes it. A
+    healthy repository usually has nothing to clear, so then nothing more is read. An automatic writer works in the repository
+    and has no lead of its own, so it goes the usual way of a project."""
     from harness_core import desk, own_changes, shared, threads, who_hears
 
     state = config.state
@@ -1704,7 +1702,6 @@ def _report(config: paths.HarnessPaths, at: Path, git: Path, maps: list[Row]) ->
         for w in m["warnings"]
         if w["kind"] == "held" and not w["places"]
     ]
-    # A healthy repository usually has nothing to clear. Don't build the world or read history for it.
     with view.opened(desk.store(state)) as db:
         query = "SELECT unit, text, at, lead FROM desk_lines WHERE thread = ?"
         old = db.execute(query, (sender,)).fetchone() if db else None
@@ -1720,7 +1717,6 @@ def _report(config: paths.HarnessPaths, at: Path, git: Path, maps: list[Row]) ->
             return
         repo = radar.repo_owner(at) or at
         world = desk.world(state, here)
-        # An automatic writer works in the repository and has no lead of its own. Follow the ordinary project route.
         world.repos[here, sender] = [own_changes.identity(repo)]
         if not (lead := who_hears.of(world, (here, sender)).whom):
             return
@@ -1740,10 +1736,11 @@ def _report(config: paths.HarnessPaths, at: Path, git: Path, maps: list[Row]) ->
 
 
 def reader() -> None:
-    """Read one repository again, in a process of its own that a turn has started. One at a time, and never for long."""
+    """Read one repository again, in a process of its own that a turn has started. One at a time, and never for long. Each
+    repository gets a turn, even if the last one used the rest of the minute. If another one reads already, this one is done."""
 
     def late(*_: object) -> None:
-        # Should the way out take long as well, the next signal ends the process.
+        """If the way out takes long as well, the next signal ends the process."""
         signal.signal(signal.SIGALRM, signal.SIG_DFL)
         signal.alarm(READER_S // 10)
         raise view.Late
@@ -1758,7 +1755,6 @@ def reader() -> None:
     try:
         with files.exclusive_lock(root / "reading.lock", timeout_s=0):
             for note in sorted(root.glob("*.pending"), key=lambda p: p.stat().st_mtime):
-                # Each repository gets a turn, even if the last one used the rest of the minute.
                 folder = Path(os.fsdecode(note.read_bytes()))
                 note.unlink(missing_ok=True)
                 for at, git in view.checkouts(folder):
@@ -1775,6 +1771,5 @@ def reader() -> None:
                     with suppress(sqlite3.OperationalError, OSError):
                         _compact(view.store(config.state, git))
     except HarnessError as exc:
-        # Another one reads already.
         if exc.code != "state_lock_busy":
             raise

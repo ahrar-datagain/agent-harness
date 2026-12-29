@@ -36,15 +36,15 @@ from typing import IO, Any, Final, NamedTuple, cast
 from urllib.parse import quote
 
 NOTE: Final = ".harness-move"
-MOVED: Final = "_moved"  # As `radar.MOVED`, which a file that is sent along can't ask.
+MOVED: Final = "_moved"
+"""As `radar.MOVED`, which a file that is sent along can't ask."""
 AREA: Final = "refs/harness-move"
 KEPT: Final = "refs/keep/moved"
 _BLOCK: Final = 1 << 20
 _GIT_S: Final = 900.0
 _ZERO: Final = "0" * 40
-# So T3 0.1.17 begins what it adds to a conversation about a thread's helpers, in one or more entries in a row. All of
-# them have the time of the move, so they would count as the last answer.
 _REPORTS: Final = "Subagents this thread started before it moved"
+"""So T3 0.1.17 begins what it adds about a thread's helpers, in one or more entries in a row."""
 # A session start takes about 10,000 characters from a hook, and Radar has something to say as well.
 _GREETING: Final = 8500
 _LISTS: Final = 4000
@@ -65,7 +65,8 @@ _OWN: Final = (
 
 # How every message begins that we write into a thread.
 HARNESS: Final = "[harness move] "
-_called = ""  # By whoever asked, see `here`.
+_called = ""
+"""By whoever asked, see `here`."""
 
 
 class No(Exception):
@@ -77,13 +78,12 @@ def here() -> str:
     return _called or socket.gethostname()
 
 
-# An edit can have the old size and modification time. A scan must also check the change time, and must
-# re-enter folders whose permissions could have changed since the untracked cache was populated.
 SCAN_SETTINGS: Final = (
     "core.trustctime=true",
     "core.checkStat=default",
     "core.untrackedCache=false",
 )
+"""An edit can have the old size and time, and a folder in Git's list can have got other rights since."""
 
 
 def run_git(
@@ -95,7 +95,9 @@ def run_git(
     scan: bool = False,
 ) -> str:
     """Git without hooks, questions and settings of the caller's own environment. And only what a commit says itself of
-    its parents counts, as in `leak.repository.offline`, which a file that is sent along can't ask."""
+    its parents counts, as in `leak.repository.offline`, which a file that is sent along can't ask. What goes in goes as bytes:
+    a path can have a letter in it that Python would take for the end of a line. What Git says at a scan isn't passed on,
+    because a private path or the output of a filter can be in it."""
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     clean |= {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null/none"}
     clean |= {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
@@ -110,7 +112,6 @@ def run_git(
     try:
         done = subprocess.run(
             [*argv, "-C", str(repo), *args],
-            # As bytes: a path can have a letter in it that Python would take for the end of a line.
             input=None if data is None else data.encode(errors="surrogateescape"),
             stdin=subprocess.DEVNULL if data is None else None,
             capture_output=True,
@@ -122,7 +123,6 @@ def run_git(
     if scan and (
         done.returncode or any(map(scan_problem, os.fsdecode(done.stderr).split("\n")))
     ):
-        # Diagnostics may contain private paths or the output of a filter.
         raise No(
             f"{repo.name}: Git could not check all open files. Check folder access and required filters before moving."
         )
@@ -207,14 +207,14 @@ def _done(move: str) -> Path:
 
 @contextlib.contextmanager
 def _alone(what: str, seconds: float = 120) -> Generator[None]:
-    """One at a time at this thing: a move, a repository, the folder of a project, or the notes of this machine."""
+    """One at a time at this thing: a move, a repository, the folder of a project, or the notes of this machine. Whoever had it
+    before has taken the file away. Then what we hold is no longer the lock."""
     path = _private(state() / "arriving") / f".{what}.lock"
     until = time.monotonic() + seconds
     while True:
         held = path.open("w")
         with contextlib.suppress(BlockingIOError, FileNotFoundError):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # Whoever had it before has taken the file away. Then what we hold is no longer the lock.
             if os.path.samestat(os.fstat(held.fileno()), path.stat()):
                 break
         held.close()
@@ -380,7 +380,8 @@ def running_t3() -> str:
     """The program file of the T3 that runs for this home. Empty if none runs or nobody can say which it is.
 
     A standalone server is its own command. For the desktop app use the launcher it writes at startup, since running
-    the app itself would open another window. Linux marks an executable removed during an update as deleted."""
+    the app itself would open another window. Linux marks an executable removed during an update as deleted. A number that a
+    stopped server has left can be that of another home's t3, so the store has to belong to this one."""
     home = _t3()
     data = home / "userdata"
     pid = read(data / "server-runtime.json").get("pid")
@@ -395,7 +396,6 @@ def running_t3() -> str:
             name = done.stdout.decode(errors="replace").strip()
         if not name or name.endswith(" (deleted)"):
             return ""
-        # Even another home's t3 can inherit a stopped server's process number.
         if not t3_owns_store(data):
             return ""
         if Path(name).name != "t3":
@@ -546,13 +546,12 @@ def _take(source: IO[bytes], size: int, into: Path, digest: str) -> None:
 
 def prepare(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
     """Receive everything first, then build it in the waiting folder, and nowhere else. If anything fails, nothing of it
-    stays."""
+    stays. Who arrived before this move began is somebody else, also on the same branch."""
     note: dict[str, Any] = job["note"]
     move: str = note["move"]
     if _stage(move).exists():
         undo({"move": move}, source)
     stage = _private(_stage(move))
-    # Who arrived before this move began is somebody else, also on the same branch.
     write(
         stage / "note.json",
         note | {"before": [one[0] for one in _imported("thread:import:*")]},
@@ -597,7 +596,8 @@ def _fetch(repo: Path, bundle: Path, area: str) -> None:
 
 
 def _build(note: Mapping[str, Any], stage: Path, number: int) -> None:
-    """One repository: its commits under hidden names, and for a project of several the finished checkout."""
+    """One repository: its commits under hidden names, and for a project of several the finished checkout. What was here before
+    was not sent again, so it gets its name here."""
     row = note["repos"][number]
     repo, area = Path(row["home"]), f"{AREA}/{note['move']}/{number}"
     bundle = stage / f"{number}.bundle"
@@ -610,7 +610,6 @@ def _build(note: Mapping[str, Any], stage: Path, number: int) -> None:
         "staged": row["staged"],
         **{f"named-{one}": one for one in row["named"]},
     }
-    # What was here before was not sent again, so it has no name yet.
     lines = "".join(f"update {area}/{key} {one}\n" for key, one in wanted.items())
     run_git(repo, "update-ref", "--stdin", data=lines)
     may_have(repo, row)
@@ -648,7 +647,7 @@ def private_index(folder: Path) -> Generator[dict[str, str]]:
     with tempfile.TemporaryDirectory(
         dir=index.parent, prefix="harness-move-"
     ) as directory:
-        # With its time, or Git takes a file for unchanged that was written in the second it was staged.
+        # With its time, or Git takes a file for unchanged that was written in the same second: https://git-scm.com/docs/racy-git
         own = Path(directory) / "index"
         shutil.copy2(index, own, follow_symlinks=False)
         if not own.is_file(follow_symlinks=False):
@@ -748,10 +747,10 @@ def _note_place(
 
 
 def _unpack_notes(stage: Path) -> None:
+    """Our own machine packed it. A link that leads out of the notes is a link there too."""
     packed = stage / "notes.tar"
     if packed.exists():
         with tarfile.open(packed) as tar:
-            # Our own machine packed it. A link that leads out of the notes is a link there too.
             tar.extractall(stage / "notes", filter="fully_trusted")
         packed.unlink()
 
@@ -776,9 +775,10 @@ def _lay_notes(
 
 def _lay(root: Path, target: Path, beside: Path, move: str) -> None:
     """A file or a folder gets its place. Where there is one already it goes in file by file, and a file that is
-    different there stays: ours then lies in `beside`. Whatever a crash left over is done by the next try."""
+    different there stays: ours then lies in `beside`. Whatever a crash left over is done by the next try. It also goes there if
+    a file is in the way of a folder, or if nobody may write in its place."""
     if os.path.lexists(root) and not os.path.lexists(target):
-        with contextlib.suppress(OSError):  # Then file by file, as far as it goes.
+        with contextlib.suppress(OSError):
             return _put(root, target, move)
     for path in list(_files(root)):
         inside = path.relative_to(root)
@@ -792,7 +792,7 @@ def _lay(root: Path, target: Path, beside: Path, move: str) -> None:
         try:
             # harness: allow-loop-io one file at a time, as each has its own place
             _put(path, into, move)
-        except OSError:  # A file where a folder should be, or no right to write there.
+        except OSError:
             _put(path, other, move)
 
 
@@ -951,8 +951,8 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
 
 def words(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
     """Lay down what the owner has said in this thread and what is open of it. The harness here takes it in at the
-    thread's next step. One that is too old for that leaves the file for the next one."""
-    # Each folder by itself, because `mkdir` makes those above with everybody's rights.
+    thread's next step. One that is too old for that leaves the file for the next one. Each folder is made by itself, because
+    `mkdir` makes those above with everybody's rights."""
     file = _private(_private(state() / "words") / "arrived") / f"{job['move']}.json"
     about = {key: job[key] for key in ("move", "there", "words")}
     write(file, about | {"at": time.time()})
@@ -974,6 +974,7 @@ def _link(thread: str) -> str:
 def _settle(
     note: Mapping[str, Any], stage: Path, folder: Path, number: int
 ) -> dict[str, Any]:
+    """What is still in the waiting folder, and whole in its place, was copied from another disk and then cut off."""
     row = note["repos"][number]
     repo, move = Path(row["home"]), note["move"]
     said = ""
@@ -984,7 +985,7 @@ def _settle(
             if not os.path.lexists(target):
                 _put(ready, target, move)
             elif _alike(ready / ".git", target / ".git") and _whole_tree(target, row):
-                _discard(ready, move)  # Copied from another disk, and then cut off.
+                _discard(ready, move)
             else:
                 raise No(f"{target} is something else than what was sent.")
         run_git(repo, "worktree", "repair", str(target))
@@ -1010,7 +1011,8 @@ def _settle(
 
 
 def _give_branch(repo: Path, row: Mapping[str, Any], target: Path) -> str:
-    """The branch moves to the commit and the checkout onto the branch. No file is touched."""
+    """The branch moves to the commit and the checkout onto the branch. No file is touched. If Git can't do this, the folder
+    isn't complete, and it is tried again."""
     branch = row["branch"]
     if not branch:
         return ""
@@ -1021,7 +1023,6 @@ def _give_branch(repo: Path, row: Mapping[str, Any], target: Path) -> str:
         may_have(repo, row)
     except No as no:
         return f"{no} So this folder stands on the commit without a branch."
-    # If Git can't do this, the folder isn't complete, and it is tried again.
     run_git(repo, "update-ref", f"refs/heads/{branch}", row["commit"], old)
     run_git(target, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
     return ""
@@ -1093,12 +1094,12 @@ def welcome(folder: Path) -> str:
     """For the session-start hook: complete this folder if nobody has, and say once where the thread is now.
 
     The work is done by a process of its own. It goes on if the session has waited long enough for its hooks.
+    It is said on the first day or not at all, so a long list of old moves costs a session nothing.
     """
     if note := unfinished(folder):
         if stop := _finish(note):
             return stop
     for path in (state() / "arrived").glob("*.json"):
-        # Said on the first day or not at all, so a long list of old moves costs a session nothing.
         with contextlib.suppress(OSError):
             if time.time() - path.stat().st_mtime > 86400:
                 continue
@@ -1111,12 +1112,13 @@ def welcome(folder: Path) -> str:
 
 
 def _finish(note: Mapping[str, Any]) -> str:
-    """Let another process complete the folder. Says what the thread has to do if it is not complete in time."""
+    """Let another process complete the folder. Says what the thread has to do if it is not complete in time. `-I` takes the
+    harness itself, and never a file of that name in the thread's folder. The reason goes into a file, as this session start may
+    be over before there is one, and each process has its own. The other one outlives this start, and nobody waits for it then.
+    The disk can be full or the waiting folder just gone, and yet another process may have completed it meanwhile."""
     move: str = note["move"]
     command, how = f"harness move finish {move}", "is NOT complete"
-    # `-I`: from the harness itself, and never from a file of that name in the thread's folder.
     argv = [sys.executable, "-I", "-m", "harness_cli", *command.split()[1:]]
-    # The reason goes into a file, as this session start may be over before there is one. Each process has its own.
     why, reason = _stage(move) / f"why.{secrets.token_hex(4)}", ""
     try:
         with why.open("w") as said:
@@ -1131,11 +1133,10 @@ def _finish(note: Mapping[str, Any]) -> str:
             run.wait(_HOOK_S)
             reason = why.read_text(errors="replace").strip().rpartition("\n")[2]
         except subprocess.TimeoutExpired:
-            # It outlives this session start, and nobody here waits for it any more.
             run.returncode, how = 0, "is being completed right now"
-    except OSError as error:  # The disk is full, or the waiting folder has just gone.
+    except OSError as error:
         reason = f"{type(error).__name__}."
-    if _done(move).exists():  # By this process, or by another one meanwhile.
+    if _done(move).exists():
         return ""
     return (
         f"STOP: this thread was moved here from {note['from']}, and its folder {how}{f': {reason}' if reason else '.'} "
@@ -1165,7 +1166,8 @@ def _waiting() -> list[Path]:
 
 
 def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
-    """Every session asks this for every move that waits, so what is cheap comes first."""
+    """Every session asks this for every move that waits, so what is cheap comes first. Another folder can stand on the same
+    branch or commit. Only T3's own mark of an arrived thread tells them apart."""
     if note["kind"] == "many":
         return read(folder / NOTE).get("move") == note["move"]
     row = note["repos"][0]
@@ -1175,7 +1177,6 @@ def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
         return False
     if not same_place((folder / said).parent.parent, Path(row["home"]) / ".git"):
         return False
-    # Another folder can stand on the same branch or commit. Only T3's own mark of an arrived thread tells them apart.
     thread = _thread_in(folder)
     if not thread or thread in note.get("before", ()):
         return False
@@ -1271,12 +1272,12 @@ def _spoken(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 
 def answers(rows: Iterable[tuple[str, object, str]]) -> list[tuple[datetime, int, str]]:
     """The answers among (role, time, text), each with its place. T3's reports about helpers are none, also those of an
-    earlier move."""
+    earlier move. Those have the time of the move and would count as the last answer. Their beginning can stand behind their
+    other parts."""
     found: list[tuple[datetime, int, str]] = []
     for (role, at), group in groupby(enumerate(rows, 1), lambda one: one[1][:2]):
         when = time_of(at)
         entries = [(place, text) for place, (_, _, text) in group]
-        # The beginning of the reports can stand behind their other parts.
         if role != "assistant" or any(text.startswith(_REPORTS) for _, text in entries):
             continue
         found += [
@@ -1291,8 +1292,8 @@ class _Stood(NamedTuple):
     about: str = ""
     quote: str = ""
     still_open: str = ""
-    # Its last answer here is the one that the machine it left has seen.
     same: bool = False
+    """Its last answer here is the one that the machine it left has seen."""
 
 
 def _stood(told: Mapping[str, Any]) -> _Stood:
@@ -1301,6 +1302,7 @@ def _stood(told: Mapping[str, Any]) -> _Stood:
     T3 puts messages that never got a number of their own behind all others, however old they are: those that somebody
     took back from the queue, and an answer that was cut off. So the end of the conversation can be old work. Each
     message has kept its time, and that alone counts here.
+    What the machine it left knew is the least, because the thread can have answered once more in the last second.
     """
     thread: str = told["thread"]
     rows = _asked(
@@ -1316,7 +1318,6 @@ def _stood(told: Mapping[str, Any]) -> _Stood:
         )
     said = [(str(role), at, str(text or "")) for role, at, text in rows]
     last = max(answers(said), default=None)
-    # What the machine it left knew. The thread can have answered once more in the last second, so this is the least.
     known = time_of(told.get("last"))
     if known and (not last or last[0] < known):
         return _Stood(
@@ -1351,7 +1352,8 @@ def _unanswered(
     last: tuple[datetime, int] | None,
     behind: int = 0,
 ) -> list[tuple[datetime, int, str]]:
-    """What came after the last answer, by time, apart from what was taken back. `behind`: only from this place on."""
+    """What came after the last answer, by time, apart from what was taken back. `behind`: only from this place on. Two can have
+    the same time. What was taken back stands further behind."""
     late = [
         (when, place, text)
         for place, (role, at, text) in enumerate(said, 1)
@@ -1359,7 +1361,6 @@ def _unanswered(
         and (when := time_of(at))
         and (not last or (when, place) > last)
     ]
-    # Two can have the same time. What was taken back stands further behind.
     gone = [time_of(one) for one in told.get("withdrawn", ())]
     left: list[tuple[datetime, int, str]] = []
     for one in sorted(late, reverse=True):
@@ -1541,8 +1542,10 @@ def project(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
 
 
 def _receive(job: Mapping[str, Any], folder: Path, source: IO[bytes]) -> None:
+    """What is left of somebody who died here goes first. Our own machine packed the project, so a link that leads out of it is
+    a link there too."""
     mark = state() / "arriving" / f"{_key(folder)}.project"
-    if left := read(mark).get("beside"):  # By somebody who died here.
+    if left := read(mark).get("beside"):
         shutil.rmtree(left, ignore_errors=True)
     if os.path.lexists(folder):
         raise No(f"{folder} came to be there in the meantime. Nothing was changed.")
@@ -1551,7 +1554,6 @@ def _receive(job: Mapping[str, Any], folder: Path, source: IO[bytes]) -> None:
     try:
         beside.mkdir(parents=True)
         with tarfile.open(fileobj=source, mode="r|") as tar:
-            # Our own machine packed it. A link that leads out of the project is a link there too.
             tar.extractall(beside, filter="fully_trusted")
         for name, digest in job["repos"].items():
             # harness: allow-loop-io one entry per repository of the project

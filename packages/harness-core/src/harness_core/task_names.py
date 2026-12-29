@@ -42,7 +42,9 @@ def does(title: str) -> str:
 
 
 def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]:
-    """Use the task after a shared heading or a ticket, even when it begins in lower case."""
+    """Use the task after a shared heading or a ticket, even when it begins in lower case. Viewers see the name too, so equal
+    ones are numbered in a fixed order that gives away no machine or address. A real name such as "Build 2" isn't given a second
+    time."""
     titles = {who: world.titles.get(who, ("", 0.0))[0] for who in addresses}
     found = {
         who: plain(desk.unit_of(_ADDRESS.sub("", title).partition("·")[0]))
@@ -57,8 +59,6 @@ def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]
                 name = threads.one_line(more[0].upper() + more[1:], _NAME)
         found[who] = name or "Task"
 
-    # The name goes to viewers too. Number ties in a stable order without
-    # disclosing a machine or address. Reserve real names such as "Build 2".
     counts = Counter(name.casefold() for name in found.values())
     used = set(counts)
     numbers: Counter[str] = Counter()

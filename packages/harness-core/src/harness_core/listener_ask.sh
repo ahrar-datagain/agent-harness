@@ -8,13 +8,13 @@ nothing() {
 }
 case $event in
     SessionStart | PreToolUse) wait=15 ;;
-    # The bash of a Mac takes whole seconds only. With any other number it waits for nothing at all.
+    # The bash of a Mac waits for nothing if this is no whole number. Fractions came with 4.0: https://tiswww.case.edu/php/chet/bash/NEWS
     Stop) [ "$provider" = antigravity ] && wait=13 || wait=5 ;;
     PreCompact) wait=3 ;;
     *) (( BASH_VERSINFO[0] >= 4 )) && wait=0.25 ;;
 esac
 { read -r port key <"${0%/*}/address" && exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || nothing
-# Bulk read for large results. A socket cannot be reopened on Linux.
+# A large result is read at once. On Linux a socket can't be opened again: https://man7.org/linux/man-pages/man2/open.2.html
 if [[ -S /dev/stdin ]]; then
     IFS= read -r -d '' body
 else
