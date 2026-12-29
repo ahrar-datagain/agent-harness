@@ -6,7 +6,6 @@ from typing import Final
 
 from harness_core.leak.builtins import path_classes
 
-# Whole names and endings, never words in a name: `secrets-plan.md` and `kubeconfig-howto.md` only tell of such files.
 _HOLDS: Final = re.compile(
     r"""
       \.env(\..+|[_-][^.]+)? | .*\.envrc | .+\.env | \.dev\.vars | \.flaskenv
@@ -35,6 +34,7 @@ _HOLDS: Final = re.compile(
     """,
     re.I | re.X | re.S,
 )
+"""Whole names and endings, never words in a name: `secrets-plan.md` only tells of such files."""
 _OLDER: Final = frozenset(("bak", "backup", "old", "orig", "save"))
 _TEMPLATE: Final = re.compile(
     r"[._-](example|sample|template|tmpl|dist)(?=(\.(ya?ml|json|toml|ini|conf|cfg|txt))?\Z)",

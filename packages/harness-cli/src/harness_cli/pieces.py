@@ -97,7 +97,6 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
     from_ = [row["key"] for row in rows]
     keys = [*dict.fromkeys([*from_, *targets])]
     there = {row["key"]: row for row in _asked(f"key in ({', '.join(keys)})")}
-    # harness: allow-loop-io one question for each project, and mostly it is one
     above = {name: pieces.subjects(name) for name in {row["project"] for row in there.values()}}  # fmt: skip
     wrong = {key: ["it isn't there"] for key in keys if key not in there}
     wrong |= {key: ["it is a subject"] for key, row in there.items() if row["type"] in above[row["project"]]}  # fmt: skip
@@ -105,7 +104,6 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
     wrong |= {key: ["it is named with --to as well"] for key in {*from_} & {*targets}}
     below = {row["parent"] for row in _asked(f"parent in ({', '.join(from_)})")} if rows else set[str]()  # fmt: skip
     for row in rows:
-        # harness: allow-loop-io one read for a ticket with a list
         if row["key"] not in wrong and (has := [*pieces.more(row), *(["tickets below it"] if row["key"] in below else [])]):  # fmt: skip
             wrong[row["key"]] = ["it holds more than its text: " + ", ".join(has)]
     if wrong:
@@ -125,7 +123,6 @@ def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | N
     left = [f"Left out: {threads.one_line(one, 90)}" for one in around]
     if wrong:
         raise pieces.No("piece_unclear", "\n".join([*(f'Line {at}: "{threads.one_line(shown(one), 60)}" {why}.' for at, one, why in wrong), pieces.FORM]))  # fmt: skip
-    # harness: allow-loop-io one read for each ticket that somebody has named
     rows = [colophon_tickets.call(["issue", "view", key, "--json"]) for key in tickets]
     texts = [*map(pieces.told, rows)] or texts
     if not any(texts):

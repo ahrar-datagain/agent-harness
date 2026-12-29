@@ -162,7 +162,7 @@ def _signs(world: desk.World) -> str:
     works = sorted(who for who, state in world.states.items() if state in desk.WORKS)
     said = [[*one[:9], one.at] for one in world.lines], [[*one[:7], one.over > 0] for one in world.asks]  # fmt: skip
     marks = [(key, one.seen > 0, one.over > 0) for key, one in sorted(world.marks.items())]  # fmt: skip
-    return _digest([works, *said, marks, [row for _, row in world.readings.values()]])
+    return _digest([where_shared.forms(), works, *said, marks, [row for _, row in world.readings.values()]])  # fmt: skip
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
@@ -275,11 +275,16 @@ class _Maps:
         of: Row = kept.setdefault("of", {})
         with suppress(HarnessError):
             tips = where_shared.program(one.root).tips
-            due = [(kind, what) for kind, what in _ASKED if of.get(kind) != tips or not at.is_file()]  # fmt: skip
+            forms = where_shared.forms()
+            changed = {
+                kind
+                for kind, form in forms.items()
+                if kept.get("forms", {}).get(kind) != form
+            }
+            due = [(kind, what) for kind, what in _ASKED if kind in changed or of.get(kind) != tips or not at.is_file()]  # fmt: skip
             if not due:
                 return
             if tips != one.commits and one.commits in ({}, of.get("map")):
-                # What is drawn has gone out. It counts from the first landing since, or a busy day would never get a map.
                 waits = SLOW_S if at.is_file() else 0
                 if self.now - kept.setdefault("since", self.now) >= waits and self.now - kept.get("begun", 0) >= SLOW_S:  # fmt: skip
                     kept["begun"] = self.now
@@ -288,29 +293,31 @@ class _Maps:
                 return
             kept.pop("since", None)
             waits = max(SLOW_S if kept.get("asked") == tips else 0, SHARE * kept.get("took", 0))  # fmt: skip
-            if self.now - kept.get("at", 0) < waits:
+            if not changed and self.now - kept.get("at", 0) < waits:
                 return
-            # Noted before, so that what doesn't answer isn't asked every minute.
-            kept |= {"asked": tips, "at": self.now}
+            for kind in changed:
+                of.pop(kind, None)
+            kept |= {"asked": tips, "forms": forms, "at": self.now}
             self.keeps()
             began = time.time()
             said = {kind: self._asks(one.root, what) for kind, what in due}
-            kept["took"] = round(time.time() - began)
+            kept["took"] = time.time() - began
             was = _drawing(at)
             map_: Row = said.get("map") or was.get("map", {})
             now = next((it for it in _drawings(self.config.state) if map_ and (it.made, _commits(it)) == (map_["made"], _commits(map_))), None)  # fmt: skip
             if not now:
-                # Something landed between two questions, and a part has another number in the next drawing. So all of it is asked again.
                 of.pop("map", None)
                 return
-            # The ways of before stay with their own commit until those of this map are there.
             new = {kind: body for kind, body in said.items() if body and _commits(body) == _commits(map_)}  # fmt: skip
             if new:
-                bodies = {kind: _fit({"format": 1, **{key: text for key, text in body.items() if key not in ("ok", "working", "named")}}) for kind, body in new.items()}  # fmt: skip
+                bodies = {kind: _fit({"format": 1, **{key: text for key, text in body.items() if key not in ("ok", "working", "named", "busy")}}) for kind, body in new.items()}  # fmt: skip
                 rows = [[repo, path, id_] for (repo, path), id_ in now.of.items()]
                 files.atomic_write(at, json.dumps({**was, **bodies, "parts": rows}, ensure_ascii=False).encode())  # fmt: skip
-                of |= dict.fromkeys(new, now.commits)
-                # So the next look begins a run, also if nothing else is new.
+                for kind, body in new.items():
+                    if where_shared.unfinished(body):
+                        of.pop(kind, None)
+                    else:
+                        of[kind] = now.commits
                 (self.area / "looked.json").unlink(missing_ok=True)
 
 
@@ -376,7 +383,6 @@ class _Run:
             at = self.area / "body.json"
             files.atomic_write(at, json.dumps(body, ensure_ascii=False).encode())
             try:
-                # harness: allow-loop-io five bodies at the most, and only those that say something new
                 colophon_tickets.call(["project", "view", "put", key, kind, "--file", str(at), "--json"], timeout=60)  # fmt: skip
             except colophon_tickets.TicketCallError as exc:
                 # One that isn't taken stops none of the others.
@@ -583,7 +589,6 @@ def _ended(run: _Run, why: str, *, held: bool = False) -> None:
     of: Row = {**was} if why else {}
     of |= {name: {"why": screen.line(why_, 300), "since": was.get(name, {}).get("since", run.now), "repos": [*one.whole] if one else []} for name, why_, one in its}  # fmt: skip
     for name in {"", *was} - of.keys() if before else ():
-        # harness: allow-loop-io the few that had failed
         who_hears.matter(state, _matter(name), "", "")
     if not of:
         run.sent.pop("failed", None)
@@ -645,7 +650,6 @@ def _lacks(state: Path, now: float, before: Row) -> Row:
                 found[key] = {**was, "of": kept}
             continue
         try:
-            # harness: allow-loop-io one question for each project, once an hour
             page = cast(Row, colophon_tickets.call(["project", "view", "get", key, "--json"], timeout=30))  # fmt: skip
             folder = one.root if one else _around_t3([homes[repo] for repo in repos])
             map_, work = cast(Row, page.get("map") or {}), cast(Row, page.get("work") or {})  # fmt: skip
@@ -683,7 +687,6 @@ def _map_is_old(of: Mapping[Path, Sequence[str]]) -> bool:
     """Whether the main line has something that the map lacks, by the commits that it has of each repository."""
     for root, known in of.items():
         with suppress(HarnessError):
-            # harness: allow-loop-io the few repositories of one project
             if calm_git.look(root, "rev-list", "--max-count=1", where.tip(root), "--not", *known).strip():  # fmt: skip
                 return True
     return False

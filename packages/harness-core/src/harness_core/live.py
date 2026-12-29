@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -388,12 +389,17 @@ def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
         head, _, its = part.partition("\2")
         id_, parents, title, text = head.split("\0", 3)
         found[id_] = _Commit(parents.split(), title, text, [*filter(None, its.splitlines())])  # fmt: skip
-    # harness: allow-loop-io hardly anybody ever joins more than two at once
     for id_, one in found.items():
         if len(one.parents) > 2:
             its = calm_git.look(root, "diff-tree", "-r", "-m", "--name-only", "--no-commit-id", id_)  # fmt: skip
             one.files[:] = dict.fromkeys(filter(None, its.decode(errors="replace").splitlines()))  # fmt: skip
     return found
+
+
+def titled(its: Mapping[str, _Commit]) -> str:
+    """What the newest of these says it does. A merge only says what was joined, so it counts only if there is nothing else."""
+    titles = [x.title for x in its.values() if len(x.parents) < 2] or [x.title for x in its.values()]  # fmt: skip
+    return titles[-1] if titles else ""
 
 
 def _aside(how: Plan, file: str) -> bool:
@@ -423,18 +429,16 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     if not _in(root, old, tip):
         return Ready(waits=(f"What is live, {old[:9]}, isn't on the main line, so a new version would take something back.",))  # fmt: skip
     since = between(root, old, tip)
-    words, missing = who_read.known(config.state, now)
+    said, missing = _said(config.state, root, old, since, now)
     taken = by_hand or how.read == LANDED
-    reads = readings.known(config.state, desk.world(config.state, threads.machine()), now, {*since})  # fmt: skip
-    said = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=reads.answered())  # fmt: skip
     waits, good = dict[str, None](), set[str]()
     for id_, one in since.items():
         state = said[id_].state if id_ in said else who_read.NOBODY
         name = f"{id_[:9]} {threads.one_line(one.title, 70)}"
         if state == who_read.NO:
             waits[f"{name}: a reader has said no."] = None
-        elif state == who_read.LOOK and not taken:
-            waits[f"{name}: it isn't clear whether its reader has said yes."] = None
+        elif state == who_read.LOOK and not by_hand:
+            waits[f"{name}: a reader has said no, and another one yes. `harness live go` sends it all the same."] = None  # fmt: skip
         elif state == who_read.NOBODY and not taken and not needs_nobody(how, one):
             waits[f"{name}: no reader yet." + (" Another machine has not been heard for a while." if missing else "")] = None  # fmt: skip
         else:
@@ -451,6 +455,13 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         waits["Nobody would notice anything of it, so it goes along with the next version."] = None  # fmt: skip
         commit = ""
     return Ready(commit, len(since), tuple(waits), tuple(since))
+
+
+def _said(state: Path, root: Path, old: str, since: Collection[str], now: float) -> tuple[dict[str, who_read.Answer], list[str]]:  # fmt: skip
+    """What readers have said of each of these commits, and which machines can know more."""
+    words, missing = who_read.known(state, now)
+    reads = readings.known(state, desk.world(state, threads.machine()), now, {*since})
+    return who_read.answers(state, root, [*since], [old], who_read.with_verdicts(words, reads), now, lets_in=True, answered=reads.answered()), missing  # fmt: skip
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
@@ -494,8 +505,8 @@ def coming(config: paths.HarnessPaths, root: Path, how: Plan, now: float) -> Run
 
 
 def _run(root: Path, old: str, new: str, now: float) -> Run:
-    title = calm_git.look(root, "log", "-1", "--format=%s", new).decode(errors="replace").strip()  # fmt: skip
-    return Run(token_hex(3), old, new, now, title=threads.one_line(title, 100), commits=len(between(root, old, new)))  # fmt: skip
+    its = between(root, old, new)
+    return Run(token_hex(3), old, new, now, title=threads.one_line(titled(its), 100), commits=len(its))  # fmt: skip
 
 
 def _tried(all_: Sequence[Run], commit: str) -> Run | None:
@@ -587,7 +598,6 @@ def _tools(root: Path, how: Plan, commit: str) -> dict[str, str]:
 
 def _says_no(root: Path, commit: str, tools: Mapping[str, str], env: Mapping[str, str], log: Path) -> dict[str, str]:  # fmt: skip
     with _files_of(root, commit) as at:
-        # harness: allow-loop-io four commands at most
         all_ = {name: call(command, at, env, QUICK_S, log) for name, command in tools.items()}  # fmt: skip
     return {name: _first_said(said) for name, said in all_.items() if _ended(name, said) != 0}  # fmt: skip
 
@@ -992,12 +1002,19 @@ class Go:
 
         def older(name: str, at: str) -> bool:
             then = (at for x in reversed(before) for at in (x.places.get(name), x.was.get(name)) if at)  # fmt: skip
-            # harness: allow-loop-io it ends at the first one that this repository has, mostly the first of all
             last = next((x for x in then if _commit(self.root, x)), at)
             return last != at and _in(self.root, at, last)
 
-        # harness: allow-loop-io the few places that were away
         return {name: at for name, at in found.items() if name in one.was or not _in(self.root, at, one.new) or older(name, at)}  # fmt: skip
+
+    def _refused(self, one: Run) -> str:
+        """What a reader has said no to in this version by now. The checks take minutes, and the look at the machines most of one. A no against
+        a yes counts as well, but whoever has sent it by hand has seen the one that was there before."""
+        who_read.hears(self.config.state, now := time.time())
+        since = between(self.root, one.old, one.new)
+        said, _ = _said(self.config.state, self.root, one.old, since, now)
+        no = [f"{x[:9]} {threads.one_line(since[x].title, 70)}" for x, its in said.items() if its.state == who_read.NO or its.state == who_read.LOOK and not (self.by_hand and its.words[0].at < one.at)]  # fmt: skip
+        return f"{no[-1]}" + (f", and {len(no) - 1} more" if len(no) > 1 else "") + "." if no else ""  # fmt: skip
 
     def _goes(self, one: Run, *, told: bool = False) -> None:
         """`told`: that nobody could look at it has been said already."""
@@ -1008,6 +1025,9 @@ class Go:
             self._stays(one, [f"{_where(hand)}. Somebody has sent that by hand, so it stays. `harness live go` sends this one all the same."])  # fmt: skip
             return
         before = _looks(self.root, self.how, one, self._log(one))
+        if no := self._refused(one):
+            self._stays(one, [f"A reader has said no while it was looked at: {no}"])
+            return
         self._keeps(one, GOES)
         began = self.clock()
 
@@ -1105,7 +1125,6 @@ class Go:
             return False
         for place in sorted(where):
             its = [x for x in worse.values() if _of_place(x, one.places) == place]
-            # harness: allow-loop-io once for each place that is worse
             said = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
             now = self._now_live(one)
             if back := now and now.places.get(place) == one.old:
@@ -1150,7 +1169,6 @@ class Go:
             self._says(one, f"WORSE, and `back` would also take what somebody has sent by hand: {_where(hand)}. Decide now. {bars} Seen: {one.why}")  # fmt: skip
             return
         began, said = self.clock(), Said(0, "", "")
-        # harness: allow-loop-io once, or once for each place where it runs
         for place in its if hand else [""]:
             last = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
             said = last if said.code == 0 else said
@@ -1192,7 +1210,6 @@ class Go:
                 who_hears.matter(self.config.state, f"{self._part(one)}.{place}", "LIVE", threads.one_line(said, desk.LETTERS), folder=self.root)  # fmt: skip
             elif forward and now.places[place] != want or not forward and now.places[place] == one.new:  # fmt: skip
                 before = _looks(self.root, self.how, one, self._log(one))
-                # harness: allow-loop-io once for each place that was away
                 said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
                 there = self._now_live(one)
                 if not there or place in there.away:
@@ -1218,7 +1235,6 @@ class Go:
         who_hears.matter(state, self._part(one), "", "")
         if one.told:
             with suppress(*neighbours.broken()), desk.writing(state) as db:
-                # harness: allow-loop-io one line for each writer of this version
                 for thread in one.told:
                     desk.reports(db, f"{self._part(one)}.{thread}", None, {})
             one.told = []
@@ -1238,7 +1254,6 @@ class Go:
             who = {*who_made.threads_of(self.root, its[-50:], 5).values()} - {""}
             at = time.time()
             with desk.writing(state) as db:
-                # harness: allow-loop-io one line for each writer of this version
                 for thread in who:
                     to: Address = (here, thread)
                     desk.reports(db, f"{self._part(one)}.{thread}", to, {"LIVE": (said, at)})  # fmt: skip
@@ -1268,9 +1283,31 @@ def look(state: Path, world: desk.World, now: float) -> None:
             if how := _goes_live(root):
                 landing.begins(config, root, now)
                 if mine(config, how):
-                    # harness: allow-loop-io a small file for each repository, and more only where it has the table
                     due(config, root, how, world, now)
                     landing.due(config, root, now)
+
+
+_heard: Final = set[str]()
+
+
+def hears(state: Path, now: float) -> None:
+    """Another machine has just brought something. A yes among it puts its piece on the main line right away, because a look takes a minute and
+    more, and begins only every other one. Each process asks once for each yes. What goes wrong here the next look does."""
+    from harness_core import landing, neighbours_list, older, readings
+
+    with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
+        with neighbours.opened(state) as db:
+            said = neighbours_list.parts(db, neighbours_list.THREADS) if db else []
+        rows = (x for one in said for x in one.said.get("readings", {}).get("readings", ()))  # fmt: skip
+        yes = {x["id"] for x in rows if x["state"] == readings.GO}
+        if yes <= _heard:
+            return
+        _heard.update(yes)
+        config = paths.resolve()
+        for root in {*older.repositories(state).values()}:
+            if (how := _goes_live(root)) and mine(config, how):
+                # harness: allow-loop-io the few projects that go live by themselves, once for each yes
+                landing.due(config, root, now)
 
 
 def _goes_live(root: Path) -> Plan | None:
@@ -1286,7 +1323,6 @@ def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, no
     """Begin where something has changed. While somebody is at work this look doesn't count, because they may end without taking what is new."""
     last = store(config, root).with_name(_LOOKED)
     before = cast(Row, files.read_state(last, default={}))
-    # harness: allow-loop-io one question is open at a time
     for one in runs(config, root):
         if one.state == ASKS and not one.yes:
             _hears(config, root, world, one)
@@ -1426,7 +1462,9 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         log.unlink(missing_ok=True)
     old = its.commit
     since = next((one for one in reversed(all_) if one.new == old and one.seen_at), None)  # fmt: skip
-    title = calm_git.look(root, "log", "-1", "--format=%s", old, missing=True).decode(errors="replace").strip() if _commit(root, old) else ""  # fmt: skip
+    title = since.title if since else ""
+    if not title and _commit(root, old):
+        title = calm_git.look(root, "log", "-1", "--format=%s", old).decode(errors="replace").strip()  # fmt: skip
     found = ready(config, root, how, old, now)
     found = found._replace(waits=(*landing.Lands(config, root).kept.get("waits", ()), *found.waits))  # fmt: skip
     going = next((one for one in reversed(all_) if one.state in OPEN), None)

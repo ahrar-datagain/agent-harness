@@ -1063,7 +1063,6 @@ def _where(look: Look, units: Sequence[Unit], of: Mapping[tuple[str, str], int])
             for commit in its[2]:
                 commits[its[0], its[1]][commit].add(unit.id)
     for (repo, folder), whose in commits.items():
-        # harness: allow-loop-io one question for each of the few repositories of a project
         with suppress(HarnessError, OSError):
             for commit, paths_ in older_git.files_of(folder, whose).items():
                 for path in paths_:

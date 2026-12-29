@@ -193,7 +193,6 @@ def _projects(new: Mapping[tuple[str, str], Begun]) -> dict[tuple[str, str], str
     if t3.projects:
         for program, driver in _DRIVERS.items():
             its = [native for one, native in new if one == program]
-            # harness: allow-loop-io the two programs whose records are read
             thread |= {(program, native): id_ for native, id_ in t3_runs.threads_of(driver, its).items()}  # fmt: skip
     of = days.Whose(t3.projects)
     folders = {one.folder: of.by(one.folder) or "" for one in new.values()}

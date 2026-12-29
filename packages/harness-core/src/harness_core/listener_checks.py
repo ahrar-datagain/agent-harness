@@ -1,7 +1,6 @@
 """Local checks after edits. Workers identify the checkout, the front shares one queue, and only that agent gets its answer."""
 
 import asyncio
-import bisect
 import itertools
 import json
 import math
@@ -462,7 +461,6 @@ def _findings(
     )
     seen: dict[str, list[bytes]] = {}
     found: Findings = {}
-    # Inserting a line moves a diagnostic. Two identical mistakes in different places still count twice.
     occurrences: Counter[tuple[str, str, str]] = Counter()
     positions: set[tuple[str, int, int]] = set()
     for path, number, row in parsed:
@@ -488,17 +486,15 @@ def _findings(
         positions.add(position)
         occurrences[identity] += 1
         key = (*identity, occurrences[identity])
-        fix = row.get("fix") or row.get("remedy")
+        fix = row.get("fix") or row.get("remedy") or row.get("around")
         if not fix and rule in ("F821", "reportUndefinedVariable"):
             fix = "Use a name defined in this scope."
         goal = " · " + _one(fix) if fix else ""
         found[key] = f"{_one(path)}:{number}:{row['column']} {rule} — {message}{goal}"
     related = {k[0] for k in found}
     if hidden and not found:
-        # Something is wrong in a file that somebody else has changed in here. It is theirs to hear, and nobody is told "clean".
         report.tools.clear()
     elif report.rejected and not found:
-        # Existing problems can still fail the gate. Never assign them to this writer as new.
         total = len({(p, n, r["column"]) for p, n, r in parsed})
         path, number, row = parsed[0]
         report.existing = (
@@ -510,7 +506,10 @@ def _findings(
 
 
 def _still(repo: Path, files: Versions, found: Findings) -> Findings:
-    """Of the comments that a look has found those that are there now, each with its line, also if the writer goes on in that file."""
+    """Of the comments that a look has found those that still stand between the same lines, each with its line now.
+
+    Whoever changes something right beside one may have made it a good one. The look after that edit says so.
+    """
     now = _versions(repo, {key[0] for key in found})
     kept: Findings = {}
     for path, its in itertools.groupby(found.items(), key=lambda one: one[0][0]):
@@ -518,12 +517,14 @@ def _still(repo: Path, files: Versions, found: Findings) -> Findings:
             kept.update(its)
         elif now[path]:
             text = (repo / path).read_text("utf-8", "replace")
-            whole, lines = _one(text), (len(line.split()) for line in text.split("\n"))
-            words = [*itertools.accumulate(lines)]
-            for (_, rule, message, nth), _ in its:
-                for one in [*re.finditer(re.escape(message), whole)][nth - 1 : nth]:
-                    line = bisect.bisect(words, whole.count(" ", 0, one.start())) + 1
-                    kept[path, rule, message, nth] = f"{_one(path)}:{line}:1 {rule} — {message}"  # fmt: skip
+            whole, after = comments.flat(["", *text.split("\n"), ""]), Counter[str]()
+            for key, row in its:
+                says = f"{key[1]} — {key[2]} · "
+                around = row.partition(says)[2]
+                if (at := whole.find(around, after[around])) >= 0:
+                    after[around] = at + 1
+                    line = whole.count("¶", 0, at) // 2 + 1
+                    kept[key] = f"{_one(path)}:{line}:1 {says}{around}"
     return kept
 
 
@@ -699,13 +700,20 @@ class Work:
         """Which of the comments just written the rule refuses, and the call that takes them out, from where the writer is."""
         near = self.cwd.is_relative_to(self.repo) or self.repo.is_relative_to(self.cwd)
         at = {k[0]: os.path.relpath(self.repo / k[0], self.cwd) if near else k[0] for k in new}  # fmt: skip
-        lines = (int(re.findall(rf":(\d+):1 {comments.RULE} ", row)[0]) for row in new.values())  # fmt: skip
-        where = code_rules.places(zip((at[k[0]] for k in new), lines, strict=True))
+        lines = [(k[1], at[k[0]], int(re.findall(rf":(\d+):1 {k[1]} — ", row)[0])) for k, row in new.items()]  # fmt: skip
+        goes = [path for rule, path, _ in lines if rule == comments.RULE]
+        stays = [(path, line) for rule, path, line in lines if rule == comments.STAYS]
         more = ("--no-tests", *(() if near else (f"--workspace={self.repo}",)))
         many, it = (f"{len(new)} comments", "them") if len(new) > 1 else ("A comment", "it")  # fmt: skip
-        return (
-            f"{many} that you have just written can't stay, `verify-changed` and `land-check` refuse {it}: {where}\n{comments.KEEP}\n"
-            f"Then take {it} out: {comments.command(at.values(), 0, *more)}"
+        out = [f"Then take {it} out: {comments.command(dict.fromkeys(goes), len(goes), *more)}"] if goes else []  # fmt: skip
+        if stays:
+            out.append(f"By hand, because `--fix` can't: {code_rules.places(stays)}")  # fmt: skip
+        return "\n".join(
+            (
+                f"{many} that you have just written can't stay, `verify-changed` and `land-check` refuse {it}: {code_rules.places(one[1:] for one in lines)}",
+                comments.KEEP,
+                *out,
+            )
         )
 
     def take(self, *, dated: bool = False) -> str:
@@ -980,14 +988,14 @@ class Checks:
         finally:
             work.scan = None
 
-    def cancel(self, work: Work) -> None:
-        """End what runs. Only the comments that were found are told all the same, or whoever edits at each step would never hear of them."""
+    def cancel(self, work: Work, *, edits: bool = False) -> None:
+        """End what runs. If the writer only edits on, the comments that were found are told all the same, or they would never hear of them."""
         work.ready = None
         if work.running and not work.running.cancelling() and work.running.cancel():
             self.count("superseded")
             self.look("whole", work.away, stopped=1)
         quick = work.quick
-        quick.ready &= work.kind == "comments"
+        quick.ready &= edits and work.kind == "comments"
         if quick.running and not quick.running.cancelling() and quick.running.cancel():
             self.look(work.kind, stopped=1)
 
@@ -1014,7 +1022,7 @@ class Checks:
         work.more = ""
         work.tries = 0
         work.files.update(versions)
-        self.cancel(work)
+        self.cancel(work, edits=not force)
         now = time.monotonic()
         if not force:
             work.edited = now
@@ -1132,14 +1140,14 @@ class Checks:
     async def quick_valid(self, work: Work) -> bool:
         quick = work.quick
         seen = (quick.files or {}) | quick.related
-        if work.kind == "comments":
-            found = quick.found
-            still = await asyncio.to_thread(_still, work.repo, seen, found)
-            if not await self.readable(work) or quick.found is not found:
-                return False
-            quick.found = still
-            return quick.ready
+        found = quick.found
         try:
+            if work.kind == "comments":
+                still = await asyncio.to_thread(_still, work.repo, seen, found)
+                if not await self.readable(work) or quick.found is not found:
+                    return False
+                quick.found = still
+                return quick.ready
             now = await asyncio.to_thread(_versions, work.repo, seen)
         except OSError:
             return False
@@ -1158,9 +1166,8 @@ class Checks:
             return False
         fresh = files == now
         if report.equals or report.existing:
-            # A second writer in the same checkout can change a different file.
             for other in self.by_agent.values():
-                if other.repo != work.repo:
+                if other.repo != work.repo or other.kind == "comments":
                     continue
                 if other.edited > work.started:
                     fresh = False

@@ -121,7 +121,6 @@ def _open_store(
             columns = conn.execute("PRAGMA table_info(migration_slots)").fetchall()
             new = {"folder", "given_by", "asked"}
             for name in new - {column["name"] for column in columns}:
-                # harness: allow-loop-io the few columns that an older list lacks
                 conn.execute(
                     f"ALTER TABLE migration_slots ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                 )
@@ -313,7 +312,6 @@ def list_locks(
     for path in _stores(config, workspace, before):
         try:
             with _open_store(config, path) as conn:
-                # harness: allow-loop-io at most three stores, whatever is in them
                 rows += conn.execute(query, (ts,)) if conn else ()
         except sqlite3.Error, OSError, HarnessError:
             if strict:
@@ -780,7 +778,6 @@ def list_migrations(
         try:
             with open_db(config, root) as conn:
                 asked = (include_closed, json.dumps(there))
-                # harness: allow-loop-io the few stores of one workspace, whatever is in them
                 rows = conn.execute(query, asked) if conn else ()
                 found += [{**row, "repo": here or row["repo"]} for row in rows]
         except sqlite3.Error:
@@ -873,6 +870,5 @@ def _close(
         if db_path(config, root).is_file():
             asked = (status, ts, *these, json.dumps(there))
             with open_db(config, root, write=True) as conn:
-                # harness: allow-loop-io the few stores of one workspace, whatever is in them
                 closed += conn.execute(query, asked).rowcount
     return closed

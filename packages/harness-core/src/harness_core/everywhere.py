@@ -85,18 +85,18 @@ _PROBLEMS: Final = (
     OSError,
     ValueError,
     LookupError,
-    # A value of a kind that nobody expected. One row with it must not end the look at all the others.
     TypeError,
     subprocess.SubprocessError,
 )
+"""TypeError is a value of a kind that nobody expected. One such row must not end the look at the others."""
 
 
 class Found(NamedTuple):
     code: str
     message: str
     step: str
-    # What comes by itself within the hour is no work for anybody.
     now: bool = True
+    """False: it comes by itself within the hour, so it is no work for anybody."""
 
 
 class _Wrong(ValueError):
@@ -202,24 +202,23 @@ def search_path(config: paths.HarnessPaths) -> str:
 
 
 def look(config: paths.HarnessPaths, row: Row) -> tuple[str, str]:
-    """Whether it is so here (""), is missing or is other, and what is missing or stands there instead."""
+    """Whether it is so here (""), is missing or is other, and what is missing or stands there instead. A program that doesn't
+    say its version is taken as it is. Without the file each name of a list is missing, just as without the list. One that is
+    different comes first: what puts the others there could write over it."""
     if "program" in row:
         lacks = [one for one in row["program"] if not shutil.which(one, path=search_path(config))]  # fmt: skip
         if lacks or "least" not in row:
             return MISSING if lacks else "", ", ".join(lacks)
         names = cast(list[str], row["program"])
         had = {one: tools.version_of(Path(shutil.which(one, path=search_path(config)) or one)) for one in names}  # fmt: skip
-        # One that doesn't say its version is taken as it is.
         old = [f"{one} {is_}" for one, is_ in had.items() if is_ and _numbers(is_) < _numbers(row["least"])]  # fmt: skip
         return OTHER if old else "", ", ".join(old)
     if not (there := _there(config, row)):
-        # Without the file each name of a list is missing, just as without the list.
         return MISSING, ", ".join(row["holds"]) if "setting" in row and "holds" in row else ""  # fmt: skip
     try:
         said = [_reads(one, row) for one in there]
     except _PROBLEMS:
         return OTHER, _UNREAD
-    # One that is different comes first: what puts the others there could write over it.
     return min(said, key=lambda one: (OTHER, MISSING, "").index(one[0]))
 
 
@@ -234,10 +233,10 @@ def _there(config: paths.HarnessPaths, row: Row) -> list[Path]:
 
 
 def _mark(config: paths.HarnessPaths, row: Row) -> str:
-    """What is there now. It says something else once anybody has put it there anew or changed it."""
+    """What is there now. It says something else once anybody has put it there anew or changed it. Of a setting its value
+    counts, because the file itself changes all the time."""
     is_: list[object]
     if "setting" in row:
-        # The file itself changes all the time.
         is_ = [_worth(one, row["key"]) for one in _there(config, row)]
     elif "program" in row:
         names = cast(list[str], row["program"])
@@ -249,10 +248,10 @@ def _mark(config: paths.HarnessPaths, row: Row) -> str:
 
 
 def _worth(file: Path, keys: Iterable[str]) -> object:
+    """An `add` that broke off can leave half a file, and in that no key has a value."""
     try:
         return _value(file, keys)
     except _PROBLEMS:
-        # An `add` that broke off can leave half a file, and in that no key has a value.
         return _UNREAD, _changed(file)
 
 
@@ -331,7 +330,6 @@ def _nameless(config: paths.HarnessPaths) -> dict[Path, list[str]]:
     for main in shared.repositories(config).values():
         if main.name.endswith(radar.MOVED):
             continue
-        # harness: allow-loop-io two short questions for each repository, once an hour
         if lacks := [key for key in _GIT if not git(main, "config", "--get", key, missing=True).strip()]:  # fmt: skip
             out[main] = lacks
     return out
@@ -369,7 +367,8 @@ def _went(config: paths.HarnessPaths, id_: str, what: str = "run") -> Path:
 
 @contextmanager
 def _alone(config: paths.HarnessPaths, id_: str) -> Generator[int | None]:
-    """The file that says how the last `add` of this row went, for one alone. None while one is under way, whoever began it."""
+    """The file that says how the last `add` of this row went, for one alone. None while one is under way, whoever began it. It
+    is closed and not unlocked: if an `add` still has it, it stays with that one."""
     config.ensure_state_dir(config.state / "everywhere")
     file = _went(config, id_)
     fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -381,7 +380,6 @@ def _alone(config: paths.HarnessPaths, id_: str) -> Generator[int | None]:
         else:
             yield fd
     finally:
-        # Not unlocked: if an `add` still has it, it stays with that one.
         os.close(fd)
 
 
@@ -407,6 +405,7 @@ def _run(config: paths.HarnessPaths, id_: str, command: str, lock: int) -> str:
 
 
 def _ended(log: Path, code: int) -> str:
+    """With a port or the number of a process in it, the same trouble would be news each hour."""
     if not code:
         return ""
     with suppress(OSError):
@@ -414,20 +413,19 @@ def _ended(log: Path, code: int) -> str:
             file.seek(max(0, file.seek(0, os.SEEK_END) - 4096))
             words = file.read().decode(errors="replace").split("\n")
         last = next((one for one in reversed(words) if one.strip()), "")
-        # With a port or the number of a process in it, the same trouble would be news each hour.
         if same := re.sub(r"\d{4,}", "…", screen.line(last, 120)):
             return same
     return f"it ended with {code}"
 
 
 def _adds(config: paths.HarnessPaths, row: Row, lock: int) -> str:
+    """On a new machine even the folder of a provider can be missing. The end is written as a command says it, else it would
+    come once more if this breaks off now and somebody takes it away."""
     if row["add"] is not True:
         return _run(config, row["id"], row["add"], lock)
     file = host.place(config, row["setting"])
-    # On a new machine even the folder of a provider can be missing.
     file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings.fill_in(file, config.state / "everywhere", row["key"][0], row["is"])
-    # As a command says it. Else it would come once more if this breaks off now and somebody takes it away.
     os.pwrite(lock, b"=0", 0)
     return ""
 
@@ -507,22 +505,21 @@ class _Kept:
 
 
 def put_right(config: paths.HarnessPaths) -> None:
-    """Once an hour, before this machine is asked what is wrong with it."""
+    """Once an hour, before this machine is asked what is wrong with it. What is wrong with the list or one of its rows, `found`
+    says, and the others come all the same. A row that nobody can read here may be the very one that still wants its names."""
     try:
         kept, me, said = _Kept(config), neighbours.name_here(config.state), rows(config)
     except _PROBLEMS:
-        return  # `found` says it.
+        return
     if not said or not me:
         return
     mine = [row for row in said[0] if here(row, me)]
     for row in mine:
-        # What is wrong with one of them, `found` says. The others come all the same.
         with suppress(*_PROBLEMS):
             if not _follows(row):
                 _puts(config, row, kept)
     lists = {row["id"]: row for row in mine if _follows(row)}
     for id_ in {**kept.ours, **lists}:
-        # A row that nobody can read here may be the very one that still wants them.
         if id_ in lists or not said[1]:
             _keeps(config, id_, lists.get(id_), kept)
 
@@ -534,11 +531,11 @@ def _follows(row: Row) -> bool:
 
 def _keeps(config: paths.HarnessPaths, id_: str, row: Row | None, kept: _Kept) -> None:  # fmt: skip
     """Have in a list of somebody's settings what the row names, and nothing more that came from here: so the way back for all machines
-    is the row. What a person has put there stays, and what they have taken out stays out."""
+    is the row. What a person has put there stays, and what they have taken out stays out. That also holds for what stood there
+    before us. What a command had put there, before there was this way, counts as ours."""
     try:
         at, keys, names = kept.ours.get(id_) or ("", [], [])
         if row and not at and id_ in kept.put:
-            # A command had put them there, before there was this way.
             at, keys, names = row["setting"], row["key"], [one for one in row["holds"] if one not in look(config, row)[1].split(", ")]  # fmt: skip
         same = row and (at, keys) == (row["setting"], row["key"])
         folder = config.ensure_state_dir(config.state / "everywhere")
@@ -553,7 +550,6 @@ def _keeps(config: paths.HarnessPaths, id_: str, row: Row | None, kept: _Kept) -
             kept.note(id_, None)
             return
         file, wants = host.place(config, row["setting"]), cast(list[str], row["holds"])
-        # What stood there before us is somebody's own as well. Once they take it out, it stays out like one of ours.
         theirs = [one for one in kept.theirs.get(id_, []) if same and one in wants]
         new, old = [one for one in wants if one not in (*names, *theirs)], [one for one in names if one not in wants]  # fmt: skip
         put = list[str]()
@@ -642,18 +638,18 @@ def _give_names(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
         given = there.get(main, {})
         for key in keys:
             if given.get(key):
-                # harness: allow-loop-io once for each repository, and never again
                 git(main, "config", "--local", key, given[key])
         kept.note(f"{id_}:{main}", "" if all(given.get(key) for key in keys) else why)
 
 
 def found(config: paths.HarnessPaths) -> tuple[list[Found], str]:
-    """What is not as in the list, and one line about all the rest. Reads only."""
+    """What is not as in the list, and one line about all the rest. Reads only. Trouble in host.toml `harness doctor` says by
+    itself. Whoever has only one machine needs no list. A bad row is said where somebody can correct it: elsewhere it is most
+    likely an older harness that lacks a word."""
     try:
         place = shared.place(config)
         written, name = not place or place.here, place.name if place else ""
     except _PROBLEMS:
-        # Something is wrong in host.toml. `harness doctor` says that by itself.
         written, name = False, "the machine that keeps it"
     where = f"~/.config/agent-harness/{NAME} on {'this machine' if written else name}"  # fmt: skip
     try:
@@ -661,7 +657,6 @@ def found(config: paths.HarnessPaths) -> tuple[list[Found], str]:
     except _PROBLEMS as exc:
         return [Found("everywhere.list", f"The list of what holds on every machine can't be used: {_why(exc)}. Until then nobody compares anything here.", f"Correct {where}{'' if written else ', and bring it here again'}.")], ""  # fmt: skip
     if not said:
-        # Whoever has only one machine needs no list.
         step = f"Write {where}. With only the line {END} in it nobody is told of anything." if written else f"Bring it here: {where}."  # fmt: skip
         with suppress(*_PROBLEMS):
             if machines.load(config):
@@ -672,7 +667,6 @@ def found(config: paths.HarnessPaths) -> tuple[list[Found], str]:
         return [Found("everywhere.name", "Nobody can say what of the list for every machine holds here, because this machine doesn't know its name.", "Another machine has to meet it: harness radar", False)], ""  # fmt: skip
     out: list[Found] = []
     if bad:
-        # Said where somebody can correct it. Elsewhere it is most likely an older harness that lacks a word.
         out.append(Found("everywhere.list", f"The list of what holds on every machine: {'; '.join(bad)}. The other rows hold.", f"Correct {where}.", written))  # fmt: skip
     if written and (odd := {name for row in all_ for name in (*row.get("on", ()), *row.get("but", ()))} - {me, *machines.load(config)}):  # fmt: skip
         out.append(Found("everywhere.machines", f"The list of what holds on every machine names one that nobody knows: {', '.join(sorted(odd))}.", f"Correct {where}."))  # fmt: skip
@@ -740,15 +734,15 @@ def _to_come(row: Row, says: str, kept: _Kept) -> bool:
 
 def reasons(config: paths.HarnessPaths, words: Iterable[str] = ()) -> dict[str, str]:
     """What a row puts into a list of somebody's settings here, why, and how a name comes out again: by the id of the row, only
-    those with all of `words`. For whoever misses something that such a list takes away."""
+    those with all of `words`. For whoever misses something that such a list takes away. What somebody has taken out here is
+    back already, so it isn't named."""
     try:
         said, me, place = rows(config), neighbours.name_here(config.state), shared.place(config)  # fmt: skip
     except _PROBLEMS:
-        return {}  # `found` says it.
+        return {}
     out = dict[str, str]()
     for row in said[0] if said and me else []:
         state, lacks = look(config, row) if _follows(row) and here(row, me) else (OTHER, "")  # fmt: skip
-        # What somebody has taken out here is back already.
         names = "" if state == OTHER else ", ".join(one for one in row["holds"] if one not in lacks.split(", "))  # fmt: skip
         about = " ".join((row["id"], row["what"], names, row.get("why", ""))).casefold()
         if names and all(one.casefold() in about for one in words):

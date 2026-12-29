@@ -134,7 +134,6 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
         options = [repo for repo in world.repos.get(reader, ()) if repo in repos]
         if said.root and not options:
             if said.root not in roots:
-                # harness: allow-loop-io once for each folder, for a reader that isn't open any more or a file
                 roots[said.root] = places_trip.repositories(paths.resolve(), Path(said.root))  # fmt: skip
             repos |= roots[said.root]
             options = [*roots[said.root]]
@@ -185,7 +184,6 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
             tip = older_git.version(root).tip
             bases = sorted({rows[n][0].base for n in its} - {""})
             full = dict(zip(bases, who_has.commits_of(root, bases), strict=True)) if bases else {}  # fmt: skip
-            # harness: allow-loop-io once for each version that readers have named, seldom more than two
             there = {rev: {*older_git.names(root, rev)} for rev in {*full.values(), tip} - {""}}  # fmt: skip
             spots: dict[int, older_git.At] = {}
             for n in its:
@@ -229,7 +227,6 @@ def named(state: Path, world: desk.World, now: float) -> Row:
         with suppress(HarnessError, OSError, ValueError):
             if tip := running.of(state, root).tip:
                 had = before.get(repo) or [""]
-                # harness: allow-loop-io one question for each repository whose live version is new
                 at[repo] = had if had[0] == tip else [tip, older_git.repairs(root, tip, now)]  # fmt: skip
     its = {id_: commit for _, found in at.values() for id_, commit in found.items()}
     open_ = {number for one in older.open_(state, world) for number in one.numbers}

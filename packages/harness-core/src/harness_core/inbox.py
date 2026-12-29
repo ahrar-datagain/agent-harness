@@ -12,8 +12,6 @@ from typing import Any, cast
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreToolUse")
 ACP_EVENTS = ("SessionStart", "PreInvocation", "PreToolUse")
 STALE = "Workspace hook needs review. Run harness hooks status in the workspace."
-# Read exactly the bytes reviewed, including for Python hooks that depend on __file__.
-# Never import from the workspace or run a command found in an event or settings.
 RUN = """import hashlib,sys
 from pathlib import Path
 path,expected,*rest=sys.argv[1:]
@@ -22,6 +20,7 @@ if hashlib.sha256(source).hexdigest()!=expected: sys.exit(3)
 sys.argv=[path,*rest]
 exec(compile(source,path,'exec'),{'__file__':path,'__name__':'__main__'})
 """
+"""Runs just the bytes that were reviewed. Nothing is imported from the workspace or run from an event."""
 
 type Object = dict[str, Any]
 
@@ -90,6 +89,7 @@ def deny(acp: bool, message: str) -> Object:
 
 
 def guard_input(data: Object, acp: bool, cwd: Path) -> Object:
+    """Only the fields that a guard of paths or commands needs go on, never a document or what is in it."""
     if acp:
         call: Object = data["toolCall"]
         name = call["name"]
@@ -127,7 +127,6 @@ def guard_input(data: Object, acp: bool, cwd: Path) -> Object:
         fields = cast(Object, data["tool_input"])
     if not isinstance(name, str):
         raise ValueError
-    # Forward only fields needed by a path/command guard, never a document or its contents.
     keep = (
         "file_path",
         "notebook_path",
@@ -148,6 +147,7 @@ def guard_input(data: Object, acp: bool, cwd: Path) -> Object:
 
 
 def execute(entry: Object, event: Object, cwd: Path) -> Object:
+    """A provider gives a hook 10 seconds. Two of them are left to translate the answer and to clear up."""
     import signal
     import subprocess
 
@@ -179,7 +179,6 @@ def execute(entry: Object, event: Object, cwd: Path) -> Object:
         start_new_session=True,
     ) as child:
         try:
-            # Leave time in the provider's 10 s hook budget for translation and teardown.
             stdout, _ = child.communicate(json.dumps(event).encode(), timeout=8)
         finally:
             try:
@@ -196,8 +195,9 @@ def execute(entry: Object, event: Object, cwd: Path) -> Object:
 
 
 def record(base: Path, folder: Path, provider: str, event: str, result: str) -> None:
-    # No thread, tool, message, arguments or project path. Coalesce successful calls
-    # so a busy agent does not rewrite a health file on every tool invocation.
+    """No thread, tool, message, argument or path of a project is kept. Successes are put together, so that a busy agent doesn't
+    write this file at every step. An unfinished one has a name that the clean-up at a sync of the hooks knows, and not by a
+    PID, because that can come back."""
     target = base / "seen" / f"{provider}-{identity(folder)}-{event}"
     temp = None
     created = None
@@ -210,7 +210,6 @@ def record(base: Path, folder: Path, provider: str, event: str, result: str) -> 
                 return
         except FileNotFoundError:
             pass
-        # Match the owned-temp sweep on hook sync. A dead writer's PID can recur.
         temp = target.with_name(f".{target.name}.{os.urandom(8).hex()}.tmp")
         with temp.open("x") as f:
             created = os.fstat(f.fileno())

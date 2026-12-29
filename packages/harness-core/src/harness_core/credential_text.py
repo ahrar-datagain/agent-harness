@@ -71,18 +71,18 @@ NOTE: Final = re.compile(r"\[[a-z0-9 ]{1,40} removed\]")
 
 
 def _without_notes(text: str) -> str:
+    """Each place stays where it was: a sign that no shape reads as the end of a line, and so many line ends that none goes over them."""
     if " removed]" not in text:
         return text
-    # No shape goes over so many line ends, and what stands before a note does not end its line. Places stay.
     return NOTE.sub(lambda m: "\v" + "\n" * (len(m[0]) - 1), text)
 
 
 def _prepared(text: str) -> tuple[str, str]:
-    """The text as the shapes read it, and the same in small letters."""
+    """The text as the shapes read it, and the same in small letters.
+    Both have the same places, though one Turkish letter becomes two."""
     text = _without_notes(text)
     low = text.lower()
     if len(low) != len(text):
-        # One letter of Turkish becomes two characters. Places in both texts must agree.
         low = "".join(c.lower() if c.isascii() else c for c in text)
     return text, low
 
@@ -161,8 +161,6 @@ def _places(low: str, *words: str) -> Iterator[int]:
             at = low.find(word, at + 1)
 
 
-# --- private keys ------------------------------------------------------------------------------------------------------
-
 _KEY: Final = "private key"
 _PART: Final = "possible key"
 _EDGE: Final = re.compile(
@@ -170,8 +168,8 @@ _EDGE: Final = re.compile(
 )
 _B: Final = r"[A-Za-z0-9+/]"
 _START: Final = r"(?<![A-Za-z0-9+/=])"
-# Between two lines of a key: a line end, also one written out as `\n`, with quotes, an indentation or a line number.
 _GAP: Final = r"(?:[\s\"'`>|,+#*:-]|\\++[nrt]|\d{1,6}(?=[\t|:]))*+"
+"""Between two lines of a key: a line end, also written as `\\n`, quotes, an indentation or a number."""
 _CHUNK: Final = _B + r"{16,}+={0,2}+"
 _BODY: Final = re.compile(rf"{_CHUNK}(?:{_GAP}{_CHUNK})*+")
 _RUN: Final = re.compile(_START + _BODY.pattern)
@@ -186,11 +184,10 @@ _LAST: Final = re.compile(rf"{_GAP}{_SHORT}(?=[ \t]*+(?:[\\\"'`\n]|\Z))")
 _LAST_BEFORE: Final = re.compile(rf"{_START}{_SHORT}{_GAP}\Z")
 _LONG: Final = re.compile(_START + _B + "{40}")
 _FULL: Final = 48
-# How a private key begins when its first line is gone: the binary forms, OpenSSH's own, and a whole key file that is
-# once more in base64, as container settings hold it.
 _KEY_START: Final = re.compile(
     r"n?(?:MII..[AQgw]IBA|MI[E-H].AgE|M[A-P][AEIMQUYcgkosw048]CAQ|b3BlbnNzaC1rZXktdjE|LS0tLS1CRUdJTi)"
 )
+"""How a key begins without its first line: binary, OpenSSH, or a whole file once more in base64."""
 _NEAR_EDGE: Final = 256
 
 
@@ -248,7 +245,8 @@ def _keys(text: str) -> Iterator[Found]:
 
 
 def _back(text: str, runs: list[tuple[int, int]], before: int, start: int) -> int:
-    """Where a key begins of which only the end is there. ``start`` is where its last line begins."""
+    """Where a key begins of which only the end is there. ``start`` is where its last line begins.
+    What looks like the key can end with that last line or just above it."""
     last = _LAST_BEFORE.search(text, max(before, start - _NEAR_EDGE), start)
     if last and not _word(last["v"]):
         start = last.start()
@@ -256,7 +254,6 @@ def _back(text: str, runs: list[tuple[int, int]], before: int, start: int) -> in
     if at < 0 or runs[at][0] < before:
         return start
     first, close = runs[at]
-    # What looks like the key can end with that last line or just above it.
     joined = close >= start or (
         close >= start - _NEAR_EDGE and _ONLY_GAP.fullmatch(text, close, start)
     )
@@ -273,8 +270,6 @@ def _parts(text: str, first: int, close: int) -> Iterator[Found]:
         if len(chunk[0]) >= 40 and _KEY_START.match(chunk[0]):
             yield Found(chunk.start(), chunk.end(), _PART, True)
 
-
-# --- passwords in a sentence -------------------------------------------------------------------------------------------
 
 _PASSWORD: Final = (
     r"(?:pass(?:word|wort|wd|phrase|code)|pwd|kennwort|contrase[nñ]a|mot de passe)"
@@ -408,10 +403,10 @@ def _sentence(phrase: str) -> bool:
 
 
 def _stated(text: str, low: str) -> Iterator[Found]:
+    """The words are looked up one after another, so a later one can lie before or in what was just taken. "pw" is also a name in programs, and after a dash or a bracket comes a remark."""
     first = done = 0
     for at in _places(low, *_PASSWORDS):
         if first <= at < done:
-            # What was just taken holds this word. The words are looked up one after another: this one can stand before it.
             continue
         if (m := _STATED.match(text, at)) is None:
             continue
@@ -427,7 +422,6 @@ def _stated(text: str, low: str) -> Iterator[Found]:
         if (m["pw"] or m["dash"] or m["aside"]) and not (
             _password(value) or _value(text, start, _password)
         ):
-            # "pw" is also a name in programs, and after a dash or a bracket comes a remark.
             continue
         first = at
         done = max(_end(text, start, value, m.end("v")), _quoted(text, start))
@@ -510,8 +504,6 @@ def _before(text: str, low: str) -> Iterator[Found]:
                 yield Found(m.start("v"), m.start("v") + len(value), kind, True)
 
 
-# --- a secret in a command or an address -------------------------------------------------------------------------------
-
 _LINE: Final = r"[^\n]{0,200}?[ \t]"
 _FLAGS: Final = {
     word: re.compile(rf"(?i){shape}[\"']?(?P<v>[^\s\"']{{4}})")
@@ -554,11 +546,11 @@ _LOGIN_SCHEME: Final = re.compile(
 )
 _HOST_ENDS: Final = r"\s/?#|()\[\]{}\"'`<>"
 _USER: Final = rf"://[^:{_HOST_ENDS}]{{0,256}}:"
-# A name with a dot or with a port or path behind it, `localhost`, or a number, up to where an address can end.
 _HOST: Final = (
     r"(?:(?:\[[0-9A-Fa-f:.]{2,45}\]|localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?=[\s/?#,;:|)\]}>\"'`<\\*]|\.(?:\s|\Z)|\Z)"
     r"|[\w-]{1,63}(?=:\d|/))"
 )
+"""A name with a dot, a port or a path, `localhost`, or a number, up to where an address can end."""
 _TO_A_HOST: Final = re.compile(rf"{_USER}(?P<v>[^\s/\"'`<>]{{1,1024}}?)@{_HOST}")
 _LOGIN: Final = re.compile(rf"{_USER}(?P<v>[^\s/\"'`<>]{{1,2048}})@(?=[\w.\[-])")
 
@@ -582,8 +574,6 @@ def _addresses(text: str, low: str) -> Iterator[Found]:
         yield Found(start, m.end(), "dsn secret", True)
 
 
-# --- a value below its name --------------------------------------------------------------------------------------------
-
 _BELOW: Final = r"(?:[\\\"'`*_“”‘’)\] \t]{0,20}\r?\n[ \t]{0,40}(?:\r?\n[ \t]{0,40})?(?:[>+*-][ \t]{1,8})?(?:```\w{0,20}[ \t]{0,8}\r?\n[ \t]{0,40})?)?"
 """From a name and its sign to a value on the next line: over an empty line, into a list, a quotation or a block."""
 
@@ -598,8 +588,6 @@ def _alone(text: str, start: int, end: int = 0) -> bool:
 
 _TAIL: Final = re.compile(r"[\\\"'`*_“”‘’)\],;. \t\r]{0,20}(?:\n|\Z)")
 
-
-# --- codes -------------------------------------------------------------------------------------------------------------
 
 _GROUPS: Final = r"(?:\d{3}[ -]\d{3}(?: \d{3})?|\d{4} \d{4}|\d\d(?: \d\d){2,3})(?! ?\d)"
 """A code as it is written to be read aloud. Only a sign or "is" makes one of it: "code 200 404" is something else."""
@@ -625,11 +613,11 @@ _BEFORE_DIGITS: Final = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-\Z")
 
 
 def _codes(text: str, low: str) -> Iterator[Found]:
+    """In "the code for ABC-1234" it names a ticket."""
     for at in _places(low, "pin", "otp", "totp", "code"):
         if (
             (m := _CODE.match(text, at))
             and not _OTHER_CODE.search(text, max(0, at - 24), at)
-            # "the code for ABC-1234" names a ticket.
             and not _BEFORE_DIGITS.search(text, max(0, m.start("v") - 24), m.start("v"))
             and ("\n" not in m[0] or _alone(text, *m.span("v")))
         ):
@@ -640,10 +628,8 @@ def _codes(text: str, low: str) -> Iterator[Found]:
             yield Found(*m.span("v"), "code", True)
 
 
-# --- a credential named beside its value -------------------------------------------------------------------------------
-
-# The names of credentials, each beside the letters to look for. Some count only where a word begins.
 _ALONE: Final = "(?<![A-Za-z0-9])"
+"""Each beside the letters to look for. Some count only where a word begins."""
 _NAMES: Final = (
     ("secret", "secrets?"),
     ("token", "tokens?"),
@@ -715,12 +701,13 @@ def _value(
     text: str, at: int, secret: Callable[[str], bool], *, command: bool = False
 ) -> int:
     """Where the value that begins at ``at`` ends, or 0 if it is not clearly a ``secret``. It can be read in up to three
-    ways, and the one that goes furthest counts. So a wider way only adds to what a narrower one hides."""
+    ways, and the one that goes furthest counts. So a wider way only adds to what a narrower one hides.
+    A comma or a bracket can belong to a password, so the longest beginning that is one counts. Only in a command does a quote
+    before several words surely begin one."""
     end = 0
     narrow = _TOKEN.match(text, at)
     wide = _ARGUMENT.match(text, at) if secret is _password else None
     for m in filter(None, (narrow, wide)):
-        # A comma or a bracket can belong to a password: the longest beginning that is one.
         word = m[0] if command or m is narrow else _NEXT.split(m[0])[0]
         cuts = [one.start() for one in _BREAK.finditer(word)][:16]
         for cut in (len(word), *reversed(cuts)):
@@ -731,19 +718,18 @@ def _value(
                 break
     opened = _OPENED.search(text, max(0, at - 66), at) if command else None
     quoted = _quoted(text, at, opened[1] if opened else "")
-    # Only in a command a quote before several words is certain to be one.
     if (command or " " not in text[at:quoted]) and (end or secret(text[at:quoted])):
         end = max(end, quoted)
     return end
 
 
 def _beside(text: str, low: str) -> Iterator[Found]:
+    """`DB_PASS=…` is a setting, and `pass: …` a test result. "cache_key: …" says little, and "the token is expired" could be one. Another name can stand in a value, with one of its own that goes on behind it."""
     for stem, shape in _BESIDE.items():
         done = 0
         for at in _places(low, stem):
             if at < done or (m := shape.match(text, at)) is None:
                 continue
-            # "DB_PASS=…" is a setting, "pass: …" a test result.
             setting = low.startswith(("_pass", "_pw"), max(0, at - 1))
             short = not setting and _short(low, stem, at)
             secret = _varied if short else _password if stem in _PASSWORDS else _dense
@@ -753,11 +739,9 @@ def _beside(text: str, low: str) -> Iterator[Found]:
                 continue
             if end:
                 end = max(end, _phrase(text, start))
-                # Another name can stand in it, with a value that goes on behind it. Only a very long one is passed over.
                 done = end if end - start > 2 * _LIMIT else at
                 yield Found(start, end, "possible secret", True)
             elif not (low.endswith("_", 0, at) and (short or stem == "pwd")):
-                # "cache_key: …" says little. "the token is expired" could be one.
                 yield Found(start, start + 4, "possible secret", False)
 
 
@@ -790,10 +774,10 @@ _SIGN_IN_CODE: Final = re.compile(
 
 
 def _labels(text: str, low: str) -> Iterator[Found]:
-    """A name that is all of its line, with its value as all of the next one, as somebody copies it from a screen."""
+    """A name that is all of its line, with its value as all of the next one, as somebody copies it from a screen.
+    Each line is looked at from the line end before it, so the first one gets one too."""
     if "\n" not in low:
         return
-    # Each line is looked at from the line end before it. The first one gets one too.
     for m in _LABEL.finditer("\n" + text):
         start = m.start("v") - 1
         code = m["code"] is not None
@@ -809,8 +793,6 @@ def _labels(text: str, low: str) -> Iterator[Found]:
         if end and _alone(text, start, end):
             yield Found(start, end, "code" if code else "possible secret", True)
 
-
-# --- tables ------------------------------------------------------------------------------------------------------------
 
 _NAME: Final = re.compile(
     r"(?i)(?:secrets?|tokens?|passw\w{0,20}+|passphrases?|credentials?|api[_-]?keys?|private[_-]?keys?"
@@ -855,7 +837,8 @@ def _cell(
 
 def _tables(text: str, low: str) -> Iterator[Found]:
     """A row with a credential's name in one cell and a value in a later one, and every row under a heading that names a
-    credential. A heading is a line with a pipe above the line of dashes. Its rows end at the first line without one."""
+    credential. A heading is a line with a pipe above the line of dashes. Its rows end at the first line without one.
+    A table with the headings "key" and "value" names each credential in its row."""
     if "|" not in text or not any(name in low for name in (*_BESIDE, "pin", "otp")):
         return
     columns: list[_Named] = []
@@ -873,7 +856,6 @@ def _tables(text: str, low: str) -> Iterator[Found]:
             for at, secret in columns:
                 if at < len(cells):
                     yield from _cell(text, cells[at], secret)
-            # A table with the headings "key" and "value" names each credential in its row.
             for at, secret in _named(text, cells):
                 if at + 1 < len(cells):
                     yield from _cell(text, cells[at + 1], secret)
@@ -917,8 +899,6 @@ SHAPES: Final[Mapping[str, Callable[[str, str], Iterator[Found]]]] = {
 """What `find` looks for beside private keys and the shared leak rules. Each gets the text and the text in small letters."""
 
 
-# --- what a reader may look for elsewhere ------------------------------------------------------------------------------
-
 _BEHIND: Final = (
     rf"{_QUOTE}[ \t]{{0,3}}(?::=|:|(?<![=!<>~])=(?![=>~])|(?i:\b(?:is|was|hai|ist|es|est)\b)[ \t]?[:=]?)"
     rf"[*_]{{0,3}}[ \t]{{0,4}}{_QUOTE}"
@@ -936,12 +916,11 @@ _GIVEN: Final = re.compile(
 """A command up to the password it gets. ``mysql -p seeds`` asks for one, and ``seeds`` is the database."""
 _WHOLE: Final = re.compile(r"[^\s\"`“”<>]{4,400}")
 _CUT: Final = re.compile(r"[,;|\\]")
-# A sign of a program in the place of a value: a flag, a reference, a check sum or a bracket at the beginning, a path of
-# names, a variable or a template anywhere, "?.", "!." and "??", a range of letters.
 _PROGRAM: Final = re.compile(
     r"\A(?:--|#/|[&*]\w+\Z|(?i:sha\d{1,3}[:-])|[(\[{<]|!\w*_\w*\Z|(?:[A-Za-z_]+\d{0,2}\.)+[A-Za-z_]+\d{0,2}\Z)"
     r"|\$[{(]|\{\{|\$[A-Z][A-Z0-9_]{2,}\Z|%[A-Z][A-Z0-9_]{2,}%|[?!]\.|\?\?|a-z|A-Z|0-9"
 )
+"""What a program has in the place of a value: a flag, a reference, a check sum, a path, a template."""
 _CALL: Final = re.compile(r"\w[(\[]")
 _PORT: Final = re.compile(r"(?i)(?:\d{1,5}|port)(?:[?#,;&|*()\[\]{}]|\Z)")
 _ENDS_THERE: Final = re.compile(r":\d{1,5}[,;|]")
@@ -998,8 +977,8 @@ def taught(
 
 
 def _taught(text: str) -> Iterator[tuple[int, int, str]]:
+    """Another "@" behind the first host belongs to the password or to something else. A port and a sign decide it."""
     for _, m in _logins(text):
-        # Another "@" behind the first host is a part of the password or something else. A port and a sign decide it.
         if (
             (first := _TO_A_HOST.match(text, m.start()))
             and (first.end("v") == m.end("v") or _ENDS_THERE.match(text, first.end()))

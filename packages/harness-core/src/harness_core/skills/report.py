@@ -68,8 +68,8 @@ class Row:
     action: str
     reason: str | None
     observations: Mapping[str, Observation]
-    # Where every folder is that was taken out of this place.
     backups: tuple[Path, ...] = field(default=(), repr=False)
+    """Where each folder is that was taken out of this place."""
     receipt_key: str | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, object]:

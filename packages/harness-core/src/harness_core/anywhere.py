@@ -22,13 +22,16 @@ from harness_core.errors import HarnessError
 from harness_core.run_service import Size, Stop, never_made, nothing
 from harness_core.trip import Arrival, Machine
 
-ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
+ANSWER_S: Final = 10.0
+"""One that is silent for longer is passed over."""
 # So much longer the others may take, once one that has room has answered.
 _SOON_S: Final = 0.5
-# So long the emptiest one is asked alone. Somebody may have been faster, and then the others are asked as well.
 _ALONE_S: Final = 5.0
-_LEAVE_S: Final = 5.0  # For the others to hang up, once one has it.
-MOST_LOST: Final = 2  # A run that takes a machine down with it should not get them all.
+"""So long the emptiest one is asked alone. If somebody was faster, the others are asked as well."""
+_LEAVE_S: Final = 5.0
+"""For the others to hang up, once one has it."""
+MOST_LOST: Final = 2
+"""A run that takes a machine down with it should not get them all."""
 # What is over by itself after a while. With anything else that machine is of no use for this run.
 _PASSES: Final = frozenset(
     {
@@ -66,14 +69,14 @@ class Seen:
 
 
 _MANAGER: Final = Path("/run/systemd/system")
-# Only the listener opens a long-lived line. The two files per destination contain no command or checkout.
 _POLL_S: Final = 2.0
+"""Only the listener keeps a line open. Its two files for each machine name no command or checkout."""
 _FRESH_S: Final = 3.0
 _ACTIVE_S: Final = trip.IDLE_S
 
 
 def _key(machine: Machine) -> str:
-    # Two names for the same endpoint share a probe. A changed endpoint has no old answers.
+    """Two names for the same machine share a probe. One with a new address has no old answers."""
     if machine.reach == ("sh", "-c"):
         return "here"
     fields = (*machine.reach, machine.python, machine.uv, machine.folder, machine.shell)
@@ -132,7 +135,8 @@ def _recent(
 def _estimate(
     hint: dict[str, Any], size: Size, needs: Sequence[str], can: Sequence[str]
 ) -> Seen:
-    """Only advertised names guide selection. The helper still finds the programs and checks their versions."""
+    """Only advertised names guide selection. The helper still finds the programs and checks their versions. An older one
+    doesn't say `disk_limit`, and then `_recent` asks directly."""
     reason = hint["obstacle"]
     if type(reason) is not str:
         raise ValueError
@@ -147,7 +151,6 @@ def _estimate(
     cores, memory, disk = hint["ceiling"]
     if size.cores > cores or size.memory > memory or size.disk > disk:
         return Seen("room_too_large")
-    # An older observer knows only the guest disk. A missing limit makes _recent ask directly.
     if size.disk > hint["disk_limit"]:
         return Seen("room_disk_never_enough")
     free, spare, space = hint["free"]
@@ -172,7 +175,8 @@ def _wanted(path: Path) -> bool:
 
 
 def _observe(path: Path, machine: Machine, stop: Stop) -> None:
-    """A single reader for this destination, including during listener replacement. Never hold the room gate."""
+    """A single reader for this destination, including during listener replacement. Never hold the room gate. A connection that
+    fails is noted without an answer, so that it never counts as a fresh one."""
     try:
         with files.exclusive_lock(path.with_suffix(".lock"), timeout_s=0):
             spare, finish = None, Stop()
@@ -196,7 +200,6 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
                             spare.start()
                         stop.wait(max(0.0, started + _POLL_S - time.monotonic()))
             except trip.Gone:
-                # A failed connection backs off with the observer. It never counts as a fresh answer.
                 if not stop.is_set():
                     files.atomic_write(
                         path, json.dumps([time.time(), None]).encode(), durable=False
@@ -289,7 +292,9 @@ def look(
     needs: Sequence[str] = (),
     can: Sequence[str] = (),
 ) -> dict[str, Seen]:
-    """Who has room for this now, the emptiest first. Nobody waits for a slow one while another one has room."""
+    """Who has room for this now, the emptiest first. Nobody waits for a slow one while another one has room. Those without a
+    fresh answer stay in line, in case the others refuse. How idle one is goes in fifths, because one look sees only a moment.
+    Then comes the one with more places."""
     said = _recent(machines, size, needs, can)
     if said is None:
         said = _direct(machines, size, needs, can)
@@ -300,13 +305,11 @@ def look(
         if all(one.why for one in said.values()):
             said |= _direct(missing, size, needs, can)
         else:
-            # Keep a fallback if the fresh choices refuse under their gates.
             said |= {name: Seen("in_line") for name in missing}
     order = {name: i for i, name in enumerate(machines)}
     return dict(
         sorted(
             said.items(),
-            # In fifths, because one look sees only a moment. Then the one with more places.
             key=lambda row: (
                 bool(row[1].why),
                 -round(row[1].idle * 5),
@@ -323,12 +326,14 @@ def _direct(
     needs: Sequence[str],
     can: Sequence[str],
 ) -> dict[str, Seen]:
+    """Nobody waits long for a machine that is far away, because a command can take a second: once one has room, the others get
+    as long again, and at most `_SOON_S`. One that has not answered may have room all the same, and is asked later with the
+    others."""
     said = dict[str, Seen]()
 
     def ask(name: str) -> None:
         said[name] = _ask(machines[name], size, needs, can)
 
-    # A command of a second should not wait at its end for a machine that is far away.
     started = time.monotonic()
     threads = [threading.Thread(target=ask, args=(n,), daemon=True) for n in machines]
     for thread in threads:
@@ -336,11 +341,9 @@ def _direct(
     until = time.monotonic() + 2 * ANSWER_S
     while any(thread.is_alive() for thread in threads) and time.monotonic() < until:
         if not all(one.why for one in [*said.values()]):
-            # Those that are about as near answer now as well. The slowest one is most often far away.
             now = time.monotonic()
             until = min(until, now + min(_SOON_S, now - started))
         time.sleep(0.02)
-    # One that has not answered may have room all the same, and is asked later with the others.
     return {name: Seen("in_line") for name in machines} | dict(said)
 
 
@@ -356,6 +359,8 @@ def travel(
     """Run it once, on the first of these machines that has room, and say which one that was. Empty if none got it.
 
     `go` is a trip with everything but the machine.
+    A refusal lets the next one begin at once. After those that are free, all others wait in line together. If none got it, one
+    that waited to the end says why, because a refusal or a silence says less.
     """
     names = [name for name, one in seen.items() if one.possible]
     if not names:
@@ -364,7 +369,6 @@ def travel(
     lock = threading.Lock()
     won, ended = list[str](), dict[str, Arrival]()
     stops = {name: Stop() for name in names}
-    # A refusal releases the next choice at once. After the free choices, everybody queues together.
     queue = threading.Event()
     ready = [queue if seen[name].why else threading.Event() for name in names]
     ready[0].set()
@@ -423,7 +427,6 @@ def travel(
         return won[0], ended[won[0]]
     if stop.is_set():
         return "", Arrival(nothing("cancelled", "before_the_command"))
-    # Whoever waited to the end says why. A machine that refused or did not answer says less.
     rest = [ended[name] for name in names if name in ended]
     full = [one for one in rest if one.outcome.outcome == "no_room"]
     return "", (full or rest or [Arrival(nothing("no_room"))])[0]

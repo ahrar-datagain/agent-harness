@@ -458,7 +458,6 @@ def checks(folder: Path, now: float) -> list[Row]:
         if len(said) == MOST or when < now - KEPT_S:
             break
         one = None
-        # harness: allow-loop-io three small files of each check of the last days
         with suppress(FileNotFoundError):
             one = _check(folder / name, now)
         # All of it goes to every machine, so there is an end to it. The newest check always goes along.
@@ -857,7 +856,6 @@ class _All:
         # what people get next.
         live = [one for one in its.values() if one.commit[:SHORT] not in self.line.has and not (one.state == GREEN and one.began < since)]  # fmt: skip
         live = sorted(live, key=lambda one: -one.began)[:LIVE]
-        # harness: allow-loop-io one question for each of the newest checks, of which `LIVE` count
         return [(one, listed[one.commit] | _inside(self.chosen, one.commit, out)) for one in live]  # fmt: skip
 
     def _since(self, commit: str) -> float:

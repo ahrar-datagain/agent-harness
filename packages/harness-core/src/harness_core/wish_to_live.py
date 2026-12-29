@@ -214,7 +214,6 @@ def _tickets(keys: Collection[str]) -> tuple[dict[str, Row], set[str]]:
 
     for some in batched(sorted(keys), _KEYS):
         those = f"key IN ({', '.join(some)})"
-        # harness: allow-loop-io one round for each two hundred tickets
         with ThreadPoolExecutor(8) as pool:
             has, worded = pool.map(partial(asks, listed), (those, f"{those} AND description ~ \"owner's words\""))  # fmt: skip
             whole = dict(zip(worded or (), pool.map(partial(asks, colophon_tickets.view_issue), worded or ())))  # fmt: skip
@@ -291,7 +290,6 @@ def of(state: Path, world: desk.World, keys: Collection[str] = ()) -> dict[str, 
         if not (state / "live" / repo[:16] / "runs.json").exists():
             continue
         try:
-            # harness: allow-loop-io once for each repository that goes live from here, whatever the number of parts
             since, its = _parts(state, world, repo, root, lambda key: key in keys or not keys and key.rpartition("-")[0] in projects, heard)  # fmt: skip
         except (HarnessError, OSError, ValueError) as exc:
             gaps.append(f"{root.name} ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})")  # fmt: skip

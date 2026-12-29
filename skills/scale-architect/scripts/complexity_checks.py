@@ -146,7 +146,6 @@ def inspect_python(source: str) -> list[Hit]:
     visit(root, "module", 0)
 
     def resolve(scope: str, name: str, method: bool) -> str | None:
-        # A receiver belongs to its class. Unqualified calls look in enclosing functions.
         while scope:
             target = scope + "." + name
             if scope in classes:
@@ -157,7 +156,6 @@ def inspect_python(source: str) -> list[Hit]:
             scope = scope.rpartition(".")[0]
         return None
 
-    # Propagate effect classes once per caller. Cycles close when no new class is added.
     callers = {}
     loops = []
     for owner, links in edges.items():

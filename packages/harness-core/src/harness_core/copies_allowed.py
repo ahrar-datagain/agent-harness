@@ -19,7 +19,6 @@ from harness_core.workspace_policy import invalid
 
 RULE: Final = hashlib.sha256(
     b"".join(Path(one).read_bytes() for one in (__file__, secret_files.__file__))
-    # It has the leak scan's own list in it.
     + credential_text.VERSION.encode()
 ).hexdigest()[:16]
 """Another one as soon as anything changes that decides what may go in. Then every file is looked at anew."""
@@ -110,12 +109,13 @@ def validate(raw: Mapping[str, Any]) -> Settings:
 
 def why_not(path: str, mode: str, meant: bool, known: bool = False) -> str:
     """Why a file must not go in, going by its path alone. Empty if it may. `meant` says that it is in a commit, and `known`
-    that it is a version in no commit of a file that the commit below has."""
+    that it is a version in no commit of a file that the commit below has.
+    A template stays out here too: nobody misses it, and one that somebody has filled in is no template any more. A link
+    goes in as the place that it leads to, and nothing else of it."""
     if _tells(path):
         return SAID
     parts = path.lower().split("/")
     name = parts[-1]
-    # Here a template stays out too. Nobody misses it, and one that somebody has filled in is no template any more.
     around, _, last = path.rpartition("/")
     if secret_files.by_path(f"{around}/{secret_files.without_template(last)}") or any(
         one.startswith(".env") or one in _KEPT_OUT for one in parts
@@ -123,7 +123,6 @@ def why_not(path: str, mode: str, meant: bool, known: bool = False) -> str:
         return NAMED
     if mode == PART:
         return "a repository of its own inside this one, only its commit is noted"
-    # Of a link only goes in where it leads to.
     if mode == LINK or name in _NAMES:
         return ""
     ending = _ending(name)
@@ -213,15 +212,14 @@ def _signs_in(text: str) -> bool:
 
 
 def _like_a_key(value: str) -> bool:
+    """In a name made of words a capital stands only here and there. A key can be cut short by `-` and `_`, and then one piece is no word."""
     digits = [one.isdigit() for one in value if one.isalnum()]
     turns = _turns(digits)
     if turns >= 4 or turns > 0 and len(value) >= 16 and "." not in value:
         return True
-    # In a name made of words a capital stands only here and there.
     parts = ([_kind(one) for one in part] for part in _RUN.findall(value))
     if any(_turns(kinds) * 3 >= len(kinds) for kinds in parts):
         return True
-    # A key can also have `-` and `_` in it, and be cut into short pieces by them. Then one of these is made of no words.
     for part in _BETWEEN_DOTS.findall(value):
         pieces = [one for one in _PIECES.split(part) if one]
         if sum(map(len, pieces)) >= 10 and any(
@@ -283,15 +281,12 @@ def _perhaps(text: str, program: bool) -> bool:
     )
 
 
-# --- sql --------------------------------------------------------------------------------------------------------------
-
-# What is no statement: comments, texts, names in signs, and what begins the body of a function. What MySQL writes as
-# `/*! … */` is no comment for it. One without an end goes as far as the file.
 _ASIDE: Final = re.compile(
     r"--[^\n]*|/\*(?!!).*?(?:\*/|\Z)|(?<!\w)e'(?:[^'\\]|\\.|'')*'|(?P<text>'(?:[^']|'')*')"
     r"|\"(?P<name>(?:[^\"]|\"\")*)\"|`(?P<called>[^`]*)`|(?P<body>\$\w*\$)",
     re.S | re.I,
 )
+"""No statement: comments, texts, names in quotes, the body of a function. MySQL runs `/*! … */`."""
 # With one sign too few or too many, texts and statements change places from there on.
 _CHANGED_PLACES: Final = re.compile(
     r"[;\n]\s*(?:copy|create|insert|merge|replace|select|update)\b", re.I
@@ -329,16 +324,14 @@ def only_defines(text: str) -> bool:
     doubt = False
 
     def plain(found: re.Match[str]) -> str:
+        """Without its texts and comments. What another database would read differently counts as doubt."""
         nonlocal doubt
         its, name = found[0], found["name"] or found["called"]
         if name:
             doubt |= ";" in name or "\n" in name
-            # Some databases take it for a text if nothing has this name.
             return _NAME_HERE if _A_NAME.fullmatch(name) else _VALUE_HERE
         if its[-1] == "'" and its[0] in "'eE":
-            # Whether a stroke before the sign ends a text or not is another thing in each database.
             doubt |= its[0] == "'" and "\\'" in its or bool(_CHANGED_PLACES.search(its))
-            # Behind the text of `'the user's name'` a word goes on.
             doubt |= text[found.end() : found.end() + 1].isalnum()
             return _VALUE_HERE
         begun = its[0] == "/" and its[-2:] != "*/"
@@ -356,14 +349,14 @@ def only_defines(text: str) -> bool:
 
 
 def _brings_rows(statement: str) -> bool:
-    """Whether a statement has rows of its own or takes them from somewhere, or is a program that nobody reads here."""
+    """Whether a statement has rows of its own or takes them from somewhere, or is a program that nobody reads here.
+    Only the first word about a kind says what is made. Those behind it can be names."""
     what, asked = "", False
     for found in _WORDS.finditer(statement):
         match kind := found.lastgroup:
             case "new":
                 what, asked = "new", False
             case "table" | "shows" | "runs" | "policy" | "other" if what == "new":
-                # Only the first of these words says what is made. Those behind it can be names.
                 if kind == "runs":
                     return True
                 what = kind

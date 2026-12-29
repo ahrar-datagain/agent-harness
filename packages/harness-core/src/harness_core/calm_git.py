@@ -132,7 +132,6 @@ def _set_up(
             off |= {f"{kind}.{name}.{k}": v for k, v in _NAMED[kind].items()}
     for inner in _inside(at, env, before) if deep else ():
         try:
-            # harness: allow-loop-io two questions for each submodule, and there are few
             off |= _set_up(inner, env, kinds, deep)
         except HarnessError as exc:
             # One that Git can't read starts nothing. One that has not answered in time could.

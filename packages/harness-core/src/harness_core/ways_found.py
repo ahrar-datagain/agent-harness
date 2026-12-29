@@ -350,7 +350,8 @@ def data(root: Path) -> Row:
     """In the form that the page of Colophon reads."""
     kept = keep(root)
     return {
-        **{"format": 1, "commit": "+".join(commit[:9] for commit in kept["commits"].values()), "made": kept["made"]},
+        **({"busy": True} if kept.get("busy") else {}),
+        **{"format": 1, "commit": "+".join(commit[:9] for commit in kept["commits"].values()), "made": kept["made"], "named": kept["named"]},
         "ways": [{key: way[key] for key in ("id", "name", "says", "steps")} for way in kept["ways"]],
         **{"steps": [{key: step[key] for key in _SHOWN} for step in kept["steps"]], "links": kept["links"]},
     }  # fmt: skip
@@ -378,7 +379,7 @@ def told(root: Path) -> str:
         rest = sum(n for _, n in some[BESIDE:]) + sum(n for name, n in some[:BESIDE] if not name)  # fmt: skip
         said.append(f"Beside it, on none of these ways: {', '.join([*about, *([f'{rest} more'] if rest else [])])}.")  # fmt: skip
     if why := kept["named"].get("why_not"):
-        said.append(f"No model has named what is new ({why}), so its names come from the code. It's tried again with the next commit.")  # fmt: skip
+        said.append(f"The new names come from the code for now ({why}). The model will be asked again.")  # fmt: skip
     return "\n".join(said)
 
 

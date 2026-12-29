@@ -65,13 +65,13 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     }
 }
 _INDEXES: Final = {_RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}
-# Apart from the others, so that it is said that a thread has stopped if only the reason can't be read.
 _WHY_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _ITEMS: {
         **dict.fromkeys(("run_id", "type", "payload_json"), "TEXT"),
         "ordinal": "INTEGER",
     }
 }
+"""Apart from the others: that a thread has stopped is said also if the reason can't be read."""
 _WHY_INDEXES: Final = {_ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}
 _FUNCTIONS: Final = (
     *("coalesce", "json_array", "json_extract", "json_group_array", "json_valid"),
@@ -83,8 +83,6 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
-# Every message to a thread that stands still begins a turn that fails as well. These are the ones since it last ended one well,
-# the newest first.
 _ROW: Final = f"""
     SELECT json_group_array(json_array(f.run_id, f.completed_at)) FROM (
       SELECT x.run_id, x.completed_at FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -94,6 +92,7 @@ _ROW: Final = f"""
               ORDER BY y.ordinal DESC LIMIT 1), -1)
        ORDER BY x.ordinal DESC) f
 """
+"""Failed turns since the last good one, the newest first. Each message to a stopped thread adds one."""
 _LAST: Final = f"""
     SELECT r.thread_id, ({_ROW}), {_json("r", "providerInstanceId")}
       FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value
@@ -120,12 +119,12 @@ def _seconds(said: object) -> float:
 
 
 def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
-    """The kind, a sentence, and when there is room again."""
+    """The kind, a sentence, and when there is room again. An address in a provider's words helps nobody here, and what looks
+    like a secret goes nowhere."""
     class_, message, again = json.loads(failure or "[null, null, null]")
     if class_ == "usage_limit":
         whose = goes_on.NAMES.get(str(by)) or threads.one_line(by, 40) or "The provider"
         return desk.LIMIT, f"{whose}'s account has no room left", _seconds(again)
-    # The words of a provider. An address in them helps nobody here, and what looks like a secret goes nowhere.
     words = _SENTENCE.split(message) if isinstance(message, str) else []
     said = threads.one_line(" ".join(x for x in words if not _LINK.search(x)), 160)
     known = f"{_ERROR}: {said}" if said and not credential_text.find(said) else _ERROR
@@ -134,7 +133,10 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
 
 def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row]:
     """The open threads of this machine whose last turn ended with an error, for the desks of their leads. A reader that `fresh_readers` has
-    begun is none of them: another one begins in its place, and whoever wakes the first one gets two."""
+    begun is none of them: another one begins in its place, and whoever wakes the first one gets two. T3 brings the end of its
+    own children to whoever delegated them, so they count only if that one can't hear it. A stop keeps its number as long as the
+    thread stands still for the same reason, so its lead is woken once. A turn that did work begins a new wait if the account
+    ran out in it. Why it waits is no news. That there is a way for a reader is, the first time."""
     found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
     failed = {
@@ -155,7 +157,6 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
     open_ = {
         name: one
         for name, one in failed.items()
-        # T3 brings the end of its own children to whoever delegated them. If that one can't hear it, somebody else does.
         if not one.finished
         or who_hears.of(world, (here, name), waited=now - one.last).whom
         != (here, one.parent)
@@ -184,13 +185,11 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         typed = goes_on.typed([thread for thread, _, _ in ended])
     for thread, row, by in ended:
         kind, text, resets = _reason(why.get(row[0][0]), by)
-        # The same as long as it stands still for the same reason, so its lead is woken once. A new name changes nothing.
         first, at = row[0]
         its = None
         for run, when in row:
             other = _reason(why.get(run), by)
             if kind == desk.LIMIT:
-                # A turn that did work begins a new wait if the account ran out in that turn.
                 if other[0] == desk.LIMIT:
                     first, at = run, when
                     its = its or told.get(run)
@@ -204,7 +203,6 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         more: Row = {}
         news = f"{text}\n{resets // 3600}"
         if kind == desk.LIMIT:
-            # Before anybody has decided about it, it may still go on by itself.
             its = its or goes_on.Said(at_ + goes_on.LATE_S, "", True)
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
@@ -215,7 +213,6 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             news += f"\nsaid {its.answers}" if its.answers else ""
         rows.append(
             {
-                # Why it waits is no news of its own. That there is a way for a reader is, the first time.
                 "id": desk.key(f"{thread}\n{first}", news)[:6],
                 "thread": thread,
                 "unit": desk.unit_of(open_[thread].title),
@@ -233,14 +230,15 @@ def _giver(world: World, thread: str) -> str:
 
 
 def _phone() -> Path:
-    """The way of whoever looks after the accounts to the owner's phone."""
-    # Only there, and never by `PATH`: a test with a home of its own must not ring a real phone.
+    """The way of whoever looks after the accounts to the owner's phone. Never by `PATH`: a trial with a home of its own must
+    not ring a real phone."""
     return Path.home() / ".local/bin/account-helper"
 
 
 def tell_owner(state: str, text: str, *ids: str) -> None:
     """In a process of its own: the command waits until a phone has shown it. If none has, the next one that looks tries it
-    again with the same key, and nobody is told twice."""
+    again with the same key, and nobody is told twice. What comes from now on belongs to the next moment, which may have begun
+    already."""
     why, began = "account-helper can't be started", time.time()
     try:
         done = subprocess.run(
@@ -258,7 +256,6 @@ def tell_owner(state: str, text: str, *ids: str) -> None:
     if not why:
         who_hears.claimed(Path(state), OWNER, "owner", ids, now)
         with desk.writing(Path(state)) as db:
-            # What comes from now on belongs to the next moment, which may have begun already.
             db.execute("DELETE FROM desk_told WHERE thread = ? AND what = 'ring' AND at < ?", (OWNER, began))  # fmt: skip
     _blind(Path(state), "phone", f"The owner's phone has not shown it yet ({why}). It is tried again every 10 minutes." if why else "", now)  # fmt: skip
 
@@ -276,10 +273,10 @@ def _due(ask: Ask) -> float:
 
 
 def _unheard(world: World) -> list[tuple[Ask, Hears]]:
-    """What is open and has not been read by whoever hears of it now, the oldest first."""
+    """What is open and has not been read by whoever hears of it now, the oldest first. That a thread has gone on wakes
+    nobody."""
     found: list[tuple[Ask, Hears]] = []
     for ask in sorted(world.asks, key=lambda ask: ask.when):
-        # That a thread has gone on wakes nobody.
         if (
             ask.kind != desk.WENT
             and world.open(ask)
@@ -365,13 +362,13 @@ def tells(state: Path, now: float) -> None:
 
 
 def _goes_on(state: Path, world: World, now: float) -> float:
-    """Let those go on whose account is empty. Whatever goes wrong there takes nothing from the others."""
+    """Let those go on whose account is empty. Whatever goes wrong there takes nothing from the others. It also closes readers
+    that would cost an account later and that nobody waits for."""
     try:
         at, cannot = goes_on.look(state, world, now), ""
     except goes_on.ODD as exc:
         at, cannot = now + EACH_S, f"Threads whose account is empty can't go on by themselves here right now ({type(exc).__name__})."  # fmt: skip
     _blind(state, "limits", cannot, now)
-    # What stays open here costs an account later, and nobody waits for it.
     with suppress(*goes_on.ODD):
         goes_on.closes(state, world, now)
     return at
@@ -401,7 +398,6 @@ def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: floa
     if gone or new:
         with desk.writing(state) as db:
             db.executemany("DELETE FROM desk_told WHERE what = 'deaf' AND thread = ?", [(who,) for who in gone])  # fmt: skip
-            # Two may look at the same moment.
             db.executemany("INSERT OR IGNORE INTO desk_told VALUES(?, 'deaf', ?)", [(who, now) for who in new])  # fmt: skip
     return dict.fromkeys(new, now) | {who: at for who, at in since.items() if who in names}  # fmt: skip
 
@@ -416,7 +412,10 @@ def _wakes(unheard: Collection[tuple[Ask, Hears]]) -> dict[Address, list[Ask]]:
 
 
 def _tells(state: Path, world: World, now: float) -> str:
-    """Returns what could not be done, and nothing if all is well."""
+    """Returns what could not be done, and nothing if all is well. A reader gets time to start, and an urgent message with the
+    same line time to arrive. What a message has brought counts as known, also if the hooks of that lead don't run. All of it
+    goes in one message, or there would be a second one for the rest. Only what can't wait makes somebody deaf, and a hand-in
+    never rings the phone."""
     began = time.monotonic()
     unheard = [one for one in _unheard(world) if _acts(world, *one)]
     due = [one for one in unheard if _due(one[0]) <= world.at]
@@ -424,7 +423,6 @@ def _tells(state: Path, world: World, now: float) -> str:
     for lead, asks in _wakes(unheard).items():
         if its := desk.gathered(asks, world.at, _due):
             of[lead] = its
-    # Give a reader time to start, and an urgent message carrying the same line time to arrive.
     ready = [
         (line, to) for line, to in _ready(world) if now - line.when >= desk.GRACE_S
     ]
@@ -436,19 +434,16 @@ def _tells(state: Path, world: World, now: float) -> str:
         if not line.tip or line.key in notes:
             handins[to].append(line)
     reached, tried, known = set[Address](), set[Address](), set[str]()
-    # harness: allow-loop-io a few leads at most, one message for each, and no more after LONG_S
     for lead in dict.fromkeys([*of, *handins]):
         if time.monotonic() - began > LONG_S:
             break
         asks, units = of[lead], handins[lead]
         tried.add(lead)
-        # What a message has brought is known, also if the hooks of this lead do not run.
         said = {ask.id: ask.when for ask in asks if ask.kind in desk.KINDS}
         said.update((line.short, line.when) for line in units)
         named = desk.came(lead[1], said)
         known |= named
         left = [ask for ask in asks if ask.id not in named]
-        # All of it in one message, or there would be a second one for the rest.
         lines = desk.together(world, left, now)
         shown = [*dict.fromkeys(lines.values())][: desk.SHOWN]
         lines |= {ask.id: desk.named(ask, now) for ask in left if lines[ask.id] not in shown}  # fmt: skip
@@ -466,7 +461,6 @@ def _tells(state: Path, world: World, now: float) -> str:
             units = [line for line in units if line.short in named]
             asks = [ask for ask in asks if ask.id in named]
         desk.seen(state, lead, units, asks, now)
-    # Only what can't wait makes somebody deaf. A hand-in never rings the phone.
     rest = [
         (ask, hears)
         for ask, hears in due
@@ -503,7 +497,6 @@ def _owner(state: Path, world: World, rings: Collection[tuple[Ask, Hears]], now:
         return "The owner can't be told from here: account-helper is missing."
     if (since := told.get((OWNER, "ring"))) is None:
         with desk.writing(state) as db:
-            # Whoever looks at the same moment may have been first.
             db.execute("INSERT OR IGNORE INTO desk_told VALUES(?, 'ring', ?)", (OWNER, now))  # fmt: skip
         return ""
     if now - since < _together(now):
@@ -522,7 +515,7 @@ def _together(now: float) -> int:
 
 
 def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
-    """For a phone. The machine stands above it already."""
+    """For a phone. The machine stands above it already. Each thread counts once, and only if it waits now."""
 
     def many(n: int, one: str, more: str) -> list[str]:
         return [] if not n else [one if n == 1 else f"{n} {more}"]
@@ -530,7 +523,6 @@ def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
     mine = [ask for ask, hears in rings if hears.how == who_hears.OWNER]
     stops = {world.now(ask.sender) for ask in mine if ask.kind == desk.STOPPED}
     deaf = {hears.whom for _, hears in rings if hears.whom}
-    # Each thread once, and only if it waits now.
     waits = len(
         {
             world.now(ask.sender)
@@ -568,7 +560,6 @@ def look_again(state: Path, key: str, at: float, wait: float = 5) -> None:
 def _asked_for(state: Path, now: float) -> list[float]:
     """The times that somebody has asked for. What is due is over with this look."""
     with migration_view.opened(desk.store(state)) as db:
-        # A store from before has none yet.
         there = "SELECT 1 FROM sqlite_master WHERE name = 'desk_due'"
         if db is None or not db.execute(there).fetchone():
             return []
@@ -581,10 +572,12 @@ def _asked_for(state: Path, now: float) -> list[float]:
 
 def _next(state: Path, world: World, now: float) -> float:
     """When the next thing is due that no hook tells of. 0 if there is none. What is due already and still not done is tried
-    again after `EACH_S`, so nobody ever sleeps for good over something."""
+    again after `EACH_S`, so nobody ever sleeps for good over something. If T3 can't be read here, or who has stopped, nobody
+    knows what is due. After an hour whoever is above hears it, on whichever machine. Another machine may be switched off before
+    it has read something, so a look asks it again before anybody calls it silent. A report can wait, but a writer who stopped
+    on it may need help."""
     at, told = _asked_for(state, now), _told(state)
     here = [how for who, how in world.states.items() if who[0] == world.here]
-    # If T3 can't be read here, or who has stopped, nobody knows what is due.
     if (
         world.machines.get(world.here)
         or world.here in world.unseen
@@ -601,7 +594,6 @@ def _next(state: Path, world: World, now: float) -> float:
             at.append(gathers)
     for ask, hears in unheard:
         if hears.whom and hears.how == who_hears.LATER:
-            # Then whoever is above hears it, on whichever machine.
             at.append(until(max(ask.when, world.last.get(hears.whom, 0)) + who_hears.HOUR_S))  # fmt: skip
         elif hears.how == who_hears.WAKE and _acts(world, ask, hears):
             at.append(until(_due(ask)))
@@ -610,23 +602,18 @@ def _next(state: Path, world: World, now: float) -> float:
         elif _acts(world, ask, hears):
             at.append(until(max(_due(ask), ask.when + hears.after)))
         elif hears.whom and world.now(ask.sender)[0] == world.here != hears.whom[0]:
-            # The other machine may be switched off before they have read it. A look asks it again, so one that is well is
-            # heard before anybody calls it silent.
             heard = world.listed.get(hears.whom[0], now)
             at.append(until(heard + neighbours.SILENT_S - 2 * EACH_S))
-    # What went wrong is tried again, and whoever stays deaf is told on.
     for (who, what), when in told.items():
         if what == "deaf":
             at.append(when + who_hears.HOUR_S)
         elif what == "ring" and not who:
-            # The night may begin or end meanwhile.
             at.append(when + max(_together(when), _together(now)))
         elif what in ("tried:woke", "tried:owner"):
             at.append(when + who_hears.AGAIN_S)
     for line, _ in _ready(world):
         at.append(until(line.when + desk.GRACE_S))
     for line in world.latest():
-        # A report can wait. A writer who stopped on that report may need help.
         sender = world.now(line.sender)
         if (
             not line.ready
@@ -672,7 +659,9 @@ def wakes_at(state: Path, at: float) -> None:
 
 def sleeps(folder: str) -> None:
     """Until the alarm, in a process of its own, and then start a look. There is one on each machine, for some minutes: the look
-    sets the next alarm. It ends at once when the alarm is gone."""
+    sets the next alarm. It ends at once when the alarm is gone. The place is free before the look begins, because that sets the
+    next alarm and starts whoever sleeps until then. Somebody may have set the alarm while this one was still there, and started
+    nobody for that reason."""
     state = Path(folder)
     with suppress(HarnessError, OSError):
         with files.exclusive_lock(_bed(state), timeout_s=0):
@@ -683,8 +672,6 @@ def sleeps(folder: str) -> None:
                 time.sleep(min(left, STEP_S))
             if not stays.settles():
                 return
-        # The place is free before the look begins, because that sets the next alarm and starts whoever sleeps until then.
         desk.spread(state, time.time())
-        # Somebody may have set it while this one was still there, and started nobody for that reason.
         if (at := alarm(state).stat().st_mtime) > time.time() and nobody_sleeps(state):
             wakes_at(state, at)

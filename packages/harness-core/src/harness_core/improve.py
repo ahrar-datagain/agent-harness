@@ -108,8 +108,8 @@ class Said:
     trial: str = ""
     since: float = 0.0
     gone: frozenset[str] = frozenset()
-    # By thread, which nobody can read out of it: in which half, how many moments, and what came of them.
     cases: dict[str, list[int]] = field(default_factory=dict[str, list[int]])
+    """By thread, which can't be read out of it: which half, how many moments, and what came of them."""
     open: dict[Who, Window] = field(default_factory=dict[Who, Window])
     changed: bool = False
 
@@ -169,7 +169,8 @@ class Said:
             self.open[who] = Window(side + key.hexdigest())
 
     def step(self, one: Window, did: bool, failed: bool, letters: int) -> None:
-        """What a step had in it. After ten of them the moment is over."""
+        """What a step had in it. After ten of them the moment is over. Eight for each time that it is twice as much: a single
+        long file would outweigh all else."""
         if not one.left:
             return
         one.left -= 1
@@ -184,17 +185,16 @@ class Said:
             row[0] += 1
             row[1] += one.did
             row[2] += one.failed
-            # Eight for each time that it is twice as much: a single long file would outweigh all else.
             row[3] += round(8 * math.log2(1 + one.letters))
             self.changed = True
 
     def follow(self, state: Path) -> bool:
-        """What was decided last, on whichever machine. True if what was left out until now is no longer left out for the same reason."""
+        """What was decided last, on whichever machine. True if what was left out until now is no longer left out for the same
+        reason. Whatever somebody has decided: a text that guards against something grave can neither be tried nor go. Another
+        version can have another list of texts."""
         decided, before = decisions(state), (self.gone, self.trial, self.since)
-        # Whatever somebody has decided: a text that guards against something grave can neither be tried nor go.
         self.gone = frozenset(name for name, one in found(decided).items() if one.says == GONE and texts.can_be_tried(name))  # fmt: skip
         trial = _trial(decided)
-        # Another version can have another list of texts.
         now = (trial["name"], trial["since"]) if texts.can_be_tried(trial["name"]) else ("", 0.0)  # fmt: skip
         if now != (self.trial, self.since):
             (self.trial, self.since), self.cases, self.open, self.changed = now, {}, {}, True  # fmt: skip
@@ -293,12 +293,13 @@ def exchange(state: Path, last: Row, others: Iterable[Row], now: float) -> Row |
 
 
 def judge(name: str, with_: list[sure.Sums], without: list[sure.Sums], tried_s: float) -> tuple[str, str] | None:  # fmt: skip
-    """What is sure by now, if anything. Each of the measures first asks whether it is worse without the text."""
+    """What is sure by now, if anything. Each of the measures first asks whether it is worse without the text. What matters is a
+    third less of what it is for, a quarter more steps that fail, and half as much again to read. Of the other two only a harm
+    counts, because to be sure that they are the same would take months."""
     from harness_core.bench import sure
 
     if min(with_[0].cases, without[0].cases) >= LEAST:
         same = tried_s >= SOONEST_S and with_[0].got >= SEEN
-        # A third less of what it is for matters, a quarter more steps that fail, and half as much again to read.
         matters = with_[0].rate / 3, max(with_[1].rate, 0.1) / 4, 8 * 0.6
         for why, one, other, much in zip(MEASURES, with_, without, matters, strict=True):  # fmt: skip
             low, high = sure.always(one, other, much)
@@ -306,7 +307,6 @@ def judge(name: str, with_: list[sure.Sums], without: list[sure.Sums], tried_s: 
                 low, high = -high, -low
             if low > 0:
                 return STAYS, why
-            # Of the other two only a harm counts. To be sure that they are the same would take months.
             same = same and (why != WORKS or high < much)
         if same:
             return GONE, SAME
@@ -389,8 +389,8 @@ def look(config: paths.HarnessPaths, now: float) -> None:
 
 
 def week(known: dict[str, Found], now: float) -> str:
-    """One line for the whole week after, or nothing. It names what went, how we know that nobody missed it, and what stays."""
-    # The first day of the epoch was a Thursday.
+    """One line for the whole week after, or nothing. It names what went, how we know that nobody missed it, and what stays. A
+    week begins on Monday, and the first day of the epoch was a Thursday."""
     begins = (now // DAY_S - 4) // 7 * 7 * DAY_S + 4 * DAY_S
     new = {name: one for name, one in known.items() if begins - 7 * DAY_S <= one.at < begins}  # fmt: skip
     gone = [f'"{name}" ({one.words:,} words a day; {rates(one)})' for name, one in new.items() if one.says == GONE]  # fmt: skip

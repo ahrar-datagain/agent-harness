@@ -137,7 +137,6 @@ def _room(those: dict[str, trip.Machine], task: Task) -> tuple[int, Size, dict[s
     most = 0 if best.why else min(ways_go.WIDE, int(best.free // one.cores))
     for wide in range(most, 1, -1):
         more = ways_go.size(task.plans, wide)
-        # harness: allow-loop-io at most two, and only what the machines have just said
         also = anywhere.look(those, more, (), needs)
         if not all(one.why for one in also.values()):
             return wide, more, also

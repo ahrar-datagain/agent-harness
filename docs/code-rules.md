@@ -78,8 +78,8 @@ A comment may stay if a program can see one of these:
 3. It is one line of up to 100 characters at the top of the file or right above a definition, where `harness where` reads it for the map.
    For Go, CSS and shell, which the map doesn't have, the same places count.
 
-Everything else that is new or changed is red, and so are the old ones in the innermost function that the change is in. It never judges
-what a sentence means. Say it with a name or a type, link it, or delete it. `harness verify-changed --fix PATH` deletes what is red, and
+Everything else that is new or changed is red, and so are the old ones in the innermost function that the change is in. Whoever only takes
+comments out there has not changed it, so the others stay as they are. It never judges what a sentence means. Say it with a name or a type, link it, or delete it. `harness verify-changed --fix PATH` deletes what is red, and
 leaves a file as it is if its code would not be the same afterwards.
 
 It says how many comments it deleted from how many files, and prints the old ones with file, line and text, because nobody may have read
