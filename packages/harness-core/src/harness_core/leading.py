@@ -163,11 +163,10 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
 
 def hint(state: Path, me: Address) -> str:
     """For whoever has just written to somebody. A new lead of a part knows of this only if it is told."""
-    many = len(
-        found(desk.glimpse(state, me[0]), me, (), (), state=state, hinting=True).get(
-            OFFERED, ()
-        )
-    )
+    world = desk.glimpse(state, me[0])
+    if who_hears.subjects(world, me):
+        return ""
+    many = len(found(world, me, (), (), state=state, hinting=True).get(OFFERED, ()))
     if many < HINT:
         return ""
     return f"Others lead {many} of the threads that you write to, so their lines, hand-ins and stops go there. If they are yours now: `harness desk mine` shows them, and with `--yes` they are."

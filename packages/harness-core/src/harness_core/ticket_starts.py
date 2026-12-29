@@ -681,7 +681,12 @@ class Starts:
         model = self._model(its, lead)
         number = f"{key}:{int(row['marked'])}"
         title = f"{key} · {threads.one_line(ticket['summary'], 100)}"
-        text = first_words(key, row, ticket, found, self.world.titles.get(lead, ("", 0.0))[0] if lead else "")  # fmt: skip
+        owner = (
+            (who_hears.for_ticket(self.world, lead, repos, key) or lead)
+            if lead
+            else None
+        )
+        text = first_words(key, row, ticket, found, self.world.titles.get(owner, ("", 0.0))[0] if owner else "")  # fmt: skip
         try:
             call, why = self._place(lead, repos, model, number, title, text)
         except handed.No as no:
@@ -706,7 +711,7 @@ class Starts:
         if place is None:
             self.waits(key, "There is no way from here to the machine that has its program.", 600)  # fmt: skip
             return
-        self.to(key, STARTS, thread=new.thread, machine=machine, place=place, new=new._asdict(), leads=[*lead] if lead else [])  # fmt: skip
+        self.to(key, STARTS, thread=new.thread, machine=machine, place=place, new=new._asdict(), leads=[*owner] if owner else [])  # fmt: skip
         self._launches(key, self.rows[key])
 
     def _model(self, its: Rules, lead: Address | None) -> Row:

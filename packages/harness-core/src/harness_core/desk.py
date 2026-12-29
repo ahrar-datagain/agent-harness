@@ -885,7 +885,7 @@ def _until(seconds: float) -> str:
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
     """The threads of this machine that stand still. A reader of ours is left out, because another one takes its place by itself. One that
-    may go on by itself is told only after that. Whoever gave a thread its last work hears of it too."""
+    may go on by itself is told only after that. `who_hears.also` decides whether the last sender needs a copy."""
     from harness_core import readings
 
     for row in said.get("stops", ()):
@@ -958,7 +958,12 @@ def _rests(world: World) -> None:
         if not lead or not world.rests(who):
             continue
         wrote, at = orders[lead, who]
-        if wrote > said[who, lead]:
+        answered = said[who, lead]
+        if who_hears.subject_captain(world, who) and (starter := world.led.get(who)):
+            before = now_(starter)
+            (wrote, at) = max((wrote, at), orders[before, who])
+            answered = max(answered, said[who, before])
+        if wrote > answered:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
             owes[who] = Ask(id_, who, unit, lead, RESTS, words, "", at, 0, world.last.get(who, world.at))  # fmt: skip
