@@ -60,13 +60,6 @@ _ESCAPE_SPACE: Final = re.compile(r"(?<!\\)\\[nrt]")
 WORD: Final = re.compile(r"[A-Za-z][A-Za-z0-9]+")
 _CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
 _SIGNS: Final = re.compile(r"[_./-]")
-_FIRST: Final = (
-    re.compile(r'\A(?:#!.*\n)?\s*[rR]?"""(.*?)(?:\n\s*\n|""")', re.S),
-    re.compile(
-        r"\A(?:\s*['\"]use \w+['\"];?)?\s*/\*\*?\s*(.*?)(?:\*/|\n\s*\*?\s*\n)", re.S
-    ),
-    re.compile(r"\A(?:#!.*\n)?\s*(?://|#)\s*(.*)"),
-)
 
 
 def apart(text: str) -> str:
@@ -90,13 +83,6 @@ def _body_words(path: str, body: str) -> str:
         at = literal.end()
     parts.append(body[at:])
     return apart("".join(parts))
-
-
-def reads(path: str, text: str) -> set[int]:
-    """The lines on which the map reads a remark: the first of the file, and the one right above each place."""
-    first = next((m for rule in _FIRST if (m := rule.match(text[:3000]))), None)
-    top = {text.count("\n", 0, first.start(1)) + 1} if first else set[int]()
-    return top | {a - 1 for _, at in reach.read(path, text).places for a, _ in at}
 
 
 def _read(path: str, text: str) -> tuple[list[str], reach.File]:

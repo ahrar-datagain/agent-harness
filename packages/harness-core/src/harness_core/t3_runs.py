@@ -362,6 +362,43 @@ def model_at(thread_id: str, instant: Instant) -> ModelAt | None:
     return next(iter(models_at([(thread_id, instant)]).values()), None)
 
 
+_CHECKPOINTS = "orchestration_v2_projection_checkpoints"
+_SNAPSHOTS = f"""
+    SELECT c.thread_id, {_MODEL}, {_field("b", "$.ref")}, {_field("c", "$.ref")}, {_field("c", "$.files")}
+      FROM json_each(?) k CROSS JOIN {_CHECKPOINTS} c INDEXED BY {_CHECKPOINTS}_thread_idx
+      LEFT JOIN {_CHECKPOINTS} b ON b.checkpoint_id={_field("c", "$.parentCheckpointId")} AND b.thread_id=c.thread_id
+      LEFT JOIN {_RUNS} r ON r.run_id=c.run_id AND r.thread_id=c.thread_id
+     WHERE c.thread_id=k.value AND c.run_id IS NOT NULL AND c.status='ready' AND c.captured_at<=?
+"""
+
+
+def snapshots(names: Collection[str], files: set[str], now: float) -> list[tuple[str, ModelAt | None, str, str]]:  # fmt: skip
+    """The two Git refs of each turn that touched one of these files, with the model of that turn."""
+    columns: _Columns = {
+        **_COLUMNS, _RUNS: {**_COLUMNS[_RUNS], "run_id": "TEXT"},
+        _CHECKPOINTS: dict.fromkeys(("thread_id", "checkpoint_id", "run_id", "captured_at", "status", "payload_json"), "TEXT"),
+    }  # fmt: skip
+    indexes = {**_INDEXES, _CHECKPOINTS + "_thread_idx": ("thread_id",)}
+    when = datetime.fromtimestamp(now, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")  # fmt: skip
+    with table_reader(columns, indexes, functions=("json_valid", "json_extract")) as db:
+        rows = db.execute(_SNAPSHOTS, (json.dumps([*names]), when))
+        return [
+            (thread, _model(by, declared, ran), before, after)
+            for thread, by, declared, ran, before, after, paths_ in rows
+            if before and after and any(f["path"] in files for f in json.loads(paths_))
+        ]
+
+
+def first_start(thread: str) -> float | None:
+    """When this thread first ran on this machine. A queued message need never start."""
+    start = _field("r", "$.startedAt")
+    sql = f"SELECT {start} FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx WHERE r.thread_id = ? AND {start} IS NOT NULL ORDER BY r.ordinal LIMIT 1"  # fmt: skip
+    with reader() as db:
+        db.set_authorizer(_authorize)
+        row = db.execute(sql, (thread,)).fetchone()
+        return _seconds(row[0]) if row else None
+
+
 _SINCE = f"""
     SELECT k.value, {_MODEL} FROM json_each(?1) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
      WHERE r.thread_id = k.value AND r.status IN ('running','waiting','interrupted','completed','cancelled','failed')
@@ -812,6 +849,17 @@ def read_page(
 def source_id(salt: bytes) -> str:
     _, info = _source()
     return hashlib.sha256(salt + f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()
+
+
+def run_at_cursor(high: int) -> tuple[str, str] | None:
+    try:
+        with reader(ledger=True, stable=True) as db:
+            db.set_authorizer(_sync_authorize)
+            return db.execute(
+                f"SELECT run_id,thread_id FROM {_RUNS} WHERE rowid=?", (high,)
+            ).fetchone()
+    except sqlite3.Error, OSError, HarnessError:
+        return None
 
 
 def _prepare(db: sqlite3.Connection, salt: bytes) -> None:

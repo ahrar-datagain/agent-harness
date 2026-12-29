@@ -82,7 +82,7 @@ def main(argv: Sequence[str] | None = None, *, typed: str = "") -> int:
         help=f"only on this machine. {ALL}: on every one, also if the older one wasn't",
     )
     say.add_argument("--why", metavar="TEXT", help="the reason, if they gave one")
-    say.add_argument("--until", metavar="DAY", help="the day on which it ends")
+    say.add_argument("--until", metavar="DAY", help="the last day it holds, for the nightly review. An owner's rule stays until they end it")  # fmt: skip
     say.add_argument("--dry-run", action="store_true", help="show it and change nothing")  # fmt: skip
     back = does.add_parser("back", help="bring a rule back from the archive")
     back.add_argument("name", nargs="?", help="without one: what lies there")
@@ -116,7 +116,7 @@ def _does(config: paths.HarnessPaths, args: argparse.Namespace, given: list[str]
     source, me = found
     match args.does:
         case "show":
-            print(rules_source.written(source, args.reader, args.on or me, rules_bring.leads_shown(config)), end="")  # fmt: skip
+            print(rules_source.written(source, args.reader, args.on or me, rules_bring.leads_shown(config), rules_source.starting(config)), end="")  # fmt: skip
         case "say":
             return _say(config, args, typed or _typed(args.words))
         case "back":
@@ -170,23 +170,34 @@ def _typed(words: str) -> str | None:
 
 
 def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None) -> int:  # fmt: skip
-    """A rule that is there stays in its part. If the model thinks of another part, that is only said."""
-    with rules_source.turn(config):
+    names, why = cast(list[str], args.replaces or []), ""
+    machine = [one.strip() for one in (args.on or "").split(",") if one.strip()]
+
+    def checked() -> Source:
         source = rules_source.load(config)
-        assert source
-        names, why = cast(list[str], args.replaces or []), ""
+        if source is None:
+            raise Wrong("the source of the rules is no longer here")
         for name in names:
             if not source.get(name):
                 raise Wrong(f"no rule is called {name!r}. harness rules why WORDS names them")  # fmt: skip
         if args.part and args.part not in source.parts:
             raise Wrong(f"no part is called {args.part!r}. There are: {', '.join(source.parts)}")  # fmt: skip
-        machine = [one.strip() for one in (args.on or "").split(",") if one.strip()]
         known = {rules_source.me(config), *machines.load(config)}
         if odd := {*machine} - known if machine != [ALL] else set[str]():
             raise Wrong(f"no machine is called {min(odd)!r}. There are: {', '.join(sorted(known))}. {ALL} stands alone")  # fmt: skip
-        got: dict[str, Any] = {}
-        if not (args.rule and (args.part or names)):
-            got, why = _sorted(source, args.words)
+        return source
+
+    got: dict[str, Any] = {}
+    asked = None
+    if not (args.rule and (args.part or names)):
+        asked = checked()
+        got, why = _sorted(asked, args.words)
+    with rules_source.turn(config):
+        source = checked()
+        if asked and source.raw != asked.raw:
+            raise Wrong(
+                "the rules changed while the model was sorting. Nothing was written. Run the command again"
+            )
         text = args.rule or got.get("rule") or args.words
         names = names or got.get("replaces", [])
         old = [rule for name in names if (rule := source.get(name))]
@@ -266,7 +277,8 @@ def _status(config: paths.HarnessPaths, source: Source, me: str) -> None:
     where = rules_source.place(config) if here else f"kept on {rules_bring.comes_from(config)}, and this is a copy"  # fmt: skip
     print(f"{len(source.rules)} general rules: {where}")
     leads = rules_bring.leads_shown(config)
-    sizes = ((one, len(rules_source.written(source, one, me, leads).encode())) for one in (*PROVIDERS, LEADS))  # fmt: skip
+    start = rules_source.starting(config)
+    sizes = ((one, len(rules_source.written(source, one, me, leads, start).encode())) for one in (*PROVIDERS, LEADS))  # fmt: skip
     print("What each reads here: " + ", ".join(f"{one} {size:,} bytes" for one, size in sizes))  # fmt: skip
     for one in rules_bring.checks(config, ever=True):
         print(f"{'  ' if one.state == 'ok' or one.note else '! '}{one.message} {one.next}".rstrip())  # fmt: skip

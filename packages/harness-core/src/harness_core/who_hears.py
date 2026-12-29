@@ -21,7 +21,7 @@ from functools import cache
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
-from harness_core import desk, migration_view, threads, waiting
+from harness_core import desk, migration_view, neighbours, threads, waiting
 from harness_core.desk import NOBODY, Ask, Line, World
 from harness_core.errors import HarnessError
 from harness_core.threads import Address
@@ -87,8 +87,15 @@ class _Known:
     )
     """By somebody's word: since when, who, and who had led it before."""
     began: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    """Whoever gave a thread its work, and whoever leads it."""
+    """Who gave the work, before a subject or an explicit transfer decides who leads it."""
     whole: set[Address] = field(default_factory=set[Address])
+    awaiting_moves: set[str] = field(default_factory=set[str])
+    subjects: dict[Address, str] = field(default_factory=dict[Address, str])
+    tickets: dict[tuple[str, str], set[Address]] = field(
+        default_factory=lambda: defaultdict(set)
+    )
+    inferred: set[Address] = field(default_factory=set[Address])
+    unassigned: set[Address] = field(default_factory=set[Address])
     reports: dict[Address, Address] = field(default_factory=dict[Address, Address])
     """From before assignments were kept by themselves: a report may be the only sign of one."""
     redirected: bool = False
@@ -226,6 +233,8 @@ def _known(world: World) -> _Known:
         earlier = [found.began.get(now, NOBODY), found.reports.get(now, NOBODY)]
         olds[:] = reversed(dict.fromkeys(reversed([*earlier, *olds])))
         found.leads[now] = lead
+    if whole:
+        _subjects(world, found)
     for what, mark in world.marks.items():
         name, _, by = what.partition(".")
         if by:
@@ -240,6 +249,274 @@ def _known(world: World) -> _Known:
     found.desks.update(_now(world, new) for _, _, new in world.heirs)
     found.desks.update(_now(world, x.lead) for x in world.words)
     return found
+
+
+def _listed(world: World, who: Address) -> bool:
+    return (
+        (who in world.states or who in world.done)
+        and who not in world.moves
+        and whose(world, who) == who
+    )
+
+
+def _listed_at(world: World, who: Address) -> float:
+    machine = who[0]
+    if (
+        world.trouble
+        or machine in world.unread
+        or machine in world.lost
+        or world.machines.get(machine, "unknown")
+    ):
+        return 0
+    listed = world.listed.get(machine, 0)
+    if not (machine == world.here and world.fresh):
+        listed = min(listed, world.told.get(machine, ("", listed))[1])
+    return listed
+
+
+def _current(world: World, who: Address) -> bool:
+    return (
+        (listed := _listed_at(world, who)) > 0
+        and -ROOM_S <= world.at - listed <= neighbours.SILENT_S
+        and _listed(world, who)
+        and who not in world.done
+        and who not in world.moving
+    )
+
+
+def _awaiting_moves(world: World, known: _Known) -> set[str]:
+    repos: set[str] = set()
+    leads_without_repos: set[Address] = set()
+    for who, old in known.olds.items():
+        if (
+            who in world.states
+            or who in world.rested
+            or who in world.done
+            or who in known.heirs
+        ):
+            continue
+        lead = leads(world, who)
+        if not lead or lead not in known.whole:
+            continue
+        left = max(world.left.get(address, 0) for address in old)
+        room = 0 if who[0] == world.here else ROOM_S
+        if left and _listed_at(world, who) >= left + room:
+            continue
+        if places := _place(world, who)[1]:
+            repos.update(
+                repo for repo in places if whose(world, (desk.PART, repo)) == lead
+            )
+        else:
+            leads_without_repos.add(lead)
+    if leads_without_repos:
+        repos.update(
+            part[1]
+            for part in known.heirs
+            if desk.is_project(part) and whose(world, part) in leads_without_repos
+        )
+    return repos
+
+
+def _trailing_tickets(part: str) -> tuple[str, set[str]]:
+    name, opening, tail = part.rpartition("(")
+    if not opening or not tail.endswith(")"):
+        return part, set()
+    prefix = ""
+    keys: set[str] = set()
+    for item in tail[:-1].split(","):
+        key = item.strip()
+        if key.isdecimal():
+            key = f"{prefix}-{key}"
+        if not threads.TICKET.fullmatch(key):
+            return part, set()
+        keys.add(key)
+        prefix = key.partition("-")[0]
+    return name.rstrip(), keys
+
+
+def _tickets(world: World, who: Address, title: str) -> set[str]:
+    """An assigned ticket and a ticket heading are evidence. A mention in prose or an inherited ticket is not."""
+    shift, data = world.tickets.get(who[0], (0.0, {}))
+    row = data.get("threads", {}).get(who[1])
+    keys: set[str] = set()
+    if row and not row.get("helps") and 0 < row.get("since", 0) + shift <= world.at:
+        keys.add(row["ticket"])
+    if match := threads.TICKET.match(title):
+        keys.add(match[0])
+    if "(" in title:
+        for part in title.split(" · "):
+            keys.update(_trailing_tickets(part)[1])
+    return keys
+
+
+def _subjects(world: World, known: _Known) -> None:
+    from harness_core import goes_on, readings
+
+    names: dict[tuple[str, str], set[Address]] = defaultdict(set)
+    projects: set[Address] = set()
+    captains: set[Address] = set()
+    for who, (title, _) in world.titles.items():
+        head, _, rest = title.partition(" · ")
+        if (
+            head.casefold() != "captain"
+            or who in known.whole
+            or not _listed(world, who)
+        ):
+            continue
+        lead = leads(world, who)
+        if not lead or lead not in known.whole:
+            continue
+        repos = _place(world, who)[1]
+        subject, _ = _trailing_tickets(rest.partition(" · ")[0].strip())
+        if not subject or subject.endswith("…") or not repos:
+            continue
+        if any(whose(world, (desk.PART, repo)) != lead for repo in repos):
+            continue
+        if (
+            who not in known.words
+            and whose(world, known.began.get(who, NOBODY)) != lead
+        ):
+            continue
+        projects.add(lead)
+        captains.add(who)
+        for repo in repos:
+            names[repo, subject.casefold()].add(who)
+        if (
+            _current(world, lead)
+            and _current(world, who)
+            and who not in world.queue_held
+            and reach(world, who).how in (STEP, WAKE)
+        ):
+            known.subjects[who] = subject
+    if not projects:
+        return
+    known.awaiting_moves = _awaiting_moves(world, known)
+    for owners in names.values():
+        if len(owners) > 1:
+            for who in owners:
+                known.subjects.pop(who, None)
+    pending: dict[Address, tuple[Address, Collection[str], str, set[str]]] = {}
+    uncertain: set[tuple[str, str, Address]] = set()
+    for who, (title, _) in world.titles.items():
+        if who in known.whole or not _listed(world, who):
+            continue
+        lead = leads(world, who)
+        if not lead or (lead not in projects and lead not in captains):
+            continue
+        if (
+            who not in known.words
+            and whose(world, known.began.get(who, NOBODY)) != lead
+        ):
+            continue
+        if who not in captains and (
+            who in world.done
+            or title.casefold().startswith("captain · ")
+            or who[1].startswith(readings.OURS)
+            or goes_on.reads(title)
+        ):
+            continue
+        repos = _place(world, who)[1]
+        keys = _tickets(world, who, title)
+        captain = who if who in captains else lead
+        if captain in captains:
+            certain = who == captain or (len(keys) == 1 and _current(world, who))
+            for repo in set(repos).intersection(_place(world, captain)[1]):
+                for ticket in keys:
+                    if certain:
+                        known.tickets[repo, ticket].add(captain)
+                    else:
+                        uncertain.add((repo, ticket, captain))
+        elif (
+            who not in known.words and who not in known.reports and _current(world, who)
+        ):
+            pending[who] = lead, repos, title, keys
+    for repo, ticket, captain in uncertain:
+        owners = known.tickets[repo, ticket]
+        if captain not in owners:
+            owners.add(NOBODY)
+    for who, (lead, repos, title, keys) in pending.items():
+        if not known.awaiting_moves.isdisjoint(repos):
+            known.unassigned.add(who)
+            continue
+        head, _, rest = title.partition(" · ")
+        tagged = head.casefold() == "writer"
+        subject, _ = _trailing_tickets(rest.partition(" · ")[0] if tagged else head)
+        matched = {
+            owner
+            for repo in repos
+            for owner in names.get((repo, subject.casefold()), ())
+        }
+        if not tagged and not matched and len(keys) == 1:
+            if owner := for_ticket(world, lead, repos, next(iter(keys))):
+                matched.add(owner)
+        if len(matched) != 1 or any(
+            whose(world, (desk.PART, repo)) != lead for repo in repos
+        ):
+            known.unassigned.add(who)
+            continue
+        captain = next(iter(matched))
+        if captain not in known.subjects or leads(world, captain) != lead:
+            known.unassigned.add(who)
+            continue
+        known.words[who] = 0, captain, [lead]
+        known.inferred.add(who)
+        known.leads[who] = captain
+        known.desks.add(captain)
+    known.below = NOBODY, {}
+
+
+def subjects(
+    world: World, lead: Address, repos: Collection[str] = ()
+) -> dict[Address, str]:
+    """Current subject captains of this declared project desk, using only the desk snapshot."""
+    lead = _now(world, lead)
+    project = set(repos or _place(world, lead)[1])
+    if not project or any(whose(world, (desk.PART, repo)) != lead for repo in project):
+        return {}
+    return {
+        who: subject
+        for who, subject in _known(world).subjects.items()
+        if leads(world, who) == lead and not project.isdisjoint(_place(world, who)[1])
+    }
+
+
+def for_ticket(
+    world: World, lead: Address, repos: Collection[str], ticket: str
+) -> Address | None:
+    """A ticket shared across subjects cannot choose between them."""
+    known = _known(world)
+    if not known.awaiting_moves.isdisjoint(repos):
+        return None
+    owners = {who for repo in repos for who in known.tickets.get((repo, ticket), ())}
+    if len(owners) != 1 or any(
+        whose(world, (desk.PART, repo)) != lead for repo in repos
+    ):
+        return None
+    owner = next(iter(owners))
+    return owner if owner in known.subjects and leads(world, owner) == lead else None
+
+
+def subject_captain(world: World, writer: Address) -> Address | None:
+    """The confirmed subject desk, including direct launches and explicit transfers."""
+    lead = leads(world, writer)
+    if lead in _known(world).subjects and not set(
+        _place(world, _now(world, writer))[1]
+    ).isdisjoint(_place(world, lead)[1]):
+        return lead
+    return None
+
+
+def started_by(world: World, writer: Address) -> Address | None:
+    return _known(world).began.get(_now(world, writer))
+
+
+def missing_subject(world: World, writer: Address) -> bool:
+    return _now(world, writer) in _known(world).unassigned
+
+
+def new_subject(world: World, writer: Address) -> bool:
+    """The first ordinary message can record this assignment with the message itself."""
+    return _now(world, writer) in _known(world).inferred
 
 
 def by_name(world: World, x: Address) -> Address | None:
@@ -367,6 +644,19 @@ def names(world: World, mine: Address, to: Address) -> bool:
     return _matches(world, mine, to) is True
 
 
+def answers(world: World, mine: Address, to: Address) -> bool:
+    """Whether a report to somebody is only an answer between two writers, and names no lead: the same one has begun both, and neither leads
+    a writer. A reader that somebody has is no writer below them."""
+    from harness_core.leading import reads
+
+    known = _known(world)
+    starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
+    if starter == NOBODY or not same(world, starter, other):
+        return False
+    lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}  # fmt: skip
+    return lead.isdisjoint((whose(world, mine), whose(world, to)))
+
+
 def default_lead(world: World, mine: Address, last: Address | None, began: Address | None) -> Address | None:  # fmt: skip
     """Use the same decision even for a thread not yet registered in the shared list."""
     if began and mine not in world.led:
@@ -403,7 +693,7 @@ def bring(world: World) -> None:
     """Recompute the delivery view after a move or a fresh look. Keep the written addresses as evidence."""
     if not world.words:
         known = _known(world)
-        if not known.reports and not known.redirected:
+        if not known.words and not known.reports and not known.redirected:
             return
 
     @cache
@@ -681,6 +971,8 @@ def of(world: World, x: Address, at: float | None = None, waited: float = 0) -> 
 def also(world: World, giver: Address, x: Address) -> bool:
     """Whether somebody who has given a thread work hears of it beside its lead. Only they themselves: nobody above them has
     asked for it. Not if they are the lead, or hear it in the lead's place."""
+    if subject_captain(world, x):
+        return False
     who = whose(world, giver)
     return hears(world, giver, x=x).whom == who != of(world, x).whom
 

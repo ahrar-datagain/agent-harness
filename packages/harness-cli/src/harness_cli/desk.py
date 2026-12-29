@@ -13,7 +13,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
-from harness_cli import board as board_cli
 from harness_cli import graph, reach, readings, rule_tries, words
 from harness_core import (
     board,
@@ -39,7 +38,7 @@ _SAY = """harness desk say "What holds now, in one sentence"
        harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..." --people "..."
        harness desk say --word "Question?" --until-then "What I do\""""
 _ABOUT = """\
-As an agent:
+As an agent, your lead is your subject captain when one is assigned.
   harness desk say "What holds now, in one sentence"            a report, which waits for a break
   harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..." --people "..."
                                                                 handed in, with your branch and its commit
@@ -57,19 +56,20 @@ For anyone:
   harness desk units [PROJECT] [--all]   latest line, branch and commit of each unit, newest first
   harness desk who-read BASE..TIP        which of these commits have a reader's yes, and where it stands
 
-As a lead:
+As a subject captain or the lead of an unassigned piece:
   harness desk                      what lies there. At a shell without a thread: what no lead hears of
   harness desk answer ID "..."      answers a question, or lifts a don't
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
   harness desk let-go-on ID ... --with PROVIDER    stopped threads go on with it, from their own machine and at its pace
-  harness desk take-over project    you lead all of this project: what is about the whole of it comes to you, once said
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours, and its project
   harness desk mine                 preview the threads you could take over. Add --yes to take the listed threads
-  harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
   harness desk plan --reader any [--unit UNIT]   who reads what is ready: whoever has room, or a TARGET. One begins by itself for whoever says "ready"
-  harness desk board                what people see of all pieces, and its page on Colophon
   harness desk stop NAME ...        drop a piece: it leaves every desk and the page, and nobody reads it. `go-on` takes that back
   harness desk stop                 no reader begins any more. `go-on` lifts it. Both also work without a thread
+
+For the project lead:
+  harness desk take-over project    you lead all of this project: what is about the whole of it comes to you, once said
+  harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
 
 What the owner has said:
   harness desk open                 what is open, and what became of the rest
@@ -82,7 +82,6 @@ type Does = Callable[[argparse.Namespace, Path, Address, float], Said]
 MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
     readings.add,
     words.add,
-    board_cli.add,
     graph.add,
 )  # fmt: skip
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
@@ -132,7 +131,7 @@ def _lead(state: Path, world: desk.World, mine: Address, given: Address | None) 
     """A new writer can come before its first list, so its repositories are looked up here, and those of the given lead may be
     at an earlier address. If a ticket has started the thread, whoever leads the project may have come since, and until then its
     words stand in the ticket."""
-    if given and not world.repos.get(mine):
+    if not world.repos.get(mine) and (given or world.heirs):
         world.repos[mine], world.known = desk.works_in(Path.cwd()), None
     title, lead = desk.lead_of(state, world, mine)
     if (made := mine[1].startswith(desk.MADE)) and lead in (None, desk.NOBODY):
@@ -315,11 +314,14 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     texts.settles()
     world = desk.world(state, mine[0])
     given = world.typed(given) if given else None
-    if mine not in world.states or (given and given[0] == mine[0] and given not in world.states):  # fmt: skip
+    if world.heirs or mine not in world.states or (given and given[0] == mine[0] and given not in world.states):  # fmt: skip
         who_hears.fresh(world)
     if given and text:
         _parents(world, given, world.now(given))
+    elif world.heirs and world.fresh:
+        _parents(world, mine)
     title, lead = _lead(state, world, mine, given)
+    missing = not given and who_hears.missing_subject(world, mine)
     unit = unit or desk.clean(desk.unit_of(title) or mine[1], "the unit", _UNIT)
     branch, tip = _branch() if text else ("", "")
     its = board.Shown(people, before, comes)
@@ -331,15 +333,15 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     other = noticed and board.describe(state, mine, unit, people, now)
     if not text and not asks:
         desk.spread(state, now)
-        out = [f"So people read it on the board of your lead: {people}"] if noticed else []  # fmt: skip
+        out = [f"Saved the sentence for people: {people}"] if noticed else []
         if people and not noticed:
-            out.append(
-                "No title for this change on the project page. The description on your lead’s board stays as it was."
-            )
+            out.append("No title for this change on the project page.")
         out += [board.OTHER] if other else []
         out += [added, *cut] if comes else []
         return {"ok": True, "unit": unit, "people": people}, out
-    naming = world if given and text and who_hears.names(world, mine, given) else None
+    naming = world if given and text and who_hears.names(world, mine, given) and (opts.ready or not who_hears.answers(world, mine, given)) else None  # fmt: skip
+    if not given and who_hears.new_subject(world, mine):
+        naming = world
     uncertain = (
         not naming and (not given or text) and who_hears.uncertain(world, mine, given)
     )
@@ -436,8 +438,12 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out.append(answer["warning"])
     elif given and text and not naming:
         out.append("Only this report goes there. Your lead stays the same.")
-    if text and not opts.ready and (hint := board.wanted(world, lead, unit, mine, state)):  # fmt: skip
-        out.append(hint)
+    elif missing and to == lead:
+        answer["warning"] = (
+            "No subject captain could be confirmed. This stays with your lead. "
+            "To name your captain, use --to THREAD on a report."
+        )
+        out.append(answer["warning"])
     named = f" --unit {shlex.quote(unit)}" if opts.unit else ""
     if opts.ready and tip and noticed and (question := _question(state, tip, people, named, now)):  # fmt: skip
         answer["people_question"] = question
@@ -859,7 +865,6 @@ def run(argv: Sequence[str]) -> int:
             "let-go-on",
             "take",
             *readings.ANYBODY,
-            *board_cli.ANYBODY,
             *graph.ANYBODY,
         )
         mine = _anybody() if anybody else desk.me()

@@ -1,8 +1,8 @@
 # Hands-free decisions
 
 Project leads with captains forward the owner's words immediately, before
-investigation. The captain handles the subject decisions and checks below.
-Without captains the project lead keeps that work.
+investigation. The captain oversees the subject. Without captains the
+project lead fills that role.
 
 ## Establish the scope first
 
@@ -77,7 +77,7 @@ Never trade required behavior for a cap, stub, disabled check or silent fallback
 - **At the plan** give the outcome, the hard case, what is possible, limits and only the decisions the owner must make. For new work that needs approval, wait on that work. Use an existing grant when it covers the exact step.
 - **Interrupt now** only for an unresolved business rule, incompatible owner rulings, a material scope cut, or missing permission for a necessary step. Examples include production access even to read, an irreversible change, spending, external publication or sending, a required approval and access only the owner can supply. Use the approved private access channel. Never collect credentials in a report.
 - **Ask once** through the responsible lead. State the blocked outcome, options, recommendation, supporting observation, consequence of waiting and what continues. Keep an unresolved decision pending. Escalate promptly if a new material risk changes the decision.
-- **Within the subject** the captain decides implementation, order, routing, checks and cleanup under project policy. Record material choices and how to reverse them. Take cross-subject decisions to the project lead.
+- **Decide within scope.** Writers choose how to implement, sequence, route, check and clean up their own work under project policy, including repairs to existing failures in scope. The captain decides across pieces and the project lead across subjects. Record material choices and how to reverse them.
 - **At a requested update, material change or handoff** report the change since the last update, verified stage, gaps and next responsible actor. Under **Decided without you**, list the material choices since the last update, link the record and give the reversal where consequential. Omit empty sections. Follow any required update cadence. Avoid repeated questions and empty progress messages.
 
 ## Before handing in work

@@ -49,6 +49,8 @@ class Finding(NamedTuple):
     known: str = ""
     piece: str | None = None
     """The number or the name of the piece with which it is due the same day, empty if the reader names none."""
+    out: bool = False
+    """It is about lines that nobody needs."""
 
 
 class Heading(NamedTuple):
@@ -95,7 +97,7 @@ _NONE: Final = re.compile(
 _TICKET: Final = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
 _CAME: Final = re.compile(r"([A-Z][A-Z0-9_]*-\d+|(?i:[a-f0-9]{7,64}))\b")
 _LAST: Final = re.compile(r"\s+\([^()]*\)[.\s]*$")
-_LINK: Final = re.compile(r"\[([^\[\]]*)\]\([^()\s]*\)")
+_LINK: Final = re.compile(r"\[([^\[\]]*)\]\((?:file://)?([^()\s]*)\)")
 _STAYS: Final = re.compile(rf"\s*#|\s*(?:[-*+]|\d+[.)])\s+\W*{_W}\b")
 """A heading, or a point that is about such a line."""
 _PIECE: Final = re.compile(
@@ -119,11 +121,17 @@ def _tidy(text: str) -> str:
     return " ".join(text.replace("**", "").split()).strip(" ·—–*_").removesuffix(".")
 
 
+def _linked(link: re.Match[str]) -> str:
+    """Two files can have the same name, and often only the address behind it says which one is meant."""
+    before, there, _ = link[2].partition(f"/{link[1].partition(':')[0]}")
+    return f"{before}/{link[1]}" if there and "/" not in link[1] else link[1]
+
+
 def _finding(row: str, none: bool = False) -> Finding | None:
     """One entry in whatever form a reader has given it. It counts if it has a weight or a place, and nobody has to say more. With a place
     alone it is a MEDIUM, because somebody has to look at it. Below a "None" only a weight counts: what else stands there was looked at and
     is in order."""
-    row = _LINK.sub(r"\1", row)
+    row = _LINK.sub(_linked, row)
     row = _LETTER.sub(lambda hit: hit[0].upper(), row[:80]) + row[80:]
     if hit := _BEGINS.match(row):
         weight, text = hit[1], row[hit.end() :]
@@ -190,13 +198,13 @@ def _piece(what: str, known: set[str], rows: int) -> tuple[str, str]:
 
 
 def parse(text: str, file: bool = False, own: bool = True) -> Report:
-    """What stands under `## OLDER` and `## SAME DAY`. A file can also hold the findings alone, or one group with a heading. The word about a
+    """What stands under `## OLDER`, `## SAME DAY` and `## TOO MUCH`. A file can also hold the findings alone, or one group with a heading. The word about a
     piece often stands right below its last point, and is no part of that."""
     said = read_words.said(text, own)
     ready = {one.line for one in said} | {*read_words.odd(text)}
     text = "\n".join("" if n in ready and not _STAYS.match(line) else line for n, line in enumerate(text.split("\n"), 1))  # fmt: skip
     clean = pieces.prose(text)
-    parts = [pieces.below(clean, "OLDER"), pieces.below(clean, readings.SAME_DAY)]
+    parts = [pieces.below(clean, one) for one in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH)]  # fmt: skip
     head = None
     if file:
         first, _, rest = clean.strip().partition("\n")
@@ -211,7 +219,7 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
     known = {name for one in said for name in read_words.numbers(one.unit) or {one.unit}}  # fmt: skip
     found: list[Finding] = []
     wrong: list[str] = []
-    for part, due in zip(parts, (False, True), strict=True):
+    for part, due, out in zip(parts, (False, True, True), (False, False, True), strict=True):  # fmt: skip
         good, rest_, _ = pieces.findings(part)
         none = bool(_NONE.match(part.strip()))
         for row in (rows := [*good, *rest_]):
@@ -223,8 +231,12 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
             if due:
                 piece, what = _piece(one.what, known, len(rows))
                 one = one._replace(piece=piece, what=what)
-            if one.what and not one.what.startswith("<"):
-                found.append(one)
+            if not one.what or one.what.startswith("<"):
+                continue
+            if out or readings.real(text, f"{one.what} {one.day}"):
+                found.append(one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one)  # fmt: skip
+            else:
+                wrong.append(f"“{one.what[:120]}” doesn't say how it is real: `MADE: nothing · SEEN`, `HERE 3 of 120`, `FOR GOOD` or `GROWS`. If none of them fits, leave it out.")  # fmt: skip
     return Report(head, found, wrong)
 
 

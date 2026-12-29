@@ -22,6 +22,8 @@ git("commit", "-qm", "Orders")
 harness("3-keys", "leak", "scan", "--range", "origin/main..HEAD")
 harness("4-reach", "reach", "origin/main..HEAD")
 (SHOP / "src/wait.py").write_text(
+    "# A total.\n"
+    '"""Shop API."""\n'
     "def total(n: int) -> int:\n    # Wait a little, the other side is slow today.\n    return n  # noqa: RET504\n"
 )
 harness("5-comments", "verify-changed", "src/wait.py")
@@ -35,7 +37,7 @@ git("add", *MANY)
 git("commit", "-qm", "Many")
 for name in MANY:
     (SHOP / name).write_text((SHOP / name).read_text().replace("return n", "return -n"))
-harness("5-comments", "verify-changed", "--fix", *MANY)
+harness("5-comments", "verify-changed", *MANY)
 MARK = "    # harness: allow-loop-io a few at most\n"
 (SHOP / "src/mark.py").write_text(
     f"def load(db, ids):\n    for one in ids:\n    {MARK}        db.execute('SELECT ?', (one,))\n"

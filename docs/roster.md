@@ -13,12 +13,69 @@ in T3. Resolution reads the current user's local snapshots only. T3 checks
 the actual project and availability again at launch. A workspace without T3
 needs exact reviewer pins in its [review policy](workspace-policy.md).
 
+## A temporary provider for new work
+
+On the machine that distributes the rules, put the owner's choice in
+`~/.config/agent-harness/starts.toml`. Replace the example ID with the result of
+`git rev-list --first-parent --max-parents=0 HEAD` in the repository.
+
+```toml
+provider = "codex"
+until = 2027-01-02T00:00:00+05:30
+
+[repos]
+"1234567890abcdef1234567890abcdef12345678" = "Shop"
+"234567890abcdef1234567890abcdef123456789" = "Orders"
+```
+
+List every repository the preference covers. A project containing an unlisted
+repository keeps its usual choices. Names are for display only. An empty name shows
+the ID. For a single repository, `repo = "…"` and optional `project = "Shop"`
+at the top level can replace the whole `[repos]` table.
+Use `codex`, `claudeAgent` or `antigravity` and an unquoted TOML date and time
+with its offset. Here the last day is 1 January in India. At 18:30 UTC on
+1 January the ordinary choices resume, even offline. Each start reads the file.
+An invalid file warns in `roster advise` and the launch hook and leaves the ordinary choice in effect.
+
+To distribute it, add this row once before `[end]` in [everywhere.toml](everywhere.md#a-row).
+
+```toml
+[[row]]
+id = "starts"
+what = "Provider for new work"
+file = "~/.config/agent-harness/starts.toml"
+same = true
+```
+
+[Rules distribution](shared-rules.md#to-the-other-machines) sends replacements and retries offline machines.
+To cancel early, distribute a past end time. Deleting the source alone leaves copies in use.
+Check `harness roster advise --kind writer --json` in each checkout.
+
+- On `t3_thread_launch`, `delegate_task` and `create_threads`, the hook uses the destination's
+  eligible writer lines and effort. A provider named by an agent alone can change.
+  The hook reports a change of provider or model. It keeps a requested model and effort
+  when the preferred provider can run them.
+  To preserve a person's explicit choice or a task restriction, supply the target and put
+  `Provider reason: the user requested this model` on its own line in the order, or give
+  the reason in the title as in [Claude because …](desk.md). A ticket's explicit `--model` also wins.
+- A fixed destination stays fixed. Automatic placement checks machine load and availability
+  before preferring a provider. If that provider is unavailable, the call's own eligible
+  target comes before the caller's default.
+  New work returns to the preferred provider when its machine reports room again.
+- For reviews use [the independent reader](readings.md) or `harness consult` with the actual
+  scope. The preference applies after exclusions. The hook keeps manual review and second-opinion
+  targets because the launch alone cannot establish who wrote the piece.
+- Existing threads, follow-ups and rechecks stay on their existing provider.
+  T3's own interface, provider-native helpers, and any launch without a timely
+  [hook](listener.md) response are outside this choice.
+
 ## Advice for the selecting agent
 
 `harness roster advise --kind writer --json` returns the first eligible line
 in the declared order, each alternative and the reasons for exclusion.
-The order is a dated working preference from the lead. It carries no owner
-mandate. Use the actual work scope with `harness consult` to establish review
+The temporary choice comes first among confirmed eligible lines. With no current readings,
+the dated order still gives advice. For `review` and `evaluate`, the order stays unchanged
+because the authors are unknown. Use the actual work scope with `harness consult` to establish review
 or evaluation independence. Advice alone cannot establish independence.
 It never dispatches, switches a model or starts a trial.
 

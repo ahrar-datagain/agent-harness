@@ -6,15 +6,16 @@ description: "Use at task start, planning, editing, reporting, handoff and revie
 # Centaur
 
 **Project lead with captains** — Forward the owner's words immediately to
-the responsible captain, including corrections, stops and any named provider.
+the responsible captain. If the subject has none, assign a captain and
+pass on the request. Include corrections, stops and any named provider.
 Skip subject analysis, code, checks, provider selection and writer direction.
 Handle the owner conversation, decisions across subjects, matters captains
 cannot settle and authorized releases. Report what the captain verified.
 
-**Captain** — Own the subject through verification. Make its decisions,
-choose providers within policy and direct writers and reviewers. In a
-project without captains the lead keeps these duties. The checks below
-apply to the work you own.
+**Captain** — Own the subject through verification. Decide across pieces,
+choose providers within policy and direct writers and reviewers. Without
+captains the project lead keeps these duties. Writers decide within their
+own pieces. Apply the checks below to the work you own.
 
 Ask **what could change my next action?** Check it while you can still change
 course. Apply the same standard to your own work and to a teammate's handoff.

@@ -1,9 +1,9 @@
 # Agent Harness — Repository Map
 
-Keep this file short (~100 lines). Put deep specs in `docs/` and enforce recurring
+Put deep specs in `docs/` and enforce recurring
 invariants mechanically in `sensors.py` and `verify-changed`.
 
-**What gets built next, and why:** [docs/plan.md](docs/plan.md), one page. A new part of the harness has to answer
+A new part of the harness has to answer
 its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is built for one project only.
 
 ## Core Principles
@@ -12,10 +12,9 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
   mechanical backpressure; never lock out agents or force the owner to rescue a workflow.
 - **One shared checkout, path-scoped work.** Commit and format by explicit path only
   (`git add -- <paths>`). Never `git add -A`, `git reset --hard`, or `git checkout -- .`.
-- **Verify changed paths fast.** Run `harness verify-changed <paths>` during iteration
-  and `harness land-check <paths>` before committing. Use clean `git archive` exports for
-  release gates and `harness leak scan` before pushing.
-- **No loops over rows.** Prove constant O(1) SQL / batched work at 1 vs. 1,000 items.
+- Run `harness verify-changed <paths>` during iteration.
+  Use clean `git archive` exports for release gates and `harness leak scan` before pushing.
+- **Batched calls.** Prove a constant count at 1 and 1,000 items even outside SQL.
 - **No tests to keep.** What people do every day is gone on the old and the new version beside each other: the [main ways](docs/ways.md),
   in `ways/`. Prove a change once by using it, and throw that proof away. New work of an agent or a person gets a line in a way.
 
@@ -26,25 +25,22 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 
 ## Which Command When
 
-**Project lead with captains** — Forward the owner's words to the responsible captain immediately. Keep owner contact, decisions across subjects, genuine escalations and authorized releases.
+**Project lead with captains** — Forward the owner's words to the responsible captain immediately. Assign a captain to any new subject. Keep owner contact, decisions across subjects, genuine escalations and authorized releases.
 The captain owns analysis, code, writers, provider choices and checks. In a project without captains the lead keeps those duties.
 
-- **Before new work:** `harness work place` says [who already holds it and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place).
-- **Who does what, what waits for what and what comes next:** `harness desk graph`, [one screen for the whole project](docs/graph.md). With the name
-  of a piece it shows that one with its captain and lead, and with `--waits` what stands still and who can do something about it now.
+`harness --help` lists every command. `harness COMMAND --help` shows how to call it. The list below says when.
+
 - **Before you open a ticket, or when a reader's report is there:** `harness work add FILE` puts each finding [into the ticket where it belongs](docs/work-tickets.md#what-was-found-harness-work-add).
 - **Before you ask a person** for a password, a key or a fact: `harness vault list`. [They may have given it already](docs/vault.md).
 - **Before you decide something again:** `harness memory find QUESTION` with [a few related words](docs/memory.md).
 - **A new migration:** `harness migration next` gives [the number](docs/migrations.md). Never count yourself.
 - **A heavy command:** `harness run --limit TIME -- COMMAND` waits for [room on this machine](docs/room.md).
-- **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file. [Its end comes back by itself](docs/handed-out.md).
+- **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file.
 - **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
-- **Before a change of what the harness says to agents goes out:** `harness bench try` runs it [on work that really happened](docs/bench.md).
-- **"Is it getting better?":** `harness numbers`, [this week against the week before](docs/numbers.md) for each project. `harness numbers why` when one got worse.
+- **To use a change beside the version before:** `harness ways try BASE..TIP` lays out both, [with a copy of what is really there](docs/ways.md#both-versions-to-use-by-hand).
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **You have mended a mistake that a program could see:** `harness older rule RULE.yml` tries [your rule on your repair](docs/code-rules.md#a-rule-out-of-a-repair).
-- **Ready, stuck, or a decision is needed:** `harness desk say` reaches [your captain or direct lead](docs/desk.md). "Ready" [brings the reader](docs/readings.md).
-- **The owner asks "what is open?":** `harness desk open`, [in any thread](docs/owner-words.md).
+- **Ready, stuck, or a decision is needed:** `harness desk say` reaches [your captain or direct lead](docs/desk.md).
 
 ## Where Code Lives
 
@@ -79,6 +75,8 @@ checkout, who hears of a thread and timers.
 - Messages that wait in T3's queue, who reads them and when: [docs/waiting-messages.md](docs/waiting-messages.md)
 - A message to another machine that didn't get through, and why it comes once: [docs/kept-messages.md](docs/kept-messages.md)
 - The desk of a lead, and what may interrupt them: [docs/desk.md](docs/desk.md)
+- [One screen for the whole project](docs/graph.md)
+- [This week against the week before](docs/numbers.md)
 - Who reads what is ready, how the verdict comes back, and known faults: [docs/readings.md](docs/readings.md)
 - Who reads the end of a turn in the person's place, and what an agent hears then: [docs/reader.md](docs/reader.md)
 - What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)
@@ -102,5 +100,5 @@ checkout, who hears of a thread and timers.
 2. `uv run harness land-check <touched paths>`
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
-5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it. `harness live go` does this step and the next one, and [takes back what is worse](docs/live.md#the-harness-itself).
+5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it.
 6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks). Run [`harness hooks loss status`](docs/uncommitted.md) for the exact shell check, verify provider trust and delivery, and confirm zero other blocking registrations.

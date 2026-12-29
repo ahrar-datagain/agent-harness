@@ -32,11 +32,13 @@ from harness_core import (
     rules_look,
     rules_source,
     shared,
+    start_provider,
 )
 from harness_core.errors import HarnessError, render
 from harness_core.late import day
 from harness_core.processes import finish_group
 from harness_core.rules_source import LEADS, Source, Wrong
+from harness_core.rules_source import digest as _sha
 from harness_core.trip import Machine
 
 from .discovery import locations
@@ -65,17 +67,13 @@ def _note(config: paths.HarnessPaths, name: str, said: Row) -> None:
     files.atomic_write(_folder(config) / f"{name}.json", json.dumps(said, indent=1).encode())  # fmt: skip
 
 
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()[:16]
-
-
 def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
     """The rules for this machine, and what it is called in them. From the source itself or from the last copy that came. Where
     the source once was and is no more, a copy that nobody has sent counts for nothing: somebody has ended it."""
     if one := rules_source.load(config):
         return one, rules_source.me(config)
     here = rules_source.said(config, "here")
-    if here.get("from") and (raw := host.read(_folder(config) / rules_source.NAME)):
+    if (copy := rules_source.received(config, here)) and (raw := host.read(copy)):
         return rules_source.read(raw.decode()), here.get("name", "")
     return None
 
@@ -95,28 +93,36 @@ def own(config: paths.HarnessPaths) -> bool:
     return bool(rules_source.said(config, "here").get("own"))
 
 
-def targets(config: paths.HarnessPaths, one: Source, name: str) -> dict[Path, str]:
-    """Each file that an agent of this machine reads, and what stands in it. Only for providers that are set up here."""
+def targets(
+    config: paths.HarnessPaths, one: Source, name: str, start: str
+) -> dict[Path, str]:
     shown = leads_shown(config)
     out = {
-        rules_source.leads_file(config): rules_source.written(one, LEADS, name, shown)
+        rules_source.leads_file(config): rules_source.written(
+            one, LEADS, name, shown, start
+        )
     }
     for agent in locations(config.home):
         if agent.instructions.parent.is_dir():
             of = _KINDS.get(agent.provider, rules_source.ANTIGRAVITY)
-            out[agent.instructions] = rules_source.written(one, of, name, shown)
-    return {file: text for file, text in out.items() if text}
+            out[agent.instructions] = rules_source.written(one, of, name, shown, start)
+    ours = rules_source.said(config, "here").get("rules", [])
+    return {file: text for file, text in out.items() if text or str(file) in ours}
 
 
 def write(config: paths.HarnessPaths) -> list[str]:
     """Write what differs, and say which files. Once an hour each machine does it by itself, also for an account that is new."""
-    if not (found := source(config)):
+    if not (
+        rules_source.place(config).exists()
+        or (_folder(config) / rules_source.NAME).exists()
+    ):
         return []
-    one, name = found
-    if rules_source.load(config):
-        _taken(config, one)
-    of_rules = targets(config, one, name)
-    changed = _puts(config, of_rules, of_rules)
+    with rules_source.turn(config):
+        if not (found := source(config)):
+            return []
+        if rules_source.load(config):
+            _taken(config, found[0])
+        changed = _puts(config, {}, found)
     return changed + _skills(config)
 
 
@@ -131,18 +137,19 @@ def _taken(config: paths.HarnessPaths, one: Source) -> None:
         files.atomic_write(copy, one.raw.encode())
 
 
-def _puts(config: paths.HarnessPaths, want: Mapping[Path, str], of_rules: Mapping[Path, str], wrong: Mapping[str, str] | None = None) -> list[str]:  # fmt: skip
-    """`wrong`: what came and can't be written here, and why. Without it only the rules are written, and of the rest it stays as it was."""
-    rules = sorted(map(str, of_rules))
+def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[Source, str] | None, wrong: Mapping[str, str] | None = None) -> list[str]:  # fmt: skip
+    """Write settings before rendering the rules that depend on them, including on first arrival."""
     here, changed = rules_source.said(config, "here"), list[str]()
     was: Row = here.get("wrong", {})
-    of_these = {at: why for at, why in was.items() if Path(at) not in want} if wrong is None else {**wrong}  # fmt: skip
+    of_these = dict(was if wrong is None else wrong)
     seen = _Seen(config, here)
-    for file, text in want.items():
+
+    def put(file: Path, text: str) -> None:
         at = str(file)
         if file.is_symlink():
             of_these[at] = "it is a link, and whoever made it may keep the file somewhere else"  # fmt: skip
-            continue
+            return
+        of_these.pop(at, None)
         old, new = host.read(file) or b"", text.encode()
         if old != new:
             seen.replaces(file, _sha(old) if old.strip() else "")
@@ -151,8 +158,25 @@ def _puts(config: paths.HarnessPaths, want: Mapping[Path, str], of_rules: Mappin
             files.atomic_write(file, new, mode=mode)
             changed.append(at)
         seen.wrote[at] = _sha(new)
-    if changed or was != of_these or here.get("rules") != rules or seen.differs(here):
-        _note(config, "here", {**rules_source.said(config, "here"), **seen.all(), "rules": rules, "wrong": of_these})  # fmt: skip
+
+    for file, text in along.items():
+        put(file, text)
+    start = rules_source.starting(config) if found else ""
+    of_rules = targets(config, *found, start) if found else {}
+    for file, text in of_rules.items():
+        put(file, text)
+    rules = sorted(map(str, of_rules))
+    start_digest = _sha(start.encode())
+    if (
+        changed
+        or was != of_these
+        or here.get("rules") != rules
+        or seen.differs(here)
+        or here.get("start_digest") != start_digest
+    ):
+        here = rules_source.said(config, "here")
+        here.pop("has_start", None)
+        _note(config, "here", {**here, **seen.all(), "rules": rules, "wrong": of_these, "start_digest": start_digest})  # fmt: skip
     return changed
 
 
@@ -432,18 +456,9 @@ def _hears(config: paths.HarnessPaths, said: Row) -> Row:
 
 def _takes(config: paths.HarnessPaths, said: Row) -> Row:
     """Read before anything is written, so rules that this version can't read change nothing. The same for a program in a newer language than this machine has."""
-    if rules_source.load(config):
-        return {"why": "it has a source of its own, so nothing was changed there"}
-    of_rules, raw = dict[Path, str](), said.get("rules")
-    if raw:
-        one = rules_source.read(raw)
-        config.ensure_state_dir(_folder(config))
-        files.atomic_write(_folder(config) / rules_source.NAME, raw.encode())
-        of_rules = targets(config, one, said["you"])
-    else:
-        _leaves(config)
-    _note(config, "here", {**rules_source.said(config, "here"), "name": said["you"], "from": said["from"], "own": not raw, "at": time.time()})  # fmt: skip
-    want, wrong = {**of_rules}, dict[str, str]()
+    raw = said.get("rules")
+    found = (rules_source.read(raw), said["you"]) if raw else None
+    want, wrong = dict[Path, str](), dict[str, str]()
     for name, text in said["files"].items():
         mine = config.config / everywhere.NAME if name.startswith("list:") else host.place(config, name)  # fmt: skip
         text = text.replace(f"{said['home']}/", f"{config.home}/")
@@ -451,9 +466,18 @@ def _takes(config: paths.HarnessPaths, said: Row) -> Row:
             wrong[str(mine)] = why
         else:
             want[mine] = text
-    done = _puts(config, want, of_rules, wrong)
-    not_so: Row = rules_source.said(config, "here").get("wrong", {})
-    return {"wrote": done + _skills(config), "why": "; ".join(f"{Path(one).name}: {why}" for one, why in not_so.items()), "rest": not not_so.keys() & {*map(str, of_rules)}}  # fmt: skip
+    with rules_source.turn(config):
+        if rules_source.load(config):
+            return {"why": "it has a source of its own, so nothing was changed there"}
+        if raw:
+            files.atomic_write(_folder(config) / rules_source.NAME, raw.encode())
+        else:
+            _leaves(config)
+        _note(config, "here", {**rules_source.said(config, "here"), "name": said["you"], "from": said["from"], "own": not raw, "at": time.time()})  # fmt: skip
+        done = _puts(config, want, found, wrong)
+        here = rules_source.said(config, "here")
+    not_so: Row = here.get("wrong", {})
+    return {"wrote": done + _skills(config), "why": "; ".join(f"{Path(one).name}: {why}" for one, why in not_so.items()), "rest": not not_so.keys() & set(here.get("rules", []))}  # fmt: skip
 
 
 def _leaves(config: paths.HarnessPaths) -> None:
@@ -464,28 +488,31 @@ def _leaves(config: paths.HarnessPaths) -> None:
     for at in here.get("rules", []):
         file, wrote = Path(at), here.get("wrote", {}).pop(at, "")
         before = host.read(Path(copy)) if (copy := here.get("first", {}).get(at)) else None  # fmt: skip
-        if file.is_symlink() or _sha(host.read(file) or b"") != wrote:
+        if file.is_symlink() or (raw := host.read(file)) is None or _sha(raw) != wrote:
             continue
         if file == leads:
             file.unlink()
         elif before:
             files.atomic_write(file, before, mode=file.stat().st_mode & 0o777)
             del here["first"][at]
+        elif (plain := rules_source.current(None, raw.decode()).encode()) != raw:
+            files.atomic_write(file, plain, mode=file.stat().st_mode & 0o777)
     if here:
         _note(config, "here", {**here, "rules": []})
     (_folder(config) / rules_source.NAME).unlink(missing_ok=True)
 
 
-def due() -> None:
-    """Started by the listener after a change of the source, and as long as a machine lacks it. The second waits for the first:
-    that one may have read the source before the last change."""
+def due(*, local: bool = False) -> None:
+    """Write locally before waiting for an earlier delivery to another machine."""
     config = paths.resolve()
     config.ensure_state_dir(_folder(config))
     try:
+        write(config)
+        if local:
+            return
         with files.exclusive_lock(
             _folder(config) / "bring.lock", timeout_s=2 * LIMIT_S
         ):
-            write(config)
             bring(config, due=True)
     except _PROBLEMS:
         return
@@ -524,8 +551,11 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     first = [one("first", f"What stood in {_shown(config, at)} until {day(when)} lies in {_shown(config, copy)}{'' if here.get('own') else ', because since then it is written for all machines'}.", "", note=True) for at, copy in here.get("first", {}).items() if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)]  # fmt: skip
     if not found:
         return [Check("rules", "rules.own", "ok", f"The general rules here are this machine's own, so nobody writes them ({machines.OWN_RULES} in host.toml on {here.get('from')})."), *first] if here.get("own") else []  # fmt: skip
-    unread, rules = _unread(targets(config, *found)), here.get("rules", [])
+    unread = _unread(targets(config, *found, rules_source.starting(config)))
+    rules = here.get("rules", [])
     out = [one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items()]  # fmt: skip
+    if warning := start_provider.read(config, now).warning:
+        out.append(one("starts", warning, f"Correct {config.config / 'starts.toml'}."))
     for at, why in here.get("wrong", {}).items():
         is_ = "isn't written from the rules" if at in rules else f"didn't come from {here.get('from')}, and what was there stays"  # fmt: skip
         out.append(one("link", f"{Path(at).name} {is_}: {why}.", f"Look at {at}."))

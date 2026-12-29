@@ -634,7 +634,17 @@ def _sync(size: int, now: float) -> dict[str, Any]:
             )
             state = db.execute("SELECT * FROM state").fetchone()
         elif state["host"] != host:
-            raise HarnessError("t3_run_source_changed")
+            if paths.current_platform() != "darwin" or not state["high"]:
+                raise HarnessError("t3_run_source_changed")
+            last = t3_runs.run_at_cursor(state["high"])
+            rebind = """UPDATE state SET host=? WHERE id=1 AND EXISTS
+                (SELECT 1 FROM runs WHERE run_id=? AND thread_id=?)"""
+            if (
+                not last
+                or t3_runs.source_id(salt) != host
+                or not db.execute(rebind, (host, *last)).rowcount
+            ):
+                raise HarnessError("t3_run_source_changed")
         if "rows_not_accepted" not in state.keys():
             db.execute(
                 "ALTER TABLE state ADD COLUMN rows_not_accepted INTEGER NOT NULL DEFAULT 0"
