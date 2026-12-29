@@ -128,7 +128,10 @@ class Said(NamedTuple):
 
 class Facts(NamedTuple):
     """All that is known of the work on one ticket. `handed` is the last hand-in, `said` the last thing said without one since, and
-    `read` all readings of it, the first one first. `pages` are the links to what was published for it, and when."""
+    `read` all readings of it, the first one first. `pages` are the links to what was published for it, and when. `lead` is the
+    last word of its lead about it, if nothing was done here since, and `pause` since when all agents of its project are
+    stopped. `unseen` is whether a machine can't say right now how its threads are, for instance while its T3 begins again. Then
+    none of them is closed."""
 
     key: str
     who: Sequence[Who]
@@ -142,10 +145,8 @@ class Facts(NamedTuple):
     pages: Sequence[tuple[str, float]] = ()
     left: Sequence[str] = ()
     hide: Collection[str] = ()
-    # The last word of its lead about it, if nothing was done here since, and since when all agents of its project are stopped.
     lead: Said | None = None
     pause: Said | None = None
-    # Whether a machine can't say right now how its threads are, for instance while its T3 begins again. Then none of them is closed.
     unseen: bool = False
     declarations: Sequence[tuple[str, str, float]] = ()
 

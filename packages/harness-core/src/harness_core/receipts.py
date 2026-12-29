@@ -3467,6 +3467,7 @@ def forget_walk(config: paths.HarnessPaths, workspace: Path, row: int) -> None:
 def latest_walk(
     config: paths.HarnessPaths, workspace: Path, subject: str
 ) -> dict[str, Any] | None:
+    """The last walk recorded for this subject. A store from before walks were recorded has none."""
     with open_db(config, workspace) as conn:
         if conn is None:
             return None
@@ -3476,7 +3477,7 @@ def latest_walk(
                 (subject,),
             ).fetchone()
         except sqlite3.OperationalError:
-            return None  # A store from before walks were recorded.
+            return None
         return json.loads(row["walk_json"]) if row else None
 
 
