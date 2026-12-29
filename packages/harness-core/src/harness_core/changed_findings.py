@@ -64,7 +64,9 @@ class Comparison:
         line."""
         available = Counter(key for key, _ in before)
         for key, row in after:
-            if available[key]:
+            if row.get("severity") == "warn":
+                self.notes.append(f"{row['path']}: {row['message']} {row['fix']}")
+            elif available[key]:
                 available[key] -= 1
                 self.older.append(row)
             else:
@@ -267,7 +269,7 @@ def _sensor_rows(
     marked: dict[str, dict[int, bytes]] = {}
     for finding in sensors.scan_paths(root, files, config=cfg):
         path = finding.path
-        if finding.rule.startswith("arch.alembic"):
+        if finding.rule.startswith(("arch.alembic", sensors.STUMBLED)):
             signature = finding.message
         elif finding.rule == sensors.CLASH:
             if path not in marked:
@@ -322,9 +324,14 @@ def _rule_rows(
         if cfg.ignores(path):
             continue
         data = (repo / path).read_bytes()
+        text = data.decode("utf-8", "replace")
         was = before[path].read_bytes().decode("utf-8", "replace") if path in before else None  # fmt: skip
-        where = code_rules.change(was, data.decode("utf-8", "replace"))
+        where = code_rules.change(was, text)
         stood = _bare(was or "")
+        said = [(one.first, one.text) for one in hits if one.rule == code_rules.PART + "comment"]  # fmt: skip
+        for row in sensors.idle_marks(path, text, said, cfg):
+            if where.at & {row.line, row.line + 1}:
+                result.new.append({**row.to_dict(), "path": prefix + path, "category": "sensor"})  # fmt: skip
         for hit in (
             *code_rules.faults(hits, where),
             *comments.faults(path, data, hits, where),
@@ -704,6 +711,7 @@ def compare(
             TypeError,
             KeyError,
             IndexError,
+            RecursionError,
             HarnessError,
             subprocess.SubprocessError,
         ) as exc:

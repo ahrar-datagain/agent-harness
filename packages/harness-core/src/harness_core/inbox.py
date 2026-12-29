@@ -224,7 +224,6 @@ def record(base: Path, folder: Path, provider: str, event: str, result: str) -> 
         if created is not None and temp is not None:
             try:
                 if os.path.samestat(created, temp.lstat()):
-                    # harness: allow-private-unlink Exclusive staging file under the private inbox/seen state, checked by inode.
                     temp.unlink()
             except FileNotFoundError:
                 return

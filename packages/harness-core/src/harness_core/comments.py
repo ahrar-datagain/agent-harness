@@ -18,8 +18,8 @@ LONGEST: Final = 100
 AT_ONCE: Final = 200
 """More are only deleted if the call names their number, so that a fault of this check is seen before it's saved."""
 _SAYS: Final = f"This comment has no link and no tool reads it, nor is it one line of up to {LONGEST} characters right above a definition."  # fmt: skip
-_FIX: Final = "Say it with a name or a type, or delete it: `harness verify-changed --fix PATH` does. Link only what really gives the reason, such as a ticket."  # fmt: skip
-KEEP: Final = f"What the code can't say goes into a name or a type, or into one line of up to {LONGEST} characters right above a definition. Link only what really gives the reason, such as a ticket."  # fmt: skip
+_FIX: Final = "Does it say why? Then move that into a name, into the sentence at the top of the function, or behind a link to the ticket or page that explains it. Delete the rest: `harness verify-changed --fix PATH` does."  # fmt: skip
+KEEP: Final = f"Does it say why? Then move that first: into a name, into the sentence at the top of the function (in Python its docstring, else one line of up to {LONGEST} characters right above it), or behind a link to the ticket or page that explains it."  # fmt: skip
 BY_HAND: Final = (
     "Take it out by hand. `--fix` can't, because the code beside it would change too."
 )

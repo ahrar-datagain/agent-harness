@@ -559,7 +559,6 @@ def _anew(state: Path, exc: sqlite3.DatabaseError) -> None:
     if isinstance(exc, sqlite3.OperationalError):
         raise exc
     for end in ("", "-wal", "-shm"):
-        # harness: allow-private-unlink The list in our own private state, which nobody can read any more.
         Path(f"{neighbours.store(state)}{end}").unlink(missing_ok=True)
 
 
