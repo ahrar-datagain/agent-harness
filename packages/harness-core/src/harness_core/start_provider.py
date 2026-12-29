@@ -109,9 +109,11 @@ def fixed(call: Row) -> bool:
         or task.startswith("# Cross-Provider ")
         or goes_on.reads(task.partition("\n")[0])
         or task.lstrip().startswith("[reading ")
-        or re.search(r"(?im)^\s*provider reason:[ \t]*\S", task)
         or re.search(
-            r"(?im)^(?:the )?(?:user|owner) (?:explicitly )?(?:chose|requested|asked for|requires) (?:claude|codex|gemini)(?: only| for this (?:task|thread|helper))?[.! ]*$",
+            r"(?im)(?:^|(?<=[.!?])[ \t])[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?"
+            r"(?:provider reason:[ \t]*\S|(?:the )?(?:user|owner) (?:explicitly )?"
+            r"(?:chose|requested|asked for|requires) (?:claude(?: code)?|codex|gemini)"
+            r"(?: only| for this (?:task|thread|helper))?[ \t]*(?:[.!?](?=\s|$)|$))",
             title + "\n" + task,
         )
     )

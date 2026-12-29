@@ -370,26 +370,35 @@ def available(
     return max(used for used, _ in usage)
 
 
-def has_room(
-    snapshot: catalog.Catalog, instance: str, model: str, below: float, since: float
-) -> bool:
-    """Whether less than this many percent are used in every window that counts for a model. What nobody knows is no room, and
-    so is what was read before ``since`` or is too old."""
-
+def reading(
+    snapshot: catalog.Catalog, instance: str, model: str, since: float = 0
+) -> float | None:
     from harness_core import limits_read
 
     checked = limits_read.read_at(snapshot, instance)
     if checked <= since or not any(
         i == instance and slug == model for i, _, slug in snapshot.models()
     ):
-        return False
-    used = available(
+        return None
+    return available(
         measured(snapshot, instance).windows_for(model),
         checked,
         snapshot.now.timestamp(),
         limits_read.OLD_S,
     )
+
+
+def has_room(
+    snapshot: catalog.Catalog, instance: str, model: str, below: float, since: float
+) -> bool:
+    used = reading(snapshot, instance, model, since)
     return used is not None and used < below
+
+
+def fallback(provider: str, unconfirmed: bool) -> str:
+    if unconfirmed:
+        return f"Current availability for {provider} could not be confirmed. Giving priority to a provider with a current reading."
+    return f"{provider} is unavailable for new work here."
 
 
 def _samples(counts: dict[str, int]) -> Report:
@@ -509,6 +518,7 @@ class Advice:
         warnings = [wish.warning] if wish.warning else []
         provider = "" if kind in ("review", "evaluate") else wish.at(Path.cwd())
         ready: set[str] = set()
+        unconfirmed = False
         reserved: tuple[str, ...] = ()
         if provider:
             from harness_core import goes_on
@@ -594,6 +604,12 @@ class Advice:
                 continue
             if provider and self.available(instance, result):
                 ready.add(selector)
+            elif (
+                instance == provider
+                and instance in self.catalog.ready()
+                and reading(self.catalog, instance, catalog.version_key(slug)) is None
+            ):
+                unconfirmed = True
             entry["eligible"] = entry["capacity"] != "exhausted"
             entry["reason"] = "eligible" if entry["eligible"] else "exhausted"
         if ready:
@@ -604,11 +620,11 @@ class Advice:
                 ] != provider
 
             candidates.sort(key=rank)
-            order.update(
-                lines=[e["selector"] for e in candidates],
-                owner_ruling=True,
-                source="starts.toml",
-            )
+            order["lines"] = [e["selector"] for e in candidates]
+            if candidates[0]["providerInstanceId"] == provider:
+                order.update(owner_ruling=True, source="starts.toml")
+            else:
+                warnings.append(fallback(provider, unconfirmed))
         for entry in candidates:
             if entry["eligible"]:
                 recommended = entry["selector"]
