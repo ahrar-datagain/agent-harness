@@ -2,7 +2,8 @@
 
 ## As a lead
 
-Declare the project once with `harness desk take-over project`. Start a captain under that lead as `CAPTAIN · Search · results`. Start writers under their captain.
+Forward to the captain at once. If none is assigned, start a visible `CAPTAIN · Search · results`.
+Use `harness desk take-over project` for an approved handover.
 
 ## As an agent
 
