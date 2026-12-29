@@ -1,5 +1,3 @@
-"""Local Git privacy checks. All terminal diagnostics omit matched values."""
-
 import argparse
 import re
 import secrets
@@ -61,9 +59,7 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
         description="Check local Git changes. Exit 0 means pass, 3 means blocked, 1 means no report, 2 means usage.",
     )
     actions = parser.add_subparsers(dest="action", required=True)
-    scan = actions.add_parser(
-        "scan", allow_abbrev=False, help="Check changes without installing hooks"
-    )
+    scan = actions.add_parser("scan", allow_abbrev=False, help="Check changes without installing hooks")
     scan.add_argument(
         "--all",
         action="store_true",
@@ -96,7 +92,6 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def _command(rules: leak.Ruleset) -> str:
-    """A hook can run even in a shell without the harness on PATH."""
     program = hooks.program()
     if shutil.which("harness") == str(program):
         return "harness leak"
@@ -104,9 +99,7 @@ def _command(rules: leak.Ruleset) -> str:
     local = program.is_relative_to(home)
     path = str(program.relative_to(home) if local else program)
     if Scanner(rules).display(path) != path:
-        print(
-            "For PATH setup see docs/protect-a-repository.md in your agent-harness folder."
-        )
+        print("For PATH setup see docs/protect-a-repository.md in your agent-harness folder.")
         return "harness leak"
     return ('"$HOME"/' if local else "") + shlex.quote(path) + " leak"
 
@@ -115,13 +108,8 @@ def _client_report(rules: leak.Ruleset) -> bool:
     scanner = Scanner(rules)
     programs = hooks.clients()
     if not programs or not programs[0][1]:
-        needs = (
-            git_version.too_old()
-            or f"The harness needs Git {git_version.NEEDED} or newer. {git_version.how_to_get()}"
-        )
-        print(
-            f"This Git cannot run configured hooks. {needs} Then run {_command(rules)} protect again."
-        )
+        needs = git_version.too_old() or f"The harness needs Git {git_version.NEEDED} or newer. {git_version.how_to_get()}"
+        print(f"This Git cannot run configured hooks. {needs} Then run {_command(rules)} protect again.")
     for program, supported in programs:
         path = str(program)
         if path.startswith(str(Path.home()) + "/"):
@@ -136,9 +124,7 @@ def _client_report(rules: leak.Ruleset) -> bool:
 
 def _identity_notice(check: Review) -> None:
     if check.state.identity and check.identity is None:
-        print(
-            f"Git identity changed. Check your settings and run {_command(check.rules)} protect again. [identity_changed]"
-        )
+        print(f"Git identity changed. Check your settings and run {_command(check.rules)} protect again. [identity_changed]")
 
 
 def _review(
@@ -167,21 +153,15 @@ def _protect(repo: Repository, preview: bool) -> int:
     if not _client_report(check.rules):
         return 3
     print(
-        f"{_profile(state)} rules. Checking tracked files for names already used here."
-        if check.terms
-        else f"{_profile(state)} rules.",
+        f"{_profile(state)} rules. Checking tracked files for names already used here." if check.terms else f"{_profile(state)} rules.",
         flush=True,
     )
     counts = check.baseline(preview=preview)
     state.terms = [check.terms[identifier] for identifier in counts]
     for identifier, count in sorted(counts.items()):
-        print(
-            f"Line {identifier.split('L')[-1]} of your list is already used in {count} {'file' if count == 1 else 'files'}, so it's allowed here."
-        )
+        print(f"Line {identifier.split('L')[-1]} of your list is already used in {count} {'file' if count == 1 else 'files'}, so it's allowed here.")
     if preview:
-        print(
-            "Would check staged content and messages at commit-msg, and finished commits at pre-push. Existing hooks stay in place."
-        )
+        print("Would check staged content and messages at commit-msg, and finished commits at pre-push. Existing hooks stay in place.")
         return 0
     files.ensure_private_dir(hooks.private(repo))
     with files.exclusive_lock(hooks.private(repo) / "lock"):
@@ -191,12 +171,8 @@ def _protect(repo: Repository, preview: bool) -> int:
                 raise leak.LeakError("leak_state_invalid", rule="G.2")
             state.approvals = latest.approvals
         hooks.register(repo, state)
-    print(
-        f"Commits and pushes are checked in this repository. Run {_command(check.rules)} status to verify."
-    )
-    print(
-        f"What a remote has already is not looked through again. To look through all of it once, run {_command(check.rules)} scan --range HEAD"
-    )
+    print(f"Commits and pushes are checked in this repository. Run {_command(check.rules)} status to verify.")
+    print(f"What a remote has already is not looked through again. To look through all of it once, run {_command(check.rules)} scan --range HEAD")
     return 0
 
 
@@ -208,9 +184,7 @@ def _status(repo: Repository) -> int:
     print(
         _profile(check.state),
         "rules.",
-        "Protection active."
-        if active
-        else f"Protection is not active. Run {command} protect.",
+        "Protection active." if active else f"Protection is not active. Run {command} protect.",
     )
     if state:
         scanner = Scanner(check.rules)
@@ -219,25 +193,17 @@ def _status(repo: Repository) -> int:
                 print(f"{rule} already used here.")
         for identifier, approval in state.approvals.items():
             if approval.approved:
-                print(
-                    f"Approved {identifier} {approval.rule} {scanner.display(approval.path)}:{approval.line}. To undo run {command} revoke {identifier}"
-                )
+                print(f"Approved {identifier} {approval.rule} {scanner.display(approval.path)}:{approval.line}. To undo run {command} revoke {identifier}")
     return 0 if active else 3
 
 
 def _decision(repo: Repository, identifiers: Sequence[str], *, approve: bool) -> int:
-    """Never repeats a word that is no ID, because anything can have been pasted. The person is asked without the lock, so under
-    it every finding is compared once more before one changes."""
     state = hooks.load(repo)
     selected: dict[str, hooks.Approval] = {}
     for position, identifier in enumerate(identifiers, 1):
         item = state.approvals.get(identifier) if state else None
         if not item or item.approved == approve:
-            label = (
-                identifier
-                if re.fullmatch("[0-9a-f]{16}", identifier)
-                else f"at position {position}"
-            )
+            label = identifier if re.fullmatch("[0-9a-f]{16}", identifier) else f"at position {position}"
             print(
                 f"Unknown {'finding' if approve else 'approval'} ID {label}. Nothing changed. Run the check again or list the approvals with the status command."
             )
@@ -250,13 +216,9 @@ def _decision(repo: Repository, identifiers: Sequence[str], *, approve: bool) ->
             return 3
         scanner = Scanner(_review(repo, state).rules)
         for identifier, item in selected.items():
-            print(
-                f"{identifier}  {item.rule} at {scanner.display(item.path)}:{item.line}"
-            )
+            print(f"{identifier}  {item.rule} at {scanner.display(item.path)}:{item.line}")
         try:
-            answer = input(
-                "Allow each listed value for its rule and path? Type yes to confirm. "
-            )
+            answer = input("Allow each listed value for its rule and path? Type yes to confirm. ")
         except EOFError:
             answer = ""
         if answer != "yes":
@@ -264,11 +226,7 @@ def _decision(repo: Repository, identifiers: Sequence[str], *, approve: bool) ->
             return 3
     with files.exclusive_lock(hooks.private(repo) / "lock"):
         latest = hooks.load(repo)
-        if (
-            not latest
-            or latest.key != state.key
-            or any(latest.approvals.get(i) != item for i, item in selected.items())
-        ):
+        if not latest or latest.key != state.key or any(latest.approvals.get(i) != item for i, item in selected.items()):
             print("A finding changed. No decisions were saved. Run the check again.")
             return 3
         for identifier in selected:
@@ -282,7 +240,6 @@ def _decision(repo: Repository, identifiers: Sequence[str], *, approve: bool) ->
 
 
 def _remember(check: Review, findings: list[Match]) -> dict[str, str]:
-    """The check is authoritative even when optional local records cannot be written."""
     if not findings:
         return {}
     repo = check.repo
@@ -293,19 +250,13 @@ def _remember(check: Review, findings: list[Match]) -> dict[str, str]:
             state = hooks.load(repo)
             if not state or state.key != check.state.key:
                 return {}
-            ids = {
-                item.signature: i
-                for i, item in state.approvals.items()
-                if not item.approved
-            }
+            ids = {item.signature: i for i, item in state.approvals.items() if not item.approved}
             for match in findings:
                 signature = check.signature(match)
                 if signature and signature not in ids:
                     hit = match.hit
                     identifier = secrets.token_hex(8)
-                    state.approvals[identifier] = hooks.Approval(
-                        signature, hit.pattern_id, hit.path, hit.line
-                    )
+                    state.approvals[identifier] = hooks.Approval(signature, hit.pattern_id, hit.path, hit.line)
                     ids[signature] = identifier
             hooks.save(repo, state)
             return ids
@@ -314,7 +265,6 @@ def _remember(check: Review, findings: list[Match]) -> dict[str, str]:
 
 
 _REPORT_LIMIT = 20
-"""So many groups are shown unless all are asked for. Every byte is read all the same."""
 
 
 def _file_count(n: int) -> str:
@@ -329,18 +279,14 @@ def _more(hidden: list[Group], command: str, target: str, hook: str) -> None:
             targets.append("--staged")
         if any(not g.first.source and g.first.hit.path == "message" for g in hidden):
             targets.append('--message "$(git rev-parse --git-path COMMIT_EDITMSG)"')
-        how = "run " + " and then run ".join(
-            f"{command} scan {t} --all" for t in (targets or ["--staged"])
-        )
+        how = "run " + " and then run ".join(f"{command} scan {t} --all" for t in (targets or ["--staged"]))
     elif target == "--message":
         how = "repeat your message scan with --all"
     elif not target:
         how = f"run {command} scan --range REV --all for each pushed tip REV"
     else:
         how = f"run {command} scan {target} --all"
-    print(
-        f"And {len(hidden)} more in {_file_count(len(paths))}. To see them all, {how}"
-    )
+    print(f"And {len(hidden)} more in {_file_count(len(paths))}. To see them all, {how}")
 
 
 def _show(
@@ -358,11 +304,7 @@ def _show(
     ids = _remember(check, blocking)
     head = ""
     if any(m.commit and m.hit.is_denylist for m in blocking):
-        head = (
-            check.repo.run("rev-parse", "--verify", "--quiet", "HEAD", missing=True)
-            .decode()
-            .strip()[:12]
-        )
+        head = check.repo.run("rev-parse", "--verify", "--quiet", "HEAD", missing=True).decode().strip()[:12]
     approve: list[str] = []
     heading = False
     for group in visible:
@@ -397,11 +339,7 @@ def _show(
                 hint += "Check your Git identity and correct the author or committer details."
             elif hit.line == 0 and hit.col:
                 hint += "Remove it from the file name or folder name."
-            elif (
-                (hook == "commit-msg" or target == "--message")
-                and not m.source
-                and hit.path == "message"
-            ):
+            elif (hook == "commit-msg" or target == "--message") and not m.source and hit.path == "message":
                 hint += "Take it out of the commit message."
             else:
                 hint += "Take it out of the file."
@@ -412,17 +350,11 @@ def _show(
         if m.moved:
             hint += " The same text is now in another file, and an approval holds for one file only."
         back = " (a merge that brought it back)" if m.brought_back else ""
-        locator = (
-            f"commit {m.commit}{back}  "
-            if m.commit and not hit.path.startswith(f"commit:{m.commit}:")
-            else ""
-        )
+        locator = f"commit {m.commit}{back}  " if m.commit and not hit.path.startswith(f"commit:{m.commit}:") else ""
         places = f"{group.places} places, first " if group.places > 1 else ""
         identifier = ids.get(check.signature(m)) if ids and not group.note else None
         label = f"  ID {identifier}" if identifier else ""
-        print(
-            f"{_profile(check.state)}  {locator}{places}{hit.render()}  {hint[:1].upper() + hint[1:]}{label}"
-        )
+        print(f"{_profile(check.state)}  {locator}{places}{hit.render()}  {hint[:1].upper() + hint[1:]}{label}")
         if identifier:
             approve.append(identifier)
     if len(visible) < len(groups) or approve:
@@ -440,21 +372,15 @@ def _show(
 
 
 @private_list.with_report
-def _check(
-    scan: private_list.WorkspaceScan, repo: Repository, args: argparse.Namespace
-) -> int:
+def _check(scan: private_list.WorkspaceScan, repo: Repository, args: argparse.Namespace) -> int:
     check = scan.review(repo)
     _identity_notice(check)
     records = check.state.evidence()
     if args.tree:
-        leak.scan_tree(
-            check.rules, repo.root, paths=repo.tree_paths(), evidence=records
-        )
+        leak.scan_tree(check.rules, repo.root, paths=repo.tree_paths(), evidence=records)
         return _show(check, records.matches, target="--tree", show_all=args.all)
     if args.message:
-        leak.scan_text(
-            check.rules, args.message.read_bytes(), path="message", evidence=records
-        )
+        leak.scan_text(check.rules, args.message.read_bytes(), path="message", evidence=records)
         return _show(
             check,
             check.filter(records.matches),
@@ -485,13 +411,9 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
     if len(argv) == 2 and argv[0] == "commit-msg":
         findings = check.inspect(repo.staged())
         records = state.evidence()
-        leak.scan_text(
-            check.rules, Path(argv[1]).read_bytes(), path="message", evidence=records
-        )
+        leak.scan_text(check.rules, Path(argv[1]).read_bytes(), path="message", evidence=records)
         for person in dict.fromkeys(repo.identities()):
-            leak.scan_identity(
-                check.rules, *person, identity=check.identity, evidence=records
-            )
+            leak.scan_identity(check.rules, *person, identity=check.identity, evidence=records)
         return _show(check, findings + check.filter(records.matches), hook="commit-msg")
     if len(argv) == 3 and argv[0] == "pre-push":
         raw = sys.stdin.buffer.read()
@@ -513,7 +435,6 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
 
 
 def run(argv: Sequence[str]) -> int:
-    """If our folder is gone or is a link, `unprotect` has nothing to lock, and neither makes it anew nor follows it."""
     internal = bool(argv and argv[0] == "_hook")
     try:
         args = None if internal else parse(argv)
@@ -529,24 +450,15 @@ def run(argv: Sequence[str]) -> int:
         if args.action == "unprotect":
             if hooks.included(repo):
                 folder = hooks.private(repo)
-                with (
-                    files.exclusive_lock(folder / "lock")
-                    if not folder.is_symlink() and folder.is_dir()
-                    else nullcontext()
-                ):
+                with files.exclusive_lock(folder / "lock") if not folder.is_symlink() and folder.is_dir() else nullcontext():
                     hooks.remove(repo)
             print("Git protection removed. Other hooks are unchanged.")
             return 0
         return _decision(repo, args.ids, approve=args.action == "approve")
     except (HarnessError, OSError, UnicodeError) as error:
-        if isinstance(error, HarnessError) and error.code.startswith(
-            "workspace_policy_"
-        ):
+        if isinstance(error, HarnessError) and error.code.startswith("workspace_policy_"):
             raise
-        if (
-            isinstance(error, leak.LeakError)
-            and error.code == "leak_allow_binary_bad_line"
-        ):
+        if isinstance(error, leak.LeakError) and error.code == "leak_allow_binary_bad_line":
             print(
                 f"Invalid committed leak-allow-binary at line {error.detail['line']}. "
                 "Staging a fix alone cannot change that version. Start a branch from a "
@@ -561,7 +473,5 @@ def run(argv: Sequence[str]) -> int:
             print(message(Problem("", error.code, detail=error.detail)))
         else:
             code = error.code if isinstance(error, HarnessError) else "leak_io_error"
-            print(
-                f"{_MESSAGES.get(code, 'Cannot read the required files. Check paths and permissions.')} [{code}]"
-            )
+            print(f"{_MESSAGES.get(code, 'Cannot read the required files. Check paths and permissions.')} [{code}]")
         return 3 if internal else 1

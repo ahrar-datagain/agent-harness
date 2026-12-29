@@ -7,7 +7,7 @@ improve it there.
 
 Keep private information out of files, examples, comments, branch names,
 commit messages and pull requests. Never include names of people, teams,
-clients, projects, servers or accounts. Use `acme` or `example`. Never include
+organizations, projects, servers or accounts. Use `acme` or `example`. Never include
 keys or tokens. [Check for private names](docs/adding-a-skill.md#check-for-private-names)
 locally and review the changes yourself before sharing them.
 

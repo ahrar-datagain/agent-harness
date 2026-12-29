@@ -117,7 +117,7 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
   send a new message is no Stop.
 - **While T3 begins again** nobody can say how its threads are. Until it says so, what stands on their tickets stays.
 - **How a lead puts a piece off:** with a Stop and a reason, by letting the thread rest until a day, or on the desk with
-  `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody, and counts until the thread does something again. A message in the conversation
+  `harness desk say "Rests until Monday: the file comes then" --unit NAME --to THREAD`. It wakes nobody, and counts until the thread does something again. A message in the conversation
   alone doesn't reach the ticket: most of them come from neighbours, and no word in them says for sure that a piece is put off.
 - **All agents are stopped** if five of one project are stopped within 15 minutes. Whoever ended a turn by itself within three hours of that rests with them. It is over once as many have worked again as still stand,
   and then each of the others says its own reason.

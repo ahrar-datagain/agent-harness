@@ -1,5 +1,3 @@
-"""Who works on this machine, measured command CPU, heavy runs and provider room for the lead."""
-
 import json
 import math
 import re
@@ -52,9 +50,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         ),
         "ordinal": "INTEGER",
     },
-    _REQUESTS: dict.fromkeys(
-        ("thread_id", "status", "kind", "payload_json", "created_at"), "TEXT"
-    ),
+    _REQUESTS: dict.fromkeys(("thread_id", "status", "kind", "payload_json", "created_at"), "TEXT"),
     _THREADS: {"thread_id": "TEXT", "payload_json": "TEXT"},
 }
 _TITLES: Final = {_THREADS: {"thread_id": "TEXT", "title": "TEXT"}}
@@ -81,7 +77,6 @@ _ACTIVE: Final = f"""
        AND {threads.OPEN_THREAD} AND NOT ({threads.DEPARTED})
      GROUP BY 1, 2
 """
-"""Whoever may be at work, by the index, and then by the rule of the graph for turns and waiting."""
 _PRIVATE: Final = re.compile(
     r"@|://|\d\s*%|\b(?:mcp:|thread:|(?:login|account|user[_ -]?name)(?:\b|_)|user\s*[:=]"
     r"|[a-f0-9]{16,}\b|[a-f0-9]{8}-[a-f0-9]{4}-)",
@@ -101,7 +96,6 @@ _UNREADABLE: Final = (
 
 
 def _agents(db: sqlite3.Connection) -> Row:
-    """How many work and how many were asked for, by provider. One that hangs (`threads.stands`) is neither."""
     running, requested = Counter[str](), Counter[str]()
     since = datetime.fromtimestamp(time.time() - threads.HANGS_S, UTC).isoformat()[:19]
     for provider, state, count in db.execute(_ACTIVE, (since,)):
@@ -116,7 +110,6 @@ def _agents(db: sqlite3.Connection) -> Row:
 
 @lru_cache(1)
 def _rules(path: Path, _version: Signature) -> leak.Ruleset:
-    """Compile a private list once per revision in the minute publisher."""
     return leak.Ruleset.local(leak.Denylist.load(path))
 
 
@@ -124,7 +117,6 @@ _BUILTINS: Final = leak.Ruleset.local()
 
 
 def _name(value: object, rules: leak.Ruleset | None, fallback: str) -> str:
-    """Neither a missing title nor an unsafe one is ever replaced by its ID."""
     if not rules or not isinstance(value, str) or not value:
         return fallback
     text = threads.one_line(value, len(value))
@@ -144,41 +136,30 @@ def _names(config: HarnessPaths) -> leak.Ruleset | None:
 
 
 def observed(config: HarnessPaths, runs: list[Row]) -> list[Row]:
-    """Direct reports know the manager's start time, even for a run that has no group yet."""
     rules = _names(config)
     return [
         {
             "name": _name(r.get("label") or r.get("for"), rules, "run"),
-            **(
-                {"seconds": age}
-                if type(age := r.get("since_s")) is int and age >= 0
-                else {}
-            ),
+            **({"seconds": age} if type(age := r.get("since_s")) is int and age >= 0 else {}),
         }
         for r in runs
     ]
 
 
 def _t3(out: Row, ids: list[str]) -> dict[str, str]:
-    """One snapshot unless the two projections have different versions. After a change of T3's tables whichever of the two can
-    still be read counts. A busy store isn't asked twice."""
     functions = ("coalesce", "nullif", "json_valid", "json_extract", "count", "max")
     columns = dict(_COLUMNS)
     if ids:
         columns[_THREADS] = {**columns[_THREADS], **_TITLES[_THREADS]}
     try:
-        with t3_runs.table_reader(
-            columns, _INDEXES, functions=functions, queries=("candidates",), wait=0
-        ) as db:
+        with t3_runs.table_reader(columns, _INDEXES, functions=functions, queries=("candidates",), wait=0) as db:
             out.update(_agents(db))
             return dict(db.execute(_BY_ID, (json.dumps(ids),))) if ids else {}
     except HarnessError as exc:
         if exc.code != "t3_run_schema" or not ids:
             raise
     try:
-        with t3_runs.table_reader(
-            _COLUMNS, _INDEXES, functions=functions, queries=("candidates",), wait=0
-        ) as db:
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions, queries=("candidates",), wait=0) as db:
             out.update(_agents(db))
     except HarnessError:
         with t3_runs.table_reader(_TITLES, {}, functions=(), wait=0) as db:
@@ -187,7 +168,6 @@ def _t3(out: Row, ids: list[str]) -> dict[str, str]:
 
 
 def _who(state: Path, now: float, rules: leak.Ruleset | None) -> Row:
-    """CPU remains measurable without T3. Missing CPU readings never hide agent counts."""
     rows: list[tuple[str, float]] | None
     try:
         rows = listener_cpu.busiest(state, now, 3, wait=0)
@@ -209,9 +189,7 @@ def _who(state: Path, now: float, rules: leak.Ruleset | None) -> Row:
     return out
 
 
-def _runs(
-    config: HarnessPaths, now: float, rules: leak.Ruleset | None
-) -> list[Row] | None:
+def _runs(config: HarnessPaths, now: float, rules: leak.Ruleset | None) -> list[Row] | None:
     folder = config.state / "room" / "1"
     if config.platform != "linux" or not (folder / "runs").is_dir():
         return None
@@ -226,14 +204,8 @@ def _runs(
 
 
 def _room(models: Row, checked: float, now: float) -> Row:
-    """Full only if every offered model is blocked. The first one to clear needs all its blocking windows to reset. By the same
-    limits, age and threshold as in `places`."""
     unknown = {"state": "unknown"}
-    if (
-        not models
-        or type(checked) not in (int, float)
-        or not 0 <= now - checked <= limits_read.OLD_S
-    ):
+    if not models or type(checked) not in (int, float) or not 0 <= now - checked <= limits_read.OLD_S:
         return unknown
     blocked: list[float] = []
     resets: list[float] = []
@@ -241,11 +213,7 @@ def _room(models: Row, checked: float, now: float) -> Row:
     room = missing = False
     for windows in models.values():
         amount = roster_advice.available(windows, checked, now, limits_read.OLD_S)
-        if any(
-            type(n) not in (int, float) or not math.isfinite(n)
-            for w in windows
-            for n in w
-        ):
+        if any(type(n) not in (int, float) or not math.isfinite(n) for w in windows for n in w):
             missing = True
             continue
         resets.extend(end for _, end in windows if now < end < neighbours_list.LATEST)
@@ -268,22 +236,17 @@ def _room(models: Row, checked: float, now: float) -> Row:
 
 
 def providers(offer: Mapping[str, Any], now: float) -> Row:
-    """Use the shared offer at display time, so a reset never needs a second copy of the windows."""
     found = {name: {"state": "unknown"} for name in goes_on.NAMES.values()}
     for provider, name in goes_on.NAMES.items():
         try:
             if provider in offer.get("providers", ()):
-                found[name] = _room(
-                    offer["capacity"][provider], offer["read"][provider], now
-                )
+                found[name] = _room(offer["capacity"][provider], offer["read"][provider], now)
         except _UNREADABLE:
             found[name] = {"state": "unknown"}
     return found
 
 
 def summary(config: HarnessPaths, now: float) -> Row:
-    """One local reading. Missing sections are unknown, empty counts or lists were read successfully. Without the manager of
-    services that part is unknown."""
     rules = _names(config)
     result = _who(config.state, now, rules)
     try:
@@ -295,51 +258,31 @@ def summary(config: HarnessPaths, now: float) -> Row:
 
 
 def render(activity: Mapping[str, Any]) -> str:
-    """One line beside the machine, also for a machine that could read only part of it."""
 
     def section(key: str, text: str, empty: str = "none") -> str:
         return text or (empty if key in activity else "unknown")
 
     def items(key: str) -> str:
-        return ", ".join(
-            f"{row['name']} {row['seconds']:g}s"
-            if "seconds" in row
-            else f"{row['name']} (time unknown)"
-            for row in activity.get(key, ())
-        )
+        return ", ".join(f"{row['name']} {row['seconds']:g}s" if "seconds" in row else f"{row['name']} (time unknown)" for row in activity.get(key, ()))
 
     def agents(key: str) -> str:
         counts = activity.get(key, {})
         return section(
             key,
-            ", ".join(
-                f"{count} {name}"
-                if name != "unknown"
-                else f"{count} (provider unknown)"
-                for name, count in counts.items()
-            ),
+            ", ".join(f"{count} {name}" if name != "unknown" else f"{count} (provider unknown)" for name, count in counts.items()),
         )
 
     rooms: list[str] = []
     for name, row in activity.get("providers", {}).items():
         reset = day(row["reset"]) if row.get("reset") else "unknown"
-        what = (
-            "room after"
-            if row["state"] == "full" and row.get("reset")
-            else "next reset"
-        )
-        when = (
-            f" ({what} {reset})"
-            if row["state"] != "unknown" or row.get("reset")
-            else ""
-        )
+        what = "room after" if row["state"] == "full" and row.get("reset") else "next reset"
+        when = f" ({what} {reset})" if row["state"] != "unknown" or row.get("reset") else ""
         rooms.append(f"{name} {row['state']}{when}")
     return " · ".join(
         (
             "running agents " + agents("agents"),
             "requested " + agents("requested"),
-            "CPU last hour (completed Claude commands only) "
-            + section("top", items("top"), "none measured"),
+            "CPU last hour (completed Claude commands only) " + section("top", items("top"), "none measured"),
             "heavy runs since launch " + section("runs", items("runs")),
             "providers " + (", ".join(rooms) or "unknown"),
         )

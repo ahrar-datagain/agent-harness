@@ -16,19 +16,12 @@ MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
 def label(raw: object) -> str:
-    if (
-        not isinstance(raw, str)
-        or not raw.isprintable()
-        or not raw.strip()
-        or re.search(r'[\\/:*?"<>|]', raw)
-    ):
+    if not isinstance(raw, str) or not raw.isprintable() or not raw.strip() or re.search(r'[\\/:*?"<>|]', raw):
         raise ValueError("invalid label")
     return " ".join(raw.split())
 
 
-def title(
-    workflow: str, environment: str, roles: list[str], started: datetime, zone: str
-) -> str:
+def title(workflow: str, environment: str, roles: list[str], started: datetime, zone: str) -> str:
     if started.tzinfo is None or not roles or isinstance(roles, str):
         raise ValueError("need a time zone and roles")
     local = started.astimezone(ZoneInfo(zone))
@@ -45,11 +38,7 @@ def file_name(title: str, end: str = ".mp4") -> str:
 
 def file_record(path: Path) -> dict[str, Any]:
     info = path.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_size <= 0
-        or path.suffix.lower() not in {".mp4", ".webm", ".jpg", ".jpeg", ".png"}
-    ):
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or path.suffix.lower() not in {".mp4", ".webm", ".jpg", ".jpeg", ".png"}:
         raise ValueError("expected a nonempty video or screenshot")
     with path.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
@@ -76,25 +65,17 @@ def mapping(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
-def verify(
-    paths: list[Path], listing: object, account: str, folder: str
-) -> dict[str, Any]:
+def verify(paths: list[Path], listing: object, account: str, folder: str) -> dict[str, Any]:
     receipt = mapping(listing)
     required = {"account", "folder", "listing_complete", "files"}
     if set(receipt) != required or not isinstance(receipt["files"], list):
         raise ValueError("invalid listing")
     if not account.strip() or not folder.strip() or not paths:
         raise ValueError("missing destination or files")
-    if (
-        receipt["account"] != account
-        or receipt["folder"] != folder
-        or receipt["listing_complete"] is not True
-    ):
+    if receipt["account"] != account or receipt["folder"] != folder or receipt["listing_complete"] is not True:
         raise ValueError("check the actual account, parent and all listing pages")
     expected = {p.name: file_record(p) for p in paths}
-    if len(expected) != len(paths) or not any(
-        p.suffix.lower() in {".mp4", ".webm"} for p in paths
-    ):
+    if len(expected) != len(paths) or not any(p.suffix.lower() in {".mp4", ".webm"} for p in paths):
         raise ValueError("use distinct filenames and include a video")
     ids: set[str] = set()
     seen: set[str] = set()
@@ -115,18 +96,9 @@ def verify(
         length = remote.get("bytes")
         if not isinstance(name, str) or name in seen or name not in expected:
             raise ValueError("unexpected or repeated file")
-        if (
-            not isinstance(key, str)
-            or not key.strip()
-            or key in ids
-            or remote.get("trashed") is not False
-        ):
+        if not isinstance(key, str) or not key.strip() or key in ids or remote.get("trashed") is not False:
             raise ValueError("invalid file identity or unavailable file")
-        if (
-            remote.get("parent") != folder
-            or type(length) is not int
-            or expected[name]["bytes"] != length
-        ):
+        if remote.get("parent") != folder or type(length) is not int or expected[name]["bytes"] != length:
             raise ValueError("folder or size mismatch")
         if "sha256" in remote:
             if remote["sha256"] != expected[name]["sha256"]:
@@ -144,9 +116,7 @@ def verify(
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(
-        description="Build a walk title or check a fresh remote inventory. No network calls."
-    )
+    cli = argparse.ArgumentParser(description="Build a walk title or check a fresh remote inventory. No network calls.")
     modes = cli.add_subparsers(dest="action", required=True)
     name = modes.add_parser("title")
     name.add_argument("--workflow", required=True)
