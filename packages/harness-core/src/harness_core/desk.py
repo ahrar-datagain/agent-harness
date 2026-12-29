@@ -1086,45 +1086,57 @@ def world(state: Path, here: str, wait: float = 1) -> World:
 
 
 _KEPT_S: Final = 5
-_kept: dict[str, tuple[float, object, Any]] = {}
+_LACKS_S: Final = 1
+_kept: dict[str, tuple[float, object, object, Any]] = {}
 
 
-def kept[T](what: str, state: Path, make: Callable[[], T], *stores: Path) -> T:
+def kept[T](
+    what: str,
+    state: Path,
+    make: Callable[[], T],
+    *stores: Path,
+    lacks: Callable[[T], bool] = lambda _: False,
+    lists: Sequence[Path] = (),
+) -> T:
     """The same picture for all that is asked within a few seconds in one program. With many machines it takes a while to put
     together, and between two steps of every agent several parts want it.
 
     What was said to somebody stands in one of the `stores`. Once one of them has changed the picture is made anew, so nothing
-    is said twice. What the other machines have said may be those few seconds older."""
+    is said twice. What the other machines have said may be those few seconds older. How the stores were is noted before the picture is
+    made, so whoever writes meanwhile isn't missed.
 
-    def stamp() -> object:
+    A picture that `lacks` something is also made anew once its `lists` have changed, and after a second in any case, because a lock that was
+    let go has changed nothing in them. So while they are locked one step a second waits for them, and not every step."""
+
+    def stamp(*of: Path) -> object:
         found: list[object] = [state]
-        for at in stores:
+        for at in of:
             for one in (at, at.with_name(at.name + "-wal")):
                 with suppress(OSError):
                     info = one.stat()
                     found.append((one.name, info.st_mtime_ns, info.st_size))
         return found
 
-    now, mark = time.monotonic(), stamp()
-    if (old := _kept.get(what)) and now - old[0] < _KEPT_S and old[1] == mark:
-        return cast(T, old[2])
-    # Its mark is from before, so whoever writes meanwhile is not missed.
+    now, mark, missing = time.monotonic(), stamp(*stores), stamp(*lists)
+    old = _kept.get(what)
+    if old and now < old[0] and old[1] == mark and old[2] in (None, missing):
+        return cast(T, old[3])
     made = make()
-    _kept[what] = now, mark, made
+    _kept[what] = (now + _LACKS_S, mark, missing, made) if lacks(made) else (now + _KEPT_S, mark, None, made)  # fmt: skip
     return made
 
 
 def glimpse(state: Path, here: str) -> World:
-    """`world` for whoever only reads. As long as the list of this machine is missing in it, or one couldn't be read, it is made anew once the
-    lists have changed: whoever is missing there isn't a few seconds older, and nobody would know their name."""
-
-    def make() -> World:
-        return world(state, here, HOOK_S)
-
-    found = kept(f"desk {here}", state, make, store(state))
-    if found.trouble or here not in found.listed:
-        found = kept(f"desk {here} with its lists", state, make, store(state), neighbours.store(state))  # fmt: skip
-    return found
+    """`world` for whoever only reads. Without the list of this machine nobody on it has a name, so a picture that lacks it is soon made anew.
+    That of another machine can be missing for days, and is no reason."""
+    return kept(
+        f"desk {here}",
+        state,
+        lambda: world(state, here, HOOK_S),
+        store(state),
+        lacks=lambda found: here not in found.listed,
+        lists=[neighbours.store(state)],
+    )
 
 
 def _led_by(world: World) -> None:
