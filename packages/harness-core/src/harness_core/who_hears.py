@@ -347,7 +347,8 @@ def uncertain(world: World, mine: Address, to: Address | None) -> bool:
 
 
 def names(world: World, mine: Address, to: Address) -> bool:
-    """Whether a report can name a lead. Check the original recipient's project before following the desk."""
+    """Whether a report can name a lead. Check the original recipient's project before following the desk. Two that the same one has begun answer
+    each other, and that names nobody, unless the other one leads somebody else already."""
     known, writer, recipient = _known(world), _now(world, mine), _now(world, to)
     if writer in known.whole or recipient == NOBODY or recipient[0] == desk.PART:
         return False
@@ -358,8 +359,13 @@ def names(world: World, mine: Address, to: Address) -> bool:
         or holder in known.unclear.get(recipient, ())
     ):
         return False
-    if whose(world, known.began.get(recipient, NOBODY)) == holder:
+    starter = whose(world, known.began.get(recipient, NOBODY))
+    if starter == holder:
         return False
+    if starter != NOBODY and starter == whose(world, known.began.get(writer, NOBODY)):
+        theirs = (x for x, lead in known.leads.items() if whose(world, lead) == target)
+        if all(x == writer for x in theirs):
+            return False
     if above(world, mine, recipient) or (
         target != recipient and above(world, mine, target)
     ):
