@@ -247,7 +247,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 "evaluator_identity_source",
             ):
                 if name not in disp_cols:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE review_dispatches ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                     )
@@ -271,22 +270,18 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 ("visual_receipts", vis_cols),
             ):
                 if "author_model" not in columns:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN author_model TEXT")
                 if "author_ids_json" not in columns:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN author_ids_json TEXT NOT NULL DEFAULT '[]'"
                     )
             for column, kind in (("host_model", "TEXT"), ("host_model_at", "INTEGER")):
                 if column not in vis_cols:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE visual_receipts ADD COLUMN {column} {kind}"
                     )
             for column in ("issuer_ids_json", "reviewer_ids_json"):
                 if column not in disp_cols:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE review_dispatches ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
                     )
@@ -299,7 +294,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in vis_cols:
-                    # harness: allow-loop-io bounded one-time DDL schema migration
                     conn.execute(
                         f"ALTER TABLE visual_receipts ADD COLUMN {col_name} {col_ddl}"
                     )
@@ -616,7 +610,6 @@ def _expand_target_paths(
         else:
             expanded.add(clean)
     for repo, under in folders.items():
-        # harness: allow-loop-io one command per repository, however many folders
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
         expanded.update(f"{prefix}{name}" for name in _tracked_under(repo, under))
     return sorted(expanded)
@@ -3165,31 +3158,19 @@ def standing_rejection(
 
     `capture` is the caller's own evidence, and `holds` says whether its pass is still an independent one. If that is the pass that
     would clear the rejection and it doesn't hold, the rejection stands."""
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return None
-        numbered = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
-        ).fetchone()
-    with open_db(config, workspace, write=not numbered) as conn:
-        try:
-            row = conn.execute(
-                """WITH mine AS (SELECT * FROM capture_verdicts
-                     WHERE kind='visual' AND repo=? AND tree_sha=?),
-                   passed AS (SELECT m.seq, m.receipt_id FROM mine m
-                     JOIN review_dispatches d ON d.dispatch_id=m.dispatch_id
-                     WHERE m.review_verdict='pass' AND m.cross_provider=1
-                       AND d.state='completed' AND d.verdict='pass' AND d.kind='visual'
-                       AND d.evaluator_identity_source='self_declared'
-                       AND d.receipt_id=m.receipt_id AND d.manifest_sha=m.manifest_sha
-                     ORDER BY m.seq DESC LIMIT 1)
-                   SELECT f.receipt_id, f.reviewer_provider, f.review_summary, f.seq,
-                          (SELECT seq FROM passed), (SELECT receipt_id FROM passed)
-                     FROM mine f WHERE f.review_verdict='fail' ORDER BY f.seq DESC LIMIT 1""",
-                (repo, tree_sha),
+    try:
+        with open_db(config, workspace) as conn:
+            if conn is None:
+                return None
+            numbered = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
             ).fetchone()
-        except sqlite3.Error as exc:
-            raise HarnessError("receipt_read_failed") from exc
+            row = _newest_rejection(conn, repo, tree_sha) if numbered else None
+        if not numbered:
+            with open_db(config, workspace, write=True) as conn:
+                row = _newest_rejection(conn, repo, tree_sha)
+    except sqlite3.Error as exc:
+        raise HarnessError("receipt_read_failed") from exc
     if row is None:
         return None
     rejected, by, summary, at, passed_at, passed = row
@@ -3197,6 +3178,25 @@ def standing_rejection(
     if at > (passed_at or 0) or (own and not holds):
         return Rejection(rejected, by, summary, repo)
     return None
+
+
+def _newest_rejection(conn: sqlite3.Connection, repo: str, tree_sha: str) -> Any:
+    """The newest rejection of these pictures, and beside it the newest independent pass."""
+    return conn.execute(
+        """WITH mine AS (SELECT * FROM capture_verdicts
+             WHERE kind='visual' AND repo=? AND tree_sha=?),
+           passed AS (SELECT m.seq, m.receipt_id FROM mine m
+             JOIN review_dispatches d ON d.dispatch_id=m.dispatch_id
+             WHERE m.review_verdict='pass' AND m.cross_provider=1
+               AND d.state='completed' AND d.verdict='pass' AND d.kind='visual'
+               AND d.evaluator_identity_source='self_declared'
+               AND d.receipt_id=m.receipt_id AND d.manifest_sha=m.manifest_sha
+             ORDER BY m.seq DESC LIMIT 1)
+           SELECT f.receipt_id, f.reviewer_provider, f.review_summary, f.seq,
+                  (SELECT seq FROM passed), (SELECT receipt_id FROM passed)
+             FROM mine f WHERE f.review_verdict='fail' ORDER BY f.seq DESC LIMIT 1""",
+        (repo, tree_sha),
+    ).fetchone()
 
 
 def lookup_fresh_visual_receipt(

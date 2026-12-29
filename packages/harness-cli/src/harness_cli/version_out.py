@@ -308,7 +308,6 @@ def _swept(root: Path, commit: str) -> None:
     with suppress(Stopped, Nobody, HarnessError, OSError, subprocess.SubprocessError):  # fmt: skip
         for again in range(10):
             time.sleep(3 if again else 0)
-            # harness: allow-loop-io one question every three seconds until it has noticed
             state = subprocess.run(asks, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout.strip()  # fmt: skip
             if state != "OPEN":
                 break

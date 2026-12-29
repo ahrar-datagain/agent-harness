@@ -157,7 +157,6 @@ def lies(config: paths.HarnessPaths) -> dict[str, dict[str, Row]]:
     `since` which the first of it is over."""
     found: dict[str, dict[str, Row]] = {}
     for main in shared.repositories(config).values():
-        # harness: allow-loop-io one question for each repository
         raw = parity.read(
             main, "for-each-ref", "--format=%(refname)", f"{shared.AREA}/"
         )

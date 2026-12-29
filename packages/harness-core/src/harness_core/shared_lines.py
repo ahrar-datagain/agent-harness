@@ -151,7 +151,6 @@ def _visit(
     stores: dict[str, str] = {}
     for store, repo in repos.items():
         try:
-            # harness: allow-loop-io one inventory per repository, whatever the number of lines
             if machines.may_have(config, place.name, repo):
                 urls = shared.addresses(repo)
                 local = _ours(repo, urls)
@@ -196,7 +195,6 @@ def _visit(
                         OID.fullmatch(oid) and oid.strip("0") for oid in tips.values()
                     ):
                         raise No("the list of commits cannot be read")
-                    # harness: allow-loop-io Git takes all the lines of a repository together
                     commits = {
                         oid
                         for name, oid in tips.items()

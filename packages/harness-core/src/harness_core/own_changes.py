@@ -736,7 +736,6 @@ def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -
         if not {start, end} <= there:
             found[end] = None
             continue
-        # harness: allow-loop-io the rounds of one piece, mostly three at most
         had = {one.key for one in commits(repo, [end], [start]).values()}
         found[end] = [oid for oid, one in reversed(mine.items()) if one.key not in had]
     return found

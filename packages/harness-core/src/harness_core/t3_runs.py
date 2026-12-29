@@ -344,7 +344,6 @@ def models_at(
             for page in batched(requested, 1000):
                 data = json.dumps([(key[0], requested[key]) for key in page])
                 seen: set[int] = set()
-                # harness: allow-loop-io one indexed lookup per page of 1,000 pairs
                 rows = db.execute(_AT, (data,))
                 for pos, instance, declared, executed in rows:
                     result[page[pos]] = (
@@ -434,32 +433,32 @@ _ACTIVE = ("preparing", "queued", "starting", "running", "waiting")
 TESTED_MIGRATION = 164
 
 
-def working_in(folders: Collection[str]) -> dict[str, list[str]]:
-    """The threads T3 records for each of these folders. An archived or deleted thread works nowhere, and a host that
-    cannot be read shows nothing."""
+def working_in(folders: Collection[str], *, now: bool = False) -> dict[str, list[str]]:
+    """The threads T3 records for each of these folders. An archived or deleted thread works nowhere. With `now` a settled one doesn't either,
+    and any whose turn runs or waits does."""
     if not folders:
         return {}
+    ended = f"""{_field("t", "$.archivedAt")} IS NOT NULL OR {_field("t", "$.deletedAt")} IS NOT NULL"""  # fmt: skip
+    if now:
+        turn = f"""SELECT 1 FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+                    WHERE r.thread_id = t.thread_id AND r.status IN {_ACTIVE}"""
+        ended = f"""({ended} OR {_field("t", "$.settledOverride")} IS 'settled') AND NOT EXISTS ({turn})"""  # fmt: skip
     found: dict[str, list[str]] = {}
-    try:
-        with reader() as db:
-            db.set_authorizer(_sync_authorize)
-            for folder, thread in db.execute(
-                f"""SELECT {_field("t", "$.worktreePath")} AS folder, t.thread_id FROM {_THREADS} t
-                     WHERE folder IN (SELECT value FROM json_each(?1))
-                       AND {_field("t", "$.archivedAt")} IS NULL
-                       AND {_field("t", "$.deletedAt")} IS NULL ORDER BY t.thread_id""",
-                (json.dumps(sorted(folders)),),
-            ):
-                found.setdefault(folder, []).append(thread)
-    except OSError, sqlite3.Error, HarnessError:
-        return {}
+    with reader() as db:
+        db.set_authorizer(_sync_authorize)
+        for folder, thread in db.execute(
+            f"""SELECT {_field("t", "$.worktreePath")} AS folder, t.thread_id FROM {_THREADS} t
+                 WHERE folder IN (SELECT value FROM json_each(?1)) AND NOT ({ended})
+                 ORDER BY t.thread_id""",
+            (json.dumps(sorted(folders)),),
+        ):
+            found.setdefault(folder, []).append(thread)
     return found
 
 
 def _check_sync(db: sqlite3.Connection) -> None:
     # Validate that the forced partial index excludes *all* non-error rows.
     for table, key in ((_THREADS, "thread_id"), (_RUNS, "run_id")):
-        # harness: allow-loop-io exactly two primary keys
         fields = db.execute(f"PRAGMA main.table_info({table})")
         if [r[1] for r in fields if r[5]] != [key]:
             raise HarnessError("t3_run_schema")

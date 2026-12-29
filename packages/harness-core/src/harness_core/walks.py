@@ -182,7 +182,6 @@ def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
     found: dict[str, list[tuple[Path, str]]] = {name: [] for name in prefixes}
     options = ["--disambiguate=" + n for n in prefixes]
     for repo in repos:
-        # harness: allow-loop-io one batch of all requested builds per repository
         ids = calm_git.look(repo, "rev-parse", *options)
         if not ids:
             continue
@@ -223,7 +222,6 @@ def _ticket_rows(
     while True:
         at = ["--issue-version", str(version)] if version else []
         try:
-            # harness: allow-loop-io Colophon gives one cursor at a time
             page = colophon_tickets.call([*args, *more, *at])
         except colophon_tickets.TicketCallError as exc:
             raise Stop(f"Could not read the {what} of {key}. {exc.reason}") from exc
@@ -264,7 +262,6 @@ def _reuse_pins(
         keep = [first for first, (same, _) in known.items() if same]
         if not keep:
             if links is None:
-                # harness: allow-loop-io one paged snapshot per ticket for all its outcomes
                 page, links = _ticket_rows(key, workspace, one["version"])
                 # An absent link may still be in flight. No unlink since its first
                 # declaration means both versions must use the same ID.
@@ -306,7 +303,6 @@ def _local_proof(call: Call, walk: Walk) -> _Requested:
         for p in {call.workspace, *repos}:
             with work.open_db(call.config, p) as db:
                 query = "SELECT key, value FROM meta WHERE key IN ('project_key','colophon_workspace_id')"
-                # harness: allow-loop-io one settings store per repository, independent of the number of outcomes
                 settings: dict[str, str] = dict(db.execute(query)) if db else {}
             if bound := settings.get("colophon_workspace_id"):
                 workspaces.add(bound)

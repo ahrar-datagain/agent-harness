@@ -81,7 +81,6 @@ def _why(config: paths.HarnessPaths) -> int:
     found = alarm.rings(table.everywhere(config, time.time()))
     if not found:
         print("Nothing was worse than before on its two newest days, or somebody has done something about it since.")  # fmt: skip
-    # harness: allow-loop-io one question to Git for each number that got worse
     print("\n\n".join(alarm.why(config, one) for one in found))
     return 0
 

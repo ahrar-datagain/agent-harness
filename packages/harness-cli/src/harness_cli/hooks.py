@@ -156,6 +156,7 @@ def policy(
 def entry(
     doc: Object, home: Path, target: Destination, event: str
 ) -> settings.Registration:
+    """The bootstrap checks the reviewed module before it reads any event."""
     provider = target.provider
     root = doc["roots"][0]
     key = inbox.identity(Path(root))
@@ -176,7 +177,6 @@ def entry(
         event,
         inbox.identity(target.path),
     ]
-    # The bootstrap verifies the reviewed module before parsing any event.
     if (
         not all(arg.replace("\n", "").isprintable() for arg in argv)
         or not root.isprintable()
@@ -316,6 +316,8 @@ def observed(
 def reconcile(
     config: paths.HarnessPaths, doc: Object, action: str
 ) -> tuple[list[Check], list[str]]:
+    """All destinations are checked before the first one is touched. Each exchange is planned anew, against the settings and the
+    receipt that the event before it has left."""
     root = Path(doc["roots"][0])
     path = approved(config, root)
     base = config.state / "inbox" / path.stem
@@ -350,8 +352,6 @@ def reconcile(
             raise ValueError
         return recovery_order(target.path, plans)
 
-    # Check all destinations before touching the first one. Re-plan each
-    # exchange against the previous event's settings and receipt.
     orders = {p: order(p) for p in profiles}
     changes: list[str] = []
     checks: list[Check] = []

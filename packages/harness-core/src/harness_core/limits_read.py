@@ -48,8 +48,8 @@ def _asked(file: Path) -> dict[str, float]:
 def _readings(
     catalog: Catalog, instances: Collection[str], state: Path
 ) -> dict[str, float]:
-    # A request is not a failure. Invalidate only the specific reading that
-    # survived a failed refresh. A later publication clears this on its own.
+    """Only the very reading that a failed refresh has left counts for nothing. To have asked is no failure, and a later reading
+    ends that by itself."""
     asked = _asked(state / _FILE)
     found = {one: read_at(catalog, one) for one in instances}
     return {
@@ -70,11 +70,10 @@ def said(
     catalog: Catalog, instances: Collection[str], *, state: Path | None = None
 ) -> dict[str, Any]:
     """For the other machines: how much of each limit of each account is used, in percent, when that limit begins anew, 0 where
-    nobody knows, and when that was read."""
+    nobody knows, and when that was read. The limits of each model are worked out here, because the short list for older
+    machines loses them. A model that T3 doesn't offer is never named."""
     from harness_core import roster_advice
 
-    # Resolve the full model and provider scopes here, before the compact legacy
-    # window list loses them. Never advertise a model that T3 does not offer.
     capacity = {i: roster_advice.measured(catalog, i) for i in instances}
     models: dict[str, dict[str, list[list[float]]]] = {i: {} for i in instances}
     for provider, _, slug in catalog.models():
@@ -102,7 +101,7 @@ def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, floa
 
     If somebody stands still, `empty` says when each account was empty last. One of which `below` percent or more are used, or
     that was empty after it was read, is then read again at each look: whoever pays for it can sign in with another one at any
-    time, and T3 notices that only when it reads it."""
+    time, and T3 notices that only when it reads it. T3 answers before the number stands in its file, so this waits for that."""
     now, old = catalog.now.timestamp(), dict[str, float]()
     resets: dict[str, float] = {}
     for one in catalog.ready():
@@ -135,7 +134,6 @@ def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, floa
     except move_t3.Changed, move_t3.Refused, move_t3.Lost:
         _failed(config.state, {one: old[one] for one in due})
         return catalog
-    # It answers before the number stands in its file.
     until = time.monotonic() + _WAITS_S
     while True:
         catalog = Catalog(home=catalog.home)
@@ -168,13 +166,14 @@ def grant(state: Path, ask: dict[str, Any]) -> dict[str, Any]:
 
 
 def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, resets: Mapping[str, float]) -> list[str]:  # fmt: skip
-    """Check local cooldown twice, without holding its lock while asking the keeper."""
+    """Check local cooldown twice, without holding its lock while asking the keeper. If the answer gets lost, the turn may be
+    used up, and the next look tries again."""
     from harness_core import handed, machines, neighbours
 
     file = config.ensure_state_dir(config.state) / _FILE
 
     def eligible(last: Mapping[str, float], one: str) -> bool:
-        # A request in the old window cannot tell us anything about the new one.
+        """What was asked before a limit began anew says nothing about the new one."""
         at = last.get(one, 0.0)
         return at < resets.get(one, 0.0) or not 0 <= now - at < AGAIN_S
 
@@ -188,7 +187,6 @@ def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, reset
         if not result.get("providers"):
             return []
     except neighbours.broken():
-        # A lost answer might have used the turn. Retry on the next look.
         return []
     with (
         suppress(HarnessError),
@@ -205,7 +203,10 @@ def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, reset
 
 
 def tend(config: paths.HarnessPaths) -> None:
-    """The listener's periodic look, even without a T3 client. Never wait in the front or a hook."""
+    """The listener's periodic look, even without a T3 client. Never wait in the front or a hook. Before the first look after an
+    update there is only a count. A lead can have agents at work here also where no start from elsewhere is taken. That T3 is
+    busy, or no longer, goes out at once, and other numbers with the next look. A quiet machine changes nothing that would start
+    an exchange, so only the minute for its offer ends here."""
     from harness_core import (
         listener_cost,
         machine_fit,
@@ -239,8 +240,6 @@ def tend(config: paths.HarnessPaths) -> None:
         rules = places_files.rules(config)
         peers = machines.load(config)
         receives = rules.reader_slots or (rules.take and peers)
-        # Before the first look after an upgrade there is only a count. A
-        # linked lead can have active agents while accepting no remote starts.
         last = kept.get("last_agent")
         recent = (
             (peers and kept.get("counts", {}).get(here))
@@ -254,8 +253,6 @@ def tend(config: paths.HarnessPaths) -> None:
         health = listener_cost.pressure(state)
         old_busy = offer.get("t3_main", 0) > listener_cost.T3_BUSY
         busy = health.get("t3_main", 0) > listener_cost.T3_BUSY
-        # Only a busy reading affects placement. Keep that warning current and
-        # withdraw it promptly. Ordinary samples can travel with the next look.
         changed = old_busy != busy or (
             busy
             and health["t3_at"] - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S
@@ -264,8 +261,6 @@ def tend(config: paths.HarnessPaths) -> None:
             snapshot, snapshot.ready(), state
         ):
             return
-        # A quiet machine has no edits to start the next exchange. Keep its
-        # repository identities and expire only the minute cache of the offer.
         if not neighbours.switched_on():
             return
         with neighbours.writing(state, 1) as db:
@@ -276,5 +271,4 @@ def tend(config: paths.HarnessPaths) -> None:
         if neighbours.wants(state, str(config.home), time.time()):
             neighbours.begin()
     except (*neighbours.broken(), places_files.Stays, LookupError, TypeError):
-        # A broken or incomplete local snapshot is retried on the next pass.
         return

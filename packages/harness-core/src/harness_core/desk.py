@@ -968,7 +968,6 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
     current: dict[str, tuple[bytes, Row]] = {}
     ask = """SELECT machine, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
                FROM parts WHERE name = 'threads'"""
-    # harness: allow-loop-io the one part of each machine, of which a person has a handful
     for machine, at, packed, name in db.execute(ask).fetchall() if db else ():
         found.told[machine] = name, at
         # One that is damaged takes nothing from the others.
@@ -1115,8 +1114,16 @@ def kept[T](what: str, state: Path, make: Callable[[], T], *stores: Path) -> T:
 
 
 def glimpse(state: Path, here: str) -> World:
-    """`world` for whoever only reads."""
-    return kept(f"desk {here}", state, lambda: world(state, here, HOOK_S), store(state))
+    """`world` for whoever only reads. As long as the list of this machine is missing in it, or one couldn't be read, it is made anew once the
+    lists have changed: whoever is missing there isn't a few seconds older, and nobody would know their name."""
+
+    def make() -> World:
+        return world(state, here, HOOK_S)
+
+    found = kept(f"desk {here}", state, make, store(state))
+    if found.trouble or here not in found.listed:
+        found = kept(f"desk {here} with its lists", state, make, store(state), neighbours.store(state))  # fmt: skip
+    return found
 
 
 def _led_by(world: World) -> None:
@@ -1200,7 +1207,6 @@ def remember(state: Path, names: Collection[str], now: float) -> bool:
         there = db is not None and db.execute(_LED).fetchone()
         known = {row[0] for row in db.execute(ask)} if db and there else set[str]()
     here, leads, new = threads.machine(), dict[str, Address](), {*names} - known
-    # harness: allow-loop-io one question for each step up, of which there are two or three
     while new:
         found = {name: lead for name, (_, lead) in begun(new).items() if lead}
         known |= new
@@ -1468,7 +1474,6 @@ def say(
             columns = {row[1] for row in db.execute("PRAGMA table_info(desk_lines)")}
             for name in ("asked", "seen", "different", "route"):
                 if name not in columns:
-                    # harness: allow-loop-io at most four columns, added once under the write lock
                     db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")  # fmt: skip
             db.execute(
                 "INSERT OR REPLACE INTO desk_lines "
@@ -1661,7 +1666,6 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         mine, part = waits.get(about["id"], {}), f"live.{about['id'][:16]}."
         said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]  # fmt: skip
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
-        # harness: allow-loop-io once for each repository from which somebody has handed something in
         runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None  # fmt: skip
         gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]  # fmt: skip
         now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
@@ -2176,7 +2180,6 @@ def _above(state: Path, world_: World, thread: str) -> set[Address] | None:
     """This thread, and whoever has given it its work, up to the first that a person has begun. None, if T3 can't say it."""
     found, who = set[Address](), (world_.here, thread)
     try:
-        # harness: allow-loop-io a few steps up, and only on this machine
         while thread and (who := world_.now(who)) not in found:
             found.add(who)
             if who[0] != world_.here or (up := lead_of(state, world_, who)[1]) in (

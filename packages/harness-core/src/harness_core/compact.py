@@ -398,8 +398,7 @@ def _identity(state: Path, here: str, thread: str) -> str:
             lead = world.now(lead)
             called = threads.one_line(world.titles.get(lead, ("", 0))[0])
             leader = f"thread {lead[1]}, environment {lead[0]}"
-            if called:
-                leader = f'"{called}" ({leader})'
+            leader = f'"{called}" ({leader})' if called else f"{leader} (its name isn't known here)"  # fmt: skip
     return f'You are "{title or "unknown"}" in T3.\nThread {thread}, environment {here or "unknown"}.\nLead: {leader}.'
 
 

@@ -747,7 +747,6 @@ def _take_in(
                 if rows:
                     _handed_through(db, me, since, str(rows[-1][0]), typed)
                 # If the time is over between this and the end, it goes there again, and the vault knows it.
-                # harness: allow-loop-io a message or two since the last look, and the vault takes each by itself
                 said = [hand(at, text) for _, at, text in typed] if hand else []  # fmt: skip
             if first:
                 # Of a conversation without another agent nothing is needed for long.
@@ -1507,7 +1506,6 @@ def elsewhere(
         if db:
             names = dict(db.execute("SELECT id, name FROM machines").fetchall())
             ask = "SELECT machine, said FROM parts WHERE name = 'threads'"
-            # harness: allow-loop-io the one part of each machine, of which a person has a handful
             for machine, packed in db.execute(ask).fetchall():
                 parts[machine] = json.loads(zlib.decompress(packed))
     own: Row = parts.pop(here, {}).get("threads", {})
@@ -1898,7 +1896,6 @@ def unpack(state: Path, t3: Any, wait: float = 5) -> list[str]:
     with suppress(FileNotFoundError):
         for name in sorted(os.listdir(lie)):
             if name.endswith(".json") and not name.startswith("."):
-                # harness: allow-loop-io one file for each thread that has just come, and it is gone after that
                 if not _unpack(state, t3, lie / name, wait):
                     unread.append(str(lie / name))
     return unread
@@ -1987,7 +1984,6 @@ def _lay(
             if one.thread == thread and _listed(one, gone[0])
         }
         for table, key in (("about", "matter"), ("notes", "matter"), ("given", "matter"), ("matters", "id")):  # fmt: skip
-            # harness: allow-loop-io four tables, however many matters there are
             db.execute(f"DELETE FROM {table} WHERE {key} IN (SELECT value FROM json_each(?))", (json.dumps([*old]),))  # fmt: skip
         db.execute("UPDATE words SET closed = 1 WHERE thread = ?", (thread,))
     db.executemany("INSERT OR REPLACE INTO brought VALUES(?, ?, ?)", texts)

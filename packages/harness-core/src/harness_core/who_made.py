@@ -81,7 +81,6 @@ def changes(
             t3_runs.table_reader(columns, _INDEXES, functions=functions) as db,
             t3_runs.deadline(db, until),
         ):
-            # harness: allow-loop-io one indexed read per batch of runs, no lookup per folder
             yield from db.execute(_CHANGES, (json.dumps(group), prefix))
 
 

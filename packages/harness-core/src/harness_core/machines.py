@@ -25,25 +25,30 @@ from harness_core.trip import Machine
 
 NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
-ANY: Final = "any"  # The setting: work may come there unasked.
+ANY: Final = "any"
+"""The setting: work may come there unasked."""
 AUTO: Final = "auto"
 ALL: Final = "all"
 SHELL: Final = "shell"
 CLICK: Final = "move_without_click"
-NUMBERS: Final = "numbers"  # It gives the numbers of migrations, for all others.
-NOT_HERE: Final = "not_here"  # The projects of which it gets no commit.
-COMMITS: Final = "commits"  # The commits of all others lie there too.
-COPY: Final = "copy"  # What was made here goes there as well, and nothing else.
-NO_VAULT: Final = "no_vault"  # The vault of this machine gives nothing to it and takes nothing from it.
-NO_AGENTS: Final = "no_agents"  # No agent works there, so nothing of the list for all machines has to hold.
-OWN_RULES: Final = (
-    "own_rules"  # Its general rules are the person's own, and nobody writes over them.
-)
+NUMBERS: Final = "numbers"
+"""It gives the numbers of migrations, for all others."""
+NOT_HERE: Final = "not_here"
+"""The projects of which it gets no commit."""
+COMMITS: Final = "commits"
+"""The commits of all others lie there too."""
+COPY: Final = "copy"
+"""What was made here goes there as well, and nothing else."""
+NO_VAULT: Final = "no_vault"
+"""The vault of this machine gives nothing to it and takes nothing from it."""
+NO_AGENTS: Final = "no_agents"
+"""No agent works there, so nothing of the list for all machines has to hold."""
+OWN_RULES: Final = "own_rules"
+"""Its general rules are the person's own, and nobody writes over them."""
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 _ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY, NO_VAULT, NO_AGENTS, OWN_RULES}
 _WORDS: Final = {*_TEXTS, "checkouts", ANY, SHELL, NOT_HERE, *_ONLY_OURS}
 _ALONE: Final = "-oControlPath=none"
-# No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (
     "ssh",
     "-T",
@@ -58,6 +63,7 @@ _SSH: Final = (
     _ALONE,
     "--",
 )
+"""No question for a password, nothing of this machine lent to the other, and a dead line is noticed."""
 
 
 def keeper(known: Mapping[str, Mapping[str, Any]]) -> str:
@@ -76,6 +82,8 @@ def load(
 
 
 def _rows_for(settings: Mapping[str, Any], table: str) -> dict[str, Mapping[str, Any]]:
+    """Some are of no use for a machine that only runs something, so whoever writes them there means something else. A wrong
+    `copy` stops only what goes from here (`shared.goal`)."""
     found = settings.get(table, {})
     if not isinstance(found, dict):
         raise HarnessError("machine_settings_invalid", detail={"key": table})
@@ -87,7 +95,6 @@ def _rows_for(settings: Mapping[str, Any], table: str) -> dict[str, Mapping[str,
         values = cast(dict[str, Any], row)
         for word in values.keys() - _WORDS:
             del values[word]
-        # They are of no use for a machine that only runs something. Whoever writes them there means something else.
         more = {*_ONLY_OURS, NOT_HERE} if table == "machines" else set[str]()
         may = {ANY, SHELL, *more}
         wrong = values.keys() - may ^ {*_TEXTS, "checkouts"}
@@ -121,7 +128,6 @@ def _rows_for(settings: Mapping[str, Any], table: str) -> dict[str, Mapping[str,
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": min(wrong)}
             )
-    # `copy` is looked at only by what goes from here (`shared.goal`). Whatever is wrong with it, the others still arrive.
     for key in (NUMBERS, COMMITS):
         if sum(row.get(key, False) for row in machines.values()) > 1:
             raise HarnessError("machine_settings_invalid", detail={"key": key})
@@ -219,9 +225,9 @@ def _own(config: paths.HarnessPaths) -> Path | None:
 
 
 def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], store: Path) -> bool:
-    """A folder in `checkouts` is a checkout, or has several in it: a project of many repositories needs one line."""
+    """A folder in `checkouts` is a checkout, or has several in it: a project of many repositories needs one line. One can be a
+    worktree, or keep its store somewhere else. Then only its own name says so."""
     listed = [host.place(config, item).resolve() for item in row["checkouts"]]
-    # A checkout can be a worktree itself, or keep its store somewhere else. Then only its own name says so.
     own = {(folder / ".git").resolve() for folder in listed}
     return store in own or any(store.is_relative_to(folder) for folder in listed)
 
@@ -244,7 +250,8 @@ def kept(machine: Machine, most: float = 25) -> Machine:
     between our machines, and 5 to the one at home.
 
     A server takes ten at a time over one connection. For the eleventh, and wherever this doesn't work, ssh opens a new one
-    by itself. So it is never an error, also not if it isn't open after `most` seconds."""
+    by itself. So it is never an error, also not if it isn't open after `most` seconds. Somebody else may be opening it, so it
+    waits for them."""
     until = time.monotonic() + most
     place = Path(f"/run/user/{os.getuid()}")
     if _ALONE not in machine.reach or not place.is_dir():
@@ -257,7 +264,6 @@ def kept(machine: Machine, most: float = 25) -> Machine:
     try:
         place.mkdir(mode=0o700, exist_ok=True)
         with (place / f"{name}.lock").open("w") as lock:
-            # Somebody else may be opening it.
             while not _alone(lock):
                 if time.monotonic() > until:
                     return machine
@@ -274,8 +280,8 @@ def kept(machine: Machine, most: float = 25) -> Machine:
 
 
 def _here(config: paths.HarnessPaths) -> Machine:
+    """Its folder isn't in the state folder: our own trials refuse to touch anything there, and couldn't run."""
     uv = shutil.which("uv") or "uv"
-    # Not in the state folder. Our own tests refuse to touch anything there, and so they could not run.
     return Machine(("sh", "-c"), sys.executable, uv, str(config.cache / "trips"))
 
 

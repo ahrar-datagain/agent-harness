@@ -190,7 +190,6 @@ def _older(v: Server, held: Held) -> Iterator[Held]:
     """The values that it had before this one, each once, the newest first."""
     seen = {held.about["id"]}
     for n in range(held.version - 1, 0, -1):
-        # harness: allow-loop-io mostly there is none, and the server keeps twenty
         one = v.get(held.name, why=_LOOK, version=n)
         if not one.version:
             return
@@ -597,7 +596,6 @@ def worked(v: Server, name: str, id_: str, ok: bool, at: int = 0) -> bool:
             raise no("not_noted")
     now = {"worked": f"{id_} {int(time.time())}"}
     for held in those:
-        # harness: allow-loop-io it is one
         if not (v.say(held.name, now) if ok else refused(v, held.name, id_)):
             raise no("unknown")
     return those[0].about["id"] == id_

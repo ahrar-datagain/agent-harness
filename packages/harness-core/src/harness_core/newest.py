@@ -35,7 +35,8 @@ class Mine:
 def only(
     config: paths.HarnessPaths, name: str, commit: str, stop: Stop
 ) -> Generator[Mine]:
-    """Only registration and cleanup take the lock. A slow check never holds up its replacement."""
+    """Only registration and cleanup take the lock. A slow check never holds up its replacement. A record that can't be removed
+    is replaced at the next start, and the command still has its result."""
     if not name:
         yield Mine()
         return
@@ -77,7 +78,6 @@ def only(
                 if not files.lock_is_held(at, or_shared=True):
                     at.unlink(missing_ok=True)
         except (HarnessError, OSError) as error:
-            # This name is replaced at the next start. The command still has its result.
             why = (
                 error.code if isinstance(error, HarnessError) else type(error).__name__
             )

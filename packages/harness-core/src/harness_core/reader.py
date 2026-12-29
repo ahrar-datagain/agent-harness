@@ -144,7 +144,6 @@ _INDEXES: Final = {
     _ITEMS + "_node_ordinal_idx": ("node_id", "ordinal"),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
     _TALKS + "_thread_idx": ("thread_id",),
-    # A lead can have had thousands of helpers, and each row holds all that the helper has answered.
     _CHILDREN + "_settled_idx": (
         "thread_id",
         "status",
@@ -152,6 +151,7 @@ _INDEXES: Final = {
         "run_id",
     ),
 }
+"""Of its helpers a lead can have thousands, and each row holds all that the helper has answered."""
 _FUNCTIONS: Final = ("coalesce", "count", "glob", "json_array_length", "json_extract", "json_group_array", "json_valid", "max", "substr")  # fmt: skip
 _OURS: Final = f"{kept_messages.OURS} Before you stop: "
 
@@ -194,14 +194,13 @@ _STANDS: Final = f"""
             WHERE n.thread_id = t.thread_id AND n.role = 'user' ORDER BY n.updated_at DESC LIMIT 1)
      WHERE t.thread_id = ?1
 """
-# An answer on a card is a message of its own only on one of T3's ways, and a refusal nearly never is one. Here all of them stand. Whatever
-# is older than all that counts of what they have typed isn't opened.
 _CLICKED: Final = f"""
     SELECT r.resolved_at, {_json("r", "answers", "decision", "feedback")}, {_json("i", "questions", "prompt", "reason")}
       FROM {_REQUESTS} r INDEXED BY {_REQUESTS}_thread_status_idx
       LEFT JOIN {_ITEMS} i INDEXED BY {_ITEMS}_node_ordinal_idx ON i.node_id = r.node_id AND i.type IN ('user_input_request', 'approval_request')
      WHERE r.thread_id = ? AND r.status = 'resolved' AND r.resolved_at >= ? AND {_spoken("r")} ORDER BY r.resolved_at DESC LIMIT ?
 """
+"""Only one of T3's ways makes a message of a card's answer, and hardly any of a refusal. Here are all."""
 _BEFORE: Final = f"""
     SELECT {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
      WHERE m.thread_id = ? AND m.created_at < ? AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT {PASTED}
@@ -229,22 +228,22 @@ class Stands(NamedTuple):
     project: str
     run: str
     status: str
-    # Another message begins the next turn by itself.
     queued: bool
-    # When the last question or request was put to the person that is still open, of whatever kind.
+    """Another message begins the next turn by itself."""
     card: str
+    """When the last question or request was put to the person that is still open, of whatever kind."""
     began: str
-    # The last message that came in, from whomever, and how it begins.
     last: str
+    """The last message that came in, from whomever. `begins` is how it begins."""
     begins: str
-    # When the person has typed last, and answered on a card or refused, in the last 24 hours.
     typed: str
+    """When the person typed last, in the last 24 hours. `clicked`: answered on a card or refused."""
     clicked: str
-    # How many commands of its own go on in the background, and what its helpers are called that are at work.
     behind: int
+    """How many of its commands go on in the background. `helpers`: what those are called that are at work."""
     helpers: tuple[str, ...]
-    # A helper of another thread. There T3 marks an agent's answer on a card as the person's.
     child: bool
+    """A helper of another thread. There T3 marks an agent's answer on a card as the person's."""
 
     @property
     def spoke(self) -> str:
@@ -300,9 +299,9 @@ def stands(thread: str, now: float) -> Stands | None:
 
 
 def said_last(thread: str, child: bool) -> list[Said]:
-    """What the person has said last in this thread, the newest first, without passwords."""
+    """What the person has said last in this thread, the newest first, without passwords. With so many typed words none that was
+    clicked before them is among the last, so what is older isn't opened."""
     said = [Said(at, text) for at, text in words.typed_last(thread, MOST)]
-    # With so many typed words none that was clicked before them is among the last.
     since = _second(said[-1].at) if len(said) == MOST else ""
     with _t3() as db:
         rows = db.execute(_CLICKED, (thread, since, MOST)).fetchall()
@@ -379,10 +378,10 @@ _MAY_BEGIN: Final = re.compile(r"\n|:[ \t]")
 
 def _found(copy: object, said: str) -> list[tuple[int, int]]:
     """Where these words stand in the text. A model shortens a long copy in its middle or at its end, so the first 60 letters have to be
-    there, and only what is really there counts."""
+    there, and only what is really there counts. "yes" is one if it is all that was said, and else it stands in every second
+    text."""
     wanted, (bare, at) = _bare(str(copy or ""))[0], _bare(said)
     if len(wanted) < 8 and wanted != bare or not wanted:
-        # "yes" is one if it is all that was said, and else it stands in every second text.
         return []
     looks = wanted if wanted in bare else wanted[:60]
     found, begin = list[tuple[int, int]](), bare.find(looks)
@@ -410,13 +409,13 @@ def quoted(copy: object, said: str) -> str:
 
 
 def _begins(said: str, at: int, cuts: Sequence[tuple[int, int]]) -> int:
-    """Where that begins which belongs to the sentence at this place. A list has all that stands above it, up to the next empty line."""
+    """Where that begins which belongs to the sentence at this place. A list has all that stands above it, up to the next empty
+    line. Longer than `WHOLE` it isn't quoted anyway."""
     starts = [0, *(after for _, after in cuts)]
     parts = [0, *(after for before, after in cuts if said.count("\n", before, after) > 1)]  # fmt: skip
     lines = (one.end() for one in _MAY_BEGIN.finditer(said))
     points = [one for one in (*starts, *lines) if _POINT.match(said, one)]
     start = max(one for one in starts if one <= at)
-    # Longer than that it isn't quoted anyway.
     while start and at - start <= WHOLE:
         part = max(one for one in parts if one <= start)
         listed = [one for one in points if part <= one <= start]
@@ -496,13 +495,12 @@ def asks(said: Sequence[Said], message: str, at: float, limit_s: float, helpers:
 
 def on_bench(moment: Mapping[str, Any]) -> dict[str, Any]:
     """What the agent would hear at a recorded moment: `harness bench try harness_core.reader:on_bench --at end`. Its `words` are the
-    oldest first."""
+    oldest first. What is to be done isn't said to the agent. Without it the judge doesn't know what the point is about."""
     said = [Said(float(at), str(typed)) for at, typed in reversed(moment["words"])]
     at, message = moment["shown"][-1]
     reply, point, why = asks(said, str(message), float(at), ask.LIMIT_S)
     found = list[dict[str, Any]]()
     if point and point.kind == "wait" and not why and reply.answer:
-        # What is to be done isn't said to the agent. Without it the judge doesn't know what the point is about.
         do = str(reply.answer["points"][0].get("do") or "")
         found.append({"kind": point.kind, "theirs": point.theirs, "its": point.its, "do": do, "sure": point.sure})  # fmt: skip
     return {"points": found, "tokens": reply.tokens_in + reply.tokens_out, "seconds": reply.seconds,
@@ -540,7 +538,11 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
     """The line for an agent that is about to end its turn. Empty if there is none, or if it has gone into the thread as a message.
 
     `ready` is called as soon as it is clear that nobody has to wait, and `holds` before the model is asked. If that says no, or the
-    time `decided` has passed, whoever asks has gone on already."""
+    time `decided` has passed, whoever asks has gone on already. Nothing is said if this turn has gone on, or was begun, for an
+    earlier line, or if they have said nothing since that line, whoever else has written: all that they had said was weighed
+    then, and a second line could only be about the same. Only the turn that has got the line says what followed it. If that one
+    was broken off, nobody knows. It is written down before it is sent. If anything ends this in between, it is never said
+    rather than said twice."""
     now = time.time()
     waits = provider == "claude"
     again = bool(said.get("stop_hook_active") or said.get("continuationActive"))
@@ -551,8 +553,6 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
         ready()
         return ""
     last = _last(state, me)
-    # This turn has gone on, or was begun, for an earlier line. Or they have said nothing since that line, whoever else has written: all
-    # that they had said was weighed then, and a second line could only be about the same.
     ours, rests = again or now_.begins == _OURS, bool(last and last.at >= _time(now_.spoke))  # fmt: skip
     if ours or rests:
         ready()
@@ -560,7 +560,6 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
     message = _message(said)
     if not message and not waits and not (now_.asks if ours else why):
         message = _from_t3(me, now_)
-    # Only the turn that has got the line says what followed it. If that one was broken off, nobody knows.
     if last and not last.next and (_time(now_.began) <= last.at if waits else now_.begins == _OURS):  # fmt: skip
         _settle(state, last, now_, message)
     if ours:
@@ -588,7 +587,6 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
         why = _too_late(me, now_, waits)
     if point and not why and waits and time.monotonic() > decided + WAITS_S:
         why = ask.LATE
-    # Written down before it is sent. If anything ends this in between, it is never said rather than said twice.
     row, why = _note(state, now, me, provider, now_, reply, point, why)
     if point and not why and not waits and (why := _sends(me, line(point))):
         _unsaid(state, row, why)

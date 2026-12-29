@@ -163,14 +163,13 @@ class _Seen:
         self.config = config
         self.wrote: Row = {**here.get("wrote", {})}
         self.kept: Row = {**here.get("kept", {})}
-        # What stood there before the first writing, for whoever wants it back. Empty if there was nothing.
         self.first: Row = {**here.get("first", {})}
+        """What stood there before the first writing, for whoever wants it back. Empty: nothing."""
 
     def replaces(self, place: Path, is_: str) -> None:
         """Right before it is written over. `is_` is what is there now, as in `wrote`, and empty if that is nothing."""
         at, copy = str(place), ""
         if is_ and self.wrote.get(at) != is_:
-            # The first time everything there is somebody's own. Afterwards only what was changed by hand.
             copy = str(_keeps(self.config, place))
             self.kept[at] = [copy, time.time(), at in self.wrote]
         if at not in self.wrote:
@@ -258,9 +257,10 @@ def _copies(real: Path, copy: Path) -> None:
 
 class Goal(NamedTuple):
     there: Machine
-    # No agent works there, or it keeps the person's own rules.
     empty: bool
+    """No agent works there."""
     own: bool
+    """It keeps the person's own rules."""
 
 
 def goals(config: paths.HarnessPaths) -> dict[str, Goal]:
@@ -282,25 +282,25 @@ def _address(row: Mapping[str, Any]) -> str:
 class Along(NamedTuple):
     """What has to be the same on every machine beside the rules."""
 
-    # By the place below the home folder: the text, and the row that names it.
     files: dict[str, tuple[str, everywhere.Row]]
-    # Why some of it doesn't go.
+    """By the place below the home folder: the text, and the row that names it."""
     trouble: str
-    # When each of it was changed last, also of the rules and the settings. The listener compares only this.
+    """Why some of it doesn't go."""
     stamps: dict[str, float]
+    """When each was changed last, the rules and the settings too. The listener compares only this."""
 
 
 def _along(config: paths.HarnessPaths) -> Along:
     """A program that can't be read, or that somebody may still be at, holds up only itself: the others have the one from before.
 
-    The times come first. What is changed while this reads is newer than its time then, and goes the next time."""
+    The times come first. What is changed while this reads is newer than its time then, and goes the next time.
+    One that is still too young gets the time 0, so the listener comes again."""
     of_ours = [rules_source.place(config), config.config / everywhere.NAME, config.host_toml]  # fmt: skip
     stamps = {str(one): one.stat().st_mtime for one in of_ours if one.exists()}
     out, wrong = dict[str, tuple[str, everywhere.Row]](), list[str]()
     try:
         rows = (everywhere.rows(config) or ([],))[0]
     except _PROBLEMS as exc:
-        # `harness doctor` says it with the list itself.
         return Along({}, f"the list of what holds on every machine can't be used ({exc})", stamps)  # fmt: skip
     for row in rows:
         if not row.get(everywhere.SAME):
@@ -315,7 +315,6 @@ def _along(config: paths.HarnessPaths) -> Along:
             continue
         stamps[str(file)] = at
         if text.startswith("#!") and time.time() - at < YOUNG_S:
-            # So the listener comes again until it is old enough.
             stamps[str(file)] = 0
         elif why := _broken(config, file.name, text):
             wrong.append(f"{file.name}: {why}")
@@ -358,7 +357,8 @@ def _load(config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along:
 
 
 def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: bool = False) -> dict[str, str]:  # fmt: skip
-    """To every machine that doesn't have the rules of now. Empty for one that has them, otherwise why not."""
+    """To every machine that doesn't have the rules of now. Empty for one that has them, otherwise why not.
+    An hour counts from when a machine has answered again, not from when it fell asleep."""
     along, trouble, stamps = _along(config)
     one = rules_source.load(config)
     if one is None:
@@ -381,13 +381,8 @@ def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: boo
         for name, (answer, why) in answers.items():
             was: Row = rows.get(name, {})
             why = why or str(answer.get("why") or "")
-            # An hour counts from when it answered again, not from when it fell asleep.
-            # `rest`: the rules are there, and only something that goes along with them isn't.
-            since = (
-                (was.get("since") or now)
-                if (was.get("why") == AWAY) == (why == AWAY)
-                else now
-            )
+            as_before = (was.get("why") == AWAY) == (why == AWAY)
+            since = (was.get("since") or now) if as_before else now
             rows[name] = {"has": loads[name]["has"], "at": now, "why": "", "tries": 0, "since": 0} if not why else {"has": was.get("has", ""), "at": now, "why": why, "tries": was.get("tries", 0) + 1, "since": since, "rest": bool(answer.get("rest")), "tried": loads[name]["has"]}  # fmt: skip
     _note(config, "brought", {"to": rows, "stamps": stamps, "trouble": trouble, "at": now})  # fmt: skip
     return {name: rows[name]["why"] for name in loads}
@@ -436,11 +431,11 @@ def _hears(config: paths.HarnessPaths, said: Row) -> Row:
 
 
 def _takes(config: paths.HarnessPaths, said: Row) -> Row:
+    """Read before anything is written, so rules that this version can't read change nothing. The same for a program in a newer language than this machine has."""
     if rules_source.load(config):
         return {"why": "it has a source of its own, so nothing was changed there"}
     of_rules, raw = dict[Path, str](), said.get("rules")
     if raw:
-        # Read before anything is written: one that this harness can't read changes nothing here.
         one = rules_source.read(raw)
         config.ensure_state_dir(_folder(config))
         files.atomic_write(_folder(config) / rules_source.NAME, raw.encode())
@@ -452,7 +447,6 @@ def _takes(config: paths.HarnessPaths, said: Row) -> Row:
     for name, text in said["files"].items():
         mine = config.config / everywhere.NAME if name.startswith("list:") else host.place(config, name)  # fmt: skip
         text = text.replace(f"{said['home']}/", f"{config.home}/")
-        # Another machine may have an older language than the one it comes from. It keeps the program that it can read.
         if why := _broken(config, mine.name, text):
             wrong[str(mine)] = why
         else:
@@ -494,7 +488,7 @@ def due() -> None:
             write(config)
             bring(config, due=True)
     except _PROBLEMS:
-        return  # The doctor reads the same source and says what is wrong with it.
+        return
 
 
 def _since(copy: str) -> float:
@@ -553,7 +547,6 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
         row = to.get("to", {}).get(name, {})
         if row and not row.get("why"):
             continue
-        # One that can't be reached gets it as soon as it answers, and a laptop can sleep for days. Nobody has to do anything about that.
         soon = bool(row) and (row["why"] == AWAY or now - row["since"] < TRIES_S)
         why = f"{row['why']}, since {day(row['since'])}" if row else "nobody has sent them yet"  # fmt: skip
         lacks = "has the general rules, and not all that goes along with them" if row.get("rest") else "doesn't have the general rules of now"  # fmt: skip

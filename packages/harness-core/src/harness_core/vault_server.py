@@ -485,7 +485,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         yield f"Its key is kept on {key} as well."
     for name, there in lying.items():
         if key and there and name != key and there.key == _hash(ours):
-            # harness: allow-loop-io only the one that had it before
             _on(conf, name if name in known else "", f"rm -f {_KEY}")
             yield f"{name} has its key no more."
     harness = user_timer.quoted(str(conf.home / ".local/bin/harness"))
@@ -515,7 +514,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
                 yield f"{name} has its sign-in."
                 continue
             way = _new_way(here, token, name)._replace(address=address)
-            # harness: allow-loop-io once for each machine
             _put(conf, name if name in known else "", _SIGN_IN, json.dumps(way._asdict()).encode())  # fmt: skip
             yield f"{name} has a new sign-in."
         except HarnessError as exc:
@@ -542,7 +540,6 @@ def _names(
 ) -> None:
     """Say on these machines which vault is the present one (`_WHOSE`)."""
     for name in filter(None, where):
-        # harness: allow-loop-io two machines
         _on(conf, name, f"umask 077; mkdir -p \"$(dirname {_WHOSE})\"; echo '{since} {on}' >{_WHOSE}.new && mv {_WHOSE}.new {_WHOSE}")  # fmt: skip
 
 
@@ -587,7 +584,6 @@ def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copie
         kept.do("sh", "-c", _ASIDE, str(kept.at))
     try:
         for name in sorted(names, reverse=True):
-            # harness: allow-loop-io fourteen copies at most, and mostly the first one is it
             copy = base64.b64decode(_on(conf, copies, f"openssl base64 <{_COPIED}/{name}"))  # fmt: skip
             _set_up(conf, kept, private, given)
             token = _opened(kept, here)
@@ -754,7 +750,6 @@ def _over(here: str, token: str, names: Collection[str]) -> None:
     The others sign in again by themselves."""
     for name in names:
         for path in (f"sys/policies/acl/{_rule(name)}", f"auth/approle/role/{name}"):
-            # harness: allow-loop-io two questions for each
             call(here, "DELETE", path, None, token)
     call(here, "POST", "sys/leases/revoke-prefix/auth/approle/login", {}, token)
 

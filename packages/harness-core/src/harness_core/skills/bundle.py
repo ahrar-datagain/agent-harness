@@ -21,14 +21,11 @@ from .manifest import Manifest
 from .snapshot import Visit
 
 SCHEMA = "agent-harness/skill-revision/1"
-# One emit copies and checks one small tree, normally in well under a second.
-# On a machine starved by other work a holder was measured past five seconds,
-# so a second emit waits two minutes before it gives up loudly.
 LOCK_WAIT_S = 120.0
+"""An emit takes under a second. On a machine that others had starved, five seconds were measured."""
 
-# "unmanaged": no installed release on this machine. Every other state has one,
-# and only "ok" can be a source of skills.
 type State = Literal["ok", "unmanaged", "no_release", "no_bundle", "bundle_invalid"]
+"""unmanaged: no installed release on this machine. Only ok can be a source of skills."""
 type Source = Literal["installed", "candidate"]
 
 
@@ -66,7 +63,7 @@ class Store:
 
     @classmethod
     def of(cls, config: paths.HarnessPaths) -> Self:
-        # Links name these folders literally and the file walk follows no link.
+        """By their real names: links name them literally, and the walk over the files follows no link."""
         data = config.data.resolve()
         _reached(config.data, data)
         return cls(
@@ -89,8 +86,8 @@ class Emitted:
     recorded: bool
     skills: int
     files: int
-    # True where the bundle was there and could still be written in until now.
     closed: bool = False
+    """The bundle was there, and until now it could be written in."""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -115,8 +112,8 @@ class Reference:
     release_id: str | None = None
     root: Path | None = None
     manifest: Manifest | None = None
-    # True where the bundle could still be written in until this run closed it.
     closed: bool = False
+    """Until this run closed it, it could be written in."""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -178,13 +175,11 @@ def recorded(store: Store, revision: str) -> str | None:
 
 
 def _record(store: Store, revision: str, release_id: str) -> bool:
-    # Made again if it went since the publish: the bundle is there, so is its record.
     files.ensure_private_dir(store.revisions)
     doc = {"schema": SCHEMA, "revision": revision, "release_id": release_id}
     data = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode()
     if files.atomic_write(store.record(revision), data, replace=False):
         return True
-    # Another emit won the exclusive create. It must have recorded this bundle.
     if recorded(store, revision) != release_id:
         raise HarnessError("skill_bundle_revision_conflict")
     return False
@@ -208,6 +203,7 @@ def _open_to_writes(info: os.stat_result) -> int:
 
 
 def _shut(fd: int) -> bool:
+    """Its own folder comes last, so the next run can finish what this one leaves."""
     shut = False
     for name, info in tree.children(fd, checkout=False):
         if stat.S_ISDIR(info.st_mode):
@@ -219,7 +215,6 @@ def _shut(fd: int) -> bool:
                 shut |= _take(file)
             finally:
                 os.close(file)
-    # Last, so that a run that stops here is one the next can finish.
     return _take(fd) or shut
 
 
@@ -255,10 +250,10 @@ def closed(found: Reference) -> Reference:
 
 
 def _existing(final: Path, pin: str) -> Manifest:
+    """Never repaired in place, because placements may be reading this folder."""
     try:
         return verified(final, pin)
     except HarnessError as failure:
-        # Never repaired in place: placements may be reading this folder.
         raise HarnessError(
             "skill_bundle_damaged", detail={"reason": failure.code}
         ) from None
@@ -272,6 +267,7 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
     rename publishes it. Nothing published is ever replaced: an existing bundle
     must verify against the same digest, and an existing record must already
     name it. Repeating the call after any interruption finishes the work.
+    The record comes last. Its folder is made sure of before anything else.
     """
     if not installation.REVISION.fullmatch(revision):
         raise HarnessError("skill_bundle_revision")
@@ -279,15 +275,12 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
     spec = verified(root, pin)
     if recorded(store, revision) not in (None, spec.release_id):
         raise HarnessError("skill_bundle_revision_conflict")
-    # The record is written last. Its folder is made sure of first, before
-    # anything else is made, and again under the lock just before publishing.
     files.ensure_private_dir(store.revisions)
     releases = files.ensure_private_dir(store.releases)
     final = store.root(spec.release_id)
     with files.exclusive_lock(releases / ".emit.lock", timeout_s=LOCK_WAIT_S):
         published = not os.path.lexists(final)
         if published:
-            # A name no version can have. Under the lock, an old one is a dead writer's.
             stage = releases / f".{spec.release_id}.stage"
             with tree.directory(releases) as fd:
                 parent = fs.SafeDir(releases, fd)
@@ -303,13 +296,11 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
                     try:
                         swap.publish(stage, final, "copy", None)
                     except FileExistsError:
-                        # Something outside this lock took the name. Keep it, report it.
                         raise HarnessError("skill_bundle_conflict") from None
                 except BaseException:
                     _clear(parent, stage.name, created)
                     raise
         _existing(final, pin)
-        # One that an earlier build published can still be open.
         shut = close(final)
         new_record = _record(store, revision, spec.release_id)
     return Emitted(

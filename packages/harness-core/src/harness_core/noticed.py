@@ -37,8 +37,6 @@ _LIMIT_S: Final = 30
 _BATCH: Final = 1_000
 _NAME: Final = "noticed"
 
-# The hook names in listener_work and the words agents use for them. A warning without a subject of its own
-# still belongs to the harness if the agent names the hook. A bare "guard" is commonly part of the program under test.
 _HINTS: Final = {
     "migrations": r"migrations?|(?:two|2|second|multiple) (?:ends?|heads?)|alembic",
     "same file": r"same (?:files?|place)|also edit\w*|overlapping edits?",
@@ -57,6 +55,7 @@ _HINTS: Final = {
     "leftovers": r"leftover processes|processes left",
     "tickets": r"ticket links?|issue links?|ticket reminder",
 }
+"""What agents call each hook of `listener_work`. A bare "guard" is mostly of the program under test."""
 _SUBJECTS: Final = {
     name: re.compile(rf"\b(?:{pattern})\b") for name, pattern in _HINTS.items()
 }
@@ -112,13 +111,13 @@ _OUR_HINT: Final = re.compile(
 
 
 def _tool(sentence: str, commands: Collection[str]) -> str:
+    """What it quotes of the tool isn't its own judgement of the tool."""
     text = sentence.lower().replace("’", "'").replace("‘", "'").replace("`", "")
     hint = _HINT.search(text)
     if not hint and not any(
         word in text for word in ("t3", "steer", "guard", "link_issue")
     ):
         return ""
-    # The tool's quoted diagnosis isn't the agent's judgement of the tool.
     own = _QUOTED.sub("", text.replace('"steer"', "steer").replace("'steer'", "steer"))
     if _NOT_A_FAULT.search(own) or own.startswith(("if ", "when ")):
         return ""
@@ -194,9 +193,8 @@ def complaints(
             yield Hit(thread, at, tool, quote)
 
 
-# The message index starts with a thread, and the thread index with a project. Start at the small list of
-# projects, never the log of events. Looking up yesterday's threads again also drops complaints of deleted ones.
 _THREADS: Final = "orchestration_v2_projection_threads"
+"""Each search starts at the small list of projects, never at the log of events."""
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _PROJECTS: Final = "projection_projects"
 _COLUMNS: Final[dict[str, dict[str, str]]] = {
@@ -225,13 +223,13 @@ _TREES: Final = f"""
        AND lower(rtrim(p.workspace_root, '/')) NOT GLOB '*/' || ?2
        AND t.project_id = p.project_id AND t.updated_at >= ?3 AND t.deleted_at IS NULL
 """
-# Only IDs from the covering index. Even a single busy thread can have more replies than fit in one batch.
 _NEW: Final = f"""
     SELECT m.message_id
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
      WHERE m.thread_id = k.value AND m.created_at >= ?2 AND m.created_at < ?3
        AND instr(m.message_id, '{history_rules.REASONING}') = 0
 """
+"""Only IDs from the index. One busy thread can have more replies than fit into a batch."""
 _SAID: Final = f"""
     SELECT m.thread_id, m.created_at, m.message_id, m.streaming,
            CASE WHEN NOT m.streaming AND json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.text') END
@@ -301,10 +299,11 @@ def message_batches(
 
 
 def _read(old: Day, now: float, commands: Collection[str]) -> Day:
+    """Only an earlier complaint or an unfinished reply needs its thread looked up again: that drops the complaints of deleted
+    ones."""
     until = time.monotonic() + _LIMIT_S
     start = utc(now - _DAY)
     since = utc(max(old.at, now - _DAY))
-    # Only an earlier complaint or unfinished reply needs its thread checked again for deletion.
     earliest = start if old.hits or old.pending else since
     rows = _ask(until, _TREES, paths.APP, paths.APP + radar.MOVED, earliest)
     roots = {thread: root for thread, root in rows if isinstance(root, str) and root}
@@ -357,7 +356,8 @@ def reports(
     now: float,
     machine: str,
 ) -> dict[str, tuple[str, float]]:
-    """Keep the time of a line that has only changed its count. The desk then shows it once, however often it changes."""
+    """Keep the time of a line that has only changed its count. The desk then shows it once, however often it changes. After a
+    day without it, it is a new one: a machine can sleep through the end of one incident and the beginning of another."""
     groups = defaultdict[str, list[Hit]](list)
     for one in day.hits:
         groups[one.tool].append(one)
@@ -371,7 +371,6 @@ def reports(
         last = max(one.at for one in hits)
         old = told.get(tool)
         if old and min(one.at for one in hits) >= old.last + _DAY:
-            # A machine can sleep through the end of one incident and the beginning of another.
             del told[tool]
             old = None
         if old and not old.taken:
@@ -397,7 +396,9 @@ def reports(
 
 
 def look(state: Path, now: float, commands: Collection[str]) -> str:
-    """Called under the hourly lock. The reading position and the reports change in one transaction, after T3 is closed."""
+    """Called under the hourly lock. The reading position and the reports change in one transaction, after T3 is closed. A first
+    day that takes too long isn't tried forever, and the next time the newest hour gets all the time. A day that was read in
+    part never counts as read, but old complaints still run out."""
     with migration_view.opened(desk.store(state)) as db:
         kept: migration_view.Row = (
             migration_view.kept(db, _NAME).get(_NAME, {}) if db else {}
@@ -417,11 +418,9 @@ def look(state: Path, now: float, commands: Collection[str]) -> str:
         day = _read(day._replace(at=since), now, commands)
         hour = False
     except TimeoutError:
-        # Don't retry an unaffordable first day forever. Next time give the newest hour the full budget.
         hour = hour or now - day.at > 3600
         why = "TimeoutError"
     except (HarnessError, sqlite3.Error, OSError, ValueError) as exc:
-        # Never treat a partial day as a successful read. Still let old complaints expire.
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     told = {name: Report(*one) for name, one in kept.get("told", {}).items()}
     lines: dict[str, tuple[str, float]] = {}

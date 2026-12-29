@@ -100,6 +100,7 @@ def _prepare(
     previous: Receipt | None,
     discovery: set[Path],
 ) -> Receipt:
+    """The private name is written down before anything is made under it. Until then the identity counts only in that stage, never in the home."""
     dest.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with tree.directory(dest.path.parent):
         pass
@@ -116,8 +117,6 @@ def _prepare(
     if old is not None:
         _quarantine(dest, pending)
     stage = work / pending.stage
-    # Journal the private random name before creation. The provisional
-    # identity can only authorize recovery inside this stage, never the home.
     if identify(stage) is not None:
         raise HarnessError("skill_stage_occupied")
     provisional = Identity(
@@ -171,15 +170,14 @@ def verify(
 def _discard(
     dest: Destination, record: Receipt, plan: Pending, expected: Identity
 ) -> None:
-    """Capture exclusively before cleanup. Never delete using the shared stage name."""
+    """Capture exclusively before cleanup. Never delete using the shared stage name.
+    The new name is written down before the move: a second try has to find what was captured."""
     work = _work(dest, plan)
     stage = work / plan.stage
     root = _quarantine(dest, plan)
     name = plan.quarantine
     if name is None:
         name = secrets.token_hex(16)
-        # A retry must find a captured object even if the rename completed
-        # before either directory sync or before the receipt could be cleared.
         dest.save(replace(record, pending=replace(plan, quarantine=name)))
     held = root / name
     with (
@@ -198,7 +196,6 @@ def _discard(
             if captured is None:
                 if staged is not None:
                     raise HarnessError("skill_identity_changed")
-                # Restart after removal and before the committed receipt.
             elif captured != expected:
                 swap.move_at(dst, name, src, stage.name)
                 raise HarnessError("skill_identity_changed")
@@ -208,7 +205,6 @@ def _discard(
                     raise HarnessError("skill_identity_changed")
                 fs.SafeDir(root, dst).remove_link(name, info)
         except FileExistsError:
-            # A collision on capture or return must preserve both entries.
             raise HarnessError("skill_stage_occupied") from None
         os.fsync(dst)
         os.fsync(src)
@@ -340,7 +336,6 @@ def settle_link(
                 _discard(dest, record, plan, record.identity)
                 dest.forget()
             return None
-        # The interruption preceded capture. The caller rechecks the occupant.
         prior = replace(record, pending=None)
         if write:
             dest.save(prior)
@@ -357,8 +352,6 @@ def settle_link(
         record = replace(record, identity=staged, pending=plan)
         if write:
             dest.save(record)
-    # The displaced link is proof of publication even if the new link was
-    # itself moved or deleted before recovery. Never exchange a new occupant.
     published = (staged is not None and staged == plan.old) or (
         plan.quarantine is not None and not plan.aborting
     )

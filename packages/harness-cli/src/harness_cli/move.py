@@ -46,6 +46,7 @@ def _say(text: str) -> None:
 
 
 def run(argv: Sequence[str]) -> int:
+    """Whatever is still open at the end goes on by itself."""
     parser = argparse.ArgumentParser(
         prog="harness move",
         description="Take a thread or a project to another machine. Without a command: what stands where, and what is on its way.",
@@ -112,7 +113,6 @@ def run(argv: Sequence[str]) -> int:
         print(json.dumps({"no": str(no)}) if args.json else str(no), file=sys.stderr)
         return 1
     finally:
-        # Whatever is still open then goes on by itself.
         move_rest.begin(config)
 
 
@@ -180,7 +180,6 @@ def _several(
     waits: dict[str, bool] = {}
     for one in threads:
         try:
-            # harness: allow-loop-io one look at each thread that somebody has named
             waits[one] = move.works(one)
         except No as no:
             stayed[one] = str(no)
@@ -233,7 +232,7 @@ def _several(
 def _one(
     config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
 ) -> move.Record:
-    # From the first look to the last step nobody else touches it.
+    """From the first look to the last step nobody else touches it."""
     with move.at_it(config, thread):
         return _one_way(config, args, thread, own)
 
@@ -241,13 +240,13 @@ def _one(
 def _one_way(
     config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
 ) -> move.Record:
+    """What speaks against it is said before the own thread is handed over, while the agent can still do something about it."""
     _, free = move.target(config, args.to)
     record = move.begin(config, args.to, thread, args.notes)
     try:
         if args.card or not free:
             move.card(config, record, own=thread == own)
         elif thread == own:
-            # What speaks against it is said now, while the agent can still do something about it.
             move.look(config, record)
             move.hand_over(config, record, args.wait)
         else:
@@ -418,6 +417,7 @@ def _show_project(name: str, told: Mapping[str, Any]) -> None:
 
 
 def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
+    """Shown is what is not over, and the latest of the others. `--json` has them all."""
     moves = move.bring_to_an_end(config)
     found = move_projects.table(config)
     if as_json:
@@ -453,7 +453,6 @@ def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
             print(
                 f"{'to ' if name != machines.HERE else ''}{name}, from {one['from']}: {one['title']} ({how})"
             )
-    # What is not over, and the latest of the others. `--json` has them all.
     over = [one for one in moves if one["stage"] in ("done", "stayed")]
     hidden = over[:-_ROWS]
     seen = [one for one in moves if one not in hidden]

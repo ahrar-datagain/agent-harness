@@ -30,8 +30,8 @@ class Said(NamedTuple):
     root: str = ""
     file: str = ""
     id: str = ""
-    # The thread in which it stands. That is another one than the reader's if it was sent to somebody.
     thread: str = ""
+    """Where it stands. That is another one than the reader's if it was sent to somebody."""
     first: bool = False
     provider: str = ""
 
@@ -253,7 +253,6 @@ _ACTIVE: Final = f"""
  SELECT t.thread_id FROM {_P} p CROSS JOIN {_T} t INDEXED BY {_T}_project_updated_idx
  WHERE p.deleted_at IS NULL AND t.project_id=p.project_id AND t.updated_at>=? AND t.deleted_at IS NULL
 """
-# The first message is the order, so its marks are only examples. A role called user can also be an agent sending its verdict.
 _ANSWERS: Final = f"""
  SELECT m.message_id, m.thread_id, m.role, m.streaming, m.created_at, p.workspace_root,
         CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.modelSelection.model') END,
@@ -267,6 +266,7 @@ _ANSWERS: Final = f"""
    AND (m.streaming OR EXISTS(SELECT 1 FROM json_each(?2) w WHERE instr(m.payload_json,w.value))
         OR (m.role='user' AND instr(m.payload_json,'"delegatedCompletion"')))
 """
+"""Marks in the first message, the order, are only examples. A user can be an agent with a verdict."""
 _CHILDREN: Final = f"""
  SELECT c.subagent_id,c.child_thread_id,CASE WHEN json_valid(c.payload_json) THEN
         json_extract(c.payload_json,'$.result','$.remoteChild.environmentId','$.remoteChild.threadId','$.executedModel','$.model') END
@@ -296,7 +296,9 @@ def messages(
 ) -> tuple[list[Said], Row]:
     """What agents have said with one of these marks in it, from whoever it is. Several ask for it, each with a cursor of their own.
 
-    One half open interval per look. Save its end only with the findings it brought."""
+    One half open interval per look. Save its end only with the findings it brought. The first start is kept also if no day has
+    fitted into the time yet. Only a timeout makes a stretch shorter: a good one has to get ahead too, though most of its time
+    may go for the start."""
     start = before.get("at", now - 86400)
     if start > now:
         return [], before
@@ -310,13 +312,10 @@ def messages(
             here, before.get("pending", []), start, stop, until, marks
         )
     except TimeoutError:
-        # Pin the first start even when no day has fitted yet. Keep unfinished messages as they were.
         return [], {**before, **cursor, "span": max(0.001, (stop - start) / 2)}
     cursor.update(at=stop, pending=pending)
     if stop < now:
         elapsed = time.monotonic() - began
-        # Fixed overhead can consume most of the budget even for an empty interval.
-        # Only a timeout shortens a stretch. A successful one must also clear some backlog.
         cursor["span"] = max(
             2 * interval,
             stop - start,
@@ -428,22 +427,21 @@ def pages(
     fifth report has its last word only there.
 
     Whoever asks keeps `kept` with their cursor: by path whose it is, when it was named last, how it looked, and whether that is
-    sure. Messages come with it only if ".md" is among their marks."""
+    sure. Messages come with it only if ".md" is among their marks. A folder can have two names. An order names a page before it
+    is there: then it belongs to whoever got the order, and else to whoever sends it in. Only an order for it and an answer with
+    it are sure. Whoever passes it on has it only until then."""
     for one in sorted(said, key=lambda one: one.at):
         for path in dict.fromkeys(_PAGE.findall(one.text)):
-            # A folder can have two names.
             path = os.path.realpath(Path(path).expanduser())
             own = one.reader[1] == one.thread
             try:
                 there = os.stat(path).st_mtime <= one.at
             except OSError:
                 there = False
-            # An order names a page before it is there. Then it is of whoever got the order, and else of whoever sends it in.
             who = one.reader if there else (here, one.thread)
             if path not in kept:
                 kept[path] = [*who, 0.0, "", False]
             row = kept[path]
-            # Sure is only an order for it, and an answer with it. Whoever passes it on or announces it has it only until then.
             if own == there and not row[4]:
                 row[0], row[1], row[4] = *who, True
             row[2] = max(row[2], one.at)

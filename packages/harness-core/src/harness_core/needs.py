@@ -147,7 +147,6 @@ def files(root: Path) -> Files:
     found = own_changes.checkouts(root)
     if len(found) > ONE_PROJECT:
         return {}
-    # harness: allow-loop-io the few repositories of one project
     return {repo: _of_git(repo) for repo, _ in found} or {root: tuple(_walk(root))}
 
 
@@ -365,7 +364,6 @@ def _on_server(repo: Path, names: Iterable[str]) -> dict[str, Way]:
     other only the file is."""
     found = ""
     for file in sorted(filter(_SERVER.match, names), key=lambda one: (not re.search(r"test|\bci\b", one), one)):  # fmt: skip
-        # harness: allow-loop-io the files of the server, each small
         for line in _commands(_text(repo / file)):
             if not any(_TESTS.match(one.strip()) for one in re.split(r"&&|\|\||;", line)):  # fmt: skip
                 continue
@@ -438,7 +436,6 @@ def ways(root: Path, below: bool = False) -> Found:
             more += parts.more
             if parts.by and not found:
                 continue
-        # harness: allow-loop-io the few repositories of one project
         found = found if TESTED in found else _on_server(repo, names) | found
         if found:
             out[before] = found
@@ -523,7 +520,6 @@ def tests_of(root: Path, changed: Iterable[str]) -> str:
         if way := _package(repo, "", some).get(TESTED):
             found[before] = way
             continue
-        # harness: allow-loop-io the packages around what was changed, each once
         parts = _around(repo, some, mine)
         found |= {before + top: way for top, way in parts.items() if way}
         if None in parts.values():
@@ -596,7 +592,6 @@ def _used(root: Path) -> frozenset[str]:
             break
         if not _LISTS.search(name):
             continue
-        # harness: allow-loop-io the files that say what a project needs, each once
         if (text := _read(folder / name)) is None:
             return frozenset(_TOOLS)
         found.update(_SAID.findall(text))

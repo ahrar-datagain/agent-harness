@@ -28,25 +28,23 @@ from .manifest import DIGEST
 from .ownership import Destination, Identity, Pending, Receipt, identify
 
 SCHEMA = "agent-harness/skill-kept/1"
-# Below a placement's own folder of records: what is kept, and the list of it.
 AREA, LIST = "backups", "kept"
+"""In a placement's own folder of records: what is kept, and the list of it."""
 # On the agent's own volume, where the records are on another one.
 BESIDE = ".harness-"
 
-# move, take, repair   what put the release's skill in its place
-# prepared             a command stopped before it had placed this. No agent read it
-# unexpected           it came into the place in the moment before an exchange
 type Why = Literal["move", "take", "repair", "prepared", "unexpected"]
+"""prepared: left by a run that was stopped. unexpected: it came right before the exchange."""
 
 
 @dataclass(frozen=True)
 class Entry:
-    # Where it stood in the agent's folder, and where it is kept.
     path: Path
+    """Where it stood in the agent's folder, and where it is kept."""
     place: Path
     object: Identity
-    # What tells it from an equal object made later. None: the volume gives no such proof.
     proof: str | None
+    """Tells it from an equal object made later. None: this volume has no such proof."""
     why: Why
     at: str
     file: Path
@@ -94,7 +92,6 @@ def add(
     """Say that ``obj``, which is at ``at`` now, is kept in ``place``. ``place`` is on the volume that is asked for a proof."""
     folder = dest.private / LIST
     files.ensure_private_dir(folder)
-    # Named after the place, so whoever ends a run reads what is about it and nothing else.
     names = (folder / f"{place.name}-{number}.json" for number in itertools.count())
     file = next(name for name in names if not os.path.lexists(name))
     sync(dest.private)
@@ -108,7 +105,6 @@ def add(
         clock.utc_stamp(clock.read_ns(clock=timer)),
         file,
     )
-    # Every sign of a path and of a link's text is written, also one that is no text.
     text = json.dumps(entry.document(), indent=2, sort_keys=True)
     files.atomic_write(entry.file, (text + "\n").encode())
     return entry
@@ -174,8 +170,8 @@ def entries(private: Path, stage: str = "") -> tuple[list[Entry], list[Path]]:
     good: list[Entry] = []
     damaged: list[Path] = []
     for name in _listed(private / LIST):
-        # One with a dot is what a stopped write left beside the file it was for.
-        if name.startswith(".") or not name.startswith(stage):
+        half_written = name.startswith(".")
+        if half_written or not name.startswith(stage):
             continue
         file = private / LIST / name
         try:
@@ -199,31 +195,30 @@ class Begun:
     """An interrupted installation, by its record. Nothing in its place is anybody's to put back before it is ended."""
 
     skill: str
-    # The folder of its record, in the folder of all records it is one of.
     private: Path
-    # Where the skill was to stand. None: no entry says it, and it is in none of the homes that were asked about.
+    """The folder of its record."""
     path: Path | None
-    # What it has prepared or taken out, as long as that is there.
+    """Where it was to stand. None: no entry says it, and none of the homes asked about has it."""
     place: Path | None
-    # An entry of the list, which has the path in full.
+    """What it has prepared or taken out, as long as that is there."""
     file: Path | None
+    """An entry of the list. That has the path in full."""
 
 
 @dataclass
 class Kept:
     """All that is kept, asked of the list and of the places themselves."""
 
-    # What an entry names and what is really there.
     entries: list[Entry] = field(default_factory=list[Entry])
-    # Installations that no run has ended yet.
+    """Named in the list, and really there."""
     unfinished: list[Begun] = field(default_factory=list[Begun])
-    # Files of the list that cannot be read as an entry.
+    """Installations that no run has ended yet."""
     damaged: list[Path] = field(default_factory=list[Path])
-    # What lies in a place for kept objects and is named by no entry that fits,
-    # or came there though nobody had meant to put it aside.
+    """Files of the list that can't be read as an entry."""
     unresolved: list[Path] = field(default_factory=list[Path])
-    # Folders that could not be looked into, so that nobody can say what they hold.
+    """In a place for kept objects, but no entry fits it, or nobody meant to put it aside."""
     unread: list[Path] = field(default_factory=list[Path])
+    """Folders that can't be looked into, so nobody can say what they hold."""
 
     @property
     def clear(self) -> bool:
@@ -264,10 +259,10 @@ def look(state: Path, homes: Collection[Path], older: Collection[Path] = ()) -> 
     interrupted installation in it still holds is told apart, and a command
     ends it. No command ends one in an ``older`` folder of records, so what
     that holds is like everything else.
+    What was beside a home is found by the list, also if that home is gone.
     """
     result = Kept()
     known: dict[Path, list[Entry]] = {}
-    # Every folder with kept objects and the key of its placement.
     places: dict[Path, str] = {}
     busy: set[tuple[str, str]] = set()
     for records in (state, *older):
@@ -294,7 +289,6 @@ def look(state: Path, homes: Collection[Path], older: Collection[Path] = ()) -> 
                 result.unfinished.append(
                     _begun(private, record, record.pending, good, homes)
                 )
-    # An agent's folder can be gone by now, and what was beside it still there.
     beside = {place.parent for place in known if place.parent.name.startswith(BESIDE)}
     for parent in {home.parent for home in homes}:
         try:

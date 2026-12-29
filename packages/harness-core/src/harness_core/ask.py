@@ -52,10 +52,10 @@ _ENDS_ITSELF: Final = "import os,signal,sys; signal.alarm(int(sys.argv[1])); os.
 
 class Reply(NamedTuple):
     answer: dict[str, Any] | None
-    # Why there is no answer, in words of ours. Empty if there is one.
     why: str
-    # With what came from the provider's store.
+    """Why there is no answer, in words of ours. Empty if there is one."""
     tokens_in: int
+    """With what came from the provider's store."""
     tokens_out: int
     seconds: float
 
@@ -63,7 +63,8 @@ class Reply(NamedTuple):
 def ask(system: str, text: str, *, model: str = MODEL, effort: str = EFFORT, limit_s: float = LIMIT_S) -> Reply:  # fmt: skip
     """One answer, or why there is none. It never raises for what the other side does. Several threads may ask at once.
 
-    What somebody has said belongs into `text`: everybody on this machine can see `system` in the list of processes."""
+    What somebody has said belongs into `text`: everybody on this machine can see `system` in the list of processes. It runs in
+    an empty folder, so no project says anything to it."""
     config, began = paths.resolve(), time.monotonic()
 
     def none(why: str, tokens: tuple[int, int] = (0, 0)) -> Reply:
@@ -71,7 +72,6 @@ def ask(system: str, text: str, *, model: str = MODEL, effort: str = EFFORT, lim
 
     if not (program := shutil.which("claude", path=everywhere.search_path(config))):
         return none(NO_PROGRAM)
-    # An empty folder, so no project says anything to it.
     folder = config.state / "ask"
     config.ensure_state_dir(folder)
     argv = [

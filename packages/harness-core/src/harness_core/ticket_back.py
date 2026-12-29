@@ -223,7 +223,6 @@ def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, tex
     if rows:
         with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
             known = {row[0] for row in db.execute("SELECT id FROM kept_out WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}  # fmt: skip
-            # harness: allow-loop-io one row for each thread that works on this ticket, seldom more than two
             for row in rows:
                 if row.id not in known:
                     kept_messages._insert(db, row)  # pyright: ignore[reportPrivateUsage]
@@ -269,7 +268,6 @@ def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str,
             if there := [] if one["wanted"] and not one["text"] else [*who.get(one["key"], ())][-3:]:  # fmt: skip
                 one["sent"] = to(state, world, there, one, now)
             else:
-                # harness: allow-loop-io once for each word of a person
                 one["lead"] = to_lead(state, one, "Nobody works on it.", folder)
                 one["tried"] = now
         elif not one.get("lead") and one.get("sent"):
@@ -279,7 +277,6 @@ def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str,
                 one["over"] = True
             elif all(how in (kept_messages.BACK, kept_messages.CANNOT) for how, _ in stands) or now - one["at"] >= WAITS_S:  # fmt: skip
                 why = next((why for _, why in stands if why), "")
-                # harness: allow-loop-io once for each word that nobody could take
                 one["lead"] = to_lead(state, one, f"Whoever works on it hasn't got it{f': {why}' * bool(why)}.", folder)  # fmt: skip
         elif "lead" in one and not one["lead"] and now - one.get("tried", 0) >= WAITS_S:
             # Nobody led there when it came.

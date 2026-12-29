@@ -96,8 +96,9 @@ def decide(
     now: float,
     deadline: float = float("inf"),
 ) -> Row | None:
-    """The changed call and an explanation, or None to leave it alone."""
-    # The listener allows 14 seconds, including the final one-second placement write.
+    """The changed call and an explanation, or None to leave it alone. The listener allows 14 seconds, and the last one is for
+    writing down the place. A named call gets advice and never reserves. T3 needs the id of the project here as well, if every
+    machine declines or if this is a second try."""
     end = min(deadline, time.monotonic() + 14) - 1
     given: object = payload.get("tool_input")
     tool = str(payload.get("tool_name", ""))
@@ -154,12 +155,10 @@ def decide(
             if not here:
                 raise _Unknown("the caller's machine is unknown")
             all_ = neighbours_list.placement(db)
-            # A named call can get advice, but never makes a reservation.
             pending = reservations(db, now).values() if named else ()
             if not all_.offers.get(route if named else here):
                 raise _Unknown("the requested machine has no current offer")
             if auto and (project := destination.get("projectId")):
-                # T3 also needs the local id if every candidate declines or this is a retry.
                 local = _local_project(all_, here, project)
                 if local != project:
                     request["local"] = local
@@ -280,6 +279,7 @@ def _local_call(call: Row, row: Row) -> Row:
 
 
 def _answer(call: Row, row: Row, auto: bool) -> Row | None:
+    """Only the word for the way is taken out, so a second try here keeps every option of the caller."""
     if why := row.get("unknown"):
         return _unchanged(call, row, why)
     warning = row.get("warning", "")
@@ -289,7 +289,6 @@ def _answer(call: Row, row: Row, auto: bool) -> Row | None:
     if auto and not row.get("to"):
         return _context(_refusal(row["why"], row.get("until", 0.0)))
     if auto or row.get("copy"):
-        # Remove only the routing word. A local retry keeps every option the caller supplied.
         local = _local_call(call, row)
         if row["tool"] != DELEGATE and (base := row.get("copy")):
             local["workspaceStrategy"] = {
@@ -339,19 +338,18 @@ def _first(db: Any, key: str, thread: str, now: float) -> bool:
 
 
 def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> Row:
+    """Write down what was decided for a call. Only one decision counts, and another try may have made it meanwhile. A late
+    answer has changed nothing in the call. A start here counts in the next burst. Without a decision the id can be used again
+    once there is room, and with one a second try doesn't turn to this machine as long as its number is known."""
     with neighbours.writing(config.state, 1) as db:
         kept = migration_view.kept(db, "placed")
         was: list[Row] = kept.get("placed", [])
-        # A concurrent retry may have decided while we were away. Only one decision counts.
         if previous := _previous(was, row):
             return previous
-        # A late answer never changed the original call.
         late = time.monotonic() >= deadline
         if late:
             row.update(to="", change={}, line="", why="the call already went ahead")
         if row.get("unknown") and not late:
-            # This local start will still count during the next burst. Replays
-            # already returned above, before any reservation could be added.
             key = row.setdefault("reservation", places_trip.key(now))
             held = reservations(db, now)
             held[key] = {k: row[k] for k in ("at", "to", "thread", "tool", "asked")} | {
@@ -363,9 +361,7 @@ def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> 
             if held.pop(key, None):
                 neighbours_list.keep(db, now, reservations=held)
         if row.get("auto") and not row.get("to"):
-            # No decision. This id can be used again when capacity returns.
             return row
-        # An auto retry must not switch to local while its request id is still known.
         young: list[Row] = []
         for one in was:
             if now - one["at"] < KEPT_S:
@@ -439,9 +435,8 @@ def processor_counts(
     runs: Counter[str],
     pending: Collection[Row] = (),
 ) -> Counter[str]:
-    """Charge each live agent and promise to its host. Reader slots stay per login."""
-    # A report can arrive between the caller taking its clock and reading
-    # the list. Count that load without granting the login a new start.
+    """Charge each live agent and promise to its host. Reader slots stay per login. A report can arrive between the clock and
+    the list of the caller. Its load counts, and gives that login no new start."""
     counts = Counter(
         {
             m: n
@@ -519,8 +514,10 @@ def rank(
     nearby: bool = False,
     measured: float = 0.0,
 ) -> Rank:
-    # An eligible offer can still have a fresh CPU and account reading when
-    # its host sample has expired or its sender has not yet been upgraded.
+    """How well a machine fits. An offer can have fresh numbers of the CPU and the account when its sample has expired, or when
+    its sender is older. Use of the CPU and waiting for it are two things. The agents at work are in the measured use already,
+    so only promises and this start come on top, over all logins of the host. The share of free memory only ranks and admits
+    nobody. What is scarcest breaks close calls."""
     pressure = max(measured, load(said, count))
     state = rating["state"]
     over = pressure > BUSY
@@ -528,9 +525,6 @@ def rank(
     spare = said["memory"]
     cores = rating.get("cores") or said.get("cores")
     if state != "away" and cores:
-        # CPU use and processor wait measure different things. Running
-        # agents already contribute to measured use. Charge only promises
-        # and this start on top of it, across all logins of this host.
         starts = pending + 1
         cpu = max(
             (rating.get("cpu_pct") or 0) / 100 + PER_AGENT * starts / cores,
@@ -539,8 +533,6 @@ def rank(
         free = rating.get("memory_free_gb")
         if free is None:
             free = spare
-        # Compare equal shares of the available memory with the existing
-        # start floor. This is a ranking, never a new admission requirement.
         spare = free / starts if free >= 0 else free
         if spare >= 0:
             memory = neighbours_place.MEMORY_GB / spare if spare else float("inf")
@@ -550,8 +542,6 @@ def rank(
                 cpu * 100 >= rating["cpu_partly"] or spare < rating["memory_partly"]
             )
         pressure = max(pressure, cpu)
-    # The sampled limiting resource breaks close calls. Busy processors
-    # already include the burst, so a previous idle state cannot win.
     tightness = 0.0 if over or state == "away" else rating["tightness"]
     bias = NEAR * (1 - 1 / (1 + tightness))
     cost = pressure + bias + 0.5 * (amount >= TIGHT)
@@ -613,10 +603,12 @@ def _reserve(
     allow_full: bool = False,
     ratings: Mapping[str, Row] | None = None,
 ) -> _Choice:
-    """Serialize only recounting and claiming. No Git, T3, network or policy callbacks under the lock."""
+    """Serialize only recounting and claiming. No Git, T3, network or policy callbacks under the lock. Names and ratings are
+    worked out before the lock. That busy processors are allowed says nothing about memory or I/O, which may have run short
+    since the sender ranked. With no other machine left, one that turns out to be full on arrival gets the same answer as one
+    that was known to be full before."""
     runs = running(all_)
     readers = running(all_, readers=True) if reading else Counter[str]()
-    # Group aliases and evaluate settings once, outside the reservation lock.
     if ratings is None:
         ratings = machine_table.by_destination(all_.offers, now)
     runs = processor_counts(all_, now, ratings, runs)
@@ -665,8 +657,6 @@ def _reserve(
                     raise places_trip.Busy(pressure)
                 if not allow_busy:
                     continue
-            # Permission to use busy processors says nothing about a new
-            # memory or I/O constraint since the sender ranked the hosts.
             if (
                 confirming
                 and not (reading or allow_full)
@@ -694,9 +684,6 @@ def _reserve(
         if not offers:
             raise Stays("no processor or reader place is free for this model")
         best = min(offers, key=lambda row: row[0])[1]
-        # With no eligible alternative, learning of a full host on arrival
-        # must give the same answer as knowing it before the trip. The
-        # receiver still checks every hard limit, including busy permission.
         if not confirming and not reading and len(offers) == 1:
             best = best._replace(allow_full=True)
         if (
@@ -757,7 +744,8 @@ def admit(
     allow_busy: bool = False,
     allow_full: bool = False,
 ) -> None:
-    """The receiving machine has the final say, including its own concurrent starts."""
+    """The receiving machine has the final say, including its own concurrent starts. A fallback needs the least free space too.
+    A newer sample can take an offer back, and never loosens its limits."""
     if not reservation or len(reservation) > 80:
         raise Stays("it needs a placement reservation")
     with neighbours.opened(config.state) as db:
@@ -788,8 +776,6 @@ def admit(
             "host": sample,
         }
     )
-    # A selected fallback still needs the minimum free space. A newer
-    # sample can invalidate an offer, never relax its hard limits.
     sample = machine_table.fields(said.get("host"))
     at = machine_table.reading_time(sample.get("at"), now)
     if at and now - at < machine_sample.STALE:
@@ -932,7 +918,8 @@ def reader(
     now: float,
     project: str = "",
 ) -> Place:
-    """A fresh, independent review. This is for actual dispatch, never a preview."""
+    """A fresh, independent review. This is for actual dispatch, never a preview. The writer here can hand in before the first
+    offer after an update."""
     from harness_core import consult, limits_read, receipts, roster_advice
 
     blocked = set(map(consult.normalize_provider, wrote))
@@ -963,7 +950,6 @@ def reader(
             return Place(why="the repository does not identify one project here")
         wanted = set(local[0]["repos"])
         if not home.get("fresh"):
-            # The local writer can hand in before the first post-upgrade offer.
             snapshot = Catalog()
             ready = snapshot.ready()
             all_.offers[here] = {
@@ -1114,6 +1100,10 @@ def _place(
     request: Row,
     pending: Collection[Row] = (),
 ) -> Row:
+    """Find the machine for a new thread and begin there. A named place goes by the id of the project over there, and not by
+    ours. A start here needs the same base and the same warning as a trip, and takes a place also if the processors are busy. A
+    small lead counts only between two of the same kind. A busy machine is asked again only if all others have no room. The
+    newest limits here may say something else than the last offer."""
     call, strategy, route, worktree, parent, here, now, end = order
     rules = places_files.rules(config)
     own, model = threads.about(thread)
@@ -1147,7 +1137,6 @@ def _place(
                 "waits": f'{all_.machines[route][0]} has {why}. Check its limits or use environmentId "auto" with a machine that has room.'
             }
     if named and wanted != own:
-        # Explicit destinations use the project id over there, not the local id.
         remote = next(
             (p for p in all_.offers[route]["projects"] if p["id"] == wanted), None
         )
@@ -1179,7 +1168,6 @@ def _place(
     if parent and (repos.keys() != ids or len(ids) != len(mine["repos"])):
         raise _Unknown("the repositories of the parent are unclear")
     if worktree and not parent and not named:
-        # A local fallback or a retry needs the same base and warning as a trip to another machine.
         request.update(
             neighbours_place.cached_start(config, repos.values(), strategy, now)
         )
@@ -1203,10 +1191,10 @@ def _place(
         return load(all_.offers[k], runs[k], helper_at=now if parent else None)
 
     def cannot(id_: str) -> str:
-        """Project and account checks cost no reservation. A named route remains advice only."""
+        """Project and account checks cost no reservation. A named route remains advice only. The id and the folder here are
+        known also for a project without Git."""
         said = all_.offers.get(id_, {})
         if id_ == here:
-            # The local id and folder are known even for a T3 project without Git.
             if why := neighbours_place.resources(all_, here, now):
                 return why
             if why := limit(said):
@@ -1265,8 +1253,6 @@ def _place(
         best, chosen = advice(better), advice(route)
         if best >= chosen or best.away or best.full:
             return {}
-        # Apply the margin within the same effective tier. In particular
-        # the minute's old state no longer separates two busy choices.
         if best[:-2] == chosen[:-2] and best.load > chosen.load - NEAR:
             return {}
 
@@ -1316,8 +1302,6 @@ def _place(
             request=request,
             helper=bool(parent),
             ratings=ratings,
-            # For an implicit worktree a busy peer was already excluded. The
-            # local start still occupies a place even when its processors are busy.
             allow_busy=True,
         )
         best = choice.machine
@@ -1332,7 +1316,6 @@ def _place(
             else ""
         )
         if best == here:
-            # The newest local cache may already contradict the last offer.
             latest = _local_limits(config)
             if used(latest, instance, name, now) is None:
                 raise _Unknown(
@@ -1400,8 +1383,6 @@ def _place(
             line = screen.line(line, HINT - len(omitted)) + omitted
             return {"to": best, "why": "", "change": change, "line": warning + line}
         except places_trip.Busy as busy:
-            # Re-rank once with the receiver's current count. Only try a busy peer
-            # again if every other eligible destination has run out of processor room.
             if auto and not over and busy.load > BUSY:
                 measured[best] = busy.load
                 continue
@@ -1446,6 +1427,7 @@ def _send(
     allow_busy: bool,
     allow_full: bool,
 ) -> tuple[Row, places_files.Parcel]:
+    """T3 owns the task of a helper, its place in the Lineage and its end, so that goes on with the tool that was called."""
     call, strategy, _, worktree, parent, here, now, end = order
     its = set(project["repos"])
     parcel = prepared.for_peer(repo for k, repo in repos.items() if k not in its)
@@ -1482,7 +1464,6 @@ def _send(
     destination = {"environmentId": best, "projectId": project["id"]}
     change: Row
     if parent:
-        # T3 owns the task, its Lineage entry and its completion on the parent. Keep the original tool.
         change = {"target": strategy | destination}
     else:
         begin = (
@@ -1555,7 +1536,9 @@ def _starts(repos: Mapping[str, Path], strategy: Row, end: float) -> dict[str, s
 
 
 def _commit(repo: Path, ref: str, origin: bool) -> str:
-    """The commit that T3 would begin from here. With `origin` it is the newest one of the server, if that has this branch."""
+    """The commit that T3 would begin from here. With `origin` it is the newest one of the server, if that has this branch. An
+    old copy has to do without a network, and `cached_start` says how old it is. Without this branch T3 begins from what is
+    checked out there."""
     branch = ref.removeprefix("refs/heads/").removeprefix("origin/")
     tried = [ref] if ref else []
     if origin:
@@ -1563,12 +1546,10 @@ def _commit(repo: Path, ref: str, origin: bool) -> str:
         if branch:
             tip, cached = neighbours_place.origin_tip(repo, branch)
             if cached:
-                # Even an old copy must work offline. cached_start puts its age in the answer.
                 return tip
             if tip:
                 _fetch(repo, branch)
         tried = [far, *tried]
-    # T3 begins in a repository without this branch from what is checked out there.
     for one in (*tried, "HEAD"):
         if said := places_trip.resolve_ref(repo, one):
             return said

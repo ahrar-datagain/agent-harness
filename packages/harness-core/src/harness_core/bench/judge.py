@@ -80,7 +80,6 @@ def _of_labels(state: Path) -> tuple[str, list[tuple[str, str]], str]:
         ids = [
             str(row[0])
             for kind, many in (("A", 16), ("B", 8), ("C", 16))
-            # harness: allow-loop-io three kinds, whatever there is of each
             for row in db.execute(
                 "SELECT id FROM moments WHERE kind = ? ORDER BY random() LIMIT ?",
                 (kind, many),

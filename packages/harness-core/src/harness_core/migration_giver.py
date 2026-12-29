@@ -288,7 +288,6 @@ def close(
     found: Row = {"ok": True, "updated": 0}
     try:
         for main in mains(config, ws, only):
-            # harness: allow-loop-io one question for each repository with migrations
             said = _ask(config, main, "close", actor, **more)
             found = said | {"updated": found["updated"] + said["updated"]}
             if not said["ok"]:
@@ -305,7 +304,6 @@ def refresh(config: paths.HarnessPaths, repos: Iterable[Path]) -> str:
         try:
             if isinstance(why, Unreached):
                 raise why
-            # harness: allow-loop-io one question for each repository with migrations
             _ask(config, main, "list", limit=LOOK_S)
         except NoNumber as no:
             why = no
@@ -379,7 +377,6 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     slots, git = copy["slots"], parity.store(main)
     for name in own.keys() | copy["numbers"].keys():
         numbers = {*own.get(name, ()), *copy["numbers"].get(name, ())}
-        # harness: allow-loop-io a repository has one folder of migrations, or a few
         locks.remember_numbers(config, main, name, numbers)
     locks.bring_back(config, ws, main, key, slots)
     m: Row = {}

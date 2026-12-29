@@ -24,8 +24,8 @@ from typing import TypedDict
 
 RECORD_SIZE = 4096
 SETTLE_S = 10.0
-# The input from the caller. A step gets another one in its place, and looks at this one before it begins.
 LINE = os.dup(0) if __name__ == "__main__" else -1
+"""The caller's input. A step gets another one in its place, and looks at this one before it begins."""
 
 
 class Step(TypedDict):
@@ -80,15 +80,15 @@ class Steps:
     """
 
     def __init__(self) -> None:
+        """The files of the group are opened once: if somebody puts another group in its place, they fail and no further step
+        begins. `settled` is tried before anything begins, because where it can't be done no run can be held."""
         with open("/proc/self/cgroup", encoding="utf-8") as stream:
             self.group = "/sys/fs/cgroup" + stream.read().strip().rpartition("::")[2]
         self.count = 0
         os.mkdir(f"{self.group}/work")
-        # Opened once. If somebody puts another group in its place, these fail, and no further step begins.
         self.kill = os.open(f"{self.group}/work/cgroup.kill", os.O_WRONLY)
         self.events = os.open(f"{self.group}/work/cgroup.events", os.O_RDONLY)
         self.beside = os.open(f"{self.group}/cgroup.procs", os.O_RDONLY)
-        # Tried once before anything begins. Where it cannot be done, no run can be held.
         if not self.settled():
             raise OSError
 
@@ -104,7 +104,8 @@ class Steps:
         return enter
 
     def usage(self) -> dict[str, int]:
-        """CPU time of the command and all its children. Size memory for the whole service, including setup."""
+        """CPU time of the command and all its children. Size memory for the whole service, including setup. What this kernel
+        doesn't count is left out and never 0, as `memory.peak` on an older one."""
         used: dict[str, int] = {}
         try:
             with open(f"{self.group}/work/step-{self.count}/cpu.stat") as stream:
@@ -112,12 +113,12 @@ class Steps:
                     dict(line.split() for line in stream)["usage_usec"]
                 )
         except OSError, ValueError, KeyError:
-            pass  # Missing counters are reported as null, never zero.
+            pass
         try:
             with open(f"{self.group}/memory.peak") as stream:
                 used["peak_bytes"] = int(stream.read())
         except OSError, ValueError:
-            pass  # Older kernels have no memory.peak.
+            pass
         return used
 
     def empty(self) -> bool:
@@ -158,8 +159,8 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
         return "timed_out" if time.monotonic() >= until else ""
 
     def enter() -> None:
+        """The only look at the caller, in the process that is about to become the step. An earlier one proves less."""
         move()
-        # The only look at the caller, in the process that is about to become the step. An earlier one proves less.
         if too_late():
             raise InterruptedError
 
@@ -190,11 +191,13 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
 
 
 def main() -> int:
+    """The record takes its space first, so that a full disk is noticed when nothing has begun. The job is a sign of life too,
+    because the first of the others may have come along with it. A step that counts keeps the limit of the command itself and
+    can say so, and `SETTLE_S` is the stop behind that."""
     folder = sys.argv[1]
     kept = os.open(
         f"{folder}/result.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600
     )  # fmt: skip
-    # A full disk is noticed now, when nothing has begun, and not when there is an end to record.
     os.write(kept, b" " * RECORD_SIZE)
     os.fsync(kept)
     ran = 0.0
@@ -227,13 +230,11 @@ def main() -> int:
     job = read_job()
     if job is None:
         return 0
-    # The job is a sign of life too, and the first of the others may have come along with it.
     notify(b"WATCHDOG=1")
     began, spent = time.monotonic(), 0.0
     os.umask(job["umask"])
     for step in job["before"]:
         since = time.monotonic()
-        # One that counts keeps the limit of the command itself, and can say so. This is the stop behind it.
         most = since + job["limit"] + SETTLE_S if step["counts"] else began + spent + job["before_s"]  # fmt: skip
         how, code, _ = watch(step, steps, most)
         if how == "cancelled":

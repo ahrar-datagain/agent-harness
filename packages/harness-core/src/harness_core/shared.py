@@ -573,7 +573,6 @@ def copied_lines(
             continue
         prefix = os.fsencode(f"{url}\0{ref}\0")
         with suppress(FileNotFoundError, NotADirectoryError):
-            # harness: allow-loop-io only the published lines with an existing name, never all branches
             fd = os.open(
                 store / "logs" / ref, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             )
@@ -661,7 +660,6 @@ def index(config: paths.HarnessPaths, wanted: set[str]) -> dict[str, list[Path]]
     for store, main in here.items():
         if not ids[store]:
             with suppress(HarnessError, OSError):
-                # harness: allow-loop-io once for each repository that is new, or for all if one is missing
                 ids[store] = own_changes.identity(main)
         found.setdefault(ids[store], []).append(main)
     now = {_made(store): ids[store] for store in here}

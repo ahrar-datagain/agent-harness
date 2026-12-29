@@ -168,12 +168,12 @@ class _File(NamedTuple):
 
 
 def _parse(path: str, text: str) -> _File:
-    """Only what follows from the path and the text. All numbers in the store belong to this question alone."""
+    """Only what follows from the path and the text. All numbers in the store belong to this question alone. A name can stand
+    for itself, for what it was called before `as`, and for the file that it comes from."""
     places: list[_Place] = []
     lines = text.split("\n")
     python = path.endswith((".py", ".pyi"))
     some = reach.brings(path, text)
-    # What each name can stand for: itself, what it was called before `as`, and the file that it comes from.
     stands: dict[str, set[str]] = {name: {name} for name, _ in some}
     for name, of in some:
         stands[name].add(of)
@@ -203,8 +203,8 @@ def _parse(path: str, text: str) -> _File:
     return _File(len(lines), _says(text), some, tuple(places), alone)
 
 
-# The rows of a 238 kB file with 1,300 functions took 2.8 MB here. More than fits is still read, just not retained.
 _KEEP_BYTES: Final = 4 * 1024 * 1024
+"""Rows of a 238 kB file took 2.8 MB. What needs more than this is still read, but not kept."""
 
 
 def _bytes(value: object) -> int:
@@ -234,6 +234,7 @@ def _take(
     files: Iterable[tuple[str, str, str]],
     checkout: tuple[Path, Path, str, str] | None,
 ) -> int:
+    """What belongs to no place stands under the number of its file, with a minus."""
     last = "SELECT (SELECT coalesce(max(id), 0) FROM files), (SELECT coalesce(max(id), 0) FROM places)"
     file, place = db.execute(last).fetchone()
     rows: list[tuple[int, int, str, int, int, str]] = []
@@ -269,7 +270,6 @@ def _take(
             weak += [(place, n) for n in one.weak]
             does += [(place, fact.what, fact.name, fact.more) for fact in one.facts]
             words.append((place, apart(one.name), said_path, one.said, one.words))
-        # What belongs to no place stands under the number of its file, with a minus.
         does += [(-file, fact.what, fact.name, fact.more) for fact in parsed.alone]
     if checkout:
         _previous.checkout, _previous.parsed = checkout, keep
@@ -346,14 +346,14 @@ name. Tried against Python's own parser: docs/where.md."""
 
 
 def between_files(db: sqlite3.Connection) -> dict[tuple[str, str], float]:
-    """How much each file uses each other one, by what is sure."""
+    """How much each file uses each other one, by what is sure. What a file defines itself is looked at first: that leaves a
+    sixth of the pairs."""
     (places,) = db.execute("SELECT count(*) FROM places").fetchone()
 
     def worth(used: int) -> float:
         return weight(places, used)
 
     db.create_function("weight", 1, worth, deterministic=True)
-    # What a file defines itself is looked at first: that leaves a sixth of the pairs.
     rows = db.execute(
         "WITH away AS MATERIALIZED (SELECT a.id AS place, n.id AS name FROM names n JOIN uses u ON u.name = n.id JOIN places a ON a.id = u.place"
         " WHERE n.defined BETWEEN 1 AND 40 AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file))"
