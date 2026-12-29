@@ -142,7 +142,7 @@ def pretend(home: Path, real: Path = HOME) -> Path:
     shop = home / "Documents/shop"
     shop.mkdir(parents=True)
     (shop / "prices.py").write_text("def price(n: int) -> int:\n    return n * 3\n")
-    (shop / ".harness.toml").write_text('[live]\nput = "true"\nseen = "git rev-parse HEAD"\nback = "true"\n')  # fmt: skip
+    (shop / ".harness.toml").write_text('[live]\nput = "true $COMMIT"\nseen = "git rev-parse HEAD"\nback = "true"\n')  # fmt: skip
     program = data(home) / "runtime/program"
     program.mkdir(parents=True)
     (program / "release.json").write_text(json.dumps({"installed_revision": NOWHERE, "previous_revision": ""}))  # fmt: skip

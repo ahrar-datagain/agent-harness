@@ -271,6 +271,8 @@ def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subproc
             mark.touch(0o600)
             (folder / "why").unlink(missing_ok=True)
             return migration_view.away("from harness_core.where import make; make(*sys.argv[2:])", str(repo), str(folder), commit, idle=idle)  # fmt: skip
+    except OSError as exc:
+        raise NoAnswer("where_not_made", why=str(exc.strerror)) from None
     except HarnessError as exc:
         if exc.code == "state_lock_busy":
             return None

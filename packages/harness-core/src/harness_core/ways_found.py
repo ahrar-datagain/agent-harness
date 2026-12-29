@@ -46,7 +46,7 @@ WAY, STEP = 45, 34
 _READ: Final = 0.3
 """If the screens are known to ask for more of the addresses than this share, the others are asked by nobody there."""
 _SAME: Final = 1 / 3
-"""A way of which more than this share of the doors is another one is told anew."""
+"""Ask again about a group without a story when more than this share of its doors has changed."""
 _SYSTEM: Final = """You tell the person who owns a program what happens in it. They don't read code. A program has found doors, where somebody or something comes in, and grouped them by the data they share. For each door you get its label from the code, the tables or files it reads, makes, changes or removes, and the screens that ask for it.
 For each group find the one story in it that somebody really goes through from beginning to end, such as: publish a page, share it, somebody opens it, comments, a new version, it goes live. Choose its three to eight doors and put them in the order in which they happen: before each door ask what has to be done already so that it can work, and take that in if it is there (a page is published before a visitor fills it in). "No screen asks for it" means that nobody gets there by hand: take such a door only if visitors, another program or a clock use it, and never a story of nothing but such doors. Doors that one screen asks for mostly belong together. Leave out settings, lists, clean-up, repairs of what went wrong, and doors that only do the same again in another place. To make, change, look at and remove one kind of thing is no story either (a filter, a key, a template). If a group has none, answer "none" for it: five true ways are better than ten that hold everything. Two groups never tell the same story.
 Give each story a name of two to six plain words, at most 45 letters, that says from where to where it goes or what is achieved, for the people who use the program (no table names, no technical words), and one sentence of at most twenty words that says what happens. Give each chosen door a name of two to five plain words, at most 30 letters, that begins with a verb. Say nothing that the labels don't show. What had a name before keeps it as long as it fits: people know it.
@@ -113,13 +113,28 @@ class Told(NamedTuple):
     """The doors it was chosen from."""
 
 
-def _again(way: Way, old: Sequence[Row]) -> Row | None:
-    """What was told of this way before, if it still holds: hardly any of the doors is another one, and all that were chosen are there."""
-    pool = {deed.doors[0].key for deed in way.maybe}
-    near = max(old, key=lambda row: len(pool & {*row["pool"]}), default=None)
-    if near is None or len(pool & {*near["pool"]}) / len(pool | {*near["pool"]}) < 1 - _SAME or not pool.issuperset(near["keys"]):  # fmt: skip
-        return None
-    return near
+def _again(ways: Sequence[Way], old: Sequence[Row]) -> list[Row | None]:
+    """A group can borrow doors from its neighbours. Match all groups together so the closest one gets the story.
+    A group without a story must still have much the same doors."""
+    pools = [{deed.doors[0].key for deed in way.maybe} for way in ways]
+    pairs: list[tuple[bool, int, int, int]] = []
+    for i, row in enumerate(old):
+        before = set(row["pool"])
+        for n, pool in enumerate(pools):
+            if row["keys"]:
+                if not pool.issuperset(row["keys"]):
+                    continue
+            elif len(pool ^ before) > _SAME * len(pool | before):
+                continue
+            pairs.append((not row["keys"], -len(pool & before), n, i))
+
+    kept: list[Row | None] = [None] * len(ways)
+    used: set[int] = set()
+    for _, _, n, i in sorted(pairs):
+        if kept[n] is None and i not in used:
+            kept[n] = old[i]
+            used.add(i)
+    return kept
 
 
 def _line(n: int, deed: Deed, was: str, asked: Mapping[str, Sequence[str]]) -> str:
@@ -234,9 +249,8 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
                 row[field] = [split.get(key, key) for key in row[field]]
     told: dict[int, Told | None] = {}
     ids: dict[int, str] = {}
-    for n, way in enumerate(found):
-        if near := _again(way, old):
-            old.remove(near)
+    for n, near in enumerate(_again(found, old)):
+        if near:
             ids[n] = near["id"]
             told[n] = Told(near["name"], near["says"], near["keys"], names, near["pool"]) if near["keys"] else None  # fmt: skip
     new = [(n, way) for n, way in enumerate(found) if n not in told]
@@ -245,18 +259,6 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         more, named = _tell(project, new, names, [one.name for one in told.values() if one], _asked(all_, links))  # fmt: skip
         told |= more
     calls = {(link.a, link.b) for link in links if link.by != where_steps.INSIDE}
-    previous = {tuple(row["keys"]): row for row in old if row["keys"]}
-    for n, choice in told.items():
-        if not choice:
-            continue
-        way = found[n]
-        deed_of = {deed.doors[0].key: deed for deed in way.maybe}
-        ordered = where_ways.in_order([deed_of[key] for key in choice.keys], way.at, calls, told=True)  # fmt: skip
-        found[n] = way._replace(deeds=ordered)
-        sequence = tuple(deed.doors[0].key for deed in ordered)
-        if n not in ids and (same := previous.pop(sequence, None)):
-            ids[n] = same["id"]
-            told[n] = choice._replace(name=same["name"], says=same["says"])
     ways: list[tuple[Way, Row]] = []
     none: list[Row] = []
     steps: dict[str, Row] = {}
@@ -268,6 +270,9 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         if n in told and its is None:
             none.append({"id": "", "name": "", "says": "", "keys": [], "pool": pool, "told": True})  # fmt: skip
             continue
+        if its:
+            deed_of = {deed.doors[0].key: deed for deed in way.maybe}
+            way = way._replace(deeds=where_ways.in_order([deed_of[key] for key in its.keys], way.at, calls, told=True))  # fmt: skip
         name = its.name if its else screen.line(where_map.apart(way.data[0]).capitalize(), WAY)  # fmt: skip
         slug = ids.get(n) or _free(_slug(name, 40), taken)
         taken.add(slug)

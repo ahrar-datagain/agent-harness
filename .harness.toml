@@ -28,7 +28,7 @@ line = "gemini-neon"
 effort = "xhigh"
 
 [ways]
-# What agents do with the harness most, by their recorded commands, and once for an empty home. More: docs/ways.md.
+# What agents do with the harness most, by their recorded commands, once for an empty home, and once more with what they read broken. More: docs/ways.md.
 build = "uv sync -q --frozen --no-dev"
 told = ".venv/bin/python ways/told.py"
 desk = ".venv/bin/python ways/desk.py"
@@ -40,6 +40,7 @@ uncommitted = ".venv/bin/python ways/uncommitted.py"
 install = ".venv/bin/python ways/install.py"
 commands = ".venv/bin/python ways/commands.py"
 strange = ".venv/bin/python ways/strange.py"
+unread = ".venv/bin/python ways/unread.py"
 
 [ways.room]
 cores = 3
