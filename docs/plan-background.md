@@ -685,6 +685,10 @@ Name who owns each pending action and check its result before retrying.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **29 Dec, 05:10.** The long plan had been cut to a page. A join brought the whole of it back without a clash, because that file is joined with `merge=union`: both sides stay, also what one of them had taken out.
+  Follows: only a file to which everybody just adds lines gets that, and a landing takes such a join for a clash if anything came back.
+- **29 Dec, 05:00.** A rule that lands what has a yes was tried on that day's real hand-ins before it was written: 44 with a yes lay there from two days, 33 of them clashed, and 19 carried commits that a reader had refused or
+  nobody had read. Follows: try a rule on what lies there now, and say from when on it counts.
 - **28 Dec, 21:15.** One idle reading sent twenty starts to eight cores while sixty-four cores got none.
   Recalculate processor demand and free memory per promised start on each choice, including other logins on the host.
 - **28 Dec.** A [context refresh](compact.md) leaves ownership unchanged. Use `harness compact files` to recover the file list. The proposed public handoff aid is still in review.
