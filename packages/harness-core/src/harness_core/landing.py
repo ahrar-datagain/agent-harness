@@ -150,6 +150,7 @@ class Lands:
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
         self.out, self.checked = dict[str, Join](), set[str]()
         self.replaced = set[str]()
+        self.earlier = set[str]()
 
     def keeps(self, **new: object) -> None:
         self.kept |= new
@@ -166,6 +167,7 @@ class Lands:
         for tip, one in zip(who_has.commits_of(self.root, [x.tip for x in lines]), lines, strict=True):
             found.setdefault(tip, []).append(one)
         found.pop("", None)
+        latest = set(found)
         open_ = parity.outside(self.root, found, [line]) if found else {}
         there = [x for tip in found.keys() - open_ - self.out.keys() for x in found[tip]]
         desk.landed(self.state, [x for x in there if approved(world, x.tip)], world.at)
@@ -189,6 +191,7 @@ class Lands:
             elif old.tip in seen and not world.dealt(earlier):
                 found.setdefault(old.tip, []).append(earlier)
         prior = {x.unit: self.out[x.tip] for x in (*its.reads.readings, *(x for x in world.lines if x.ready)) if x.tip in self.out}
+        self.earlier = found.keys() - latest
         return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].unit)) for tip, lines in found.items() if tip in open_ or tip in self.out]
 
     def held(self, its: Said, one: Piece) -> str:
@@ -310,7 +313,7 @@ class Lands:
         held = [x for x in found if x.why] + clashes
         for one in held:
             self._returns(one)
-        waits = [f"{x.name}: {x.why}." for x in held] + [f"{x.name}: it was red." for x in red]
+        waits = [f"{x.name}: {x.why}." for x in held if x.tip not in self.replaced] + [f"{x.name}: it was red." for x in red]
         if self.blocked and picked and not self.blocked.difference(refusals(self.state, self.root, new, its, self.blocked, self.kept["watch"])):
             self.keeps(waits=[f"{x.name} waits for the refused piece to come off the main line." for x in picked] + waits)
             return False
@@ -519,6 +522,10 @@ class Lands:
         return next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")
 
     def _returns(self, one: Piece) -> None:
+        if one.tip in self.earlier and one.kind in (_CLASH, _RED):
+            self.replaced.add(one.tip)
+            self.keeps(replaced=sorted(self.replaced))
+            return
         back = cast(Row, self.kept["back"])
         if one.kind and (one.kind == _RED or back.get(one.tip, ["", ""])[1] != one.kind):
             what, last = _DOES[one.kind], one.lines[-1]

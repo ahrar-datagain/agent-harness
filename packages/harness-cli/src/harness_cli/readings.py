@@ -79,8 +79,8 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
     if not commits:
         raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")
     words_, missing = who_read.known(state, now)
-    answered = readings.known(state, desk.world(state, mine[0]), now).answered()
-    found = who_read.answers(state, repo, commits, below, words_, now, answered=answered)
+    reads = readings.known(state, desk.world(state, mine[0]), now, commits)
+    found = who_read.answers(state, repo, commits, below, who_read.with_verdicts(words_, reads), now, answered=reads.answered())
     here = neighbours.name_here(state) or "this machine"
 
     def told(w: who_read.Word) -> Row:
