@@ -87,7 +87,6 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - [One screen for the whole project](docs/graph.md)
 - [This week against the week before](docs/numbers.md)
 - Who reads what is ready, how the verdict comes back, and known faults: [docs/readings.md](docs/readings.md)
-- Who reads the end of a turn in the person's place, and what an agent hears then: [docs/reader.md](docs/reader.md)
 - What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)
 - How finished work goes live by itself, and back if it is worse: [docs/live.md](docs/live.md)
 - How our own Colophon goes live after a merge, and what waits for a person there: [docs/colophon-live.md](docs/colophon-live.md)

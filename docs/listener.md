@@ -18,7 +18,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
 | T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
-| All | `Stop`, also Claude `StopFailure` | Tell the other machines at once that the turn is over. In a thread in which a person has written, [read the end in their place](reader.md). |
+| All | `Stop`, also Claude `StopFailure` | Start pending checks and tell the other machines that the turn is over. |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
@@ -226,9 +226,6 @@ New events need a deadline in `listener.LIMITS` (HTTP) or `ASKS` (Bash). List re
 A normal step waits up to 12 ms and a prompt up to 20 ms. If the desk is still looking up the captains at that point, the prompt
 allows up to 100 ms in total so the lead can forward the request immediately. Late text follows at the same agent's next step. Whether somebody else has the edited file open is
 asked right after the clock: that takes up to 10 ms, and the messages 30. Stuck workers are replaced after ten seconds.
-Claude's `Stop` waits until a part has said that it needs more time (`Ask.holds`) or that nobody has to wait (`Ask.ready`), mostly a few
-milliseconds and at most 0.25 seconds. Five of them can be held for up to 20 seconds each. Others go on. Their waiting is counted apart,
-as `Stop read`. What such a part says together with `go_on` makes Claude go on instead of ending its turn.
 Only a ready answer waiting for Git gets extra time. All its scans share 160 ms, with up to 30 ms
 more to verify the files. If Git is still busy, findings carry their check time and a clean reply waits.
 

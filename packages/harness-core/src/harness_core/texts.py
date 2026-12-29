@@ -46,7 +46,6 @@ TEXTS: Final[dict[str, Text]] = {
     "what came back": Text("notices", "", "What was handed out goes on in the same step", never=WORDS + "a result"),
     "message kept": Text("kept", "", "Nobody believes that a message has arrived which hasn't", never=WORDS + "a message"),
     "message queued": Text("sent", "", "Nobody asks after a message that waits, or sends it again", r"t3_queue|t3_thread_read", less=True),
-    "reader": Text("reader", "", "The agent goes on where it would have stopped too early", never=WORDS + "it stands in for the person's answer"),
     "left running": Text("leftovers", "", "Nobody waits for a program that was stopped", never=WORDS + "a program that was stopped"),
     "same file": Text("same file", "", "Two don't write over each other", never=GRAVE + "somebody's unsaved work"),
     "written by a program": Text("rules", "", "A change goes where it stays", never=GRAVE + "a change that is lost with the next writing"),
