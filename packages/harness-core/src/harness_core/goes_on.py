@@ -409,7 +409,8 @@ def stays(title: str) -> str:
 
 
 _NOTICE: Final = f"""
-    SELECT k.value, x.run_id, r.completed_at, x.requested_at, r.run_id, {_json("r", "providerInstanceId")}
+    SELECT k.value, x.run_id, r.completed_at, x.requested_at, r.run_id, {_json("r", "providerInstanceId")},
+           CASE WHEN r.ordinal = 1 THEN json_array((SELECT t.project_id FROM {_THREADS} t WHERE t.thread_id = k.value), r.requested_at) END
       FROM json_each(?) k CROSS JOIN {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx ON x.thread_id = k.value AND x.ordinal = (
           SELECT max(y.ordinal) FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx WHERE y.thread_id = k.value)
       CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value AND r.ordinal = x.ordinal - 1
@@ -444,14 +445,23 @@ def masked(names: Collection[str], now: float, kept: Collection[sqlite3.Row] | N
     rows = _rows(paths.resolve().state) if kept is None else kept
     wanted = set(names)
     verified = {row["run"]: row for row in rows if row["thread"] in wanted and _verified(row)}
-    since = datetime.fromtimestamp(now - SOON_S, UTC).isoformat() if required(now) else None
+    only = required(now)
+    research = not only and not recorded and any(name.startswith("mcp:launch:") for name in names) and research_return.accepted(paths.resolve().state, now)
+    since = datetime.fromtimestamp(now - SOON_S, UTC).isoformat() if only or research else None
     if since is None and not verified:
         return {}
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         matches = db.execute(_NOTICE, (json.dumps([*names]), since, json.dumps([*verified]))).fetchall()
     result: dict[str, str] = {}
     recorded_runs = {row["run"]: row["thread"] for row in rows} if recorded else {}
-    for name, notice, at, when, run, by in matches:
+    fresh: set[str] = set()
+    if research:
+        failed = {run: (name, first) for name, _, _, _, run, _, first in matches if first and name.startswith("mcp:launch:") and run not in verified}
+        orders, uncertain = research_return.returns(paths.resolve().state, failed, rows, now)
+        fresh = orders.keys() - uncertain
+    for name, notice, at, when, run, by, _ in matches:
+        if not only and run not in verified and run not in fresh:
+            continue
         if recorded and recorded_runs.get(run) != name:
             continue
         ended, requested = _seconds(at), _seconds(when)
@@ -479,6 +489,9 @@ def stops(names: Collection[str], ours: Collection[str] = (), *, starting: bool 
         rows = db.execute(_STOPS, (json.dumps([(name, hidden.get(name, "")) for name in names]),)).fetchall()
     failed = {run: (name, first) for name, _, _, run, status, *_, first in rows if first and status == "failed" and name.startswith("mcp:launch:")}
     returns, uncertain = research_return.returns(paths.resolve().state, failed, kept or (), time.time())
+    if hidden and not only:
+        confirmed = {row["run"] for row in kept or () if _verified(row)}
+        uncertain.update(run for run, (name, _) in failed.items() if name in hidden and run not in returns and run not in confirmed)
     interrupted = [name for name, _, _, run, status, *_, asked, _, _ in rows if status == "interrupted" and run in ours and asked]
     automatic = {one.id for one in threads.put_to_rest(interrupted) if one.state == "interrupted" and not one.moving}
     found: dict[str, Stop] = {}
