@@ -958,8 +958,17 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         action="store_true",
         help="Delete the comments that arch.comment names, then auto-format only the target files.",
     )
+    cli.add_argument(
+        "--comments",
+        type=int,
+        default=0,
+        metavar="N",
+        help="With --fix: delete the comments only if they are exactly so many. Needed above 200.",
+    )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
+    if opts.comments and not opts.fix:
+        cli.error("--comments needs --fix")
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
     if opts.unmapped:
@@ -1003,6 +1012,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         targets,
         run_tests=not opts.no_tests,
         fix_format=opts.fix,
+        comments_named=opts.comments,
         use_cache=not opts.no_cache,
         retry_flaky=not opts.no_flaky_retry,
     )

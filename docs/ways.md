@@ -9,6 +9,8 @@ harness ways run                          # what is live against HEAD
 harness ways run NAME --old COMMIT --new COMMIT
 harness ways run --wish "…"               # the words of whoever asked. Otherwise the tickets and commits say it
 harness ways run --keep FOLDER            # everything that came out, to look at
+harness ways last                         # every line that was different in the last run, and what was said of it
+harness ways last COMMIT                  # the last run with this one as the new version, if others have gone theirs since
 ```
 
 It ends with 1 if something is different that nobody asked for, or a way fails that didn't fail before. Programs call
@@ -105,5 +107,9 @@ machine there needs no checkout, no harness and nothing of what came out before,
 | `failed before too` | so nobody can compare it |
 
 A way that takes more than half as long again, and more than a second longer, is different too. Many changes of one kind are one line. What went furthest up and furthest down among them has a line of its own: 100 that became 105 says nothing of 200 that
-became 999,999, and neither does 0 that became 5. What nobody can compare, such as a picture, is named. Each run is kept for 90 days: when, which versions, seconds,
-tokens and what each way said.
+became 999,999, and neither does 0 that became 5. What nobody can compare, such as a picture, is named.
+
+**Each run is kept for 90 days:** when, which versions, seconds, tokens, what each way said and every line that was different. `harness ways last`
+shows them, and `harness ways last --json` gives them to a program: file, place, old, new, how often, what was said (`is`) and why. Of one way 40
+are kept, first those that nobody had asked for, and `left_out` counts the others. A run from before 29 December 2026 has only its sentences, and
+says so. A line that only one machine had, while the way counts as the same, isn't among them: the note below the way has the shortest one.
