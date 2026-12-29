@@ -20,6 +20,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from graphlib import TopologicalSorter
 from itertools import batched
@@ -84,7 +85,7 @@ class Row(NamedTuple):
 
 class Open(NamedTuple):
     """A file that is in no commit yet: what became of it, and how Git marks it and its number in the last commit. The next
-    two are given only for what was staged and has been changed again since."""
+    two are given only for what was staged and has been changed again since. Of one that was only taken out of Git there is no number."""
 
     path: str
     how: str
@@ -124,8 +125,6 @@ class Checkout:
     inside: list[Path] = field(default_factory=list[Path])
     """The submodules that are checked out in it."""
     stamp: hidden_files.IndexStamp | None = None
-    index: bytes = b""
-    """The listed entries, independent of the stat cache that git status refreshes."""
 
     @property
     def root(self) -> Path:
@@ -135,52 +134,18 @@ class Checkout:
         if why not in self.trouble:
             self.trouble = ". ".join(filter(None, (self.trouble, why)))
 
-    def unchanged(self, main: Path, *, scanning: bool = False) -> bool:
-        """A piece can be written some time after Git listed the open files."""
-        if not self.stamp:
+    def unchanged(self, main: Path) -> bool:
+        """Whether it is still the folder that Git was asked about, on the same branch. Somebody can go on working in it: what was open is still
+        on the disk, also if it was committed since."""
+        if not (before := self.stamp):
             return True
-        before = self.stamp
         owner = main if self.at != main else None
-        try:
+        with suppress(HarnessError, OSError, ValueError):
             now = hidden_files.index_stamp(self.at, main=owner)
-            if now == before:
+            if before.directory[-2:] == now.directory[-2:] and before._replace(directory=now.directory, index_key=now.index_key) == now:  # fmt: skip
                 return True
-            # Top-level entries and the index stat cache can change without replacing the checkout.
-            # Ask Git once more, but only in the same verified directory and registration.
-            if (
-                before.directory[-2:] == now.directory[-2:]
-                and before._replace(directory=now.directory, index_key=now.index_key)
-                == now
-            ):
-                again = Checkout(self.at, self.head, self.branch, stamp=now)
-                with within(STATUS_S):
-                    _open(again)
-                if now == hidden_files.index_stamp(self.at, main=owner):
-                    same = self.index == again.index and self.trouble == again.trouble
-                    if scanning:
-                        # A new top-level file can be added to the scan. A layer that
-                        # disappeared during the retry must not silently erase the earlier copy.
-                        lost = not set(self.files).issubset(again.files)
-                        self.stamp, self.index = now, again.index
-                        self.files, self.inside = again.files, again.inside
-                        if again.trouble:
-                            self.incomplete(again.trouble)
-                        if not same or lost:
-                            self.incomplete(
-                                "Open work or the index changed during the scan. Keep the originals and try again"
-                            )
-                        return True
-                    if (
-                        same
-                        and self.files == again.files
-                        and self.inside == again.inside
-                    ):
-                        self.stamp = now
-                        return True
-        except HarnessError, OSError, ValueError:
-            self.incomplete("The checkout could not be checked again")
         self.incomplete(
-            "The checkout or its index changed. Keep the originals and try again"
+            "The checkout changed before it was read. Keep the originals and try again"
         )
         self.inside.clear()
         self.files.clear()
@@ -586,11 +551,11 @@ def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
 
 
 def _open(checkout: Checkout) -> None:
-    """The files of a folder that are in no commit yet, and the submodules that are checked out in it."""
+    """The files of a folder that are in no commit yet, and the submodules that are checked out in it. Git names those files and the commit that
+    they stand on in one answer, so nothing falls between the two if somebody commits meanwhile."""
     at = checkout.root
     warned: list[str] = []
     listed = own_changes.ask(at, *hidden_files.LISTED, warned=warned)
-    checkout.index = hashlib.sha256(os.fsencode(listed)).digest()
     rows = listed.split("\0")
     parts = {row.partition("\t")[2] for row in rows if row[2:].startswith(PART)}
     removed = _removed_parts(at, checkout.head, warned)
@@ -601,12 +566,13 @@ def _open(checkout: Checkout) -> None:
         rows = [row for row in rows if row.partition("\t")[2] not in private]
     heads, uncertain = hidden_files.submodules(at, parts - private)
     checkout.inside = [at / one for one in sorted(heads)]
-    status = "status", "--porcelain=v2", "-z", "-uall", "--no-renames"
+    status = "status", "--porcelain=v2", "-z", "-uall", "--no-renames", "--branch"
     raw, unknown = hidden_files.ask(
         at,
         hidden_files.marked(at, rows)._replace(removed=removed),
         *(word for setting in SCAN_SETTINGS for word in ("-c", setting)),
         *status,
+        "--no-ahead-behind",
         "--ignore-submodules=dirty",
         "--",
         *outside,
@@ -615,10 +581,8 @@ def _open(checkout: Checkout) -> None:
         skip=uncertain | private,
     )
     partial, unreadable = _incomplete(warned, rows)
-    # A failed stat can make a staged edit look like the only version of the file.
     unknown |= unreadable
     if partial:
-        # Keep every row Git did return. Its diagnostics can contain private names.
         checkout.incomplete(
             "Git could not list all open files. Keep the originals and check folder access"
         )
@@ -629,6 +593,13 @@ def _open(checkout: Checkout) -> None:
     found: dict[str, Open] = {}
     for row in raw.split("\0"):
         match row[:1]:
+            case "#":
+                _, about, value = row.split(" ", 2)
+                value = "" if value in ("(initial)", "(detached)") else value
+                if about == "branch.oid":
+                    checkout.head = value
+                elif about == "branch.head":
+                    checkout.branch = value
             case "1":
                 _, xy, _, was, staged, mode, before, oid, path = row.split(" ", 8)
                 how = GONE if mode == _NOBODY else CHANGED if before.strip("0") else NEW
@@ -649,19 +620,15 @@ def _open(checkout: Checkout) -> None:
                 found[path] = Open(path, CONFLICT, *then)
             case "?":
                 path = row[2:]
-                # It is gone in the index only.
-                then = (found[path].was, found[path].before) if path in found else ()
+                then = (found[path].was, found[path].before, _NOBODY) if path in found else ()  # fmt: skip
                 found[path] = Open(path, CHANGED if any(then) else NEW, *then)
             case _:
                 pass
-    # The retry can be silent about a marked file or an intent-to-add. Only the commit itself proves that
-    # a path is entitled to the wider copy rules for known files. An empty blob in the index proves nothing.
     if left := unknown - found.keys():
         if checkout.head:
             try:
                 tree = own_changes.ask(at, "ls-tree", "-r", "-z", checkout.head)
             except LeakError as exc:
-                # Without the commit only files allowed as new can go in.
                 checkout.incomplete(
                     f"Git could not list the committed files ({_why(exc)}). Keep the originals"
                 )
@@ -673,14 +640,12 @@ def _open(checkout: Checkout) -> None:
                     found[path] = Open(path, UNCHECKED, mode, oid)
         for path in sorted(left - found.keys()):
             found[path] = Open(path, UNCHECKED)
-    # Git can still report staged changes to a hidden gitlink, including its removal from the index.
     private.update(
         one.path.rstrip("/")
         for one in found.values()
         if (one.was == PART or one.path.endswith("/"))
         and private_part(one.path.rstrip("/"))
     )
-    # A removed module with no .git of its own shows up as ordinary loose files.
     candidates = {
         str(parent)
         for one in found.values()
@@ -698,7 +663,6 @@ def _open(checkout: Checkout) -> None:
         checkout.files = list(found.values())
         return
     checkout.incomplete(PRIVATE)
-    # A removed gitlink may have reappeared as an untracked directory or as separate files.
     for one in found.values():
         path = Path(one.path)
         if str(path) not in private and not any(
@@ -711,7 +675,6 @@ def _checkouts(repo: Path) -> list[Checkout]:
     found: list[Checkout] = []
     how = "rev-parse", "--path-format=absolute", "--git-common-dir"
     store = Path(own_changes.ask(repo, *how).rstrip("\n")).resolve()
-    # Of a submodule Git names the folder in which it keeps it, and not the one with its files.
     rows = parity.worktrees(repo if store.name == ".git" else store)
     names = Counter(Path(row["worktree"]) for row in rows)
     for row in rows:
@@ -732,7 +695,7 @@ def _checkouts(repo: Path) -> list[Checkout]:
             one.busy = next(busy, "")
             with within(STATUS_S):
                 _open(one)
-            one.unchanged(repo, scanning=True)
+            one.unchanged(repo)
         except (HarnessError, OSError, ValueError) as exc:
             one.incomplete(
                 "the folder is gone"
@@ -743,37 +706,6 @@ def _checkouts(repo: Path) -> list[Checkout]:
             one.files.clear()
             one.stamp = None
     return found
-
-
-def recheck(work: Work) -> str:
-    """Recheck all registrations in one question. An added slot leaves the other checkouts intact."""
-    first = work.folders[0]
-    store = first.stamp.folder if first.stamp else work.repo / ".git"
-    try:
-        rows = parity.worktrees(work.repo if store.name == ".git" else store)
-    except HarnessError, OSError, ValueError:
-        rows = []
-    current = Counter(
-        (
-            work.repo if Path(row["worktree"]) == store else Path(row["worktree"]),
-            row.get("HEAD", "").strip("0") and row["HEAD"],
-            row.get("branch", "").removeprefix(_HEADS),
-        )
-        for row in rows
-    )
-    changed = "The checkout list changed or could not be verified. Keep the originals and try again"
-    trouble = ""
-    for one in work.folders:
-        key = one.at, one.head, one.branch
-        if current[key] != 1:
-            one.incomplete(changed)
-            one.inside.clear()
-            trouble = changed
-        else:
-            del current[key]
-            if not one.unchanged(work.repo):
-                trouble = one.trouble
-    return changed if current else trouble
 
 
 def _why(exc: Exception) -> str:
@@ -820,6 +752,16 @@ def _own(commits: Mapping[str, Commit], tip: str, not_: Collection[str]) -> list
     return sorted(has, key=lambda oid: (oid != tip, -commits[oid].when, oid))
 
 
+def _names(repo: Path) -> tuple[dict[str, str], list[str]]:
+    """All names of the repository with their commits, and what somebody has put aside."""
+    raw = own_changes.ask(repo, "for-each-ref", "--format=%(objectname) %(refname)")
+    refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    if _STASH not in refs:
+        return refs, []
+    kept = own_changes.ask(repo, "rev-list", "--walk-reflogs", _STASH).split()
+    return refs, [refs[_STASH], *kept]
+
+
 def read(
     repo: Path,
     lasting: Collection[str] = (),
@@ -832,9 +774,13 @@ def read(
 
     `lasting` are the lines of the server that last, beside its main one, such as `origin/next`. `old` are the beginnings of
     names that keep old states. `mine` are the addresses of our own machines, and `was` are commits that were unfinished
-    earlier."""
-    raw = own_changes.ask(repo, "for-each-ref", "--format=%(objectname) %(refname)")
-    refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    earlier.
+
+    What somebody commits while the checkouts are asked is in a branch then, so the branches are read afterwards. What is put aside is read
+    before as well, because somebody can also take it out again."""
+    _, before = _names(repo)
+    folders = _checkouts(repo)
+    refs, aside = _names(repo)
     servers = _servers(repo, mine)
     wanted = _wanted(servers, lasting)
     here = {one: refs[_REMOTES + one] for one in wanted if _REMOTES + one in refs}
@@ -848,11 +794,8 @@ def read(
         for name, oid in refs.items()
         if name.startswith(_HEADS)
     }
-    stashes: list[str] = []
-    if _STASH in refs:
-        kept = own_changes.ask(repo, "rev-list", "--walk-reflogs", _STASH).split()
-        stashes = list(dict.fromkeys([refs[_STASH], *kept]))
-    folders = _checkouts(repo)
+    stashes = list(dict.fromkeys([*aside, *before]))
+    heads |= {one.branch: one.head for one in folders if one.branch in heads and one.head}  # fmt: skip
 
     at = behind(
         repo,
@@ -867,8 +810,6 @@ def read(
         oid, asked = said.get(one, ("", -1.0))
         got = at.get(here.get(one, ""), "")
         when = _fetched(repo, one) if got else -1.0
-        # What a fetch brought before the server was asked is out of date. Work that the server has dropped since then would
-        # count as safe.
         if got and when > asked:
             server[one] = Stand(got, when, FETCHED)
         elif oid in at:
@@ -877,7 +818,6 @@ def read(
             moved[one] = oid
         news = max(news, when, asked)
     for one, when in known.told.items():
-        # Somebody can say it for a machine that knows no server. As soon as the server itself says something, that counts.
         if one in at and when > news:
             server[f"commit {at[one][:12]}"] = Stand(at[one], when, TOLD)
     tips = {at[one] for one in (*heads.values(), *stashes) if one in at}
@@ -898,8 +838,6 @@ def read(
     for oid in reversed(order):
         for parent in commits[oid].parents:
             has[parent] |= has[oid]
-    # Where a line stood that the server has moved on is written down once for all, however few stand on it: it can be the
-    # whole project.
     stale = {at[here[one]] for one in moved if here.get(one) in at}
     common = {
         oid
@@ -917,12 +855,10 @@ def read(
         kind: str, name: str, tip: str, checkout: Checkout | None = None
     ) -> Piece:
         if tip not in commits or tip in edge:
-            # Without a commit of its own it stands where the server is.
             below = "" if tip in broken else tip
             return Piece(kind, name, tip, below, below, 0, ("", ""), checkout=checkout)
         below = near.get(tip, "")
         pair = tree(below, tip), commits[tip].tree
-        # What a stash keeps in commits beside the one with the files is no work of its own.
         not_ = ends | {*commits[tip].parents[1:]} if kind == STASH else ends
         own = [tip] if kind == OLD else _own(commits, tip, not_)
         when = commits[tip].when
@@ -946,13 +882,6 @@ def read(
     alone: list[Checkout] = []
     for one in folders:
         if one.branch in heads and one.branch not in by_branch:
-            if one.head != heads[one.branch]:
-                one.incomplete(
-                    "The branch changed during the scan. Keep the originals and try again"
-                )
-                one.files.clear()
-                one.inside.clear()
-                one.stamp = None
             by_branch[one.branch] = one
         else:
             alone.append(one)
@@ -972,7 +901,6 @@ def read(
         if one.head and unread(one.head):
             lost.append(f"folder {one.at}")
         tip = at.get(one.head, "")
-        # Of a branch only the last commit is copied. So one that is merely below a branch is in no other piece.
         if one.files or one.busy or one.trouble or lacks(tip) and tip not in whole:
             pieces.append(piece(FOLDER, str(one.at), tip, one))
             whole.add(tip)
@@ -1003,7 +931,6 @@ def read(
             stands, base.get(oid, ""), pair, _own(commits, oid, edge | stood - {oid})
         )
 
-    # Each comes after the one that it stands on.
     shared = {oid: line(oid) for oid in order if oid in stood}
     counted = _HEADS, _REMOTES, _STASH, *begins
     others = Counter(

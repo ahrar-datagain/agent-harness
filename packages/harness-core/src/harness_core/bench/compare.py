@@ -34,7 +34,7 @@ _USED: Final = f"""
 
 
 FOR_ALL: Final = ("packet", "reader")
-"""Parts that divided the threads until they went on for everybody. By the same names both halves have them now, and would look alike."""
+"""Parts that divided the threads only for a time. By the same names both halves are the same now, and would look alike."""
 
 
 FEW: Final = 6

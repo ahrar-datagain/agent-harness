@@ -25,8 +25,10 @@ from harness_core import (
     older,
     parity,
     paths,
+    pulls_ask,
     readings,
     threads,
+    waits,
     who_has,
     who_hears,
     who_read,
@@ -41,6 +43,7 @@ _TRIES: Final = 5
 ON_WAY_S: Final = 3600
 """So long a piece has for each step before its lead hears of it. From the yes to the line half of the first 45 took 4 minutes, and the
 slowest 35."""
+_PAUSE_S, _MERGED = 30, 200
 _RED, _CLASH, _ALONG = "red", "clash", "along"
 _ANEW: Final = "commit, and hand it in once more"
 _DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}"}  # fmt: skip
@@ -101,7 +104,7 @@ def _some(names: Sequence[str]) -> str:
 
 
 class Lands:
-    """The main line of one project, and what may go there. A line that lies at a remote moves by a pull request, and not here."""
+    """The main line of one project, and what may go there. `Pulls` is the same for one that lies at GitHub."""
 
     def __init__(self, config: paths.HarnessPaths, root: Path) -> None:
         self.state, self.root, self.how = config.state, root.resolve(), live.plan(root)  # fmt: skip
@@ -347,6 +350,74 @@ class Lands:
             self.keeps(back={**back, one.tip: [_at(one), one.kind]})
 
 
+class Pulls(Lands):
+    """The main line lies at GitHub. A piece gets there by our own pull request that ends with it, squashed, once all its checks there are
+    green."""
+
+    def __init__(self, config: paths.HarnessPaths, root: Path) -> None:
+        super().__init__(config, root)
+        self.ref, self.branch = f"refs/remotes/{self.how.line}", self.how.line.removeprefix(live.REMOTE)  # fmt: skip
+        self.pulls, self.at_work = dict[str, Row](), False
+
+    def one(self) -> bool:
+        """Checks take ten minutes. While some are at work it looks again every half minute, also at what got its yes meanwhile."""
+        self.at_work = False
+        if not pulls_ask.fetched(self.root, self.branch):
+            self.keeps(waits=["GitHub doesn't answer."])
+            return False
+        if super().one():
+            return True
+        if self.at_work:
+            waits.apart(_PAUSE_S)
+        return self.at_work
+
+    def handed(self, its: Said, line: str) -> list[Piece]:
+        """Squashed, it lies there as another commit, and is dealt with all the same."""
+        found, merged = super().handed(its, line), self.kept.get("merged", [])
+        desk.landed(self.state, [x for one in found if one.tip in merged for x in one.lines], its.world.at)  # fmt: skip
+        return [x for x in found if x.tip not in merged]
+
+    def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:  # fmt: skip
+        """The first that can be merged, and what the others wait for."""
+        found = pulls_ask.into(self.root, self.branch) if pieces else {}
+        self.pulls, later = found or {}, list[Piece]()
+        merged = [x.tip for x in pieces if self.pulls.get(x.tip, {}).get("state") == "MERGED"]  # fmt: skip
+        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:])
+        for one in (x for x in pieces if x.tip not in merged):
+            pull = self.pulls.get(one.tip)
+            why, kind = "its checks at GitHub are at work", ""
+            if not pull or pull["state"] != "OPEN":
+                why = "GitHub doesn't answer" if found is None else "no open pull request of ours ends with it"  # fmt: skip
+            elif pull["mergeable"] == "CONFLICTING":
+                why, kind = "its pull request clashes with today's main line", _CLASH
+            else:
+                red, done = pulls_ask.checks(self.root, pull)
+                if done:
+                    return one.tip, [one], later
+                if red:
+                    why, kind = f"red at GitHub: {_some(red)}", _RED
+                self.at_work |= not red
+            later.append(one._replace(why=why, kind=kind))
+        return line, [], later
+
+    def _checked(self, old: str, new: str) -> tuple[str, str]:
+        """GitHub has checked it."""
+        return "", ""
+
+    def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
+        """Judge by all that was said until now, and merge just this commit."""
+        who_read.hears(self.state, now := time.time())
+        its = said(self.state, now)
+        if not any(not x.why for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip == new])):  # fmt: skip
+            return True, ""
+        done = pulls_ask.squash(self.root, self.pulls[new])
+        return done, "" if done else "GitHub doesn't merge its pull request"
+
+
+def of(config: paths.HarnessPaths, root: Path) -> Lands:
+    return (Pulls if live.plan(root).line.startswith(live.REMOTE) else Lands)(config, root)  # fmt: skip
+
+
 def _at(one: Piece) -> list[float]:
     """When it was handed in, by the clock of its writer. As it is known here, that shifts a little each time that the machine is heard."""
     return [x.at for x in one.lines]
@@ -355,7 +426,7 @@ def _at(one: Piece) -> list[float]:
 def begins(config: paths.HarnessPaths, root: Path, now: float) -> None:
     """From now on what is handed in goes by itself. Each machine notes that when it gets this program, all in the same minutes, so that each can
     show who puts a piece on the line."""
-    it = Lands(config, root)
+    it = of(config, root)
     if "since" not in it.kept and it.line():
         try:
             with files.exclusive_lock(it.folder / _LOCK, timeout_s=0):
@@ -373,7 +444,7 @@ def by_itself(state: Path, repos: Collection[str]) -> dict[str, Row]:
         with suppress(HarnessError, OSError):
             if id_ in repos and (kept := cast(Row, files.read_state(state / "live" / id_[:16] / _KEPT, default={}))).get("since"):  # fmt: skip
                 how = live.plan(root)
-                if how.put and how.seen and how.line:
+                if live.goes_by_itself(how) and how.line:
                     found[id_] = kept
     return found
 
@@ -391,8 +462,8 @@ def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[s
         if world.verdicts.get(one.tip) != readings.GO:
             found[one.key] = ""
             continue
-        waits = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip
-        why, has = next(waits, "").strip(" :."), f"{desk.LANDS}{one.tip}" in back
+        stops = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip
+        why, has = next(stops, "").strip(" :."), f"{desk.LANDS}{one.tip}" in back
         if why.startswith("is ") or not why and not has and world.at - one.when < ON_WAY_S:  # fmt: skip
             found[one.key] = f", and {why or 'goes onto the main line by itself'}"
         else:
@@ -420,7 +491,7 @@ def _steady(why: str) -> str:
 
 def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
     """Once a minute, from the look that runs anyway. It begins where the line is new, or where something was handed in or said."""
-    it = Lands(config, root)
+    it = of(config, root)
     if not (line := it.line()) or "since" not in it.kept:
         return
     its, before = said(config.state, now), cast(Row, files.read_state(it.folder / _LOOKED, default={}))  # fmt: skip

@@ -32,13 +32,6 @@ _ROOT = "ANTIGRAVITY_ROOT_CONVERSATION_ID"
 _ANY_AGENT = "AI_AGENT"
 
 
-def provider_hint(env: Mapping[str, str] | None = None) -> str:
-    """Report a single detected provider, including presence-only signals."""
-    source = os.environ if env is None else env
-    active = {provider for key, (provider, _) in _MARKERS.items() if source.get(key)}
-    return next(iter(active)) if len(active) == 1 else "unknown"
-
-
 def agents(env: Mapping[str, str] | None = None) -> frozenset[str]:
     """Every agent that left a sign of itself here, also one that names no session or only a child of it.
 

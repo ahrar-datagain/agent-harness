@@ -103,7 +103,7 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool,
     stays.load("harness_core", "harness_cli")
     try:
         if lands:
-            landing.Lands(config, root).all()
+            landing.of(config, root).all()
             print("\n".join(live.shown(config, root, time.time())[1]))
             return 0
         if ahead:

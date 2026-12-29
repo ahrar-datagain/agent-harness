@@ -158,7 +158,11 @@ What is ready together goes as one. If that is red, they go one by one. A join i
 *don't* about it. **It was read by somebody whom you have asked yourself?** `harness desk plan --nobody --unit UNIT`. What was handed in before a machine began with this
 stays with its lead, until somebody hands it in once more.
 
-It needs a main line that is a branch of the checkout (`line = "main"` in `[live]`). Where one lies at a remote and moves by pull requests, you still do it.
+It needs a main line that is a branch of the checkout (`line = "main"` in `[live]`).
+
+**Where the main line lies at GitHub** (`line = "origin/main"`, nothing else is needed) a yes merges the pull request. It has to be an open one of ours that ends with
+the commit that was handed in. Once all its checks there are green, the harness squashes it, and what happens after a merge stays as it is in that project. While checks are at
+work it looks every half minute, and a no still stops it. A red check or a clash goes back to the writer, as above. If there is no such pull request, `harness live` says so.
 Its ticket hears of it by itself. Which branch holds a commit is asked of Git (`harness radar who --commit COMMIT`).
 
 A submodule is a part of the repository whose index names it. It is not cleaned up or listed by

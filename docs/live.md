@@ -23,7 +23,7 @@ check  = "make check"                               # whatever takes minutes and
 yes    = "nobody"                                   # who says yes: nobody, the lead or a person. Without it: the lead
 read   = "each"                                     # each commit needs its reader's yes. "landed": what is on the line is read
 on     = "servername"                               # the machine that does it. Without it: the one with the commits of all
-line   = "main"                                     # the main line. Without it: the one that the repository names
+line   = "main"                                     # the main line. Without it: the one that the repository names. "origin/main": it lies at GitHub
 limit  = "30m"                                      # for `put`
 aside  = ["docs/", "tests/"]                        # what nobody meets. A version of nothing else isn't put anywhere
 ```

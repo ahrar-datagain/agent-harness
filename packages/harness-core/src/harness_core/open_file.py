@@ -40,10 +40,9 @@ def read(
     known: bool,
     directory: tuple[int, ...] = (),
 ) -> Raw:
-    """Never follow a link on the way to the file. A linked checkout must still be the directory Git inspected."""
+    """Never follow a link on the way to the file. A checkout must still be the `directory` that Git inspected, whatever came into it since."""
     if path.endswith("/"):
         return Raw(copies_allowed.PART, why=INSIDE)
-    # A folder we cannot list may still let us read a known file.
     root = at.absolute().parts[1:]
     relative = Path(path)
     try:
@@ -58,7 +57,7 @@ def read(
                 if (
                     directory
                     and depth == len(root)
-                    and _directories.key(os.fstat(parent)) != directory
+                    and _directories.key(os.fstat(parent))[-2:] != directory[-2:]
                 ):
                     return Raw("100644", why=UNREAD)
             return _read(parent, relative.name, path, limit_mb, known)

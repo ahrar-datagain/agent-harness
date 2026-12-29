@@ -727,13 +727,18 @@ def _both(row: _One) -> list[Address]:
     return [*{row.sender, row.who}] if row.sender else []
 
 
+def _letters(text: str) -> int:
+    """As T3 counts them."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[str, list[_One], dict[str, list[str]]]:  # fmt: skip
     """What this thread doesn't have yet, as one message, and how those stand that it has or can't get. Clocks may differ by some
     seconds."""
     came = direct(here, thread, min(row.wrote for row in rows) - 60)
     has = {(who, _digest(text)): at for at, text, who in came}
     ours = "\n".join(text for _, text, _ in came if text.startswith((AGENT, OURS)))
-    new, known, parts, size = list[_One](), dict[str, list[str]](), list[str](), packet.letters(AGENT)  # fmt: skip
+    new, known, parts, size = list[_One](), dict[str, list[str]](), list[str](), _letters(AGENT)  # fmt: skip
     for row in rows:
         whose = _both(row)
         last = max((has.get((one, _digest(row.text)), 0) for one in whose), default=0)
@@ -748,12 +753,12 @@ def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[str, list[_One
                 f'[{row.id}] Thread {row.who[1]} "{row.title}" on {row.on} wrote this at {desk.clock(row.wrote)}, {since(time.time() - row.wrote)} ago.{after}'
                 f' An answer goes there with `t3_thread_send(environmentId="{row.who[0]}", threadId="{row.who[1]}")`.\n\n{row.text}'
             )
-        if size + packet.letters(part) + 2 > LARGEST:
+        if size + _letters(part) + 2 > LARGEST:
             if new:
                 break
             known[row.id] = [BACK, f"with our lines around it T3 would not take it, because that is more than {LARGEST:,} letters. Send it in parts"]  # fmt: skip
             continue
-        size += packet.letters(part) + 2
+        size += _letters(part) + 2
         new.append(row)
         parts.append(part)
     if any(row.sender for row in new):

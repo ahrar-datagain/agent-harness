@@ -694,17 +694,6 @@ def _work_is_old(work: Row, units: Sequence[work_graph.Unit]) -> bool:
     return any(work["made"] + SLOW_S < at for unit in units for at in (unit.since, 0 if unit.closed else unit.who.last))  # fmt: skip
 
 
-def last(state: Path, repos: Collection[str], now: float) -> Row:
-    """The body `work` of this project as it was worked out here last, for whoever has no time to do it anew. Empty if it is older than two
-    looks, or if another machine does it."""
-    with suppress(HarnessError, OSError, AttributeError, TypeError, LookupError):
-        for one in projects(state):
-            if one.repos.keys() & {*repos}:
-                body = cast(Row, files.read_state(_folder(state) / "data" / one.name / "work.json", default={}))  # fmt: skip
-                return body if now - body.get("made", 0) < 2 * SLOW_S else {}
-    return {}
-
-
 def told(state: Path, world: desk.World, repos: Collection[str], now: float) -> str:
     """One line for whoever looks at the graph: when it went out last if this machine sends, and else which one does."""
     with suppress(HarnessError, OSError, AttributeError, TypeError, LookupError):

@@ -1,8 +1,7 @@
 """Which ticket a thread works on, and how far its record says it is.
 
-This is the one place for it: the list of threads, the packet for a new piece and the tickets themselves all ask here. Nobody has to
-say it. It is read from what is there anyway: the order, the title, the record of the piece, the branch,
-and the thread that gave the work. Only what names a ticket as the thread's own counts. An order that merely mentions one says nothing
+This is the one place for it: the list of threads and the tickets themselves ask here. Nobody has to say it. It is read from what is there
+anyway: the order, the title, the record of the piece, the branch, and the thread that gave the work. Only what names a ticket as the thread's own counts. An order that merely mentions one says nothing
 about whose it is, and then the thread has none.
 
 Each of these places speaks when it changes. The one that spoke last counts, so whoever goes on to the next piece takes its ticket
@@ -208,7 +207,7 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
     new: list[tuple[float, str]] = []
     for when, whole in orders[1:] if first else orders:
         text = _T3_OWN.sub("", whole)[:_BEGINS]
-        if packet.moment(text) == packet.NEW:
+        if packet.gives_piece(text):
             new.append((when, packet.new_ticket(text, keys) or given(text, keys)))
     if first:
         since = orders[0][0] if orders else thread.last or now
