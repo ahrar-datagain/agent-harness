@@ -19,7 +19,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import packet, threads, where, where_named
+from harness_core import migration_view, neighbours, packet, threads, where, where_named
 from harness_core.memory import moments
 
 type Row = Mapping[str, Any]
@@ -29,7 +29,7 @@ FIRST: Final = 4_000
 SHORT: Final = 2_500
 """An order with fewer letters mostly says in which file more of it stands. That file adds a wording, and takes nothing away."""
 WAIT_S: Final = 3.0
-"""So long it waits for the first map of a program. After that the map is there for the next order."""
+"""The whole question has this long. A map already begun goes on for the next order."""
 ABOVE: Final = (
     "Where your order may belong, looked up by a program from its words, in {}. A beginning and not a list of everything: some of it"
     " won't fit, and what has to change can also lie elsewhere."
@@ -65,13 +65,19 @@ def _changes(came: moments.Came, me: str) -> bool:
 
 
 def said(payload: Row, me: str) -> str:
-    """For the hook of a turn that has just begun. Whoever calls it says what may go wrong with T3."""
-    if not (folder := moments.folder(payload)):
+    """One limit for the whole hook, including the T3 lookup and the work on changed files."""
+
+    def answer() -> str:
+        with suppress(*neighbours.broken(), LookupError):
+            if not (folder := moments.folder(payload)):
+                return ""
+            message = moments.asked(payload)
+            if body := moments.sent(payload):
+                came = moments.arrived(me, body) if me else None
+                if came and (its := wishes(came)) and _changes(came, me):
+                    return where.places(Path(folder), its, ABOVE, WAIT_S)
+                message = came.text if came else body
+            return where_named.said(Path(folder), message, WAIT_S)
         return ""
-    message = moments.asked(payload)
-    if body := moments.sent(payload):
-        came = moments.arrived(me, body) if me else None
-        if came and (its := wishes(came)) and _changes(came, me):
-            return where.places(Path(folder), its, ABOVE, WAIT_S)
-        message = came.text if came else body
-    return where_named.said(Path(folder), message, WAIT_S)
+
+    return migration_view.in_time(answer, "where", WAIT_S)
