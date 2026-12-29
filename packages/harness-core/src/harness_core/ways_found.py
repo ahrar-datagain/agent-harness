@@ -245,6 +245,18 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         more, named = _tell(project, new, names, [one.name for one in told.values() if one], _asked(all_, links))  # fmt: skip
         told |= more
     calls = {(link.a, link.b) for link in links if link.by != where_steps.INSIDE}
+    previous = {tuple(row["keys"]): row for row in old if row["keys"]}
+    for n, choice in told.items():
+        if not choice:
+            continue
+        way = found[n]
+        deed_of = {deed.doors[0].key: deed for deed in way.maybe}
+        ordered = where_ways.in_order([deed_of[key] for key in choice.keys], way.at, calls, told=True)  # fmt: skip
+        found[n] = way._replace(deeds=ordered)
+        sequence = tuple(deed.doors[0].key for deed in ordered)
+        if n not in ids and (same := previous.pop(sequence, None)):
+            ids[n] = same["id"]
+            told[n] = choice._replace(name=same["name"], says=same["says"])
     ways: list[tuple[Way, Row]] = []
     none: list[Row] = []
     steps: dict[str, Row] = {}
@@ -256,9 +268,6 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
         if n in told and its is None:
             none.append({"id": "", "name": "", "says": "", "keys": [], "pool": pool, "told": True})  # fmt: skip
             continue
-        if its:
-            deed_of = {deed.doors[0].key: deed for deed in way.maybe}
-            way = way._replace(deeds=where_ways.in_order([deed_of[key] for key in its.keys], way.at, calls, told=True))  # fmt: skip
         name = its.name if its else screen.line(where_map.apart(way.data[0]).capitalize(), WAY)  # fmt: skip
         slug = ids.get(n) or _free(_slug(name, 40), taken)
         taken.add(slug)

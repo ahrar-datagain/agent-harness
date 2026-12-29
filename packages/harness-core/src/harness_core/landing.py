@@ -122,6 +122,7 @@ class Lands:
         self.state, self.root, self.how = config.state, root.resolve(), live.plan(root)  # fmt: skip
         self.folder = live.store(config, root).parent
         self.ref = f"refs/heads/{self.how.line}" if self.how.line else ""
+        self.check = self.how.check if live.names_commit(self.how.check) else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
 
     def keeps(self, **new: object) -> None:
@@ -302,7 +303,7 @@ class Lands:
         for log in logs:
             log.unlink(missing_ok=True)
         with ThreadPoolExecutor(1) as beside:
-            full = beside.submit(live.call, self.how.check or "true", self.root, {"COMMIT": new, "LIVE": old, "PLACE": ""}, self.how.limit_s, logs[1])  # fmt: skip
+            full = beside.submit(live.call, self.check or "true", self.root, {"COMMIT": new, "LIVE": old, "PLACE": ""}, self.how.limit_s, logs[1])  # fmt: skip
             try:
                 wrong, late = live.first(self.root, self.how, old, new, logs[0]), ""
             except live.Unseen as exc:
@@ -312,13 +313,14 @@ class Lands:
         elif its.code:
             wrong.append(its.last)
         if not wrong and not late:
-            self.keeps(green=[old, new])
+            self.keeps(green=[old, new, self.check])
         return " ".join(wrong), late
 
     def green(self, old: str, new: str) -> bool:
-        """Whether this was the last state that was green. If the check asks for `$LIVE`, only compared with the same version."""
-        was = self.kept.get("green", ["", ""])
-        return was[1] == new and (old in (was[0], new) or "LIVE" not in self.how.check)
+        """Whether this was the last state that was green, by the check that counts now: the piece itself can have changed it. One that doesn't
+        name `$COMMIT` was never asked here. If it asks for `$LIVE`, only compared with the same version."""
+        before, at, check = (*self.kept.get("green", []), "", "", "")[:3]
+        return (at, check) == (new, self.how.check) and (old in (before, new) or "LIVE" not in check)  # fmt: skip
 
     def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
         """Judge by all that was said until now, and move the line while nobody can say anything more. True if it went, or if something

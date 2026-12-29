@@ -107,6 +107,8 @@ class Who(NamedTuple):
     state: str
     last: float
     requested: float = 0
+    stopped: float = 0
+    """When a person or an identified agent stopped the last turn, on this machine's clock."""
 
     @property
     def now(self) -> str:
@@ -310,7 +312,15 @@ class Look:
         state, last = self.how(address), max(world.last.get(address, 0.0), seen)  # fmt: skip
         since = world.asked.get(address) or world.began.get(address) or last
         requested = since if state in threads.REQUESTED else 0
-        hangs = state == "failed" or state in threads.BY_HAND
+        shift, rest = self.rests.get(address, (0.0, None))
+        interrupted = state in threads.BY_HAND or bool(
+            state in desk.ENDED and rest and rest["at"]
+        )
+        stopped = 0.0
+        if interrupted and rest and rest["at"]:
+            if rest["by"] == threads.PERSON or neighbours.address(rest["by"])[1]:
+                stopped = rest["at"] + shift
+        hangs = state == "failed" or interrupted and not stopped
         how = HANGS if hangs else ALIVE if state == threads.RUNNING else QUIET
         if not last:
             last = max((line.when for (one, _), line in self.lines.items() if one == address), default=0.0)  # fmt: skip
@@ -321,6 +331,7 @@ class Look:
             how,
             last,
             requested,
+            stopped,
         )
 
     def _collect(self) -> None:
@@ -860,7 +871,6 @@ class Look:
             number = next(n for n, (_, done) in enumerate(steps, 1) if not done)
             one.next = f"step {number} of {len(steps)}: {threads.one_line(ahead, _LETTERS)}"  # fmt: skip
         else:
-            # Not everybody hands in. Many end their turn with a word to their lead.
             one.next = "hands it in or reports"
         shift, rest = self.rests.get(who.address, (0.0, None))
         whom = self._hears(one)
@@ -883,10 +893,11 @@ class Look:
             reason = f": {threads.one_line(rest['why'], _LETTERS)}" if rest and rest["why"] else ""  # fmt: skip
             one.state, one.why = WAITS, f"{name} has stopped it{reason}"
             one.since = rest["at"] + shift if rest and rest["at"] else who.last
-            # Whoever has stopped it knows what for, unless their own conversation is over.
             whom = self._hears(one, whose) if whose else whom
-            one.next, one.by = "goes on, or is closed", self.called(whom)
-            self._hold(one, STOPPED, one.since, whom, "lets it go on, or closes it")
+            action = "writes to it or settles its thread" if who.stopped else "lets it go on, or closes it"  # fmt: skip
+            one.next = f"its lead {action}" if who.stopped else "goes on, or is closed"
+            one.by = self.called(whom)
+            self._hold(one, STOPPED, one.since, whom, action)
         else:
             one.state, one.since = WAITS, who.last
             one.why = "it rests"
@@ -1160,15 +1171,17 @@ def _first(graph: Graph, behind: Collection[Unit]) -> None:
         )
 
 
-def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None) -> Graph:  # fmt: skip
+def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None, *, page: bool = False) -> Graph:  # fmt: skip
     """The graph as it stands now. With `repos` the project of these repositories, else the one that is called so in T3. Who has the map of the
-    program gives the part of each file along (`of`), and then each piece says where it is. Whoever has rested for a day and never handed
-    anything in is no open piece that anybody could go on with."""
+    program gives the part of each file along (`of`), and then each piece says where it is. A deliberate stop stays on the
+    project page for a day. Its lead can still find it on the graph for agents."""
     world = world or desk.world(state, threads.machine())
     its = Look(state, world, project, repos)
     named = Counter(world.projects[who] for who in its.its)
     graph = Graph(project or next((name for name, _ in named.most_common(1)), ""), world.at)  # fmt: skip
     units = its.units()
+    if page:
+        units = [unit for unit in units if not (unit.now and unit.who.stopped and world.at - unit.who.stopped > 86_400)]  # fmt: skip
     quiet = [unit for unit in units if unit.now and unit.rests and world.at - unit.who.last > OLD_S]  # fmt: skip
     graph.silent = [unit.who for unit in quiet]
     graph.units = [unit for unit in units if unit not in quiet]
@@ -1264,9 +1277,9 @@ def _tickets(keys: Collection[str], names: bool) -> tuple[dict[str, str], dict[s
     return called, needed, why
 
 
-def whole(state: Path, project: str, repos: Collection[str], of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None, *, names: bool = False) -> tuple[Graph, dict[str, str]]:  # fmt: skip
+def whole(state: Path, project: str, repos: Collection[str], of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None, *, names: bool = False, page: bool = False) -> tuple[Graph, dict[str, str]]:  # fmt: skip
     """The graph with what the tickets say of each other, and with `names` what they are called."""
-    graph = look(state, project, repos, of, world)
+    graph = look(state, project, repos, of, world, page=page)
     called, needed, why = _tickets({unit.ticket for unit in graph.units if unit.ticket}, names)  # fmt: skip
     if why:
         graph.unsure = why
