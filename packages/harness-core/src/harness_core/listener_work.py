@@ -26,10 +26,10 @@ from harness_core import needs, unsaid
 
 type Row = dict[str, Any]
 
-DEAR_MS: Final = 20
-"""If a step costs more than this for an hour, whoever leads the harness hears of it."""
-DEAR_SHARE: Final = 0.01
-"""And if it is this part of all processors in that hour. A machine with few agents can have dear steps that cost nothing."""
+DEAR_SHARE: Final = 0.05
+"""If our own checks take more than this part of a machine in an hour, whoever leads the harness hears of it."""
+DEAR_WAIT_MS: Final = 200
+"""And if an agent waits longer than this for them at each step."""
 FEW: Final = 50
 """So many steps an hour needs before its number says anything."""
 CUT_SHARE: Final = 0.1
@@ -455,16 +455,16 @@ def _released(ask: Ask) -> str:
 
 
 def _dear(ask: Ask) -> str:
-    """Once an hour: whether our own checks have become expensive. One line on one desk, at most once a day."""
-    from harness_core import listener_cost, who_hears
+    """Once an hour: whether our own checks cost so much here that somebody feels it. One line on one desk, at most once a day."""
+    from harness_core import listener_cost, neighbours, who_hears
 
     rows = [*listener_cost.cost(ask.state).items()][-2:-1]
     told = listener_cost.folder(ask.state) / "told"
-    ms, _, steps = listener_cost.per_step([row for _, row in rows])
+    ms, waited, steps = listener_cost.per_step([row for _, row in rows])
     if steps < FEW:
         return ""
     share = ms * steps / 3_600_000 / (os.cpu_count() or 1)
-    if ms <= DEAR_MS or share < DEAR_SHARE:
+    if share <= DEAR_SHARE and waited <= DEAR_WAIT_MS:
         if told.exists():
             who_hears.matter(ask.state, "listener", "OUR CHECKS", "")
         return ""
@@ -473,7 +473,8 @@ def _dear(ask: Ask) -> str:
             return ""
     parts = sorted(rows[0][1]["parts"].items(), key=lambda one: -one[1][1])
     most = f", most of it in `{parts[0][0]}`" if parts else ""
-    why = f"Our own checks cost {ms:.0f} ms of processor for each step of an agent{most}, {share:.0%} of this machine. It should stay under {DEAR_MS}. See: harness listener"  # fmt: skip
+    at = neighbours.name_here(ask.state) or os.uname().nodename
+    why = f"On {at} our own checks take {share:.1%} of the machine{most}, and an agent waits {waited / 1000:.2f} s for them at each step. More than {DEAR_SHARE:.0%} or {DEAR_WAIT_MS / 1000} s is too much. See: harness listener"  # fmt: skip
     who_hears.matter(ask.state, "listener", "OUR CHECKS", why)
     told.touch(0o600)
     return ""

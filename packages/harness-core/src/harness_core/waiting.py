@@ -788,20 +788,21 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
         def notices(kept: Row, ends: float) -> str:
             """If the time is over, it gives back what it has, because that counts as read already. What had no turn comes first in the next look,
             and what was cut off in the middle after that, so nothing that is dear keeps the others out for good."""
-            missed = [one for one in kept.pop("missed", []) if one in BESIDE]
-            order, at = [*missed, *(one for one in BESIDE if one not in missed)], 0
+            missed, ran = [one for one in kept.pop("missed", []) if one in BESIDE], "messages"  # fmt: skip
+            order = [*missed, *(one for one in BESIDE if one not in missed)]
             try:
                 while order and time.monotonic() < ends:
-                    with unsaid.noted(order[0]):
+                    ran = order[0]
+                    with unsaid.noted(ran):
                         space = left - sum(len(text) + 2 for text in told)
-                        if space > 0 and (text := BESIDE[order[0]](state, me, now, first, space)):  # fmt: skip
+                        if space > 0 and (text := BESIDE[ran](state, me, now, first, space)):  # fmt: skip
                             told.append(text)
                     del order[0]
             except migration_view.Late:
-                order, at = [*order[1:], *order[:1]], -1
+                order = [*order[1:], *order[:1]]
             if order:
                 kept["missed"] = order
-                cut(order[at])
+                cut(ran)
             return "\n\n".join(told)
 
         if later is None:

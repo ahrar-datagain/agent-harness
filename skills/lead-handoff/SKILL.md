@@ -5,8 +5,15 @@ description: "Use to coordinate linked tasks, route a changed decision to affect
 
 # Lead handoff
 
-See what is there before you assign or repeat anything. Nobody has to enrol,
-and nothing has to be set up.
+**Active project lead with captains** — Forward the owner's words to the
+responsible captain immediately, including changes, stops and any provider
+choice. Skip analysis and writer instructions. Keep the owner conversation,
+cross-subject decisions, genuine escalations and authorized releases.
+
+**Captain** — Own the subject, analysis, provider choices, writers, checks
+and decisions up to release. In a project without captains the lead keeps
+all these duties. Only the person directing the work does the assignment
+and technical inventory below.
 
 | Question | Command |
 | --- | --- |
@@ -17,17 +24,11 @@ and nothing has to be set up.
 | Does somebody already have this? Which machine has room? | `harness work place "WHAT IT IS ABOUT"` |
 | What has the owner said, and what became of it? | `harness desk open` |
 
-Protect the whole user outcome before assigning work. Keep an investigator's
-first assessment independent of recommendations from the lead.
-In an unassigned thread the user opened, take independent work directly. Do
-not route ordinary user requests through the lead for permission. Respect
-active claims and existing controls. When the user authorizes project threads
-for separate outcomes, start them yourself through the
-[T3 host procedure](references/hosts/t3-code.md). Do not have the user carry
-messages between agents. While several agents work, follow the
-[coordination workflow](references/coordination.md). If a command says that
-something can't be read right now, state the gap and look again before you
-assign or repeat work.
+In an independent, unassigned user thread, take the work directly. Respect
+active claims and controls. Keep the investigator's first assessment
+independent. Use the [T3 host procedure](references/hosts/t3-code.md) for
+authorized starts and the [coordination workflow](references/coordination.md)
+for shared work. Resolve an uncertain result before repeating an action.
 
 Leave the next authorized lead able to act without guessing or duplicating
 work. Start with the requested action. Preparing a handoff produces a draft.
@@ -48,54 +49,43 @@ relay messages, reassign work or launch replacements. If ownership conflicts,
 hold the affected work and surface the exact conflict to the authorized lead
 or user through the permitted channel.
 
-## Account for the work
+## Account for the subject
 
-1. Start from the approved task list, including items absent from the latest
-   summary. Compare it with the current roster, actual running jobs, outstanding
-   requests and the shared checkout. Resolve aliases by stable work ID. Count
-   a stopped task that resumed once, even if several notices arrived.
-2. Use the existing claims, ticket and handoff systems. Read each writer's
-   scope, held files, shared functions, migrations and pending decisions.
-   Check the actual changes and process state. A finished turn can leave
-   running work. If installed, use `checkout-audit` for unpublished changes
-   and `release-status` for the difference between tested and live.
-3. Reconcile every item with [the handoff checklist](references/record.md).
-   Record the last verified step, exact revision and evidence, unresolved
-   reviews, current owner and next safe action. Keep failed, interrupted,
-   blocked and deliberately abandoned work visible. Recover dropped changes
-   as open items until their disposition is verified.
-4. Recheck ownership and changes immediately before acting. An edit, new
-   instruction, still-running writer or changed target can invalidate the
-   plan. Resolve only the affected rows. Never start a competing writer.
+Project leads with captains go straight to [the one-page handoff](#hand-off-between-two-pieces).
+For a subject transfer, the captain uses [the checklist](references/record.md).
+
+1. Match the approved tasks to writers, claims, open requests, running jobs
+   and the checkout. Count a resumed task once by stable ID.
+2. Check shared files, functions, migrations, pending decisions and actual
+   changes. Use `checkout-audit` and `release-status` where installed.
+   A finished turn can leave work running.
+3. Keep failed, interrupted, blocked and dropped work visible with its last
+   verified revision, evidence, open reviews, owner and next action.
+   Recheck ownership and changes before acting. Never start a competing writer.
 
 ## Hand off between two pieces
 
-A helper needs none of this: what it has to know comes with its next piece by
-itself. A lead hands over when a piece is done and nothing waits for them in
-the next minutes. What others have open never stops it, and no check has to
-pass first.
+A lead hands over between pieces when nothing needs an immediate answer.
+Other work and checks can continue. Helpers skip this step.
 
 1. Write one page for whoever comes next, and keep it true until the change.
-   It says what no program knows: the user's words with their dates, what they
-   have been told and are still owed, what is decided so that nobody asks
-   again, what runs now and who has it, what goes out next, and what nobody
-   has checked. Tickets, `harness desk` and Git have the rest. Hold it against
-   [the checklist](references/record.md).
+   Record the owner's dated words, what they heard and are owed, decisions,
+   who holds each subject, open escalations and what may go out next. Carry
+   forward what is running and unchecked as reported by its owner.
 2. When authorized, start the new lead with the
    [host procedure](references/hosts/t3-code.md). The path of the page and the
    next command stand in the first message.
 3. The new lead runs `harness desk take-over THREAD` once, with the old lead's
    ID, and `--at MACHINE` if that was elsewhere. Without it the open questions
-   and "don't"s stay on the old lead's desk. Then they compare the page with
-   what is really there and say what is missing.
+   and "don't"s stay on the old lead's desk. Compare the page with the
+   transferred desk and report gaps to the responsible captain where present.
 4. Until the old lead writes "handed over", they alone publish, release and
    answer the user. The new one reads and prepares.
-5. The old lead gives back what is in their name: `harness work status`,
-   `harness lock list`, `harness migration status`, and files not committed.
+5. The old lead returns only their own claims, locks, reservations and edits.
 
 ## Close or resume
 
-For pending `scale-architect` work, carry the operation, evidence revision,
+For a subject transfer with pending `scale-architect` work, carry the operation, evidence revision,
 budget source, unresolved findings and next check. Use `harness scale
 pending` where configured in this session. A new session needs the
 handoff even if its own local reminder list is empty.

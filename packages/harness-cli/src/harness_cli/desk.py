@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import sqlite3
 import time
@@ -10,7 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from harness_cli import board as board_cli
 from harness_cli import graph, reach, readings, rule_tries, words
@@ -27,6 +28,7 @@ from harness_core import (
     ticket_of,
     ticket_starts,
     who_hears,
+    workspace_policy,
 )
 from harness_core import readings as core
 from harness_core.errors import HarnessError
@@ -46,7 +48,7 @@ As an agent:
   harness desk say --stuck "Why"                                you can't go on
   harness desk say --dont "Don't release before ..."            it must not happen yet, or is wrong
   harness desk close ID                                         it is answered, or no longer holds
-  harness desk say --people "What it is good for"               before you hand in, in plain words, for the board that people see
+  harness desk say --people "What it is good for"               describe a change or correct the title of the last one you handed in
 
 A newer line takes the place of the last one of the same unit. What is open stays open.
 
@@ -241,18 +243,44 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
 
 def _outputs(opts: argparse.Namespace, texts: _Texts) -> tuple[str, str, list[str]]:
     """What came out before and what comes out now, and what their writer has to hear of them."""
-    if opts.before.startswith("nothing:") and not opts.now:
-        why = texts(
-            opts.before.removeprefix("nothing:"), "why it can't be shown", board.WIDTH
-        )
+    word, colon, reason = opts.before.partition(":")
+    if colon and word.strip().casefold() == board.NOTHING and not opts.now:
+        why = texts(reason, "why it can't be shown", board.WIDTH)
         return "", texts.sees(partial(board.fits, why), "") if why else "", []
     if bool(opts.before) != bool(opts.now):
-        texts.lacks("desk_one_output", f"Name both files, --before FILE and --now FILE, or neither. For what didn't exist: --before {board.NOTHING}.")  # fmt: skip
+        texts.lacks("desk_one_output", f"Name both files, --before FILE and --now FILE, or neither. For what didn't exist: --before {board.NOTHING}. If you can't show it, use --before 'nothing: WHY' alone.")  # fmt: skip
     if not opts.before or not opts.now:
         return "", "", []
     before = texts.sees(partial(board.output, opts.before, "--before"), ("", ""))
     after = texts.sees(partial(board.output, opts.now, "--now"), ("", ""))
     return before[0], after[0], [*filter(None, (before[1], after[1]))]
+
+
+def _our_words(people: str, words: list[str]) -> list[str]:
+    found: list[str] = []
+    for word in dict.fromkeys(word.strip().casefold() for word in words):
+        pattern = r"hand-in|hand(?:ed)? in" if word == "hand-in" else re.escape(word)
+        if word and re.search(rf"(?<!\w)(?:{pattern})s?(?!\w)", people, re.I):
+            found.append(word)
+    return found
+
+
+def _question(state: Path, tip: str, people: str, named: str, now: float) -> str:
+    try:
+        words = workspace_policy.load_section(Path.cwd(), "people").get("our_words", [])
+        if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() and w.isprintable() for w in cast(list[object], words)):  # fmt: skip
+            return (
+                "Handed in. In .harness.toml, people.our_words needs a list of words."
+            )
+        if not (found := _our_words(people, cast(list[str], words))):
+            return ""
+        with desk.writing(state) as db:
+            ask = "INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES('harness:people', ?, ?)"
+            if not db.execute(ask, (tip, now)).rowcount:
+                return ""
+    except (HarnessError, OSError, sqlite3.Error) as exc:
+        return f"Handed in. Couldn't check the sentence for project words ({type(exc).__name__})."
+    return f'You used {", ".join(found)}. What can somebody who uses the program do or see now that they couldn’t before? Say it in their words with `harness desk say --people "…"{named}`.'  # fmt: skip
 
 
 def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -296,13 +324,18 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     branch, tip = _branch() if text else ("", "")
     its = board.Shown(people, before, comes)
     added = _ADDED if before else "People will see why this change can't be shown."
-    if comes and not opts.ready and not board.adds(state, mine, unit, its._replace(people=""), now):  # fmt: skip
-        raise desk.No("desk_not_handed_in", f"No commit of {unit} is handed in here yet, so there is nothing to add them to. Say them with --ready, or name another one with --unit.")  # fmt: skip
-    noticed = people and not (opts.ready and desk.NOTHING.match(people))
+    if not opts.ready and (people or comes):
+        if not board.adds(state, mine, unit, its, now) and comes:
+            raise desk.No("desk_not_handed_in", f"No commit of {unit} is handed in here yet, so there is nothing to add them to. Say them with --ready, or name another one with --unit.")  # fmt: skip
+    noticed = not board.unnoticed(people)
     other = noticed and board.describe(state, mine, unit, people, now)
     if not text and not asks:
         desk.spread(state, now)
-        out = [f"So people read it on the board of your lead: {people}"] if people else []  # fmt: skip
+        out = [f"So people read it on the board of your lead: {people}"] if noticed else []  # fmt: skip
+        if people and not noticed:
+            out.append(
+                "No title for this change on the project page. The description on your lead’s board stays as it was."
+            )
         out += [board.OTHER] if other else []
         out += [added, *cut] if comes else []
         return {"ok": True, "unit": unit, "people": people}, out
@@ -333,7 +366,9 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         directed=given is not None,
     )
     if opts.ready and tip:
-        board.handed(state, mine, unit, tip, now, its)
+        last = world.newest.get((mine, unit))
+        repair = last.tip if last and world.verdicts.get(last.tip) == core.FIX else ""
+        board.handed(state, mine, unit, tip, now, its, repair_of=repair)
         with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
             ticket_of.handed(state, mine[1], commit, now)
     desk.spread(state, now)
@@ -392,6 +427,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
             out = ["It lies on the desk, and that tells your lead what they have to know. Send them nothing."]  # fmt: skip
         after += lines
     out += after
+    if other and not opts.ready:
+        out.append(board.OTHER)
     if uncertain:
         answer["warning"] = (
             "The project of a report could not be confirmed. The last known lead stays in place."
@@ -401,12 +438,15 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out.append("Only this report goes there. Your lead stays the same.")
     if text and not opts.ready and (hint := board.wanted(world, lead, unit, mine, state)):  # fmt: skip
         out.append(hint)
+    named = f" --unit {shlex.quote(unit)}" if opts.unit else ""
+    if opts.ready and tip and noticed and (question := _question(state, tip, people, named, now)):  # fmt: skip
+        answer["people_question"] = question
+        out.append(question)
     if opts.ready and not tip and comes:
         out.append("There is no commit here, so what came out before and now was not kept.")  # fmt: skip
     elif comes:
         out += [added, *cut]
     elif opts.ready and tip and noticed and not _ways(branch, tip):
-        named = f" --unit {shlex.quote(unit)}" if opts.unit else ""
         out.append(_NOT_SHOWN.format(named))
     return answer, out
 
