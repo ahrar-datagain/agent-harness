@@ -18,7 +18,7 @@ _WHY = {
     "other trials may have used up all there are, under whatever name: new ones come with each day of work.",
     "bench_no_trial": "There is no such trial. `harness bench try PART` makes one.",
     "bench_no_since": "Say when this part was switched on: --since 2026-12-27",
-    "bench_for_all": "This part is on for everybody, so there are no halves any more. `harness reader` and `harness compact packets` say what the two have brought, before and since.",
+    "bench_for_all": "This part divided the threads only until 27 December 2026, so there are no halves any more. `harness reader` says what the reader has brought, before and since.",
     "bench_no_answers": "There is nothing to compare: either the trial has raised no point, or nobody has written the answers yet.",
     "bench_answers_broken": "The answers aren't JSON.",
 }

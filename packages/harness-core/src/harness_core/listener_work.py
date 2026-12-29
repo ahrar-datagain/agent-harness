@@ -32,6 +32,8 @@ DEAR_SHARE: Final = 0.01
 """And if it is this part of all processors in that hour. A machine with few agents can have dear steps that cost nothing."""
 FEW: Final = 50
 """So many steps an hour needs before its number says anything."""
+CUT_SHARE: Final = 0.1
+"""If more than this part of the looks between two steps run out of time in an hour, whoever leads the harness hears of it."""
 FRESH_AFTER: Final = 2_000
 """After so many questions a worker makes room for a new one, so nothing can pile up in it."""
 LONG_MS: Final = 600_000
@@ -56,6 +58,8 @@ class Ask(NamedTuple):
     # Whoever asks waits for longer, or needn't wait any more. Only at events that have time for that.
     holds: Callable[[], bool] = lambda: False
     ready: Callable[[], None] = lambda: None
+    cut: Callable[[str], object] = str
+    """A look between two steps has run out of time at this part."""
 
 
 def calls(ask: Ask) -> Iterator[Row]:
@@ -139,40 +143,6 @@ def _places(ask: Ask) -> str | Row:
     return answer
 
 
-def _begins_anew(ask: Ask) -> str | Row:
-    """Before a message to a helper: whether it begins a new conversation, with what in its hands. No answer leaves the call alone."""
-    from harness_core import packet, paths, waiting
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    name, call = waiting.asked(ask.payload)
-    if not me or name.rpartition("__")[2] != packet.SEND:
-        return ""
-    more = packet.before_send(paths.resolve(), call, me, time.time(), ask.deadline)
-    if not more:
-        return ""
-    whole = {**call, **more}
-    if ask.provider == "antigravity":
-        return {"decision": "allow", "overwrite": {"arguments": whole}}
-    if str(ask.payload.get("tool_name")).endswith(waiting.CALLS):
-        whole = {**waiting.given(ask.payload["tool_input"]), "arguments": whole}
-    # Codex only takes a changed call together with this word. Claude would ask nobody any more with it.
-    may = {"permissionDecision": "allow"} if ask.provider == "codex" else {}
-    return {"hookSpecificOutput": {"hookEventName": ask.event, "updatedInput": whole, **may}}  # fmt: skip
-
-
-def _brings(ask: Ask) -> str:
-    """At the end of a reader: its findings go to the writer in a new conversation, before T3 brings them into the old one."""
-    from harness_core import packet, paths, waiting
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    if me and not waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
-        packet.at_end(paths.resolve(), ask.provider, ask.payload, me, time.time(), ask.deadline, ask.holds)  # fmt: skip
-    if ask.provider != "claude":
-        # There nobody else asks for time. Claude waits until the part that reads an end has said so.
-        ask.ready()
-    return ""
-
-
 def _lessons(ask: Ask) -> str:
     """What our notes say to whoever has just got an order from another agent, or something to read."""
     from harness_core import paths, waiting
@@ -233,9 +203,8 @@ def _waiting(ask: Ask) -> str:
     from harness_core import waiting
 
     step = ask.provider == "codex" and ask.event == "PostToolUse"
-    return waiting.at_event(
-        waiting.STEP if step else ask.event, ask.payload, ask.state, ask.later
-    )
+    event = waiting.STEP if step else ask.event
+    return waiting.at_event(event, ask.payload, ask.state, ask.later, ask.cut)
 
 
 def _notices(ask: Ask) -> str:
@@ -511,6 +480,19 @@ def _dear(ask: Ask) -> str:
     return ""
 
 
+def _cut_off(ask: Ask) -> str:
+    """Once an hour: whether many looks between two steps run out of time here. One line on one desk until they don't."""
+    from harness_core import listener_cost, neighbours, who_hears
+
+    hours = [listener_cost.looks(row) for row in [*listener_cost.cost(ask.state).values()][-2:-1]]  # fmt: skip
+    looks, cuts = hours[0] if hours else (0, {})
+    why, at = "", neighbours.name_here(ask.state) or os.uname().nodename
+    if looks >= FEW and sum(cuts.values()) > looks * CUT_SHARE:
+        why = f"On {at} more than a tenth of the looks between two steps run out of time, most of them at `{max(cuts, key=cuts.__getitem__)}`. What has come for a thread there reaches it later. See: harness listener"  # fmt: skip
+    who_hears.matter(ask.state, "listener-cut", "OUR CHECKS", why)
+    return ""
+
+
 def _unheard(ask: Ask) -> str:
     """Once an hour: whether a thread works here and its steps don't reach us. One line on one desk until they do."""
     from harness_core import neighbours, waiting, who_hears
@@ -573,21 +555,15 @@ def _began(ask: Ask) -> str:
     return ""
 
 
-def _counted(ask: Ask) -> str:
-    """Once an hour: what the pieces have cost that began with a packet, and those that didn't."""
-    from harness_core import packet
-
-    packet.count(ask.state, time.time())
-    return ""
-
-
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
+_SAME: Final = ("same file", _same)
+# It takes 1 ms and `_waiting` 30, and after 12 the agent goes on.
+_STEP: Final = (_NEXT[0], _SAME, *_NEXT[1:])
 # An agent begins with what it reads in its first step, so nothing dear stands before the lessons.
 _PROMPT: Final = (_NEXT[0], ("lessons", _lessons), *_NEXT[1:], ("leads", _leads))
 _CHANGES: Final = (
-    ("same file", _same),
     ("rules", _written),
     ("migrations", _migrations),
     ("others", _others),
@@ -616,15 +592,14 @@ _BEGIN: Final = (
     ("drawn", _drawn),
 )
 _END: Final = (("checks", _checks), ("turn ended", _ended))
-# T3 waits for this answer before it says that somebody has ended, so nothing stands before the packet. Claude may go on because of the
-# reader, and then its turn has not ended. For the others the reader writes a message afterwards.
-_STOP: Final = (("packet", _brings), _END[0], ("reader", _read), _END[1])
-_LAST: Final = (("packet", _brings), *_END, ("reader", _read))
+_STOP: Final = (_END[0], ("reader", _read), _END[1])
+"""Claude may go on because of the reader, and then its turn has not ended."""
+_LAST: Final = (*_END, ("reader", _read))
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
-        "PreToolUse": (("places", _places), ("packet", _begins_anew)),
+        "PreToolUse": (("places", _places),),
         "PostToolBatch": (
-            *_NEXT,
+            *_STEP,
             ("commands", _commands),
             ("sent", _sent),
             ("kept", _kept),
@@ -651,7 +626,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "codex": {
         "PostToolUse": (
-            *_NEXT,
+            *_STEP,
             ("sent", _sent),
             ("leads", _leads),
             *_CHANGES,
@@ -661,34 +636,33 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
-        "PreToolUse": (("places", _places), ("packet", _begins_anew)),
+        "PreToolUse": (("places", _places),),
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
         "PreInvocation": (
             ("lessons", _lessons),
+            _SAME,
             ("checks", _checks),
             ("waiting", _waiting),
             ("leads", _leads),
-            ("same file", _same),
             *_TURN,
         ),
-        "PostToolUse": (("checks", _checks), *_CHANGES),
+        "PostToolUse": (("checks", _checks), _SAME, *_CHANGES),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
         # It says nothing after a tool of T3, so what a call there is about comes with the next step.
         "PreToolUse": (
             ("places", _places),
-            ("packet", _begins_anew),
             ("leads", _leads),
         ),
     },
     "": {
         "Hour": (
             ("dear", _dear),
+            ("cut off", _cut_off),
             ("unheard", _unheard),
             ("known", _known),
-            ("packet", _counted),
             ("unread", _unread),
             ("starts", _begun),
             ("drawn", _all_drawn),
@@ -793,6 +767,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             says({"holds": True})
         return may
 
+    def cut(at: str) -> None:
+        says({"cut": at})
+
     ask = Ask(
         provider,
         event,
@@ -804,6 +781,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         head.get("goes_on", False),
         holds,
         lambda: says({"ready": True}),
+        cut,
     )
     for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _notices and not ask.later:

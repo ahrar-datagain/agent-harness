@@ -33,8 +33,7 @@ A thread that [T3 itself has settled](handed-out.md#when-t3-itself-settles-a-thr
 **Claude reads it with the call that failed or one step later, the others within 20 seconds of work.** Codex runs no hook after a call
 that has failed, so there it comes after the next one that works.
 
-A message around which the harness had put [a packet](compact.md#a-piece-begins-with-a-small-conversation) is kept as its sender wrote it. The packet was
-true for that moment only.
+Until 29 December 2026 the harness put a packet around some messages. Such a message is kept as its sender wrote it.
 
 ## What the other thread reads
 
