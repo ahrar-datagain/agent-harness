@@ -122,20 +122,30 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     return Said(world, reads, who_read.with_verdicts(words, reads), silent)
 
 
-def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> dict[str, tuple[str, ...]]:  # fmt: skip
+def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> tuple[dict[str, tuple[str, ...]], set[str]]:  # fmt: skip
     root, now = piece.folder, reads.world.at
-    how = live.plan(root)
     new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}  # fmt: skip
     words, _ = who_read.known(state, now)
     its = Said(reads.world, reads, who_read.with_verdicts(words, reads), {})
     answers = who_read.answers(state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.answered())  # fmt: skip
-    return {
+    needed = {
         x: tuple(part.files) if len(part.parents) == 2 else ()
         for x, part in new.items()
         if answers[x].state in (who_read.NO, who_read.LOOK)
         or answers[x].state == who_read.NOBODY
-        and not live.needs_nobody(how, part)
+        and not (len(part.parents) == 2 and live.needs_nobody(live.Plan(), part))
     }
+    if not needed:
+        desk.note(state, [f"covered.{piece.tip}"], now)
+    merged, at = set(needed), piece.tip
+    while at in new:
+        merged.discard(at)
+        at = next(iter(new[at].parents), "")
+    return needed, merged
+
+
+def approved(world: desk.World, tip: str) -> bool:
+    return world.verdicts.get(tip) == readings.GO or tip not in world.verdicts and bool(world.mark(f"covered.{tip}").seen)  # fmt: skip
 
 
 def _some(names: Sequence[str]) -> str:
@@ -152,6 +162,7 @@ class Lands:
         self.check = self.how.check if live.names_commit(self.how.check) else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
         self.out, self.checked = dict[str, Join](), set[str]()
+        self.replaced = set[str]()
 
     def keeps(self, **new: object) -> None:
         self.kept |= new
@@ -172,11 +183,14 @@ class Lands:
         found.pop("", None)
         open_ = parity.outside(self.root, found, [line]) if found else {}
         there = [x for tip in found.keys() - open_ - self.out.keys() for x in found[tip]]  # fmt: skip
-        desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)  # fmt: skip
+        desk.landed(self.state, [x for x in there if approved(world, x.tip)], world.at)
+        self.replaced.clear()
+        returned = {tip for tip, (_, why) in self.kept.get("back", {}).items() if why in (_CLASH, _RED)}  # fmt: skip
+        returned.update(self.kept.get("replaced", ()))
         yes = (r for r in its.reads.readings if r.state == readings.GO and r.handed >= since and r.tip in open_)  # fmt: skip
-        approved = {(world.now(r.writer), r.unit, world.now(r.lead)): r for r in sorted(yes, key=lambda r: r.handed)}  # fmt: skip
+        earlier_yes = {(world.now(r.writer), r.unit, world.now(r.lead)): r for r in sorted(yes, key=lambda r: r.handed)}  # fmt: skip
         for x in lines:
-            old = approved.get((world.now(x.sender), x.unit, world.now(x.lead)))
+            old = earlier_yes.get((world.now(x.sender), x.unit, world.now(x.lead)))
             if not old or old.tip == x.tip or old.handed >= x.said:
                 continue
             seen, todo = set[str](), [x.tip]
@@ -185,7 +199,9 @@ class Lands:
                     seen.add(part)
                     todo.extend(open_[part])
             earlier = x._replace(tip=old.tip, said=old.handed, when=old.handed, at=old.at - (old.when - old.handed))  # fmt: skip
-            if old.tip in seen and not world.dealt(earlier):
+            if old.tip in returned:
+                self.replaced.add(old.tip)
+            elif old.tip in seen and not world.dealt(earlier):
                 found.setdefault(old.tip, []).append(earlier)
         prior = {x.unit: self.out[x.tip] for x in (*its.reads.readings, *(x for x in world.lines if x.ready)) if x.tip in self.out}  # fmt: skip
         return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].unit)) for tip, lines in found.items() if tip in open_ or tip in self.out]  # fmt: skip
@@ -292,7 +308,7 @@ class Lands:
         handed, back = self.handed(its, line), cast(Row, self.kept.get("back", {}))
         for tip in back.keys() - {x.tip for x in handed}:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
-        self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back})
+        self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back}, replaced=sorted(self.replaced))  # fmt: skip
         red = [x for x in handed if (was := back.get(x.tip)) and was == [_at(x), _RED]]  # fmt: skip
         found = self.judged(its, line, [x for x in handed if x not in red])
         good = [x for x in found if not x.why]
@@ -661,7 +677,7 @@ def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[s
     for one, repo in ready.items():
         if not (main := mains.get(repo)):
             continue
-        if world.verdicts.get(one.tip) != readings.GO:
+        if not approved(world, one.tip):
             found[one.key] = ""
             continue
         stops = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip

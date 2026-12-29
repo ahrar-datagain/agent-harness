@@ -198,6 +198,7 @@ class Reading(NamedTuple):
     target: Row
     handed: float = 0.0
     ticket: str = ""
+    also: tuple[str, ...] = ()
 
     def counted(self) -> str:
         """How many findings of each weight are open."""
@@ -276,6 +277,9 @@ class Known:
             last = self.tips.get((one.tip, whose))
             if not last or (rank(last.state), last.when) <= (rank(one.state), one.when):
                 self.tips[one.tip, whose] = one
+
+    def separate(self) -> set[str]:
+        return {x.tip for x in self.world.lines if x.ready} | {r.tip for r in self.readings}  # fmt: skip
 
     def plan(self, lead: Address, unit: str) -> Plan | None:
         """What this lead has said of the unit, or else of all."""
@@ -385,6 +389,15 @@ def writing(state: Path, wait: float = 5) -> Any:
     return migration_view.writing(state, store(state), wait, also=_DDL)
 
 
+def orders(db: sqlite3.Connection, ids: Collection[str]) -> dict[str, tuple[float, str, tuple[str, ...]]]:  # fmt: skip
+    if not ids or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
+        return {}
+    ask = """SELECT r.id, h.at, h.about ->> '$.ticket', h.about ->> '$.order'
+             FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
+             JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip WHERE json_valid(h.about)"""
+    return {id_: (at, ticket or "", tuple(json.loads(order or "{}").get(id_, ()))) for id_, at, ticket, order in db.execute(ask, (json.dumps([*ids]),))}  # fmt: skip
+
+
 def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:  # fmt: skip
     """What this machine tells the others, and what is known here also of these commits. A store that an older harness has made has no
     hand-ins until the next write. One that is repeated keeps the time since when it waits, and `said` is the last time."""
@@ -412,11 +425,11 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
             ask = "SELECT thread, tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
-            ask = """SELECT r.id, h.at, iif(json_valid(h.about), h.about ->> '$.ticket', '') FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
-                       JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip"""
-            handed = {id_: (at, ticket or "") for id_, at, ticket in db.execute(ask, (json.dumps([one["id"] for one in found["readings"]]),))}  # fmt: skip
+            handed = orders(db, [one["id"] for one in found["readings"]])
             for one in found["readings"]:
-                one["handed"], one["ticket"] = handed.get(one["id"], (0.0, ""))
+                one["handed"], one["ticket"], also = handed.get(one["id"], (0.0, "", ()))  # fmt: skip
+                if also:
+                    one["also"] = list(also)
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
                             json_extract(about, '$.piece.repo') AS repo
                      FROM reading_hands WHERE over = 0 AND json_valid(about)
@@ -439,7 +452,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
             "model": model,
         }
         whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}  # fmt: skip
-        about = {"ticket": ""} | row | whose
+        about = {"ticket": ""} | row | whose | {"also": tuple(row.get("also", ()))}
         known.add(Reading(**{name: about[name] for name in Reading._fields}))
     for row in said.get("plans", ()):
         lead, when = (machine, row["lead"]), row["at"] + shift

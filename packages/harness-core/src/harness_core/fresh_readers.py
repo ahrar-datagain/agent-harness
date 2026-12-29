@@ -140,7 +140,7 @@ def previous_hand(state: Path, thread: str, before: float) -> float:
 
 def _notes(state: Path, hand: Hand, **new: object) -> Hand:
     """Keep something new of a hand-in, and return it as it is then."""
-    raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes") else value for key, value in new.items()}  # fmt: skip
+    raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes", "about") else value for key, value in new.items()}  # fmt: skip
     if new.get("next") == {}:
         raw["next"] = ""
     with readings.writing(state) as db:
@@ -151,12 +151,13 @@ def _notes(state: Path, hand: Hand, **new: object) -> Hand:
     return hand._replace(**cast(dict[str, Any], new))
 
 
-def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], wrote: readings.Writers, may: Sequence[Sequence[object]], now: float, ticket: str = "") -> Hand:  # fmt: skip
+def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], wrote: readings.Writers, may: Sequence[Sequence[object]], now: float, ticket: str = "", merged: Collection[str] = ()) -> Hand:  # fmt: skip
     """All that a reader of this hand-in needs, so that one can begin without its writer. `wrote` are the providers that have surely
     written it, none if nobody can say that, and those that perhaps have. `may` is what the review policy of its repository says of
     each model."""
     about = {
         "said": now,
+        "merged": sorted(merged),
         "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
         "helped": wrote.helped, "unknown": wrote.unknown,
         **{"by": [*by], "wrote": sorted(wrote.wrote), "perhaps": sorted(wrote.perhaps), "may": [*map(list, may)]},
@@ -171,7 +172,8 @@ def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by
         )
         db.execute(
             """INSERT INTO reading_hands(thread, tip, unit, lead, at, about) VALUES(?, ?, ?, ?, ?, ?)
-               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead, about = excluded.about, over = 0, due = 0""",
+               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead,
+                 about = json_set(excluded.about, '$.order', reading_hands.about -> '$.order'), over = 0, due = 0""",
             (mine[1], piece.tip, unit, "\t".join(lead), now, json.dumps(about)),
         )
         db.execute("DELETE FROM reading_hands WHERE at < ?", (now - KEPT_S,))
@@ -632,6 +634,16 @@ class _Go:
         and replaced here. Of somebody else's reading of the same commit a hand-in takes the verdict, or waits for it."""
         return self.its.of(hand.tip, (self.here, hand.thread))
 
+    def covered(self, hand: Hand) -> bool:
+        about = hand.about
+        later = sorted(r.id for tip in about["piece"]["older"] if (r := self.its.of(tip)) and r.state == GO and r.ended >= about.get("said", hand.at))  # fmt: skip
+        if not later or later == about.get("checked") or not (piece := _piece(hand)).folder.is_dir():  # fmt: skip
+            return False
+        if not landing.to_read(self.state, self.its, piece)[0]:
+            return True
+        _notes(self.state, hand, about={**about, "checked": later})
+        return False
+
     def one(self, hand: Hand) -> None:
         """A writer can change leads while this hand-in waits, so it goes by the same lead as the desk and the reading.
         Nobody else hears how one of ours ends, so it is watched until then, also if its lead has dealt with the piece
@@ -666,7 +678,7 @@ class _Go:
         if theirs and theirs.state in (GO, FIX) and not self.shares(hand, theirs):
             self.rests(hand, "", self.now + 30)
             return
-        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand) or (not one and (piece := _piece(hand)).folder.is_dir() and not landing.to_read(self.state, self.its, piece)):  # fmt: skip
+        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand) or not one and self.covered(hand):  # fmt: skip
             self.over(hand, own)
             return
         if hand.next and (why := self.unwanted(hand)) is not None:
@@ -926,10 +938,15 @@ class _Go:
         order = f"{readings.OURS}{id_}"
         number = step.before.reader[1] if step.before else order
         order_ = reading_order if piece.repo in reading_order.HERE_FIRST else readings
+        separate = self.its.separate()
+        also = tuple(x for x in hand.about.get("merged", ()) if x not in separate)
+        if also:
+            piece = piece._replace(around=(("Read these merged commits in full", also), *piece.around))  # fmt: skip
         text = order_.task(id_, hand.unit, piece, step, called)
         model = {"instanceId": place.target["providerInstanceId"], "model": place.target["model"], "options": [{"id": key, "value": value} for key, value in place.target.get("options", {}).items()]}  # fmt: skip
         new = move_t3.New(order, number, place.project, readings.title(id_, hand.unit, step), text, model, "", False, "")  # fmt: skip
         about: Row = {
+            "also": also,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }  # fmt: skip
@@ -1081,8 +1098,16 @@ class _Go:
             )  # fmt: skip
             db.execute("DELETE FROM readings WHERE at < ?", (self.now - KEPT_S,))
             db.execute(
-                "UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ? WHERE thread = ? AND tip = ?",
-                (json.dumps(ends_), began, self.now + SHORT_S, hand.thread, hand.tip),
+                """UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ?,
+                   about = json_set(about, '$.order', json(?)) WHERE thread = ? AND tip = ?""",
+                (
+                    json.dumps(ends_),
+                    began,
+                    self.now + SHORT_S,
+                    json.dumps({its["id"]: its.get("also", [])}),
+                    hand.thread,
+                    hand.tip,
+                ),
             )
         return True
 

@@ -557,6 +557,7 @@ def _readings(said: Any) -> Row:
             **{
                 "ended": _time(row.get("ended", 0)),
                 "handed": _time(row.get("handed", 0)),
+                "also": _ids(row.get("also", [])),
                 "ticket": _texts(30)(row.get("ticket")),
                 "target": target_from(row.get("target", {})),
             },

@@ -132,12 +132,14 @@ def _readings(state: Path, since: float) -> list[Word]:
     with migration_view.opened(readings.store(state)) as db:
         ask = "SELECT id, ended, unit, state, base, tip, reader, model FROM readings WHERE ended > ? AND state IN ('go', 'fix')"
         rows = db.execute(ask, (since - 60,)).fetchall() if db else []
-    return [verdict(id_, at, unit, said, base, tip, neighbours.address(reader), model) for id_, at, unit, said, base, tip, reader, model in rows]  # fmt: skip
+        orders = readings.orders(db, [x[0] for x in rows]) if db else {}
+    return [verdict(id_, at, unit, said, base, tip, neighbours.address(reader), model, orders.get(id_, (0, "", ()))[2]) for id_, at, unit, said, base, tip, reader, model in rows]  # fmt: skip
 
 
-def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, reader: Address, model: str) -> Word:  # fmt: skip
+def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, reader: Address, model: str, also: Sequence[str] = ()) -> Word:  # fmt: skip
     """The verdict of one of our readings as a word like any other."""
-    return Word(f"{_OURS}{id_}", 1, 0, unit[: read_words.UNIT], state == readings.GO, (f"{base}..{tip}" if base else tip,), at, reader, model.replace("/", " ", 1))  # fmt: skip
+    ids = (f"{base}..{tip}" if base else tip, *(also if state == readings.GO else ()))
+    return Word(f"{_OURS}{id_}", 1, 0, unit[: read_words.UNIT], state == readings.GO, ids, at, reader, model.replace("/", " ", 1))  # fmt: skip
 
 
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
@@ -189,8 +191,10 @@ def with_verdicts(words: Sequence[Word], reads: readings.Known) -> list[Word]:
     """These words and the verdicts of our own readers that aren't among them yet. A machine tells its verdicts at once, and all that was said
     there only every other minute."""
     there = {x.place for x in words}
-    its = (verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX))  # fmt: skip
-    return sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)  # fmt: skip
+    its = (verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model, x.also) for x in reads.readings if x.state in (readings.GO, readings.FIX))  # fmt: skip
+    separate = reads.separate() | {w.ids[0].rpartition("..")[2] for w in words if _ours(w) and w.ids}  # fmt: skip
+    all_ = sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)  # fmt: skip
+    return [w._replace(ids=(w.ids[0], *(x for x in w.ids[1:] if x not in separate))) if _ours(w) and len(w.ids) > 1 else w for w in all_]  # fmt: skip
 
 
 class Silent(NamedTuple):

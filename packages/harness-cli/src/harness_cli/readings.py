@@ -445,9 +445,9 @@ def ready(
     theirs = step.reading and step.reading.state == readings.OPEN and readings.shared(its, step.reading, mine)  # fmt: skip
     if step.reading and not theirs:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
-    needed = landing.to_read(state, its, piece) if not step.reading else None
+    needed, merged = landing.to_read(state, its, piece) if not step.reading else (None, set[str]())  # fmt: skip
     if needed == {}:
-        return {"why": "covered"}, ["No new reading is needed."]
+        return {"why": "covered"}, ["Everything that needs a reader already has its yes."]  # fmt: skip
     barred = bool(step.why and not step.unnamed and not theirs)
     read = readings.read_before(its, mine, lead, unit, piece)
     try:
@@ -460,7 +460,7 @@ def ready(
         piece = piece._replace(around=((f"Read only the merge resolution with `git show --remerge-diff {piece.tip}`", files),))  # fmt: skip
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])  # fmt: skip
     piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})  # fmt: skip
-    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(state, piece, mine, its.world, first, now), may, now, mine_[-1].ticket)  # fmt: skip
+    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(state, piece, mine, its.world, first, now), may, now, mine_[-1].ticket, merged)  # fmt: skip
     if theirs and step.reading:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
     if barred:
