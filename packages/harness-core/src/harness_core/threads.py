@@ -296,7 +296,7 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
     )
 
 
-def _going() -> set[str]:
+def moving() -> set[str]:
     from harness_core import move_there
 
     since, going, files = time.time() - CLICK_S, set[str](), list[Path]()
@@ -344,7 +344,7 @@ def look(since: float) -> Look | None:
     found: list[Thread] = []
     moved: dict[str, tuple[Address, str]] = {}
     left: dict[str, float] = {}
-    going = _going() if rows else set[str]()
+    going = moving() if rows else set[str]()
     for row in rows:
         about: list[Any] = json.loads(row[4] or "[null, null, null, null]")
         state, machine_, thread = json.loads(row[5] or "[null, null, null]")
@@ -377,6 +377,17 @@ class Ends(NamedTuple):
     told: dict[tuple[str, Address], float]
 
 
+def _scheduled(names: str, now: float) -> set[str]:
+    columns = {"scheduled_tasks": {"thread_id": "TEXT", "enabled": "INTEGER", "next_run_at": "TEXT"}}
+    query = """SELECT thread_id, next_run_at FROM scheduled_tasks
+                WHERE enabled = 1 AND next_run_at IS NOT NULL AND thread_id IN (SELECT value FROM json_each(?))"""
+    try:
+        with t3_runs.table_reader(columns, {}, functions=()) as db:
+            return {name for name, at in db.execute(query, (names,)) if _seconds(at) > now}
+    except OSError, sqlite3.Error, HarnessError:
+        return set()
+
+
 def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) -> Ends:
     from harness_core import credential_text
 
@@ -395,11 +406,12 @@ def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) 
         left = db.execute(_LEFT, (names, at)).fetchall()
         wrote = db.execute(_HEARD, (names, since)).fetchall()
         reported = db.execute(_REPORTED, (json.dumps([*open_]), since, here)).fetchall()
+    scheduled = _scheduled(names, now) if left else set[str]()
     words: dict[str, tuple[bool, str]] = {}
     for name, wakes, text in left:
         said = str(text or "")[:2000]
         plain = re.sub(r"[*#`|]+|\[([^\]]*)\]\([^)]*\)", r"\1", said)
-        words[name] = bool(wakes), "" if credential_text.find(said) else one_line(plain, 240)
+        words[name] = bool(wakes) or name in scheduled, "" if credential_text.find(said) else one_line(plain, 240)
     told = {(to, (str(where), str(who))): _seconds(when) for to, where, who, when in reported}
     return Ends(words, _wrote(here, wrote), told)
 
@@ -442,7 +454,7 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
         if begin is not None:
             its.update(name for (name,) in db.execute(_LATELY, (begin,)))
         rows = db.execute(_PUT_TO_REST, (json.dumps(sorted(its)),)).fetchall()
-        stops, going = (rests([row[0] for row in rows]), _going()) if rows else ({}, set[str]())
+        stops, going = (rests([row[0] for row in rows]), moving()) if rows else ({}, set[str]())
         found: list[Thread] = []
         for row in rows:
             one = _thread(row, json.loads(row[4] or "[null, null, null, null]"))

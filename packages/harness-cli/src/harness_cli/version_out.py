@@ -26,13 +26,14 @@ from harness_core import (
     machines,
     neighbours,
     paths,
+    pulls_ask,
     stays,
     threads,
     version_there,
     who_has,
 )
 from harness_core.errors import HarnessError
-from harness_core.live import AGAIN
+from harness_core.live import AGAIN, may_retry
 
 type Row = dict[str, Any]
 HERE_S, TAKE_S, ASK_S = 15, 420, 20
@@ -270,19 +271,10 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
 
 
 def _published(root: Path, live: str, commit: str) -> str:
-    env, branch, trouble = _calm(), f"{BRANCHES}{commit[:12]}", ""
-    log = calm_git.look(root, "log", "--reverse", "--no-merges", "--format=%s%x00%b%x01", f"{live}..{commit}")
-    its = [one.strip("\n").partition("\0") for one in log.decode(errors="replace").split("\1") if one.strip()]
-    title = its[-1][0] + (f", and {len(its) - 1} more" if len(its) > 1 else "") if its else commit[:12]
-    text = "\n\n".join(f"### {title_}\n\n{body.strip()}" for title_, _, body in its)
-    try:
-        _does(["git", "push", "-q", "origin", f"{commit}:refs/heads/{branch}"], root, env, 120)
-        opens = ["gh", "pr", "create", "--base", "main", "--head", branch, "--title", title[:250], "--body", text[:60_000]]
-        done = subprocess.run(opens, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-        if done.returncode and "already exists" not in done.stderr:
-            trouble = _last((done.stderr or done.stdout).encode())
-    except (Stopped, Nobody, OSError, subprocess.SubprocessError) as exc:
-        trouble = threads.one_line(str(exc), 200)
+    trouble, blocked = pulls_ask.publish(root, live, commit, "main", f"{BRANCHES}{commit[:12]}")
+    if blocked:
+        raise Stopped(trouble)
+    env = _calm()
     _does(["git", "push", "-q", "origin", f"{commit}:refs/heads/main"], root, env)
     _does(["git", "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], root, env)
     return f"It has no pull request: {trouble}" if trouble else ""
@@ -309,7 +301,7 @@ def _swept(root: Path, commit: str) -> None:
             _does(["git", "push", "-q", "origin", *gone], root, env, 120)
 
 
-def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True) -> int:
+def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True, if_still: str | None = None) -> int:
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
@@ -317,6 +309,8 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     accept, trouble = _kept(store / "accepted.json").get(commit, ""), ""
     try:
         live = _commit(root, "refs/remotes/origin/main")
+        if if_still is not None and (not place or not sends or live != commit):
+            raise Stopped("A retry needs one destination and the current published version.")
         both = calm_git.look(root, "merge-base", live, commit, missing=True).decode().strip()
         if not place and both != live:
             raise Stopped("The published main has something that this one lacks.")
@@ -338,9 +332,19 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     began, was = time.monotonic(), version_there.has(version_there.data() / "runtime")
     was = os.environ.get("LIVE") or (_kept(last).get("was", "") if was == commit else was)
     there = [str(root)] + ([str(root.relative_to(Path.home()))] if root.is_relative_to(Path.home()) else [])
-    said = all_(config, ["take", commit, "", *there], TAKE_S, kept.read_bytes(), only=place)
+    package = kept.read_bytes()
+    action = ["take"]
+    if if_still is not None:
+        if not may_retry(config, root, if_still, commit, place) or _commit(root, "refs/remotes/origin/main") != commit:
+            print("The release or the permission to retry it has changed.")
+            return 1
+        action = ["take-if", if_still]
+    said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place)
     now = {k: v._asdict() for k, v in said.items()}
     before = _kept(last)
+    if if_still is not None and (before.get("commit"), before.get("was")) != (commit, if_still):
+        print("Another release has replaced this one.")
+        return 1
     if place and before.get("commit") == commit:
         its = before | {"said": before["said"] | now}
     else:
@@ -411,6 +415,7 @@ def run(argv: Sequence[str]) -> int:
     puts = those.add_parser("put")
     puts.add_argument("commit")
     puts.add_argument("place", nargs="?", default="")
+    puts.add_argument("--if-still", help=argparse.SUPPRESS)
     those.add_parser("seen", help="Each machine with the version it has.")
     those.add_parser("look", help="What is worse there than before.")
     goes = those.add_parser("back", help="The version of before, everywhere or in one place.")
@@ -445,4 +450,4 @@ def run(argv: Sequence[str]) -> int:
         files.atomic_write(file, json.dumps({**kept, commit: args.digest}).encode())
         print(f"{commit[:9]} may go out with that. `harness live go` tries again.")
         return 0
-    return put(config, root, commit, getattr(args, "place", ""), sends=args.action == "put")
+    return put(config, root, commit, getattr(args, "place", ""), sends=args.action == "put", if_still=getattr(args, "if_still", None))

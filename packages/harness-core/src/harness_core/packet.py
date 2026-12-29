@@ -1,4 +1,5 @@
 import itertools
+import json
 import os
 import re
 import sqlite3
@@ -101,22 +102,35 @@ LONG: Final = 100_000
 _ENDS_S: Final = 120
 _ORDER, _WORDS, _FILES = 12_000, 1_000, 12
 _T3: Final = "orchestration_v2_projection_"
-_SHAPE: Final[Mapping[str, Mapping[str, str]]] = {
+_SIZE_COLUMNS: Final[Mapping[str, Mapping[str, str]]] = {
     _T3 + "threads": {"thread_id": "TEXT", "project_id": "TEXT", "payload_json": "TEXT"},
+    _T3 + "provider_threads": dict.fromkeys(("thread_id", "updated_at", "payload_json"), "TEXT"),
+    _T3 + "provider_turns": dict.fromkeys(("thread_id", "started_at", "payload_json"), "TEXT"),
+}
+_SHAPE: Final[Mapping[str, Mapping[str, str]]] = {
+    **_SIZE_COLUMNS,
     "projection_projects": {"project_id": "TEXT", "workspace_root": "TEXT"},
     _T3 + "messages": dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json"), "TEXT"),
     _T3 + "runs": {"thread_id": "TEXT", "ordinal": "INTEGER", "status": "TEXT", "completed_at": "TEXT"},
-    _T3 + "provider_threads": dict.fromkeys(("thread_id", "updated_at", "payload_json"), "TEXT"),
-    _T3 + "provider_turns": dict.fromkeys(("thread_id", "started_at", "payload_json"), "TEXT"),
     _T3 + "subagents": dict.fromkeys(("thread_id", "status"), "TEXT"),
     _T3 + "turn_items": {**dict.fromkeys(("thread_id", "type", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
 }
 _BY: Final = {_T3 + "turn_items_thread_ordinal_idx": ("thread_id", "ordinal", "turn_item_id")}
 _WORKS: Final = "('pending', 'queued', 'preparing', 'starting', 'running', 'waiting')"
+_SIZE_FUNCTIONS: Final = ("coalesce", "json_extract", "json_valid", "nullif", "->")
+_SIZE: Final = f"""
+    coalesce((SELECT CASE WHEN json_valid(u.payload_json) THEN nullif(u.payload_json -> '$.tokenUsage.usedTokens', 'null') ELSE '' END
+                FROM {_T3}provider_turns u WHERE u.thread_id = t.thread_id ORDER BY u.started_at DESC LIMIT 1),
+             (SELECT CASE WHEN json_valid(c.payload_json) THEN c.payload_json -> '$.contextUsage.usedTokens' END
+                FROM {_T3}provider_threads c WHERE c.thread_id = t.thread_id ORDER BY c.updated_at DESC LIMIT 1))
+"""
+_SETTLED: Final = f"""
+    SELECT t.thread_id, {_SIZE} FROM json_each(?) k CROSS JOIN {_T3}threads t ON t.thread_id = k.value
+     WHERE json_extract(t.payload_json, '$.settledOverride') = 'settled'
+"""
 _STANDS: Final = f"""
     SELECT coalesce(json_extract(t.payload_json, '$.worktreePath'), (SELECT workspace_root FROM projection_projects p WHERE p.project_id = t.project_id), '/'),
-           coalesce((SELECT json_extract(u.payload_json, '$.tokenUsage.usedTokens') FROM {_T3}provider_turns u WHERE u.thread_id = ?1 ORDER BY u.started_at DESC LIMIT 1),
-                    (SELECT json_extract(c.payload_json, '$.contextUsage.usedTokens') FROM {_T3}provider_threads c WHERE c.thread_id = ?1 ORDER BY c.updated_at DESC LIMIT 1), 0),
+           {_SIZE},
            coalesce((SELECT json_array_length(c.payload_json, '$.pendingBackgroundTasks') FROM {_T3}provider_threads c WHERE c.thread_id = ?1 ORDER BY c.updated_at DESC LIMIT 1), 0)
              + EXISTS (SELECT 1 FROM {_T3}subagents h WHERE h.thread_id = ?1 AND h.status IN {_WORKS})
              + EXISTS (SELECT 1 FROM {_T3}runs r WHERE r.thread_id = ?1 AND r.status IN {_WORKS}),
@@ -138,11 +152,26 @@ _FILE: Final = re.compile(r"(?<![\w/.@+-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Z
 _GOES: Final = re.compile(r"\bcd\s+[\"']?([^\s\"';&]+)")
 
 
+def _tokens(raw: str | None) -> int | None:
+    try:
+        return int(raw) if raw and raw.isdecimal() else None
+    except ValueError:
+        return None
+
+
+def settled(names: Collection[str]) -> dict[str, int | None]:
+    if not names:
+        return {}
+    with t3_runs.table_reader(_SIZE_COLUMNS, {}, functions=_SIZE_FUNCTIONS) as db:
+        return {name: _tokens(raw) for name, raw in db.execute(_SETTLED, (json.dumps([*names]),))}
+
+
 def along(thread: str, handed: float = 0, record: str = "") -> str:
     try:
-        with t3_runs.table_reader(_SHAPE, _BY, functions=("coalesce", "json_array_length", "json_extract", "max", "substr")) as db:
-            folder, tokens, busy, ended, last = db.execute(_STANDS, (thread,)).fetchone() or ("", 0, 0, "", "")
-            came = db.execute(_CAME, (thread,)).fetchall() if tokens > LONG and not busy else []
+        with t3_runs.table_reader(_SHAPE, _BY, functions=(*_SIZE_FUNCTIONS, "json_array_length", "max", "substr")) as db:
+            folder, raw, busy, ended, last = db.execute(_STANDS, (thread,)).fetchone() or ("", None, 0, "", "")
+            tokens = _tokens(raw)
+            came = db.execute(_CAME, (thread,)).fetchall() if tokens is not None and tokens > LONG and not busy else []
             opened = db.execute(_OPENED, (thread,)).fetchall() if came else []
     except OSError, sqlite3.Error, HarnessError:
         return ""

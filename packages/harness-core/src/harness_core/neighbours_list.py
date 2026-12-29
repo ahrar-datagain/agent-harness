@@ -53,6 +53,7 @@ NEW: Final = (
     "the writer targets each machine offers for new work",
     "which models and efforts a caller can keep for new work",
     "the before and after comparisons a reviewer gives for a change",
+    "the share of the processor available to agents",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -265,6 +266,7 @@ def _offer(said: Any) -> Row:
             "projects": _list(said["projects"], project),
             **{key: _ids(said[key]) for key in ("providers", "links")},
             "cores": _number(said.get("cores", 0)),
+            **({"agent_cores": _time(said["agent_cores"])} if "agent_cores" in said else {}),
             **{k: _time(said[k]) for k in ("t3_main", "t3_at") if k in said},
             **({"t3_wal": _number(said["t3_wal"])} if "t3_wal" in said else {}),
             **{key: bool(said.get(key)) for key in ("takes", "last")},
@@ -484,6 +486,7 @@ def _readings(said: Any) -> Row:
             **{
                 "ended": _time(row.get("ended", 0)),
                 "handed": _time(row.get("handed", 0)),
+                "also": _ids(row.get("also", [])),
                 "ticket": _texts(30)(row.get("ticket")),
                 "target": target_from(row.get("target", {})),
             },
@@ -987,6 +990,7 @@ class World:
     changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]])
     ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]])
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
+    routes: dict[str, tuple[str, bool, str]] = field(default_factory=dict[str, tuple[str, bool, str]])
     pulls: dict[str, Row] = field(default_factory=dict[str, Row])
     linked: dict[str, list[list[str]]] = field(default_factory=dict[str, list[list[str]]])
     over: dict[str, float] = field(default_factory=dict[str, float])
@@ -1054,7 +1058,11 @@ def _by_now(row: Row, shift: float, now: float) -> Row:
     return {**row, "last": last, "state": state}
 
 
-def placement(db: Any) -> World:
+def received_offer(offer: Row, shift: float) -> Row:
+    return _by_our_clock(_offer(offer), shift)
+
+
+def placement(db: Any, *, connected: bool = True) -> World:
     rows = db.execute("SELECT id, name, first, heard FROM machines")
     known = World({m: (name, first, heard) for m, name, first, heard in rows})
     reports, bad = _read(db, THREADS)
@@ -1064,6 +1072,10 @@ def placement(db: Any) -> World:
         if part.machine in known.machines:
             known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
             known.people.update(((part.machine, who), _by_now(row, part.shift, now)) for who, row in part.said["threads"].items())
+    if connected:
+        from harness_core import places_linked
+
+        places_linked.expand(db, known)
     return known
 
 
@@ -1105,6 +1117,9 @@ def world(db: Any, here: str) -> tuple[World, Found]:
     for machine, of in bad.items():
         why = f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
         all_.unread.setdefault(machine, []).append(why)
+    from harness_core import places_linked
+
+    places_linked.expand(db, all_)
     return all_, found
 
 

@@ -1,0 +1,43 @@
+promise = """
+Production starts only with the entire release that is green on this staging visit.
+A reader's no before send keeps it out. A later no takes it out automatically.
+A release that stays eligible goes on by itself. If production gets worse, the last
+approved, proven release comes back. An unsafe return stops and raises the alarm."""
+harm = """
+One repository can go out without its other half. A stale answer can send something
+refused, and a crash can leave a broken version running or lose the way back."""
+describes = [
+  "packages/harness-core/src/harness_core/live_release.py:release",
+  "packages/harness-core/src/harness_core/live_release.py:Project.votes",
+  "packages/harness-core/src/harness_core/live.py:joined",
+  "packages/harness-core/src/harness_core/promotion.py:may_send",
+  "packages/harness-core/src/harness_core/promotion.py:recover",
+  "packages/harness-core/src/harness_core/promotion.py:rollback",
+  "packages/harness-core/src/harness_core/promotion.py:predictions",
+  "packages/harness-core/src/harness_core/promotion.py:automatic",
+]
+leaves_out = """
+The order check starts with reviewed commits after setup. It assumes automatic promotion is
+authorized, including five correct distinct predictions where required. The separate
+decision comparison covers 0 to 6 predictions, repeated commit pairs and withdrawal.
+
+Two repositories, one good baseline, two later releases, one refusal (also of
+an inherited change), at most one irreversible step and one additional event per
+history. That event can be a restart, timeout, bad staging result, hold, hand
+start or another visit, including to the same commits. A later version can repair
+a production fault. A refusal stays in force. Conflicts and repairs before staging
+belong to yes-to-live. The quiet interval has two boundaries, 899 and 900 seconds.
+
+Progress assumes the worker resumes, commands settle, and fresh evidence eventually
+arrives. A permanent outage cannot authorize a send. A newer staging visit, hold,
+refusal or failed production run ends eligibility. A no after dispatch can still
+become visible before withdrawal. If no safe return is possible, stopping and
+durably raising the alarm take precedence over withdrawal.
+
+The project must identify the whole release and report its actual commits and builds.
+The model treats the last decision and dispatch as one step, assumes one writer,
+one atomic switch of the prepared release, and no late write after definitive
+cancellation. Return completion includes observing the restored release.
+The comparison exercises decisions and two real Git histories including a merge
+and a checked reversal. The scheduler, actual deployment commands, clock accuracy,
+migration classification and receipt of the alarm by a person are outside it."""

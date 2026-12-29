@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from harness_core import disk, disk_clean, disk_look, paths, room
+from harness_core import disk, disk_clean, disk_look, gc, paths, room
 from harness_core.disk_said import HOURLY, looked
 from harness_core.errors import HarnessError
 from harness_core.installation import runs_from_installed
@@ -31,6 +31,8 @@ def hourly(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> 
     if room.paused(config):
         return None
     disk_clean.hourly(config, True, now)
+    if config.platform == "linux":
+        gc.hourly(config)
     first = not said["looks"] and datetime.fromtimestamp(now()).hour in NIGHT
     if not (first or due(looked(said, now()), now())):
         return None

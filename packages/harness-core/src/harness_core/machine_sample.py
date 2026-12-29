@@ -38,6 +38,22 @@ def cpu_wait() -> float | None:
     return None
 
 
+def agent_cores() -> float:
+    from harness_core import run_service
+
+    limit = float(os.cpu_count() or 1)
+    if sys.platform == "linux":
+        group = Path(run_service.group_of("app-t3code.slice")) / "app-t3code-agents.slice"
+        for part in (group, *group.parents):
+            if part == Path("/sys/fs/cgroup"):
+                break
+            with suppress(OSError, ValueError):
+                quota, period = (part / "cpu.max").read_text().split()
+                if quota != "max" and int(period) > 0 and int(quota) > 0:
+                    limit = min(limit, int(quota) / int(period))
+    return limit
+
+
 def _linux(home: Path, row: Row, ticks: Row) -> None:
     proc = Path("/proc")
     with suppress(*_MISSING):

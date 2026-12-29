@@ -1,8 +1,9 @@
 import json
+import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
 
-from invented import HOME, SHOP, git, harness, migration, note, shop, t3
+from invented import HOME, SHOP, git, harness, migration, note, put, shop, t3
 
 from harness_core import (
     machine_sample,
@@ -38,7 +39,7 @@ harness("5-numbers", "migration", "status", me=two)
 harness("6-radar", "radar", me=one)
 harness("7-work", "work", "status", me=one)
 
-t3(("first", "Prices", ""), ("second", "The list", "first"))
+store = t3(("first", "Prices", ""), ("second", "The list", "first"))
 config = paths.resolve()
 assert config.state.is_relative_to(HOME)
 neighbours_look.look(config, asked=())
@@ -56,6 +57,16 @@ with neighbours.writing(config.state) as db:
     neighbours_list.say(db, here, {neighbours_list.THREADS: report}, now)
 harness("8-place", "work", "place", "The list", "--files", "src/prices.py", me=two)
 harness("8-place", "work", "place", "The list", "--files", "src/prices.py", "--json", me=two)
+harness("8-vault", "work", "place", "--needs-vault", "The list", "--json", me=two)
+
+with sqlite3.connect(store) as db:
+    expiry = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    put(db, "peer_environment_links", environment_id="visitor", label="Visiting PC", access="full-access", expires_at=expiry, urls_json="[]", fenced=1)
+    db.commit()
+    harness("8-linked", "work", "place", "The list", "--json", me=two)
+    db.execute("DELETE FROM peer_environment_links WHERE environment_id='visitor'")
+    db.commit()
+    harness("8-unlinked", "work", "place", "The list", "--json", me=two)
 
 config.config.mkdir(parents=True, exist_ok=True)
 now_at = datetime.now(UTC)
@@ -95,3 +106,12 @@ for until in (now_at + timedelta(days=1), now_at):
     ):
         answer = places.decide(config, {"tool_name": tool, "tool_input": order}, one, time.time())
         note("9-owner", f"{tool} {json.dumps(answer, sort_keys=True)}")
+
+claude = profile | {"instanceId": "claudeAgent", "driver": "claudeAgent", "models": [{"slug": "claude-opus-5-6"}]}
+claude["usageLimits"] = {"checkedAt": stamp, "windows": [{"kind": "weekly", "usedPercent": 100}]}
+(t3_home / "caches/claudeAgent.json").write_text(json.dumps(claude))
+order = {"task": "List the prices", "target": {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6"}}
+for event in (places.DELEGATE, places.BULK):
+    call = order if event == places.DELEGATE else {"threads": [{"title": "Prices", "prompt": order["task"], "target": order["target"]}]}
+    answer = places.decide(config, {"tool_name": event, "tool_input": call}, one, time.time())
+    note("10-full", f"{event} {json.dumps(answer, sort_keys=True)}")

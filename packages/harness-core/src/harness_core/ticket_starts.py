@@ -55,6 +55,7 @@ CALLED: Final = {
 }
 _WORKS: Final = (STARTS, PLANS, BUILDS)
 _HAS_THREAD: Final = (PLANS, SAYS, BUILDS)
+_NO_WRITER: Final = "No eligible writer is available for this ticket."
 
 QUESTIONS: Final = 2
 LOOKS: Final = 3
@@ -233,7 +234,22 @@ def begins(state: Path, said: Row) -> Row:
     lead: list[str] = said["lead"]
     if not new.thread.startswith(MADE):
         raise handed.No("starts_no_ticket", "That is no thread of a ticket.")
-    now = time.time()
+    if said.get("machine") and said["machine"] != threads.machine():
+        return {"ok": True, "how": "later", "why": "There is no way from here to the machine that has its program."}
+    config, now = paths.resolve(), time.time()
+    wish = start_provider.read(config, now)
+    if wish.required or said.get("required"):
+        wait = {"ok": True, "how": "later", "why": _NO_WRITER, "unavailable": True}
+        if not wish.required or said.get("required", wish.provider) != wish.provider:
+            return wait
+        try:
+            requested = start_provider.requested({"modelSelection": new.model}, False)
+            offer = places.local_limits(config, writers=True)
+            eligible = places.writer(offer, wish.provider, time.time(), requested=requested, required=True)
+        except (KeyError, TypeError, *neighbours.broken()):
+            return wait
+        if not eligible or eligible != requested:
+            return wait
     with desk.writing(state) as db:
         row = (new.thread, "\t".join(desk.address(*lead)) if lead else "", now)
         db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", row)
@@ -252,6 +268,10 @@ def ends(state: Path, said: Row) -> Row:
     if not thread.startswith(MADE):
         raise handed.No("starts_no_ticket", "That is no thread of a ticket.")
     look = threads.look(time.time())
+    if look and look.trouble:
+        return {"ok": True, "how": "later", "why": look.trouble}
+    if (said.get("machine") and (not look or look.machine != said["machine"])) or (look and thread in look.moved):
+        return {"ok": True, "how": "later", "why": "that thread is on another machine now"}
     if look and not any(one.id == thread and one.state in desk.WORKS for one in look.threads):
         return {"ok": True, "how": "rests"}
     try:
@@ -326,43 +346,49 @@ class Starts:
         if not (its := self.rules(key)) or change.get("via") != ticket_back.SCREEN:
             return
         row, at = self.rows.get(key), colophon_tickets.ticket_time(change["at"])
-        if row and at <= row["marked"]:
+        if row and at <= max(row["marked"], row.get("stopped_at", 0), row.get("restart", {}).get("at", 0)):
             return
         person = _table(_table(change.get("actor")).get("person"))
         name = person.get("name") or "Somebody"
         user = bool(person.get("id")) and person.get("id") == self.place.get("user")
         if change["kind"] == "deleted" and row:
-            self.stops(key, f"{name} has deleted the ticket")
+            self.stops(key, f"{name} has deleted the ticket", at)
         if change["kind"] != "transitioned":
             return
         status = _table(_table(change.get("changes")).get("status"))
         if status.get("to") == STEP:
             self.marks(key, its, name, at, user=user)
         elif row and issue.get("status_category") == "done":
-            self.stops(key, f"{name} has closed the ticket")
+            self.stops(key, f"{name} has closed the ticket", at)
         elif row and issue.get("status_category") == "todo":
-            self.stops(key, f"{name} has taken the mark away")
+            self.stops(key, f"{name} has taken the mark away", at)
 
-    def marks(self, key: str, its: Rules, name: str, at: float, *, user: bool = False, lead: Collection[str] = (), text: str = "") -> str:
+    def marks(
+        self, key: str, its: Rules, name: str, at: float, *, user: bool = False, lead: Collection[str] = (), text: str = "", after_stop: bool = False
+    ) -> str:
         row = self.rows.get(key)
         rests = row and row["stage"] in (PLANS, BUILDS) and self._rests(row)
         ended = row and (row["stage"] == STOPPED or row.get("over") or rests)
         may = user or lead or not name or its.who == "anybody"
         why = "" if may else f"{name} has marked it, and here only the person whose account this machine uses may start an agent"
         if row and ended and why:
-            if row["stage"] == STOPPED:
+            if row["stage"] == STOPPED and not row.get("press"):
                 self.to(key, STOPPED, reason=why)
             self.asks_lead(key, f"{why}: {key}. `harness tickets start {key}` lets its agent go on.")
             return ""
+        if row and (row.get("press") or (row.get("restart") and not after_stop)):
+            row["restart"] = {"at": at, "name": name, "user": user, "lead": [*lead], "text": text}
+            self.keep()
+            return f"Restart requested for {key}. Its current agent must stop first."
         if row and ended and (was := row.get("was") or row["stage"]) in _HAS_THREAD and self._goes_on(row):
-            since = "\n".join([*row.pop("later", ()), *([text] if text else [])])
+            since = "\n".join([*row.get("later", ()), *([text] if text else [])])
             if was != SAYS:
                 said = f"\n\nSaid in the ticket since:\n\n{_quoted(since)}" if since else ""
                 self.gives(key, f"{name} has marked {key} for you again. Go on where you stopped.{said}")
             elif since:
                 self.gives(key, _changes(key, name, since))
                 was = PLANS
-            for gone in ("over", "press", "was"):
+            for gone in ("over", "press", "was", "later", "restart", "stopped_at"):
                 row.pop(gone, None)
             self.to(key, was, marked=at)
             return f"{key} goes on in the same conversation."
@@ -396,7 +422,7 @@ class Starts:
                 continue
             stage = row["stage"]
             if one["kind"] in ("commented", "decision_answered") and _STOP.match(_answer(text)):
-                self.stops(one["key"], f'{one["person"]} wrote "{threads.one_line(_answer(text), 120)}"')
+                self.stops(one["key"], f'{one["person"]} wrote "{threads.one_line(_answer(text), 120)}"', one["at"])
                 words.pop(name)
             elif stage in (MARKED, ASKS, CANNOT) and text:
                 row.setdefault("said", []).append(text)
@@ -409,13 +435,13 @@ class Starts:
             elif stage == SAYS and text:
                 may = one.get("user") or (its := self.rules(one["key"])) and its.who == "anybody"
                 if may:
-                    self.answers(one["key"], one["person"], _answer(text))
+                    self.answers(one["key"], one["person"], _answer(text), one["at"])
                     words.pop(name)
         self.keep()
 
-    def answers(self, key: str, by: str, text: str) -> None:
+    def answers(self, key: str, by: str, text: str, at: float | None = None) -> None:
         if _STOP.match(text) or _NO.match(text):
-            self.stops(key, f'{by} said "{threads.one_line(text, 120)}"')
+            self.stops(key, f'{by} said "{threads.one_line(text, 120)}"', at)
         elif _YES.match(text):
             rest = _YES.sub("", text, count=1).strip(_LOOSE)
             self.agrees(key, f"{by} has said yes", rest)
@@ -434,26 +460,33 @@ class Starts:
 
     def gives(self, key: str, text: str) -> None:
         row = self.rows[key]
-        ticket_back.hands(self.state, self.world, [_address(row)], f"start:{key}:{self.now:.0f}", text, self.now)
+        what = f"restart:{key}:{row['restart']['at']}" if row.get("restart") else f"start:{key}:{self.now:.0f}"
+        ticket_back.hands(self.state, self.world, [_address(row)], what, text, self.now)
 
-    def stops(self, key: str, why: str) -> None:
+    def stops(self, key: str, why: str, at: float | None = None) -> None:
         row = self.rows[key]
-        if row["stage"] == STOPPED or row.get("over"):
+        if row.get("over"):
+            return
+        at = self.now if at is None else at
+        if row["stage"] == STOPPED:
+            if at > max(row.get("stopped_at", 0), row.get("restart", {}).get("at", 0)):
+                row.pop("restart", None)
+                row["stopped_at"] = at
+                self.keep()
             return
         self.asks_lead(key, "")
-        self.to(key, STOPPED, was=row["stage"], reason=why, press=bool(row.get("thread")))
+        self.to(key, STOPPED, was=row["stage"], reason=why, press=bool(row.get("thread")), stopped_at=at)
 
     def _presses(self, key: str, row: Row) -> None:
-        ask_ = {"do": "ticket-thread-stop", "thread": row["thread"], "why": f"{key}: {row['reason']}"}
+        ask_ = {"do": "ticket-thread-stop", "thread": row["thread"], "machine": row["machine"], "why": f"{key}: {row['reason']}"}
         try:
             said = handed.there(self.config, row["place"], ask_)
         except HarnessError as exc:
             said = {"how": "later", "why": getattr(exc, "said", "") or exc.code}
-        if said["how"] == "later":
+        if said["how"] not in ("stopped", "rests"):
             self.waits(key, f"Its agent can't be stopped yet: {said['why']}")
             return
-        row["press"] = False
-        self.to(key, STOPPED)
+        self.to(key, STOPPED, press=False)
 
     def offers(self) -> neighbours_list.World:
         if self._offers is None:
@@ -535,6 +568,19 @@ class Starts:
                 self.asks_lead(key, "")
             self.to(key, BUILDS if stage in _HAS_THREAD else stage, over=self.now)
             return False
+        if stage == STOPPED and (restart := row.get("restart")):
+            project = key.rpartition("-")[0]
+            if not its or self.place.get("held") or project in paused:
+                return False
+            if row.get("was") in _HAS_THREAD and not self._goes_on(row):
+                return False
+            lead = restart["lead"]
+            if (lead and lead[0] and not self.leads(project, desk.address(*lead))) or (not lead and not restart["user"] and its.who != "anybody"):
+                del row["restart"]
+                self.keep()
+                return True
+            self.marks(key, its, after_stop=True, **restart)
+            return True
         if stage == MARKED and its:
             if not row.get("shown"):
                 row["shown"] = True
@@ -542,7 +588,9 @@ class Starts:
                 return False
             return self._begins(key, row, its, facts, paused)
         if stage == STARTS:
-            self._launches(key, row)
+            if not its or self.place.get("held") or key.rpartition("-")[0] in paused:
+                return False
+            self._launches(key, row, its, retry=True)
             return True
         if stage == CANNOT and its:
             self._anew(key, row, its)
@@ -667,7 +715,7 @@ class Starts:
             self.waits(key, "There is no way from here to the machine that has its program.", 600)
             return
         self.to(key, STARTS, thread=new.thread, machine=machine, place=place, new=new._asdict(), leads=[*owner] if owner else [])
-        self._launches(key, self.rows[key])
+        self._launches(key, self.rows[key], its)
 
     def _model(self, its: Rules, lead: Address | None) -> Row:
         if its.model:
@@ -684,8 +732,9 @@ class Starts:
         all_, here = self.offers(), self.world.here
         on = [here, *([lead[0]] if lead else ()), *sorted(all_.offers)]
         found = {m: one for m in dict.fromkeys(on) if (one := self.project(m, repos)[0])}
-        wish = start_provider.read(self.config, self.now)
-        provider = wish.provider if not pinned and wish.covers(repos) else ""
+        now = time.time()
+        wish = start_provider.read(self.config, now)
+        provider = wish.provider if wish.covers(repos) and (wish.required or not pinned) else ""
         if provider:
             found = {m: p for m, p in found.items() if wish.covers(p["repos"])}
         if not found or not (model or provider):
@@ -694,7 +743,7 @@ class Starts:
         try:
             machine = here
             if here not in found:
-                machine, model = places.remote_project(self.config, all_, here, found, model, self.now, provider)
+                machine, model = places.remote_project(self.config, all_, here, found, model, now, provider)
         except (places_files.Stays, *neighbours.broken()) as exc:
             return {}, f"No confirmed place for its agent. {_reason(exc)}"
         project = found[machine]
@@ -710,23 +759,42 @@ class Starts:
                 self.config,
                 payload,
                 lead[1] if lead else MADE,
-                self.now,
-                pinned=not provider,
+                now,
+                pinned=pinned and not wish.required,
             )
             inside = _table(_table(said).get("hookSpecificOutput"))
             call = _table(inside.get("updatedInput"))
             if not call or call.get("environmentId") == machines.AUTO:
                 return {}, inside.get("additionalContext") or "No confirmed place for its agent. It will try again."
             call.setdefault("environmentId", here)
-        if not call.get("modelSelection"):
-            return {}, "No eligible writer is available for this ticket."
-        chosen = call["modelSelection"]
-        if isinstance(chosen.get("options"), dict):
-            call["modelSelection"] = chosen | {"options": [{"id": k, "value": v} for k, v in chosen["options"].items()]}
+        if not call.get("modelSelection") or (wish.required and call["modelSelection"].get("instanceId") != provider):
+            return {}, _NO_WRITER
         return call, ""
 
-    def _launches(self, key: str, row: Row) -> None:
-        ask_ = {"do": "ticket-thread", "new": row["new"], "lead": row["leads"]}
+    def _launches(self, key: str, row: Row, its: Rules, *, retry: bool = False) -> None:
+        now = time.time()
+        wish = start_provider.read(self.config, now)
+        model = row["new"]["model"]
+        if wish.required:
+            if retry or model.get("instanceId") != wish.provider:
+                offer = self.offers().offers.get(row["machine"], {})
+                target = places.writer(offer, wish.provider, now, required=True)
+                model = start_provider.model(target) if target else {}
+        elif retry:
+            repos = self.repos(key.rpartition("-")[0])
+            model = self._model(its, leads_of(self.world, repos))
+            if not its.model and wish.covers(repos):
+                offer = self.offers().offers.get(row["machine"], {})
+                if target := places.writer(offer, wish.provider, now, model.get("instanceId", "")):
+                    model = start_provider.model(target)
+        if not model:
+            self.waits(key, _NO_WRITER)
+            return
+        if isinstance(model.get("options"), dict):
+            model = model | {"options": [{"id": k, "value": v} for k, v in model["options"].items()]}
+        ask_ = {"do": "ticket-thread", "new": row["new"] | {"model": model}, "lead": row["leads"], "machine": row["machine"]}
+        if wish.required:
+            ask_["required"] = wish.provider
         try:
             said = handed.there(self.config, row["place"], ask_)
         except handed.Unknown as exc:
@@ -735,6 +803,8 @@ class Starts:
             said = {"how": "refused", "why": getattr(exc, "said", "") or exc.code}
         if said["how"] == "refused":
             self.cannot(key, said["why"].rstrip("."))
+        elif said["how"] == "later" and said.get("unavailable"):
+            self.waits(key, said["why"])
         elif said["how"] == "later":
             long = self.now - row["since"] > STILL_S
             if long and not row.get("told"):
@@ -876,6 +946,11 @@ class Starts:
         elif stage == STOPPED:
             first = f"Stopped since {since}: {row['reason']}."
             next_ = "What was done until then is kept. Marked again, it goes on." if row.get("thread") else "Marked again, an agent begins."
+            if row.get("press"):
+                first = f"Stopping its agent: {row['reason']}."
+                holds = row.get("why", "")
+            if row.get("restart"):
+                next_ = "A restart is queued."
         else:
             first = f"No agent has begun: {row['reason']}."
             holds = (

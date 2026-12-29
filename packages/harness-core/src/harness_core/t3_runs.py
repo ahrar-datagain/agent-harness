@@ -6,7 +6,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
@@ -374,17 +374,37 @@ def working_in(folders: Collection[str]) -> dict[str, list[str]]:
     return found
 
 
-def held() -> tuple[set[str], set[str]]:
+def _checkouts() -> list[tuple[str, str, bool, str | None]]:
     turn = f"""SELECT 1 FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
                 WHERE r.thread_id = t.thread_id AND r.status IN {_ACTIVE}"""
     ended = f"""{_field("t", "$.archivedAt")} IS NOT NULL OR {_field("t", "$.deletedAt")} IS NOT NULL OR {_field("t", "$.settledOverride")} IS 'settled'"""
-    with reader() as db:
+    with reader() as db, deadline(db, time.monotonic() + 5):
         db.set_authorizer(_sync_authorize)
-        rows = db.execute(
-            f"""SELECT {_field("t", "$.worktreePath")} AS folder, {_field("t", "$.branch")} FROM {_THREADS} t
-                 WHERE folder IS NOT NULL AND (NOT ({ended}) OR EXISTS ({turn}))"""
+        return db.execute(
+            f"""SELECT json_extract(t.payload_json, '$.worktreePath') AS folder, {_field("t", "$.branch")},
+                       NOT ({ended}) OR EXISTS ({turn}),
+                       CASE WHEN {_field("t", "$.deletedAt")} IS NOT NULL THEN {_field("t", "$.deletedAt")}
+                            WHEN {_field("t", "$.archivedAt")} IS NOT NULL THEN {_field("t", "$.archivedAt")}
+                            ELSE {_field("t", "$.settledAt")} END
+                  FROM {_THREADS} t WHERE folder IS NOT NULL"""
         ).fetchall()
-    return {os.path.realpath(row[0]) for row in rows}, {row[1] for row in rows if row[1]}
+
+
+def held() -> tuple[set[str], set[str]]:
+    rows = [row for row in _checkouts() if row[2]]
+    return {os.path.realpath(r[0]) for r in rows}, {r[1] for r in rows if r[1]}
+
+
+def checkout_holds(cutoff: float) -> dict[str, dict[str, str]]:
+    result: dict[str, dict[str, str]] = {}
+    for folder, branch, busy, end in _checkouts():
+        at = result.setdefault(os.path.realpath(folder), {})
+        why = "recent_or_undated"
+        with suppress(ValueError, TypeError, HarnessError):
+            if 0 < (_seconds(end) or 0) <= cutoff:
+                why = ""
+        at[branch] = "active" if busy else at.get(branch) or why
+    return result
 
 
 def _check_sync(db: sqlite3.Connection) -> None:

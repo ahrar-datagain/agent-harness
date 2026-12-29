@@ -145,8 +145,7 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
     all_shown = change_page.by_commit(state, world)
     digest = neighbours_list.digest([list(all_shown.items()), world.verdicts])
     for repo, root in homes.items():
-        source = state / "live" / repo[:16] / "runs.json"
-        external = config.home / ".local/share" / f"{root.name}-live" / "state.json"
+        source, external = change_page.histories(config, root, repo)
         releases = external if not source.exists() and external.is_file() else None
         if not (source.is_file() or releases) or not (project := key_of([repo])):
             continue

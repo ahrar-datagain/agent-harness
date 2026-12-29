@@ -823,6 +823,8 @@ DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
     "stop": lambda state, ask: stop(state, checked(ask["id"])),
     "show": lambda state, ask: show(state, checked(ask["id"]), int(ask["lines"])),
     "message": _message,
+    "message-required": _message,
+    "move-tell": _of("move", "tell"),
     "ticket": _of("ticket_starts", "heard"),
     "ticket-thread": _of("ticket_starts", "begins"),
     "ticket-thread-stop": _of("ticket_starts", "ends"),
@@ -842,6 +844,12 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
     if row is None:
         known = ", ".join(sorted(machines.load(config))) or "none"
         raise No("handed_no_machine", f"No machine is called {place} in host.toml. There are: {known}.")
+    return exchange(row, place, ask)
+
+
+def exchange(row: Mapping[str, Any], place: str, ask: Row) -> Row:
+    from harness_core import machines
+
     reach = machines.reach(row)
     first = f"{THERE}\n" if reach.shell else ""
     try:
@@ -1253,8 +1261,11 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
 
 def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:
     waits: list[float] = []
-    for lead in leads:
-        if who_hears.reach(found.board, lead, returning=True).how != who_hears.WAKE:
+    ready = [lead for lead in leads if who_hears.reach(found.board, lead, returning=True).how == who_hears.WAKE]
+    models = who_hears.selections([thread for _, thread in ready], auto_settled=True) if ready else None
+    for lead in ready:
+        if models is not None and lead[1] not in models:
+            waits.append(AGAIN_S)
             continue
         news, soon = _back(found, lead, now)
         returning = lead in found.board.done
@@ -1283,6 +1294,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             WAKES,
             returning=returning,
             check_reply=bool(ends),
+            models=models,
         )
         if sent:
             seen(

@@ -4,7 +4,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import cache
@@ -354,6 +354,12 @@ def _committed(repo: Path, since: int) -> list[str]:
 type _Paths = dict[Path | None, dict[str, None]]
 
 
+def _listed(path: str, entries: Collection[str], *, directories: bool) -> bool:
+    if not entries:
+        return False
+    return path in entries or (directories and any(f"{p}/" in entries for p in Path(path).parents))
+
+
 def _paths(thread: str, full: bool) -> list[str]:
     from harness_core import neighbours, parity, radar, threads, workspace_policy
 
@@ -372,13 +378,13 @@ def _paths(thread: str, full: bool) -> list[str]:
             repos = radar.discover_repos(folder)
         except HarnessError:
             repos = [folder]
-        dirty, failed = parity.apart(repos, parity.dirty_entries)
+        dirty, failed = parity.apart(repos, lambda repo: parity.dirty_entries(repo, directories=not full))
         past, missing = parity.apart(repos, lambda repo: _committed(repo, since))
         for repo, rows in dirty.items():
             opened[repo] = dict.fromkeys(name for name, _ in rows)
         for repo, names in past.items():
             current = opened.get(repo, {})
-            committed[repo] = dict.fromkeys(name for name in names if name not in current)
+            committed[repo] = dict.fromkeys(name for name in names if not _listed(name, current, directories=not full))
         if not repos:
             notes += ["No Git checkout found in the thread's worktree."] * full
         elif not failed and not any(opened.values()):
@@ -400,7 +406,7 @@ def _paths(thread: str, full: bool) -> list[str]:
             if repo in opened and repo in committed:
                 continue
             rel = str(path.relative_to(repo)) if repo else name
-            if rel not in opened.get(repo, {}) and rel not in committed.get(repo, {}):
+            if not _listed(rel, opened.get(repo, {}), directories=not full) and rel not in committed.get(repo, {}):
                 recorded.setdefault(repo, {}).setdefault(rel)
     except neighbours.broken():
         notes += ["T3 edit records unavailable. Other files are unknown."] * full
@@ -437,8 +443,7 @@ def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> li
             for path in names:
                 sign = mark or "?"
                 if dirty is not None:
-                    changed = path in dirty or any(f"{p}/" in dirty for p in Path(path).parents)
-                    sign = "*" if changed else " "
+                    sign = "*" if _listed(path, dirty, directories=True) else " "
                 line = f"  {sign} {path!r}"
                 if not full and (left <= 0 or len(heading) + len(line) + 2 > room):
                     break

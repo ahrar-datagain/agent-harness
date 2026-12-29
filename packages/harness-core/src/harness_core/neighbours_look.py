@@ -32,6 +32,7 @@ from harness_core import (
     neighbours_place,
     older,
     own_changes,
+    parity,
     paths,
     pulls,
     pulls_ask,
@@ -623,14 +624,16 @@ class _Look:
             broken.add("could not note who gave the threads their work")
         stops: list[Row] = []
         try:
-            stops = stopped.read(seen.threads, state, now)
+            stops = stopped.read(seen.threads, state, now, rested)
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add(desk.NO_STOPS)
         live = kept.get("live", (0.0, {}))[1]
         try:
-            with self.step():
+            with self.step(), parity.PATCH_UNTIL.set(self.ends):
                 if (went := desk.went_live(state, short, live, now)) != live:
                     self.keep({"live": went})
+                if "next" in went:
+                    broken.add("could not see which hand-ins are live")
         except (*neighbours.broken(), TypeError, LookupError):
             broken.add("could not see which hand-ins are live")
         try:

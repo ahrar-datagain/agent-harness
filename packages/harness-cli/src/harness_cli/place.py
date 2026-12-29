@@ -21,6 +21,11 @@ _SAID: Final = {
 
 def arguments(cli: argparse.ArgumentParser) -> None:
     cli.add_argument("what", help="the title, or the outcome in one sentence")
+    cli.add_argument(
+        "--needs-vault",
+        action="store_true",
+        help="check only the current caller's local vault policy, without choosing a machine or preparing a launch",
+    )
     cli.add_argument("--ticket", default="", help="such as PROJECT-12")
     cli.add_argument(
         "--files",
@@ -30,6 +35,29 @@ def arguments(cli: argparse.ArgumentParser) -> None:
         metavar="PATH",
         help="files or folders it will change, as far as you know, also with commas. Without them nobody can say much",
     )
+
+
+def vault_check(as_json: bool) -> int:
+    from harness_core import vault_rules
+    from harness_core.memory import stores
+
+    try:
+        allowed = vault_rules.may(paths.resolve(), stores.caller())
+    except HarnessError, OSError, ValueError, TypeError, RecursionError:
+        allowed = None
+
+    if allowed is None:
+        result = "unavailable"
+        detail = "The local vault policy could not be checked."
+    elif allowed:
+        result = "passed"
+        detail = "The local policy check passed. This applies only to the current caller here."
+    else:
+        result = "denied"
+        detail = "Local policy denies vault access to the current caller here."
+    message = f"T3 access does not grant vault access. {detail} No project or entry was checked."
+    print(json.dumps({"local_vault_policy": result, "message": message, "start": {}}) if as_json else message)
+    return 0 if allowed else 2
 
 
 def run(opts: argparse.Namespace, ws: Path, as_json: bool, named: Path | None = None) -> int:

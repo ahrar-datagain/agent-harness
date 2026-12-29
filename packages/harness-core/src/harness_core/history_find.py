@@ -22,7 +22,7 @@ from harness_core.history_text import NAMELESS, Doc, Entry, changed, clock_of, l
 __all__ = ["CONTENT_NOTE", "Hit", "Page", "find", "status"]
 
 CONTENT_NOTE: Final = (
-    "This text may hold client data, and passwords somebody typed in a sentence. Use it here. Do not copy it into tickets, commits, pages or messages."
+    "This text may hold private data and passwords somebody typed in a sentence. Use it here. Do not copy it into tickets, commits, pages or messages."
 )
 
 

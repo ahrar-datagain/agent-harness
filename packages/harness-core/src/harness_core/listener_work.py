@@ -122,25 +122,21 @@ def _places(ask: Ask) -> str | Row:
     return answer
 
 
-def _lessons(ask: Ask) -> str:
-    from harness_core import paths, waiting
-    from harness_core.memory import moments
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
-    if not me or inside:
-        return ""
-    return moments.come(paths.resolve(), ask.provider, ask.payload, me, ask.later)
-
-
 def _captains(ask: Ask) -> str:
-    from harness_core import desk, neighbours, task_names, threads, waiting, who_hears
-    from harness_core.memory import moments
+    from harness_core import (
+        desk,
+        neighbours,
+        task_names,
+        threads,
+        waiting,
+        where_order,
+        who_hears,
+    )
 
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or waiting._helper(ask.payload) or not neighbours.switched_on():  # pyright: ignore[reportPrivateUsage]
         return ""
-    if not (folder := moments.folder(ask.payload)) or not (here := threads.machine()):
+    if not (folder := where_order.folder(ask.payload)) or not (here := threads.machine()):
         return ""
     mine = here, me
     if not (world := desk.for_prompt(ask.state, mine)):
@@ -151,7 +147,7 @@ def _captains(ask: Ask) -> str:
     subjects = who_hears.subjects(world, mine, repos)
     if not subjects:
         return ""
-    lines = ["Send the owner's request to the captain for that subject now. Let the captain study the code and direct the writers."]
+    lines: list[str] = []
     for who, subject in sorted(subjects.items(), key=lambda item: (item[1].casefold(), item[0])):
         name = threads.one_line(subject)
         title = world.titles[who][0]
@@ -168,22 +164,29 @@ def _captains(ask: Ask) -> str:
 
 
 def _owner_prompt(ask: Ask) -> bool:
-    from harness_core import words
-    from harness_core.memory import moments
+    from harness_core import where_order, words
 
-    if ask.event != "SessionStart" and (prompt := moments.asked(ask.payload)):
+    if ask.event != "SessionStart" and (prompt := where_order.asked(ask.payload)):
         with unsaid.noted("captains"):
             return words.owner_prompt(os.environ["T3CODE_THREAD_ID"], prompt)
     return False
 
 
+def _routed(ask: Ask, addresses: str) -> str:
+    from harness_core import paths, rules_lead, said_once
+
+    if not _owner_prompt(ask):
+        return ""
+    advice = rules_lead.at_event(paths.resolve(), ask.provider, "routed", os.environ["T3CODE_THREAD_ID"])
+    return _joined((said_once.once(advice), addresses))
+
+
 def _picture(ask: Ask) -> str:
-    from harness_core import neighbours, waiting, where_start
-    from harness_core.memory import moments
+    from harness_core import neighbours, waiting, where_order, where_start
 
     if waiting._helper(ask.payload) or not neighbours.switched_on():  # pyright: ignore[reportPrivateUsage]
         return ""
-    if not (folder := moments.folder(ask.payload)):
+    if not (folder := where_order.folder(ask.payload)):
         return ""
     who = str(ask.payload.get("session_id") or ask.payload.get("conversationId") or "")
     step = "PostTool" in ask.event or ask.payload.get("invocationNum")
@@ -196,11 +199,10 @@ def _picture(ask: Ask) -> str:
 
 
 def _drawn(ask: Ask) -> str:
-    from harness_core import neighbours, where_start
-    from harness_core.memory import moments
+    from harness_core import neighbours, where_order, where_start
 
     ask.ready()
-    if neighbours.switched_on() and not ask.payload.get("invocationNum") and (folder := moments.folder(ask.payload)):
+    if neighbours.switched_on() and not ask.payload.get("invocationNum") and (folder := where_order.folder(ask.payload)):
         with suppress(*neighbours.broken()):
             where_start.look(Path(folder))
     return ""
@@ -256,8 +258,16 @@ def _same(ask: Ask) -> str:
     return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))
 
 
+def _thread(ask: Ask) -> str:
+    from harness_core import waiting
+
+    if waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+        return ""
+    return os.environ.get("T3CODE_THREAD_ID", "")
+
+
 def _written(ask: Ask) -> str:
-    from harness_core import inbox, radar, rules_source, said_once
+    from harness_core import inbox, paths, radar, rules_lead, rules_source, said_once
 
     if ask.provider == "antigravity":
         data = ask.payload
@@ -273,31 +283,23 @@ def _written(ask: Ask) -> str:
     warnings = [
         f"{said_once.EVERY}{issue['message']} {issue['next']}" for name in files if name.endswith(".md") and (issue := rules_source.too_long(Path(name)))
     ]
-    if ask.provider == "antigravity":
-        return _joined(warnings)
-    return _joined((rules_source.by_hand(ask.state, files), *warnings))
+    advice = rules_lead.at_event(paths.resolve(), ask.provider, "edit", _thread(ask))
+    return _joined((rules_source.by_hand(ask.state, files), *warnings, advice))
 
 
 def _leads(ask: Ask) -> str:
     from harness_core import paths, rules_lead, waiting
 
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    if not me or waiting._helper(ask.payload) or ask.payload.get("invocationNum"):  # pyright: ignore[reportPrivateUsage]
+    if ask.event == "PreInvocation" and ask.payload.get("invocationNum"):
+        return ""
+    if not (me := _thread(ask)):
         return ""
     step = "ToolUse" in ask.event or ask.event == "PostToolBatch"
     its = [ask.payload] if ask.event == "PreToolUse" else calls(ask) if step else ()
-    begins = any(waiting.asked(call)[0].endswith(rules_lead.BEGINS) for call in its)
-    return rules_lead.text(paths.resolve(), me, begins) if begins or not step else ""
-
-
-def _slow(ask: Ask) -> str:
-    from harness_core import scale
-
-    if ask.provider == "antigravity":
-        return scale.acp_context(ask.event, ask.payload, ask.state / "scale")
-    if ask.event == "UserPromptSubmit":
-        return scale.context(ask.event, ask.payload, ask.state / "scale")
-    return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))
+    begins = any(rules_lead.begins(waiting.asked(call)[0]) for call in its)
+    if step and not begins:
+        return ""
+    return rules_lead.text(paths.resolve(), me, begins, provider=ask.provider)
 
 
 def _migrations(ask: Ask) -> str:
@@ -554,7 +556,6 @@ _STEP: Final = (_NEXT[0], _RULES, _SAME, *_NEXT[1:])
 _CAPTAINS: Final = ("captains", _captains)
 _PROMPT: Final = (
     _NEXT[0],
-    ("lessons", _lessons),
     _CAPTAINS,
     *_NEXT[1:],
     ("leads", _leads),
@@ -563,10 +564,8 @@ _CHANGES: Final = (
     ("migrations", _migrations),
     ("others", _others),
     ("faults", _faults),
-    ("scale", _slow),
 )
 _TURN: Final = (
-    ("scale", _slow),
     ("commits", _commits),
     ("migrations", _migrations),
     ("others", _others),
@@ -633,7 +632,6 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "antigravity": {
         "PreInvocation": (
-            ("lessons", _lessons),
             _CAPTAINS,
             _SAME,
             ("checks", _checks),
@@ -669,11 +667,9 @@ if without := {name for events in PARTS.values() for parts in events.values() fo
 
 def load() -> None:
     from harness_core import neighbours, neighbours_list, paths, stays
-    from harness_core.memory import moments
 
     stays.load()
     config = paths.resolve()
-    moments.warm(config)
     if neighbours.store(config.state).is_file():
         with unsaid.noted("captains"), neighbours.writing(config.state, 0.1) as db:
             neighbours_list.keep_roles(db, time.time())
@@ -771,7 +767,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
     for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _captains and payload.get("invocationNum"):
             continue
-        if ask.routed and part in (_picture, _where, _drawn, _slow):
+        if ask.routed and part in (_picture, _where, _drawn):
             continue
         if part is _notices and not ask.later and not head.get("news"):
             continue
@@ -788,8 +784,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
         if part is _captains:
             ask = ask._replace(routed=bool(text))
             more["routed"] = ask.routed
-            if ask.routed and not _owner_prompt(ask):
-                text = ""
+            if ask.routed:
+                text = _routed(ask, text)
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
         if part is _captains and event != "SessionStart" and time.monotonic() >= ask.deadline:

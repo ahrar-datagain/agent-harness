@@ -3,23 +3,23 @@ import re
 import sqlite3
 import sys
 import threading
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
-from harness_core import calm_git, reach, where_facts
+from harness_core import calm_git, reach, screen, where_facts, where_says
 
-FORM: Final = 3
+FORM: Final = 8
 SAID: Final = 4000
 _WORN: Final = 1.25
 _TOGETHER: Final = 30
 
 _TABLES: Final = """
 CREATE TABLE about(name TEXT PRIMARY KEY, said) WITHOUT ROWID;
-CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, module INT, blob TEXT, lines INT, says TEXT);
+CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, module INT, blob TEXT, lines INT, exports TEXT);
 CREATE INDEX files_module ON files(module);
 CREATE TABLE brings(file INT, name INT, of INT, PRIMARY KEY(file, name, of)) WITHOUT ROWID;
-CREATE TABLE places(id INTEGER PRIMARY KEY, file INT, name TEXT, last INT, a INT, b INT, doc TEXT);
+CREATE TABLE places(id INTEGER PRIMARY KEY, file INT, name TEXT, last INT, a INT, b INT, size INT, source TEXT);
 CREATE INDEX places_file ON places(file);
 CREATE INDEX places_last ON places(last, file);
 CREATE TABLE names(id INTEGER PRIMARY KEY, name TEXT UNIQUE, defined INT DEFAULT 0, used INT DEFAULT 0);
@@ -29,7 +29,7 @@ CREATE TABLE through(place INT, name INT, of INT, PRIMARY KEY(place, name, of)) 
 CREATE TABLE weak(place INT, name INT, PRIMARY KEY(place, name)) WITHOUT ROWID;
 CREATE TABLE does(place INT, what TEXT, name TEXT, more TEXT, PRIMARY KEY(place, what, name, more)) WITHOUT ROWID;
 CREATE INDEX does_what ON does(what, name);
-CREATE VIRTUAL TABLE words USING fts5(name, path, doc, body, content='', contentless_delete=1, tokenize='porter unicode61');
+CREATE VIRTUAL TABLE words USING fts5(name, path, body, content='', contentless_delete=1, tokenize='porter unicode61');
 CREATE TABLE touched(commit_ INT, path TEXT);
 CREATE INDEX touched_commit ON touched(commit_);
 CREATE INDEX touched_path ON touched(path, commit_);
@@ -40,60 +40,63 @@ _THROUGH: Final = re.compile(r"(?<![\w$])(?=([\w$]+)\s*\??\.\s*([\w$]+))")
 _PLAINLY: Final = re.compile(r"(?<![\w$.\x01])([A-Za-z_$][\w$]{3,63}+)(?![\w$])(?!\s*(?::(?!:)|=(?![=>])))")
 _SHORT: Final = re.compile(r"(?<![\w$.\x01])([A-Za-z_$][\w$]{0,2})(?=\()")
 _BY_NAME: Final = re.compile(r"\bgetattr\(\s*([\w$]+)\s*,\s*[\"'](\w+)[\"']")
+_PREFIX: Final = re.compile(r"\b([frtbu]{1,2})\Z", re.I)
+_ESCAPE_SPACE: Final = re.compile(r"(?<!\\)\\[nrt]")
+WORD: Final = re.compile(r"[A-Za-z][A-Za-z0-9]+")
 _CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
 _SIGNS: Final = re.compile(r"[_./-]")
-_REMARK: Final = ("#", "//", "*", "/*")
-_DOC_PYTHON: Final = re.compile(r'\s*[rR]?"""(.*?)(?:"""|\n\s*\n)', re.S)
-_FIRST: Final = (
-    re.compile(r'\A(?:#!.*\n)?\s*[rR]?"""(.*?)(?:\n\s*\n|""")', re.S),
-    re.compile(r"\A(?:\s*['\"]use \w+['\"];?)?\s*/\*\*?\s*(.*?)(?:\*/|\n\s*\*?\s*\n)", re.S),
-    re.compile(r"\A(?:#!.*\n)?\s*(?://|#)\s*(.*)"),
-)
 
 
 def apart(text: str) -> str:
     return _SIGNS.sub(" ", _CAMEL.sub(r"\1 \2", text))
 
 
-def _above(lines: Sequence[str], a: int) -> str:
-    k = a - 2
-    while k >= 0 and lines[k].strip().startswith(_REMARK):
-        k -= 1
-    return " ".join(line.strip(" \t#/*") for line in lines[k + 1 : a - 1])
+def _body_words(path: str, body: str) -> str:
+    if not path.lower().endswith((".py", ".pyi")):
+        return apart(body)
+    parts: list[str] = []
+    at = 0
+    for literal in reach.apart(path, body):
+        before = body[at : literal.start()]
+        prefix = _PREFIX.search(before)
+        flags = prefix[1].lower() if prefix else ""
+        if prefix and "f" in flags:
+            before = before[: prefix.start()]
+        value = literal[0] if "r" in flags else _ESCAPE_SPACE.sub(" ", literal[0])
+        parts.extend((before, value))
+        at = literal.end()
+    parts.append(body[at:])
+    return apart("".join(parts))
 
 
-def _below(lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
-    deep = 0
-    at, begins = b, ""
-    for n in range(a, b + 1):
-        line = plain[n - 1]
-        begins = begins or line.strip()
-        deep += sum(map(line.count, "([{")) - sum(map(line.count, ")]}"))
-        if deep or not begins:
-            continue
-        if not begins.startswith("@"):
-            at = n if begins.startswith(("def ", "class ", "async def ")) else b
-            break
-        begins = ""
-    found = _DOC_PYTHON.match("\n".join(lines[at : at + 60]))
-    return found[1] if found else ""
+def _read(path: str, text: str) -> tuple[list[str], reach.File]:
+    clean = reach.uncommented(path, text)
+    return [line.rstrip() for line in clean.split("\n")], reach.read(path, clean)
 
 
-def says(text: str) -> str:
-    head = text[:3000]
-    found = next((m for rule in _FIRST if (m := rule.match(head))), None)
-    return " ".join(found[1].replace("*", " ").split())[:200] if found else ""
+def _body(lines: list[str], ranges: list[reach.Lines]) -> str:
+    return "\n".join(line for n, m in ranges for line in lines[n - 1 : m] if line)
 
 
-def description(path: str, lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
-    below = _below(lines, plain, a, b) if path.endswith((".py", ".pyi")) else ""
-    return " ".join(f"{_above(lines, a)} {below}".split())
+def _bodies(path: str, lines: list[str], whole: reach.File) -> Iterator[tuple[reach.Place, list[reach.Lines], str, str]]:
+    methods: dict[str, list[reach.Lines]] = {}
+    python = path.lower().endswith((".py", ".pyi"))
+    if python:
+        for place, ranges in whole.places:
+            if owner := place.name.rpartition(".")[0]:
+                methods.setdefault(owner, []).extend(ranges)
+    for place, ranges in whole.places:
+        body = source = _body(lines, ranges)
+        if python and (body.startswith("class ") or body.startswith("@") and "\nclass " in body):
+            if members := methods.get(place.name):
+                source = _body(lines, sorted([*ranges, *members]))
+            source = f"{screen.name(path)}\n{source}"
+        yield place, ranges, body, where_says.redacted(source)
 
 
-def reads(path: str, text: str) -> set[int]:
-    first = next((m for rule in _FIRST if (m := rule.match(text[:3000]))), None)
-    top = {text.count("\n", 0, first.start(1)) + 1} if first else set[int]()
-    return top | {a - 1 for _, at in reach.read(path, text).places for a, _ in at}
+def sources(path: str, text: str) -> dict[str, tuple[int, str]]:
+    lines, whole = _read(path, text)
+    return {place.name: (ranges[0][0], source) for place, ranges, _, source in _bodies(path, lines, whole)}
 
 
 def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
@@ -146,7 +149,7 @@ class _Place(NamedTuple):
     name: str
     a: int
     b: int
-    said: str
+    source: str
     names: frozenset[str]
     through: frozenset[tuple[str, str]]
     weak: frozenset[str]
@@ -156,7 +159,7 @@ class _Place(NamedTuple):
 
 class _File(NamedTuple):
     lines: int
-    says: str
+    exports: str
     brings: frozenset[tuple[str, str]]
     places: tuple[_Place, ...]
     alone: frozenset[where_facts.Fact]
@@ -164,21 +167,19 @@ class _File(NamedTuple):
 
 def _parse(path: str, text: str) -> _File:
     places: list[_Place] = []
-    lines = text.split("\n")
-    some = reach.brings(path, text)
+    lines, whole = _read(path, text)
+    some = reach.brings(path, "\n".join(filter(None, lines)))
     stands: dict[str, set[str]] = {name: {name} for name, _ in some}
     for name, of in some:
         stands[name].add(of)
     left = set(range(1, len(lines) + 1))
-    whole = reach.read(path, text)
     own = {one.name for one, _ in whole.places}
     mine = stands.keys() | {name.rpartition(".")[2] for name in own}
     short = {name for name in (*own, *stands) if len(name) < 4}
-    for one, at in whole.places:
+    for one, at, body, code in _bodies(path, lines, whole):
         a, b = at[0]
         left.difference_update(*(range(n, m + 1) for n, m in at))
-        body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
-        said = description(path, lines, whole.lines, a, b)
+        source = where_says.key(code)
         goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}
         if "getattr(" in body:
             goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}
@@ -189,12 +190,14 @@ def _parse(path: str, text: str) -> _File:
         if maybe := one.names & mine - {n for n, _ in goes}:
             plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))
             weak = frozenset(maybe - plain)
-        places.append(_Place(one.name, a, b, said[:2000], one.names, frozenset(goes), weak, where_facts.of(path, body, some), apart(body[:60_000])))
-    alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left)))
-    return _File(len(lines), says(text), some, tuple(places), alone)
+        terms = _body_words(path, body[:60_000])
+        places.append(_Place(one.name, a, b, source, one.names, frozenset(goes), weak, where_facts.of(path, body, some), terms))
+    alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left) if lines[n - 1]))
+    exports = where_says.exports({p.name: p.source for p in places})
+    return _File(len(lines), exports, some, tuple(places), alone)
 
 
-_KEEP_BYTES: Final = 4 * 1024 * 1024
+_KEEP_BYTES: Final = 16 * 1024 * 1024
 
 
 def _bytes(value: object) -> int:
@@ -222,12 +225,12 @@ def _take(
 ) -> int:
     last = "SELECT (SELECT coalesce(max(id), 0) FROM files), (SELECT coalesce(max(id), 0) FROM places)"
     file, place = db.execute(last).fetchone()
-    rows: list[tuple[int, int, str, int, int, str]] = []
+    rows: list[tuple[int, int, str, int, int, int, str]] = []
     uses: list[tuple[int, frozenset[str]]] = []
     known: list[tuple[int, str, str, str, int, str]] = []
     brings: list[tuple[int, frozenset[tuple[str, str]]]] = []
     through: list[tuple[int, str, str]] = []
-    words: list[tuple[int, str, str, str, str]] = []
+    words: list[tuple[int, str, str, str]] = []
     does: list[tuple[int, str, str, str]] = []
     weak: list[tuple[int, str]] = []
     before = _previous.parsed if checkout and checkout == _previous.checkout else {}
@@ -244,17 +247,27 @@ def _take(
         if size <= left:
             keep[key] = parsed, size
             left -= size
-        known.append((file, path, reach.module(path), blob, parsed.lines, parsed.says))
+        known.append((file, path, reach.module(path), blob, parsed.lines, parsed.exports))
         brings.append((file, parsed.brings))
         said_path = apart(path)
         for one in parsed.places:
             place += 1
-            rows.append((place, file, one.name, one.a, one.b, one.said[:600]))
+            rows.append(
+                (
+                    place,
+                    file,
+                    one.name,
+                    one.a,
+                    one.b,
+                    len(WORD.findall(one.words)),
+                    one.source,
+                )
+            )
             uses.append((place, one.names))
             through += [(place, n, of) for n, of in one.through]
             weak += [(place, n) for n in one.weak]
             does += [(place, fact.what, fact.name, fact.more) for fact in one.facts]
-            words.append((place, apart(one.name), said_path, one.said, one.words))
+            words.append((place, apart(one.name), said_path, one.words))
         does += [(-file, fact.what, fact.name, fact.more) for fact in parsed.alone]
     if checkout:
         _previous.checkout, _previous.parsed = checkout, keep
@@ -270,13 +283,13 @@ def _take(
     )
     db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])
     db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])
-    named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, doc) for i, f, name, a, b, doc in rows]
-    db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?)", named)
+    named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, size, source) for i, f, name, a, b, size, source in rows]
+    db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?,?)", named)
     db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))
     db.executemany("INSERT INTO through VALUES(?,?,?)", [(i, ids[n], ids[of]) for i, n, of in through])
     db.executemany("INSERT INTO weak VALUES(?,?)", [(i, ids[n]) for i, n in weak])
     db.executemany("INSERT INTO does VALUES(?,?,?,?)", does)
-    db.executemany("INSERT INTO words(rowid, name, path, doc, body) VALUES(?,?,?,?,?)", words)
+    db.executemany("INSERT INTO words(rowid, name, path, body) VALUES(?,?,?,?)", words)
     return len(rows)
 
 

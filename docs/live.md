@@ -4,6 +4,8 @@ Add a key to `[live]` in `.harness.toml` only after the installed version unders
 
 `on` names the release machine. `limit` defaults to `"30m"`. List paths in `aside` only if they need neither review nor a release on their own. Use `read = "landed"` only when the branch already requires approval.
 
+Setting `line` also enables [hourly cleanup on Linux](parity.md#what-cleaning-up-removes) two days after a T3 checkout's last thread closes, provided the checkout is idle and its work is saved.
+
 - `check` runs in the main checkout. Build from `$COMMIT` in a separate directory to check the proposed merge before landing. `quick` gets an export.
 - `put` deploys `$COMMIT`. Exit 75 from `check` or `put` means nothing went out and a retry is safe.
 - `seen` prints the running commit, or one `NAME COMMIT` per destination. Use `NAME away: reason` for an offline destination.

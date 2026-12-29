@@ -18,6 +18,7 @@ from harness_core import (
     fresh_readers,
     handed,
     kept_messages,
+    landing,
     neighbours,
     older,
     own_changes,
@@ -48,10 +49,11 @@ type Said = tuple[Row, list[str]]
 
 NAMES: Final = 30
 ANYBODY: Final = ("stop", "go-on", "who-read")
+_DEFAULT: Final = "By default, each new hand-in with a commit gets an available reader under [review]. You have three minutes to assign one by hand first."
 
 
 def add(sub: Any) -> Mapping[str, Any]:
-    plan = sub.add_parser("plan", allow_abbrev=False, help="as a lead: who reads what is ready")
+    plan = sub.add_parser("plan", allow_abbrev=False, help="as a lead: who reads what is ready", description=_DEFAULT)
     how = plan.add_mutually_exclusive_group()
     how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever can begin now. Or as JSON, the target that T3's delegate_task takes")
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")
@@ -82,8 +84,8 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
     if not commits:
         raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")
     words_, missing = who_read.known(state, now)
-    answered = readings.known(state, desk.world(state, mine[0]), now).answered()
-    found = who_read.answers(state, repo, commits, below, words_, now, answered=answered)
+    reads = readings.known(state, desk.world(state, mine[0]), now, commits)
+    found = who_read.answers(state, repo, commits, below, who_read.with_verdicts(words_, reads), now, answered=reads.answered())
     here = neighbours.name_here(state) or "this machine"
 
     def told(w: who_read.Word) -> Row:
@@ -148,7 +150,7 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
             how = f"read with {one.joined}" if one.joined else _who(one.target) or "nobody has to read it"
             out.append(f"{one.unit or 'All others'}: {how}")
     rows = [one._asdict() for one in plans]
-    return {"ok": True, "plans": rows}, out or ["You have named no reader, so nothing that is ready is read by itself: harness desk plan --reader any"]
+    return {"ok": True, "plans": rows}, out or [_DEFAULT]
 
 
 def _waiting(its: readings.Known, lead: Address, units: Collection[str]) -> list[str]:
@@ -421,6 +423,9 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     theirs = step.reading and step.reading.state == readings.OPEN and readings.shared(its, step.reading, mine)
     if step.reading and not theirs:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
+    needed, merged = landing.to_read(state, its, piece) if not step.reading else (None, set[str]())
+    if needed == {}:
+        return {"why": "covered"}, ["Everything that needs a reader already has its yes."]
     barred = bool(step.why and not step.unnamed and not theirs)
     read = readings.read_before(its, mine, lead, unit, piece)
     try:
@@ -430,10 +435,12 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
         if barred:
             return {"why": step.why}, [step.why]
         raise
+    if needed and len(needed) == 1 and (files := needed.get(piece.tip)):
+        piece = piece._replace(around=((f"Read only the merge resolution with `git show --remerge-diff {piece.tip}`", files),))
     piece, missing = _pictures(piece, mine[1], changed)
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])
     piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})
-    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket)
+    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged)
 
     def reply(info: Row, lines: list[str]) -> Said:
         if missing:
@@ -445,18 +452,11 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
         return reply({"id": step.reading.id, "state": step.reading.state}, [step.why])
     if barred:
         return reply({"why": step.why}, [step.why])
-    if silent := fresh_readers.silent(state, lead, mine[0], now):
+    if silent := fresh_readers.silent(its.world, lead, now):
         return reply({"why": "silent"}, [silent])
-    if step.unnamed:
-        return reply(
-            {"why": "unnamed"},
-            [
-                f"{step.why} If nobody whom they ask by hand is at it in ten minutes, they are asked whether it needs a reader. If it does, one begins by itself, and its verdict comes to you."
-            ],
-        )
     desk.spread(state, now)
     why, _ = readings.still_at(its, mine, lead, unit, piece, now)
-    when = f"{why[0].upper()}{why[1:]}" if why else "The harness will ask a reader within a minute"
+    when = f"{why[0].upper()}{why[1:]}" if why else step.why or "The harness will ask a reader within a minute"
     out = [f"{when}. Its verdict comes to you, and there is nothing to send. Go on with what is next, or end your turn."]
     if edits := sum(state_ != "??" for _, state_ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")
