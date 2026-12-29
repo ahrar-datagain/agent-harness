@@ -1398,15 +1398,32 @@ def spread(state: Path, now: float) -> None:
 
 
 def _withdraws(text: str, unit: str, tip: str) -> bool:
+    commit = r"\b[0-9a-f]{7,40}\b"
+    if any(not tip.startswith(ref) for ref in re.findall(commit, text.casefold())):
+        return False
     if re.match(r"I (?:withdraw|withdrew) " + re.escape(unit) + r"(?:\.(?: |$)|$)", text, re.I):
         return True
-    declaration = re.match(r"(?:Withdrawn|Dropped)(?: by [\w -]+|, [\w -]+)?[.:] ", text, re.I)
-    if not declaration:
+    text = text.casefold().replace("’", "'").removesuffix(".")
+    if re.search(r"""["“”‘`]|(?<!\w)'|\b(?:if|example|hypothetical)\b""", text):
         return False
-    scope = text[declaration.end() :].partition(". ")[0].removesuffix(".").casefold()
-    if commit := re.fullmatch(r"do not land ([0-9a-f]{7,40})", scope):
-        return tip.startswith(commit[1])
-    return bool(re.fullmatch(r"nothing of (?:it|this (?:submission|hand-in)) (?:goes|will go) (?:on|onto|to) (?:main|the main line)", scope))
+
+    order = r"(?:do not|don't) (?:review or )?(?:land|merge) "
+    if re.match(commit + " ", text):
+        return bool(re.fullmatch(order + r"it(?:[.:] .*\b(?:joined|replaced|superseded|new commit)\b.*)?", text.partition(". ")[2]))
+
+    declaration = re.match(r"(?:withdrawn|dropped|stopped|taken back)(?: by [\w' -]+|, [\w -]+)?[.:] ", text)
+    if not declaration:
+        return bool(re.fullmatch(order + commit, text))
+    scope = text[declaration.end() :]
+    first, last = scope.partition(". ")[0], scope.rpartition(". ")[2]
+    if re.fullmatch(order + commit, first) or re.fullmatch(order + commit, last):
+        return True
+    destination = r"(?:live|(?:on|onto|to) (?:main|the main line))"
+    if re.fullmatch(commit + " is not to go " + destination, first):
+        return True
+    if re.fullmatch(r"nothing of (?:it|this (?:submission|hand-in)) (?:goes|will go) " + destination, first):
+        return True
+    return bool(re.fullmatch(r"the commits stay out(?:, nothing (?:is )?left to do)?", last))
 
 
 def say(
