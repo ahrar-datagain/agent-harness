@@ -29,7 +29,7 @@ _CHILDREN: Final = "orchestration_v2_projection_subagents"
 _LINKS: Final = "peer_environment_links"
 _RECEIPTS: Final = "orchestration_command_receipts"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _THREADS: dict.fromkeys(("thread_id", "project_id", "title", "payload_json"), "TEXT"),
+    _THREADS: dict.fromkeys(("thread_id", "project_id", "title", "created_at", "payload_json"), "TEXT"),
     _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"),
     _RUNS: {
         **dict.fromkeys(("thread_id", "status", "requested_at"), "TEXT"),
@@ -224,6 +224,10 @@ class Thread(NamedTuple):
     began: float = 0
     asked: float = 0
     moving: bool = False
+    ended: float = 0
+    typed: float = 0
+    created: float = 0
+    helper: bool = False
 
 
 RESTS: Final = frozenset(("completed", "interrupted", "new"))
@@ -287,10 +291,12 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
         ticket=known[0] if known else "",
         began=_seconds(began),
         asked=_seconds(since),
+        ended=_seconds(ended),
+        helper=kind == "subagent",
     )
 
 
-def _going() -> set[str]:
+def moving() -> set[str]:
     from harness_core import move_there
 
     since, going, files = time.time() - CLICK_S, set[str](), list[Path]()
@@ -310,16 +316,27 @@ def _leaves(name: str, handoff: object, going: Collection[str]) -> bool:
     return name in going or handoff in ("pending", "departing")
 
 
+def _times(db: sqlite3.Connection, ids: str) -> dict[str, tuple[float, float]]:
+    from harness_core import words
+
+    sql = f"""
+        SELECT t.thread_id, t.created_at, (SELECT m.updated_at FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+            WHERE m.thread_id = t.thread_id AND m.role = 'user' AND {words.TYPED} ORDER BY m.updated_at DESC LIMIT 1)
+        FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value"""
+    return {thread: (_seconds(created), _seconds(typed)) for thread, created, typed in db.execute(sql, (ids,))}
+
+
 def look(since: float) -> Look | None:
     if not (here := machine()):
         return None
-    functions = ("coalesce", "json_extract", "json_valid", "max")
+    functions = ("coalesce", "glob", "json_extract", "json_valid", "max")
     try:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions, queries=("open",)) as db:
             rows = db.execute(_OPEN).fetchall()
             begin = datetime.fromtimestamp(since, UTC).isoformat()[:19]
             ids = json.dumps([row[0] for row in rows])
             wrote = db.execute(_HEARD, (ids, begin)).fetchall()
+            times = _times(db, ids)
     except OSError, sqlite3.OperationalError:
         return Look(here, [], {}, {}, "T3 cannot be read there now")
     except sqlite3.Error, HarnessError:
@@ -327,7 +344,7 @@ def look(since: float) -> Look | None:
     found: list[Thread] = []
     moved: dict[str, tuple[Address, str]] = {}
     left: dict[str, float] = {}
-    going = _going() if rows else set[str]()
+    going = moving() if rows else set[str]()
     for row in rows:
         about: list[Any] = json.loads(row[4] or "[null, null, null, null]")
         state, machine_, thread = json.loads(row[5] or "[null, null, null]")
@@ -336,7 +353,8 @@ def look(since: float) -> Look | None:
                 moved[row[0]] = (machine_, thread), str(about[0] or "")
                 left[row[0]] = _seconds(row[6])
             continue
-        one = _thread(row, about)
+        created, typed = times[row[0]]
+        one = _thread(row, about)._replace(created=created, typed=typed)
         if _leaves(one.id, state, going):
             one = one._replace(moving=True, state=WAITS if one.state in RESTS else one.state)
         found.append(one)
@@ -359,6 +377,17 @@ class Ends(NamedTuple):
     told: dict[tuple[str, Address], float]
 
 
+def _scheduled(names: str, now: float) -> set[str]:
+    columns = {"scheduled_tasks": {"thread_id": "TEXT", "enabled": "INTEGER", "next_run_at": "TEXT"}}
+    query = """SELECT thread_id, next_run_at FROM scheduled_tasks
+                WHERE enabled = 1 AND next_run_at IS NOT NULL AND thread_id IN (SELECT value FROM json_each(?))"""
+    try:
+        with t3_runs.table_reader(columns, {}, functions=()) as db:
+            return {name for name, at in db.execute(query, (names,)) if _seconds(at) > now}
+    except OSError, sqlite3.Error, HarnessError:
+        return set()
+
+
 def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) -> Ends:
     from harness_core import credential_text
 
@@ -377,11 +406,12 @@ def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) 
         left = db.execute(_LEFT, (names, at)).fetchall()
         wrote = db.execute(_HEARD, (names, since)).fetchall()
         reported = db.execute(_REPORTED, (json.dumps([*open_]), since, here)).fetchall()
+    scheduled = _scheduled(names, now) if left else set[str]()
     words: dict[str, tuple[bool, str]] = {}
     for name, wakes, text in left:
         said = str(text or "")[:2000]
         plain = re.sub(r"[*#`|]+|\[([^\]]*)\]\([^)]*\)", r"\1", said)
-        words[name] = bool(wakes), "" if credential_text.find(said) else one_line(plain, 240)
+        words[name] = bool(wakes) or name in scheduled, "" if credential_text.find(said) else one_line(plain, 240)
     told = {(to, (str(where), str(who))): _seconds(when) for to, where, who, when in reported}
     return Ends(words, _wrote(here, wrote), told)
 
@@ -424,7 +454,7 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
         if begin is not None:
             its.update(name for (name,) in db.execute(_LATELY, (begin,)))
         rows = db.execute(_PUT_TO_REST, (json.dumps(sorted(its)),)).fetchall()
-        stops, going = (rests([row[0] for row in rows]), _going()) if rows else ({}, set[str]())
+        stops, going = (rests([row[0] for row in rows]), moving()) if rows else ({}, set[str]())
         found: list[Thread] = []
         for row in rows:
             one = _thread(row, json.loads(row[4] or "[null, null, null, null]"))

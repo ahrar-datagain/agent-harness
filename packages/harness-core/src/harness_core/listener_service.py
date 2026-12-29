@@ -81,13 +81,17 @@ def up(wait_s: float = 0, *, install: bool = False) -> bool:
         time.sleep(0.1)
 
 
-def apply() -> None:
+def apply(*, keep_edits: bool = False) -> None:
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise HarnessError("listener_not_installed")
     file = _file()
+    if keep_edits and os.path.lexists(file) and (file.is_symlink() or not file.is_file()):
+        raise HarnessError("listener_settings_edited")
     wanted = _agent() if sys.platform == "darwin" else unit().encode()
     there = file.read_bytes() if file.is_file() else b""
     same = there == wanted or sys.platform != "darwin" and user_timer.lasting({"": there.decode()}) == user_timer.lasting({"": wanted.decode()})
+    if keep_edits and not same and file.exists():
+        raise HarnessError("listener_settings_edited")
     if same and (at := listener.address(paths.resolve().state)) and listener.answers(at):
         pass
     elif sys.platform == "darwin":

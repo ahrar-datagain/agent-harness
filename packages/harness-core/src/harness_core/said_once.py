@@ -10,7 +10,7 @@ from typing import Any, Final
 type Who = tuple[str, str]
 type Text = tuple[str, str]
 
-STATES: Final = frozenset("begins commands compact faults leads lessons migrations others rules sent scale".split()) | {"same file"}
+STATES: Final = frozenset("begins commands compact faults leads migrations others rules sent".split()) | {"same file"}
 HELPS: Final = frozenset({"picture", "where"})
 WHOLE: Final = frozenset({"picture"})
 CLOCK: Final = "clock"
@@ -237,10 +237,6 @@ def once(text: str) -> str:
 
 def about(topic: str, line: str) -> str:
     return f"{topic}{ABOUT}{line}"
-
-
-def in_event(text: str) -> str:
-    return "\n".join(line[1:] if line[:1] == EVERY else once(line) for line in text.split("\n"))
 
 
 def foreign(text: str) -> str:

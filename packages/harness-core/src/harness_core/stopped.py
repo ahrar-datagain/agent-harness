@@ -70,10 +70,10 @@ _ROW: Final = f"""
 """
 _LAST: Final = f"""
     SELECT r.thread_id, ({_ROW}), {_json("r", "providerInstanceId")}
-      FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value
+      FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = json_extract(k.value, '$[0]')
      WHERE r.status = 'failed' AND r.ordinal = (
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-            WHERE x.thread_id = r.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
+            WHERE x.thread_id = r.thread_id AND x.run_id <> json_extract(k.value, '$[1]') AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
 """
 _WHY: Final = f"""
     SELECT k.value, {goes_on.did_work("k.value")}, (
@@ -104,16 +104,26 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
     return desk.STOPPED, known, 0.0
 
 
-def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row]:
+def read(found: Collection[threads.Thread], state: Path, now: float, rested: Collection[threads.Thread] = ()) -> list[Row]:
     found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
     failed = {one.id: one for one in found if one.state == "failed" and one.last > now - desk.KEPT_S}
+    notices = goes_on.notices(state, found, now)
+    failed.update((one.id, one) for one in found if one.id in notices)
     went = goes_on.gone_on(state, now)
-    if not failed and not went:
+    blocked = goes_on.blocked(state, {one.id for one in found if one.state == "starting"})
+    if not failed and not went and not blocked:
         return []
     here = threads.machine()
     world = desk.world(state, here)
     rows: list[Row] = []
+    for row in blocked:
+        thread = row["thread"]
+        text = f"{goes_on.NAMES.get(row['by'], row['by'])} could not begin. {row['why']}"
+        about = {"id": desk.key(thread, row["run"])[:6], "thread": thread, "unit": desk.unit_of(names[thread])}
+        rows.append(about | {"kind": desk.LIMIT, "text": text, "at": row["stopped"], "resets": 0, "to": _giver(world, thread)})
+    if went:
+        names.update((one.id, one.title) for one in rested)
     for one, stood, whom, since in went:
         if one in names and one not in failed:
             about = {"id": desk.key(one, f"went\n{since}")[:6], "thread": one, "unit": desk.unit_of(names[one])}
@@ -125,7 +135,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         return rows
     told = goes_on.said(state)
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        ended = [(thread, json.loads(row), by) for thread, row, by in db.execute(_LAST, (json.dumps([*open_]),))]
+        ended = [(thread, json.loads(row), by) for thread, row, by in db.execute(_LAST, (json.dumps([(name, notices.get(name, "")) for name in open_]),))]
     why: dict[str, str | None] = {}
     worked: set[str] = set()
     with (
@@ -213,7 +223,7 @@ OWNER: Final = ""
 
 
 def _due(ask: Ask) -> float:
-    if ask.sender[1].startswith(desk.LANDS):
+    if ask.sender[1].startswith(desk.LANDS) or ask.kind == desk.WENT:
         return ask.when
     return ask.when + (desk.UNREAD_S if ask.kind in desk.KINDS else desk.STOOD_S)
 
@@ -221,7 +231,7 @@ def _due(ask: Ask) -> float:
 def _unheard(world: World) -> list[tuple[Ask, Hears]]:
     found: list[tuple[Ask, Hears]] = []
     for ask in sorted(world.asks, key=lambda ask: ask.when):
-        if ask.kind != desk.WENT and world.open(ask) and world.at - ask.when < who_hears.OLD_S:
+        if (ask.kind != desk.WENT or ask.meanwhile == desk.RESULT) and world.open(ask) and world.at - ask.when < who_hears.OLD_S:
             hears = world.hears(ask)
             if not hears.whom or not world.read(ask, hears.whom):
                 found.append((ask, hears))

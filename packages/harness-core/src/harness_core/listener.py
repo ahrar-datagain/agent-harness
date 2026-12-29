@@ -24,10 +24,10 @@ from harness_core import (
     listener_checks,
     neighbours,
     paths,
+    pictures,
     places,
     rules_source,
     said_once,
-    scale,
 )
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
@@ -101,14 +101,14 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     },
     "antigravity": {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
-        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file|read_file|run_command)$"),
+        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file|view_file|client_view_file|read_file|run_command)$"),
         "SessionStart": _START,
         "Stop": Limit(soon=0, waits=14),
         "PreToolUse": Limit(
             soon=14,
             waits=15,
             hard=20,
-            tools=f"^mcp_t3-code_(tool_call|{places.DELEGATE})$",
+            tools=f"^(mcp_t3-code_(tool_call|{places.DELEGATE})|call_mcp_tool)$",
             says=True,
         ),
     },
@@ -215,6 +215,7 @@ class Front:
             self.watcher = Watch(config)
         self.began = time.time()
         self.runs = release(config)
+        self.pictures = pictures.Pictures(config.state)
         self.asked = 0.0
         self.rules: rules_source.Watch | None = None
 
@@ -342,12 +343,15 @@ class Front:
         body: bytes,
         gone: Callable[[], bool] = bool,
     ) -> bytes:
+        if provider == "antigravity" and event == "PreToolUse" and b"call_mcp_tool" in body and b"t3-code" not in body:
+            return b"{}"
         began = time.monotonic()
         session, agent = _who(body)
         identity = session or env.get("T3CODE_THREAD_ID", "")
         if identity and provider != "claude":
             identity = f"{provider}:{identity}"
         who = (identity, agent)
+        await self.pictures.step(identity, event, body)
         since = began - self.last[who] if who in self.last else None
         if event == "SessionStart" and (why := _SOURCE.search(body)) and why[1] != b"resume":
             kept = [one for one in self.late.pop(who, ()) if not one[1].startswith(said_once.SKILL)]
@@ -446,7 +450,7 @@ class Front:
             ):
                 late = [one for one in late if one[1] != "captains"]
             if asked.who in self.routed:
-                late = [one for one in late if one[1] not in said_once.HELPS and not (one[1] == "scale" and one[2].startswith(scale.PLAN))]
+                late = [one for one in late if one[1] not in said_once.HELPS]
             texts = [(part, text) for _, part, text in late] + texts
         texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]
         if asked.news[0]:
@@ -557,6 +561,8 @@ class Front:
             if full:
                 saved = now
                 self.tidy()
+                hour = self.waiting < CROWD and self.hour_is_over()
+                await self.pictures.sweep(hour)
                 with suppress(OSError, HarnessError):
                     self.costs.save()
                     if self.said.follow(self.config.state):
@@ -565,7 +571,7 @@ class Front:
                     self.said.save()
                 with suppress(OSError, HarnessError):
                     await asyncio.to_thread(leftovers.look, self.config.state)
-                if self.waiting < CROWD and self.hour_is_over():
+                if hour:
                     head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()
                     self.begin(Asked("Hour", "", Limit(), ("", ""), head + b"\n", b"{}", answered=True))
             new = release(self.config)
@@ -665,7 +671,10 @@ class Front:
         with suppress(OSError, ValueError, HarnessError):
             for session, agent, at, *part, text in json.loads(file.read_bytes()):
                 named = str(part[0]) if part else ""
-                self.late[session, agent].append((at, named, text))
+                if named == "same file" and isinstance(text, str):
+                    text = "\n\n".join(line for line in text.split("\n\n") if not line.startswith("Watchdog "))
+                if text and named not in ("lessons", "scale"):
+                    self.late[session, agent].append((at, named, text))
         file.unlink(missing_ok=True)
         self.server = await asyncio.start_server(self.line, sock=self.port, backlog=512)
         async with asyncio.TaskGroup() as all_:

@@ -23,12 +23,14 @@ from harness_core import (
     rules_source,
     shared,
     start_provider,
+    t3_list,
 )
 from harness_core.errors import HarnessError, render
 from harness_core.late import day
 from harness_core.processes import finish_group
 from harness_core.rules_source import ANTIGRAVITY_READS, LEADS, Source, Wrong
 from harness_core.rules_source import digest as _sha
+from harness_core.rules_source import source as source
 from harness_core.trip import Machine
 
 from .discovery import locations
@@ -53,15 +55,6 @@ def _folder(config: paths.HarnessPaths) -> Path:
 def _note(config: paths.HarnessPaths, name: str, said: Row) -> None:
     config.ensure_state_dir(_folder(config))
     files.atomic_write(_folder(config) / f"{name}.json", json.dumps(said, indent=1).encode())
-
-
-def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
-    if one := rules_source.load(config):
-        return one, rules_source.me(config)
-    here = rules_source.said(config, "here")
-    if (copy := rules_source.received(config, here)) and (raw := host.read(copy)):
-        return rules_source.read(raw.decode()), here.get("name", "")
-    return None
 
 
 def leads_shown(config: paths.HarnessPaths) -> Path:
@@ -406,8 +399,10 @@ def _hears(config: paths.HarnessPaths, said: Row) -> Row:
 
 
 def _takes(config: paths.HarnessPaths, said: Row) -> Row:
-    raw = said.get("rules")
-    found = (rules_source.read(raw), said["you"]) if raw else None
+    raw = said["rules"]
+    if raw is not None and not isinstance(raw, str):
+        raise Wrong("the rules must be text")
+    found = (rules_source.read(raw), said["you"]) if raw is not None else None
     want, wrong = dict[Path, str](), dict[str, str]()
     for name, text in said["files"].items():
         mine = config.config / everywhere.NAME if name.startswith("list:") else host.place(config, name)
@@ -487,12 +482,15 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     def one(code: str, message: str, step: str, *, note: bool = False) -> Check:
         return Check("rules", f"rules.{code}", "you", message, step, note)
 
+    out: list[Check] = []
+    if warning := t3_list.completed_hours(config)[1]:
+        out.append(one("thread-list", warning, f"Correct {config.config / 'thread-list.toml'} at its source."))
     here, now = rules_source.said(config, "here"), time.time()
     try:
         found = source(config)
     except _PROBLEMS as exc:
         where = rules_source.place(config)
-        return [one("source", f"The source of the general rules can't be used, so nothing is written from it: {exc}.", f"Correct {where}.")]
+        return [*out, one("source", f"The source of the general rules can't be used, so nothing is written from it: {exc}.", f"Correct {where}.")]
     first = [
         one(
             "first",
@@ -504,7 +502,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
         if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)
     ]
     if not found:
-        return (
+        return out + (
             [
                 Check(
                     "rules",
@@ -519,7 +517,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
         )
     unread = _unread(targets(config, *found))
     rules = here.get("rules", [])
-    out = [one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items()]
+    out.extend(one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items())
     if warning := start_provider.read(config, now).warning:
         out.append(one("starts", warning, f"Correct {config.config / 'starts.toml'}."))
     for at, why in here.get("wrong", {}).items():

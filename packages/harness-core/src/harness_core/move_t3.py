@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 from urllib.parse import quote, urlsplit
 
-from harness_core import paths
+from harness_core import files, paths
 from harness_core.move_there import No, t3_program
 
 START_S: Final = 900.0
@@ -31,8 +31,21 @@ _AGAIN: Final = "prepared-run.retry"
 _NO_LAUNCH: Final = "OrchestrationV2ThreadLaunchError"
 _BUSY: Final = "still running background agents or commands"
 
-type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "orchestration.launchThread", "server.refreshProviders"]
-type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"]
+type Ask = Literal[
+    "threadHandoff.start",
+    "threadHandoff.cancel",
+    "orchestration.dispatchCommand",
+    "orchestration.launchThread",
+    "server.refreshProviders",
+    "server.updateSettings",
+]
+type ListOrder = Literal["thread.group.set", "thread.pin", "thread.pin.reorder", "thread.unpin"]
+type Order = (
+    ListOrder
+    | Literal[
+        "run.interrupt", "thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"
+    ]
+)
 type Give = Callable[[str, Mapping[str, object]], object]
 
 
@@ -43,6 +56,10 @@ class Changed(Exception):
 
 
 class Busy(Changed):
+    pass
+
+
+class Deferred(Changed):
     pass
 
 
@@ -216,9 +233,11 @@ def _value(end: Mapping[str, Any]) -> Any:
 
 
 @contextmanager
-def _signed_in() -> Generator[_Session]:
+def _signed_in(*, settings: bool = False) -> Generator[_Session]:
     host, port = _origin()
-    rights = ("--scope", "orchestration:read", "--scope", "orchestration:operate")
+    rights = ["--scope", "orchestration:read", "--scope", "orchestration:operate"]
+    if settings:
+        rights.extend(("--scope", "settings:write"))
     said = t3(
         *("auth", "session", "issue", *rights),
         *("--ttl", "10m", "--label", "harness move", "--json"),
@@ -285,9 +304,12 @@ def read_limits(instances: Iterable[str]) -> None:
                 asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True, "fresh": True}, _READS_S)
 
 
-def order(thread: str, what: Order) -> None:
+def order(thread: str, what: Order, may: Callable[[], bool] | None = None) -> bool:
     with _orders(what, {"stopDelegatedTasks": False} if what == "thread.stop" else {}) as give:
+        if may is not None and not may():
+            return False
         give(thread, {})
+        return True
 
 
 def stop(thread: str, why: str) -> None:
@@ -315,6 +337,32 @@ def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
     raise Changed("T3 does not understand the request as it did")
 
 
+def groups_enabled() -> bool | None:
+    settings = files.read_state(paths.t3_home() / "userdata/settings.json")
+    if not isinstance(settings, dict):
+        raise Changed("T3's settings cannot be read")
+    if "threadGroupsEnabled" not in settings:
+        return None
+    return settings["threadGroupsEnabled"] is True
+
+
+def enable_groups() -> None:
+    with _signed_in(settings=True) as asked:
+        if groups_enabled() is None:
+            what = {"patch": {"threadGroupsEnabled": True}, "sparseResult": True}
+            asked.ask("server.updateSettings", what, 15)
+
+
+@contextmanager
+def list_orders(kinds: Collection[ListOrder]) -> Generator[dict[ListOrder, Give]]:
+    probes: dict[ListOrder, Mapping[str, object]] = {
+        "thread.group.set": {"group": None},
+        "thread.unpin": {},
+    }
+    with _signed_in() as asked:
+        yield {kind: _known(asked, kind, probes.get(kind, {"orderKey": "m"})) for kind in kinds}
+
+
 def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["go", "hush"]], bool]) -> None:
     with _signed_in() as asked:
         cancel = _known(asked, "queued-run.cancel", {"runId": _NOBODY})
@@ -332,9 +380,47 @@ _MESSAGE: Final[Mapping[str, object]] = {
 }
 
 
-def says(thread: str, what: str, text: str, model: Mapping[str, object], anew: str = "") -> None:
+def _provider(model: Mapping[str, object], required: str) -> str:
+    from harness_core import goes_on
+
+    local = goes_on.required()
+    if (local and model.get("instanceId") != local) or (required and model.get("instanceId") != required):
+        raise Deferred("waiting for the required provider")
+    return local or required
+
+
+def check_return(thread: str, *, auto_settled: bool, completed: bool = True, required: str = "") -> Mapping[str, object] | None:
+    from harness_core import goes_on
+
+    if not required:
+        try:
+            if goes_on.open_thread(thread):
+                return None
+        except goes_on.ODD:
+            raise Deferred("cannot verify whether the thread is settled") from None
+    current = goes_on.selections([thread], auto_settled=auto_settled, completed=completed).get(thread)
+    if not current:
+        raise Deferred("waiting for the original thread to be eligible to return")
+    return current
+
+
+def says(
+    thread: str,
+    what: str,
+    text: str,
+    model: Mapping[str, object],
+    anew: str = "",
+    *,
+    required: str = "",
+    auto_settled: bool = True,
+    completed: bool = True,
+    exact: bool = False,
+) -> None:
     text, fresh = (f"{text}\n\n{anew}", {"freshContext": True}) if anew else (text, {})
     with _orders("message.dispatch", {**_MESSAGE, **fresh}) as give:
+        current = check_return(thread, auto_settled=auto_settled, completed=completed, required=_provider(model, required))
+        if current and (current.get("instanceId") != model.get("instanceId") or current.get("model") != model.get("model") or (exact and current != model)):
+            raise Deferred("waiting for the original thread on the required provider")
         give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})
 
 
@@ -350,7 +436,7 @@ class New(NamedTuple):
     branch: str
 
 
-def launch(new: New) -> bool:
+def launch(new: New, *, required: str = "") -> bool:
     about: dict[str, object] = {
         **{"commandId": new.order, "threadId": new.thread, "projectId": new.project, "title": new.title},
         **{"creationSource": "mcp", "modelSelection": new.model, "runtimeMode": "full-access", "interactionMode": "default"},
@@ -366,11 +452,26 @@ def launch(new: New) -> bool:
                 raise Changed("T3 does not understand the request as it did") from None
         else:
             raise Changed("T3 does not understand the request as it did")
+        _provider(new.model, required)
         said = asked.ask(_LAUNCH, about, _ANSWER_S)
         if not isinstance(said, dict) or said.get("threadId") != new.thread:  # pyright: ignore[reportUnknownMemberType]
             raise Changed("T3 does not say which thread it has begun")
         page = cast(dict[str, Any], said)
         if page.get("resumed") and (run := _stuck(page["projection"])):
+            if provider := _provider(new.model, required):
+                from harness_core import goes_on
+
+                saved = page["projection"]["runs"][0]
+                selection: Mapping[str, object] = saved.get("modelSelection") or {}
+                current = goes_on.selections([new.thread], prepared=True).get(new.thread)
+                if (
+                    not current
+                    or saved.get("providerInstanceId", provider) != provider
+                    or selection.get("instanceId") != provider
+                    or current.get("instanceId") != provider
+                    or selection.get("model") != current.get("model")
+                ):
+                    raise Deferred("waiting to retry the original run on its provider")
             its = {"type": _AGAIN, "commandId": f"harness:{secrets.token_hex(12)}", "threadId": new.thread, "runId": run}
             asked.ask(_ORDER, its, _ANSWER_S)
     return not page.get("resumed")
@@ -384,6 +485,20 @@ def _stuck(page: Mapping[str, Any]) -> str:
     if any(one["type"] == "run_interrupt_request" for one in items):
         return ""
     return str(runs[0]["id"])
+
+
+def resume(thread: str, run: str, model: Mapping[str, object], notice: str, may: Callable[[], bool | str], pause: str = "") -> bool:
+    key = f"harness:resume:{run}" if pause else f"harness:limit:{run}"
+    source = {"text": notice} if notice else {"manualContinuationOfRunId": run}
+    with _signed_in() as asked:
+        interrupt = _known(asked, "run.interrupt", {"runId": _NOBODY}) if pause else None
+        give = _known(asked, "message.dispatch", _MESSAGE)
+        if interrupt and may() == "starting":
+            interrupt(thread, {"commandId": key + ":pause", "runId": run, "reason": pause, "holdQueue": True})
+        if may() != ("interrupted" if pause else True):
+            return False
+        give(thread, {"commandId": key, "messageId": f"{key}:message", "modelSelection": model, "dispatchMode": {"type": "start_immediately"}, **source})
+    return True
 
 
 class Queued(NamedTuple):

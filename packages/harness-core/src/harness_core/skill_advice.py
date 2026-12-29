@@ -127,17 +127,17 @@ class Request:
         self.need["centaur"] = True
 
     def prompt(self, data: Row, thread: str) -> None:
-        from harness_core import readings
-        from harness_core.memory import moments
+        from harness_core import goes_on, readings, where_order
 
-        prompt = moments.asked(data)
+        prompt = where_order.asked(data)
         if not prompt and data.get("source") != "compact":
             return
-        body = moments.sent(data)
+        body = where_order.sent(data)
         if thread.startswith(readings.OURS) or readings.marked(body or prompt) or _REVIEW.match(body or prompt):
             self.review()
-        elif thread and body and said_once.SKILL + "centaur" not in self.known and (came := moments.arrived(thread, body)) and moments.only_reads(came):
-            self.review()
+        elif thread and body and said_once.SKILL + "centaur" not in self.known and (came := where_order.arrived(thread, body)):
+            if came.role == "review" or came.role not in ("implementation", "design", "test", "research") and goes_on.reads(came.title):
+                self.review()
         if prompt.startswith("/"):
             self.read.add(prompt.split()[0][1:].split(":")[-1])
 

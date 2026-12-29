@@ -99,6 +99,10 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
     return new
 
 
+def piece_of(one: Finding, reading: readings.Reading | None) -> str:
+    return "" if one.piece is None else one.piece or (reading and (reading.ticket or reading.unit)) or older.NAMELESS
+
+
 def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:
     if not texts:
         return [], []
@@ -155,7 +159,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                 also=one.also[:600],
                 day=one.day[:1200],
                 came=one.came,
-                piece="" if one.piece is None else one.piece or (reading and (reading.ticket or reading.unit)) or older.NAMELESS,
+                piece=piece_of(one, reading),
                 known=one.known[:600],
                 base=one.base or seen,
                 by=f"{name} ({one.source})" if one.source else name,

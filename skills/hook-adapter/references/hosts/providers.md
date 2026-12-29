@@ -73,6 +73,4 @@ Use the current [Claude Code reference](https://code.claude.com/docs/en/hooks),
 [Codex reference](https://learn.chatgpt.com/docs/hooks) and [Antigravity
 reference](https://antigravity.google/docs/hooks/). Respect user trust and
 profile selection for every provider. Do not copy trust across accounts.
-For a real implementation of scoped edit reminders, see the installed
-Scale Architect hooks if available. A shared skill needs no command hook
-when ordinary guidance is sufficient.
+A shared skill needs no command hook when ordinary guidance is sufficient.

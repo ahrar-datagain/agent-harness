@@ -115,6 +115,13 @@ def _wanted(config: paths.HarnessPaths, home: hooks.Destination) -> dict[str, se
     return asks
 
 
+def registrations(config: paths.HarnessPaths, home: hooks.Destination) -> Iterator[tuple[Path, settings.Registration, bool]]:
+    for event, spec in _wanted(config, home).items():
+        yield config.state / "listener" / event, spec, False
+    for feature, event in GONE[home.provider]:
+        yield config.state / feature / event, _old(home.provider, feature, event), True
+
+
 def _change(config: paths.HarnessPaths, path: Path, feature: str, event: str, asks: settings.Registration, remove: bool = False) -> settings.Change:
     return settings.plan(path, config.state / feature / event, remove=remove, registration=asks)
 

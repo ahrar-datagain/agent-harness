@@ -33,6 +33,19 @@ conf = HOME / ".config/agent-harness/host.toml"
 conf.parent.mkdir(parents=True, exist_ok=True)
 conf.write_text('[listener]\nclock = "Asia/Kolkata"\n')
 conf.chmod(0o600)
+rules = conf.with_name("rules.md")
+rules.write_text("""# Shop
+
+- Send the question to the subject desk.
+  <!-- why: orders and prices have different desks | whose: the owner | for: leads | when: routed -->
+- Check the result against the order.
+  <!-- why: a helper can miss part of an order | whose: the owner | for: leads | when: delegate -->
+- Try the changed bill in the shop.
+  <!-- why: prices change the total | whose: the owner | when: edit -->
+
+<!-- end -->
+""")
+rules.chmod(0o600)
 
 (SHOP / "src/bills.py").write_text('"""Bills, and what they come to."""\n\nfrom prices import price\n\n\ndef bill(n: int) -> int:\n    return price(n) + 1\n')
 git("add", "--", "src/bills.py")
@@ -119,13 +132,11 @@ try:
         shows(provider, "goes on, on another branch", asks(provider, "SessionStart", talk, source="resume"))
         shows(provider, "after a summary", asks(provider, "SessionStart", talk, source="compact"))
         shows(provider, "opens the migration again", asks(provider, step, talk, **opens))
-        price = (
-            after("Edit", {"file_path": "src/prices.py"})
-            if provider == "claude"
-            else after("apply_patch", {"command": "*** Begin Patch\n*** Update File: src/prices.py\n@@\n-    return n * 3\n+    return n * 4\n*** End Patch"})
-        )
-        for action in ("changes the price", "changes it again"):
-            shows(provider, action, asks(provider, step, talk, **price))
+        change = after("Edit", {"file_path": file}) if provider == "claude" else after("apply_patch", {"patch": f"*** Update File: {file}"})
+        shows(provider, "changes a migration", asks(provider, step, talk, **change))
+        shows(provider, "changes it again", asks(provider, step, talk, **change))
+        task = after("mcp__t3_code__delegate_task", {"task": "Read the bill."})
+        shows(provider, "asks for a reading", asks(provider, step, talk, **task))
         excuse = SHOP / "src/wait.py"
         excuse.write_text("def wait() -> int:\n    # The other side is slow today.\n    return 1\n")
         says, until = "", time.monotonic() + 20
@@ -162,6 +173,20 @@ try:
         asks(provider, "PreInvocation", talk, invocationNum=2),
     )
     rules.unlink()
+    asks(
+        provider,
+        "PreToolUse",
+        talk,
+        toolCall={
+            "name": "mcp_t3-code_delegate_task",
+            "args": {"task": "Read the bill."},
+        },
+    )
+    shows(
+        "gemini",
+        "asks for a reading",
+        asks(provider, "PreInvocation", talk, invocationNum=3),
+    )
     neighbours_look.look(paths.resolve(), asked=())
     harness("before", "desk", "take-over", "project", me="mcp:lead")
     harness("before", "desk", "say", "Checking dispatch times.", me="mcp:orders")

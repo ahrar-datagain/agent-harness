@@ -66,12 +66,10 @@ TEXTS: Final[dict[str, Text]] = {
     "where to begin": Text("where", "", "Whoever gets a wish finds the place for it without searching half of the project", SEARCH, less=True),
     "same place": Text("others", "Same place, another thread", "The two talk about it before Git has a clash", r"t3_thread_(?:send|read)", whole=True),
     "others": Text("others", "", "Who works beside whom is known"),
-    "slow with much data": Text("scale", "", "What becomes slow with much data is seen while it is written"),
     "what a command cost": Text("commands", "", "Heavy commands run where there is room", r"harness (?:run|handed)\b|\bssh "),
     "time for a summary": Text("compact", "", "A long conversation is summed up after a finished piece"),
     "where a ticket belongs": Text("tickets", "", "One ticket for one subject", r"harness work add"),
     "rules for leads": Text("leads", "", "Whoever starts others does it as the person wants it"),
-    "lessons": Text("lessons", "", "What was learned once isn't learned again"),
     "start: where you are": Text(
         "begins", "Harness brief", "Nobody works in the wrong folder or on the wrong branch", r"\bgit\b[^\n]{0,60}\b(?:status|branch|log)\b", less=True
     ),

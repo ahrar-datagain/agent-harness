@@ -45,7 +45,7 @@ LARGEST: Final = 118_000
 NAMED: Final = 5
 
 OPEN, GIVEN, ARRIVED, BACK, CANNOT = "", "given", "arrived", "back", "cannot"
-WAIT, SOON, MOVED = "wait", "soon", "moved"
+WAIT, SOON, MOVED, HELD = "wait", "soon", "moved", "held"
 FIRST, LATE, END = 1, 2, 3
 
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
@@ -302,6 +302,8 @@ def _how(row: Kept, now: float) -> str:
         return f"was NOT delivered: {row.why}. Nobody tries it any more, so it is up to you again."
     if row.how != OPEN:
         return "did not get through at first and is there now. Don't send it again."
+    if row.why == _HELD[1]:
+        return "is waiting for the required provider on that thread. The harness will retry. Don't send it again."
     if _level(row, now) == LATE:
         return f"is still on its way after {since(now - row.wrote)}: {row.why or 'nobody could be asked there yet'}. It is tried until a day is over. Don't send it again."
     return "did not get through, or T3 lost the answer. The harness has kept what you wrote and brings it there as soon as T3 there answers. Don't send it again, and you need not look."
@@ -443,6 +445,8 @@ def goes() -> None:
 
 
 def _goes(config: paths.HarnessPaths, now: float) -> None:
+    from harness_core import goes_on
+
     state, here = config.state, threads.machine()
     if not here:
         return
@@ -451,31 +455,27 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
     for row in _ready(state, world, now):
         of[row.machine].append(row)
         first.setdefault((row.thread, row.dest), row.wrote)
-    mine = neighbours.name_here(state) or here
+    mine, required = neighbours.name_here(state) or here, goes_on.required()
     for machine, rows in of.items():
         said: Row = {}
         why = "this machine has no way of its own to that one"
         if machine == here or machine in where:
-            ask = {"do": "message", "now": time.time(), "messages": [_packed(row, here, mine, world) for row in rows]}
+            ask: Row = {"do": "message", "now": time.time(), "messages": [_packed(row, here, mine, world) for row in rows]}
+            if required:
+                ask.update(do="message-required", required=required)
             try:
                 said = handed.there(config, "" if machine == here else where[machine], ask)["messages"]
                 why = "that machine did not say how it stands"
             except (HarnessError, LookupError, TypeError) as exc:
                 why = threads.one_line(getattr(exc, "said", "") or why, 160).rstrip(".")
+        at = time.time()
+        batch = [_after(row, said.get(row.id), why, at, first[row.thread, row.dest]) for row in rows]
         with _writing(state) as db:
-            # harness: allow-loop-io once for each of those machines
-            db.executemany(
-                "UPDATE kept_out SET machine = ?, dest = ?, text = ?, due = ?, over = ?, how = ?, why = ? WHERE id = ?",
-                [
-                    _after(
-                        row,
-                        said.get(row.id),
-                        why,
-                        time.time(),
-                        first[row.thread, row.dest],
-                    )
-                    for row in rows
-                ],
+            # harness: allow-loop-io one batch per destination machine
+            db.execute(
+                """UPDATE kept_out SET machine = value ->> 0, dest = value ->> 1, text = value ->> 2, due = value ->> 3,
+                       over = value ->> 4, how = value ->> 5, why = value ->> 6 FROM json_each(?) WHERE kept_out.id = value ->> 7""",
+                (json.dumps(batch),),
             )
 
 
@@ -496,7 +496,7 @@ def _after(row: Kept, said: object, why: str, now: float, first: float) -> tuple
         machine, dest, why = *more, "that thread is on another machine now"
     if how in (GIVEN, ARRIVED, BACK):
         return machine, dest, row.text if how == BACK else row.text[:200], row.due, now, how, why, row.id
-    if now - row.wrote >= DAY_S:
+    if now - row.wrote >= DAY_S and how != HELD:
         return machine, dest, row.text, row.due, now, BACK, f"a day is over, and {why}", row.id
     rests = next((rest for until, rest in PAUSES if now - first < until), PAUSES[-1][1])
     pause = {MOVED: 0, SOON: PAUSES[0][1]}.get(how, rests)
@@ -542,7 +542,7 @@ def take(state: Path, ask: Row) -> Row:
     files.ensure_private_dir(_store(state).parent, base=state)
     try:
         with files.exclusive_lock(_store(state).parent / "gives.lock", timeout_s=0):
-            rest = _give(state, rows, now, said)
+            rest = _give(state, rows, now, said, ask.get("required", ""))
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             raise
@@ -552,9 +552,10 @@ def take(state: Path, ask: Row) -> Row:
 
 _TURN: Final = [SOON, "T3 there gets a few at a time, and others go first"]
 _PERSON: Final = [WAIT, "that thread waits for a person"]
+_HELD: Final = [HELD, "waiting for the required provider on that thread"]
 
 
-def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[str]]) -> list[str]:
+def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[str]], required: str = "") -> list[str]:
     from harness_core import move_t3, move_there
 
     ids = json.dumps([row.id for row in rows])
@@ -583,6 +584,9 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     for row in sorted(rows, key=lambda one: one.wrote):
         if row.id not in said:
             of[row.thread].append(row)
+    if not of:
+        return _TURN
+    models = who_hears.selections(of.keys(), required=required, auto_settled=True)
     for thread, its in of.items():
         one, full = there.get(thread), recent >= AT_ONCE or time.time() - now > GIVES_S
         if thread in look.moved:
@@ -595,6 +599,8 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
             answer = _PERSON
         elif one.state in threads.BY_HAND and not any((row.sender or thread.startswith(desk.MADE)) and row.wrote > one.last for row in its):
             answer = [WAIT, "somebody has stopped that thread, and it gets this once it goes on"]
+        elif models is not None and thread not in models:
+            answer = _HELD
         elif full:
             answer = _TURN
         else:
@@ -603,29 +609,29 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
             if not its:
                 continue
             answer, recent = [GIVEN, ""], recent + 1
+            batch = [(row.id, "\n".join(map("\t".join, _both(row))), _digest(row.text)) for row in its]
             with _writing(state) as db:
-                # harness: allow-loop-io once for each of those threads
-                db.executemany(
-                    "INSERT OR REPLACE INTO kept_given(id, sender, thread, digest, tried, given, twice) VALUES(?, ?, ?, ?, ?, 0, 0)",
-                    [
-                        (
-                            row.id,
-                            "\n".join(map("\t".join, _both(row))),
-                            thread,
-                            _digest(row.text),
-                            time.time(),
-                        )
-                        for row in its
-                    ],
+                # harness: allow-loop-io one batch per T3 send, at most AT_ONCE threads
+                db.execute(
+                    """INSERT OR REPLACE INTO kept_given(id, sender, thread, digest, tried, given, twice)
+                       SELECT value ->> 0, value ->> 1, ?, value ->> 2, ?, 0, 0 FROM json_each(?)""",
+                    (thread, time.time(), json.dumps(batch)),
                 )
             try:
                 if move_there.asks(thread):
                     answer = _PERSON
                 else:
-                    move_t3.t3("thread", "send", thread, "-", text=text, seconds=GIVES_S)
+                    key = "kept:" + "\n".join(sorted(row.id for row in its))
+                    who_hears.send(thread, key, text, models, GIVES_S, auto_settled=True)
                     with _writing(state) as db:
-                        # harness: allow-loop-io once for each of those threads
-                        db.executemany("UPDATE kept_given SET given = ? WHERE id = ?", [(time.time(), row.id) for row in its])
+                        # harness: allow-loop-io one receipt per T3 send, at most AT_ONCE threads
+                        db.execute(
+                            "UPDATE kept_given SET given = ? WHERE id IN (SELECT value FROM json_each(?))", (time.time(), json.dumps([row.id for row in its]))
+                        )
+            except move_t3.Deferred:
+                answer = _HELD
+            except move_t3.Refused:
+                answer = [WAIT, "T3 there did not accept the message"]
             except (move_t3.Changed, move_there.No) as no:
                 why = getattr(no, "why", "") or str(no).rstrip(".")
                 answer = [WAIT, f"T3 there did not take it: {why}"]

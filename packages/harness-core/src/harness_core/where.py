@@ -28,6 +28,7 @@ from harness_core import (
     waits,
     where_map,
     where_rank,
+    where_says,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID
@@ -93,6 +94,7 @@ class Map(NamedTuple):
     changed: dict[str, str]
     gone: int
     of: Program
+    sentences: Path
     pending: tuple[str, ...] = ()
 
 
@@ -569,7 +571,7 @@ def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool
                 checkout=(repo, git, own, commit),
             )
         large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]
-        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), tuple(changed) if named else ())
+        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), at.parent / "sentences.sqlite3", tuple(changed) if named else ())
     except BaseException:
         db.close()
         raise
@@ -590,7 +592,7 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequen
                     tips.get(repo) or tip(repo),
                 )
             _ready(folder)
-            found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of))
+            found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of, folder / "sentences.sqlite3"))
         yield found
     finally:
         for one in found:
@@ -601,9 +603,10 @@ def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
     blobs = dict(one.db.execute(f"SELECT path, blob FROM files WHERE path IN ({','.join('?' * len(wanted))})", [path for path, _, _ in wanted]))
     texts = dict(reach.texts(one.repo, [(path, blob) for path, blob in blobs.items() if blob]))
     texts |= {path: one.changed[path] for path in blobs.keys() & one.changed.keys()}
+    lines = {path: text.split("\n") for path, text in texts.items()}
     said: list[str] = []
     for path, a, b in wanted:
-        some = "\n".join(texts.get(path, "").split("\n")[a - 1 : b])
+        some = "\n".join(lines.get(path, [])[a - 1 : b])
         some = credential_text.without(some, credential_text.in_code(some))
         said.append("".join(c for c in some if c.isprintable() or c in "\n\t"))
     return said
@@ -612,7 +615,10 @@ def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
 def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple[int, str], list[tuple[str, str, int]]]:
     db.execute("CREATE TEMP TABLE IF NOT EXISTS shown(id INTEGER PRIMARY KEY)")
     db.execute("DELETE FROM shown")
-    db.executemany("INSERT OR IGNORE INTO shown VALUES(?)", [(i,) for i in ids])
+    db.execute(
+        "INSERT OR IGNORE INTO shown SELECT value FROM json_each(?)",
+        (json.dumps(list(ids)),),
+    )
     found: dict[tuple[int, str], list[tuple[str, str, int]]] = {}
     for how, i, path, name, a in db.execute(
         "SELECT how, i, f.path, p.name, p.a FROM ("
@@ -638,11 +644,13 @@ def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, nea
         repo = one.repo.name if len(maps) > 1 else ""
         around = _around(one.db, ids, near)
         rows = one.db.execute(
-            f"SELECT p.id, f.path, p.name, p.a, p.b, p.doc FROM places p JOIN files f ON f.id = p.file WHERE p.id IN ({','.join('?' * len(ids))})", ids
+            f"SELECT p.id, f.path, p.name, p.a, p.b, p.source FROM places p JOIN files f ON f.id = p.file WHERE p.id IN ({','.join('?' * len(ids))})", ids
         ).fetchall()
         shown = [(path, a, b) for i, path, _, a, b, _ in rows if (n, i) in first]
         lines = dict(zip(shown, _code(one, shown), strict=True))
-        for i, path, name, a, b, doc in rows:
+        docs = where_says.lookup(one.sentences, {(p, name): source for _, p, name, _, _, source in rows}, note=True)
+        for i, path, name, a, b, _ in rows:
+            doc = docs.get((path, name), "")
             uses, used_by = (around.get((i, how), []) for how in ("uses", "used_by"))
             found[n, i] = Place(repo, path, name, a, b, doc, uses, used_by, lines.get((path, a, b), ""))
     return [found[hit] for hit in hits]
@@ -711,6 +719,8 @@ def _near(one: Place, most: int) -> str:
         if rows:
             some = (f"{screen.name(name)} ({'' if path == one.path else _short(path)}:{a})" for path, name, a in rows[:most])
             said += f"\n    {how}: {', '.join(some)}"
+            if not one.name and len(rows) > most:
+                said += f"\n    {how} {len(rows) - most:,} more, and --json has them"
     return said
 
 
@@ -802,9 +812,36 @@ def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) 
     return {"maps": of, "places": [row(one) for one in found], "also": list(also)}
 
 
+def _file_place(maps: Sequence[Map], path: str) -> Place:
+    from harness_core import where_steps
+
+    repo = ""
+    if len(maps) > 1:
+        repo, _, path = path.partition("/")
+        maps = [one for one in maps if one.repo.name == repo]
+    if len(maps) != 1 or not path or COPIED.search(path):
+        raise NoAnswer("where_no_place")
+    [one] = maps
+    row = one.db.execute(
+        "SELECT id, lines, exports FROM files WHERE path = ? AND EXISTS (SELECT 1 FROM does WHERE place = -files.id)",
+        (path,),
+    ).fetchone()
+    if not row:
+        raise NoAnswer("where_no_place")
+    file, lines, exports = row
+    [code] = _code(one, [(path, 1, lines)])
+    if not code:
+        raise NoAnswer("where_no_place")
+    doc = where_says.lookup(one.sentences, {(path, ""): exports}, note=True).get((path, ""), "")
+    uses = where_steps.file_uses(one.db, file, (path, lines, exports))
+    return Place(repo, path, "", 1, lines, doc, uses, [], code)
+
+
 def show(maps: Sequence[Map], said: str) -> list[Place]:
     path, colon, name = said.rpartition(":")
     path = path.removeprefix("./") if colon else ""
+    if colon and not name:
+        return [_file_place(maps, path)]
     hits: list[tuple[int, int]] = []
     for n, one in enumerate(maps):
         at = path.removeprefix(f"{one.repo.name}/") if len(maps) > 1 else path
@@ -826,7 +863,8 @@ def shown(found: Sequence[Place]) -> str:
         lines = one.code.split("\n")
         more = len(lines) - SHOW_LINES
         rest = f"\n… {more} more lines, from line {one.a + SHOW_LINES} on" if more > 0 else ""
-        said.append(f"{_path(one)}:{one.a}-{one.b} {screen.name(one.name)}{_near(one, 60)}\n" + "\n".join(lines[:SHOW_LINES]) + rest)
+        name = screen.name(one.name) if one.name else "whole file"
+        said.append(f"{_path(one)}:{one.a}-{one.b} {name}{_near(one, 60)}\n" + "\n".join(lines[:SHOW_LINES]) + rest)
     return "\n\n".join(said)
 
 

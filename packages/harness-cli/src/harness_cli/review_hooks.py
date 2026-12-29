@@ -24,7 +24,6 @@ from harness_core import (
     loss,
     paths,
     radar,
-    scale,
     vault_rules,
     vault_take,
     waiting,
@@ -40,10 +39,9 @@ from . import hooks, loss_rollback
 from .discovery import agent_home, locations
 from .probes import Check
 
-Feature = Literal["scale", "radar", "waiting", "handed", "loss"]
+Feature = Literal["radar", "waiting", "handed", "loss"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
-    "scale": "harness_core.scale",
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
     "handed": "harness_core.handed",
@@ -79,7 +77,7 @@ def marker_name(feature: Feature) -> str:
 
 
 def by_listener(file: Path, feature: str) -> bool:
-    if feature not in ("radar", "scale", "handed", "compact"):
+    if feature not in ("radar", "handed", "compact"):
         return False
     with suppress(OSError, ValueError):
         return f"{listener.MARK}-SessionStart" in file.read_text("utf-8-sig")
@@ -115,7 +113,7 @@ def entry(feature: Feature, event: str, root: Path, is_codex: bool, acp: bool = 
         "-B",
         "-c",
         start,
-        str(Path(scale.__file__).resolve().parents[1]),
+        str(Path(radar.__file__).resolve().parents[1]),
         event,
         str(root),
     ]
@@ -187,7 +185,7 @@ def bind(spec: settings.Registration, runtime: tuple[str, str] | None) -> settin
 def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str, ...]:
     if feature == "loss":
         return (loss.EVENT,)
-    if not acp and not is_codex and feature in ("scale", "radar", "handed"):
+    if not acp and not is_codex and feature in ("radar", "handed"):
         return () if feature == "handed" else ("SessionStart",)
     if feature == "waiting":
         if is_codex:
@@ -195,9 +193,7 @@ def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str
         return waiting.ACP_EVENTS if acp else waiting.EVENTS
     if feature == "handed":
         return handed.OTHER_EVENTS if acp or is_codex else handed.EVENTS
-    if feature == "radar":
-        return radar.ACP_EVENTS if acp else radar.EVENTS
-    return scale.ACP_EVENTS if acp else scale.EVENTS
+    return radar.ACP_EVENTS if acp else radar.EVENTS
 
 
 def _rollback(config: paths.HarnessPaths, library: str, *, inspect_only: bool) -> str:
@@ -420,9 +416,6 @@ UNHEARD: Final[Mapping[tuple[str, str], str]] = {
         "AfterStep",
     ): "what the owner says and which messages wait, while it works",
     ("waiting", "PostToolUse"): "why a message that it has sent waits",
-    ("scale", "SessionStart"): "after a summary what it was told before",
-    ("scale", "UserPromptSubmit"): "which migrations of others concern it",
-    ("scale", "PostToolUse"): "that an edit can become slow with much data",
 }
 ENDS: Final = ("radar", "SessionEnd")
 LATER: Final = "Whoever began a thread hears ten minutes later that its turn has ended, and without its last words."
@@ -862,7 +855,7 @@ def _until_then(
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
-    family: Literal["radar", "scale", "compact", "waiting", "handed"],
+    family: Literal["radar", "compact", "waiting", "handed"],
     repair: bool,
     says: Callable[[], CodexHooks],
 ) -> tuple[Check, bool]:
@@ -1146,7 +1139,7 @@ def inspect_runtime_hooks(
             )
         if not installed and marker_name("loss") in text:
             checks.append(loss_check(config, target, says))
-        for family in ("radar", "waiting", "scale", "compact", "handed"):
+        for family in ("radar", "waiting", "compact", "handed"):
             if family == "compact" and target.provider != "claude":
                 continue
             if family == "handed" and target.provider == "claude":

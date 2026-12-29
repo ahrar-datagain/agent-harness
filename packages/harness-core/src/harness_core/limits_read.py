@@ -182,7 +182,7 @@ def tend(config: paths.HarnessPaths) -> None:
         machine_fit.observe(config, time.time())
         rules = places_files.rules(config)
         peers = machines.load(config)
-        receives = rules.reader_slots or (rules.take and peers)
+        receives = rules.reader_slots or (rules.take and (peers or kept.get("offer", {}).get("said", {}).get("links")))
         last = kept.get("last_agent")
         recent = (peers and kept.get("counts", {}).get(here)) if last is None else 0 <= time.time() - last <= 86400
         if not receives and not recent:

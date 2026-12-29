@@ -152,7 +152,7 @@ def commit_of(root: Path, name: str) -> str:
 def live(root: Path) -> tuple[str, str]:
     from harness_core import live as live_
 
-    if workspace_policy.load_section(root, "live").get("seen"):
+    if (how := workspace_policy.load_section(root, "live")).get("seen") or how.get("via"):
         return live_.seen(root), "live"
     for name in ("HEAD", "main", "master"):
         if commit := commit_of(root, f"refs/remotes/origin/{name}"):
@@ -464,7 +464,7 @@ For each difference say one of these:
 meant: the words ask for exactly this, or it follows plainly from what they ask for. Copy letter by letter the words it rests on, at \
 most 20 words. That a commit is about the same part of the program isn't enough.
 not meant: the words say nothing of it or the opposite, and whoever uses the program would meet it. Something that is gone, empty, \
-refused, an error or a wrong amount is not meant unless the words name it.
+refused, an error or a wrong result is not meant unless the words name it.
 can't tell: the words could be read either way.
 version: nothing but the program's own version number, build number or build date.
 

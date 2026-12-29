@@ -148,7 +148,7 @@ def _allowed(line: str, yes: bool, agent: str) -> str:
         more: Row = {"add": address} if address else {"trusts": True}
         now = vault.site(paths.resolve(), name, person=True, agent=agent, **more)
     except HarnessError as exc:
-        return f'Nothing has changed for "{name}" ({exc.code}). The same command says why.'
+        return f'Nothing has changed for "{name}" ({exc.code}). Stop and report the error.'
     if address:
         return f'The password of "{name}" may be typed at {" and ".join(now.pages)} now.'
     return f'The site of "{name}" may remember the browser now.'
@@ -191,14 +191,11 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str, agent: st
         except subprocess.TimeoutExpired:
             assert child.stdout
             child.stdout.close()
-            hears = "You hear its name at a later step, and `harness vault` shows it."
+            hears = "You may hear its name at a later step."
             if not os.environ.get("T3CODE_THREAD_ID"):
-                hears = "`harness vault` shows its name then."
-            by = "ask the person once more" if said["gone"] else "give it by hand, from the file of this card"
-            return (
-                f"What was typed into this card is on its way into the vault, and it is there only once `harness vault` shows it. {hears}"
-                f" If it doesn't within a minute, {by}: `harness vault give` {said['gone']}"
-            ).strip()
+                hears = "If authorized, check `harness vault` for its name."
+            by = "Do not request it again." if said["gone"] else "If access is refused, stop and report it."
+            return f"The vault has not yet confirmed receipt of this card. {hears} {by} {said['gone']}".strip()
     except OSError, HarnessError:
         return said["gone"]
     return out.decode(errors="replace").strip() or said["gone"]
@@ -220,11 +217,11 @@ def _take_away(said: Row) -> None:
     if any(one and os.path.lexists(str(one)) for one in files.values()):
         said["stays"] = True
         said["gone"] = (
-            f"A file of this card could NOT be removed. {agent} is to get no value here, so don't open it, and tell the person"
-            " at once that they have to remove it."
+            f"A card file could NOT be removed. `never` in vault.toml bars {agent} from receiving it. Do not open it."
+            " Stop and tell the person at once to remove it."
         )
     elif there:
-        said["gone"] = f"The file of this card is gone, because {agent} is to get no value here. Ask your lead to have this step done by an agent that may."
+        said["gone"] = f"The card file was removed because `never` in vault.toml bars {agent} from receiving it. Stop and report the refusal."
 
 
 def _text(said: Row, name: str) -> str | None:
@@ -324,19 +321,20 @@ def _kept(said: Row, trusts: bool | None, done: list[Row]) -> str:
 def _told(done: Row, agent: str) -> str:
     name, state, may = done["name"], done["state"], done["may"]
     use = (
-        f"Use it from there: `harness vault run {name} --env VARIABLE -- COMMAND`."
+        f"For a temporary file, use `harness vault run {name} --file VARIABLE[=FIELD] -- COMMAND`."
+        " The child gets the path in VARIABLE. The file is removed when the command ends. Use --env VARIABLE[=FIELD] for the value."
         if may
-        else f"{agent} may not use it from there. Your lead can, or a thread of an agent that may."
+        else f"Vault policy denies {agent} access here (`users` and `never` in vault.toml). Stop and report the refusal."
     )
     if state == "known":
-        return f'The vault had this already, as "{name}". {use} Look there first the next time: `harness vault`.'
+        return f'The vault already had this as "{name}". {use}'
     if state == "broken":
-        return f'The vault has the same value as "{name}", and it did not work there the last time.'
+        return f'The vault has the same value as "{name}". It failed last time. Stop and report the failure.'
     if state == "renewed":
-        return f'"{name}" in the vault has this value now. `harness vault back {name}` brings the older one back. {use}'
+        return f'The vault updated "{name}". {use}'
     sort = f'`harness vault sort {name} NAME --kind KIND --for "WHAT"`'
-    return f'What was typed there is in the vault as "{name}", for every thread and machine, so nobody has to ask for it again. {use}' + (
-        f" Say what it is: {sort}." if may else ""
+    return f'The vault saved this card as "{name}" for this project. {use}' + (
+        f" Give it a name and kind with {sort}. Use service-key for an SSH identity only if already approved for that purpose in this project." if may else ""
     )
 
 
@@ -502,8 +500,8 @@ def _failed(why: str, *, card: bool = False) -> str:
     text = f"What the person typed was not put into the vault ({why})."
     if why == "vault_silent":
         text = "The vault does not answer, so what the person typed is NOT in it, and nothing of it was kept."
-    by = "--file FIELD=PATH, with the file of this card" if card else "--stdin FIELD"
-    return f'{text} Give it by hand, or once it answers: `harness vault give NAME --kind KIND --for "WHAT" {by}`.'
+    by = "Leave the card file closed." if card else "Do not repeat the value."
+    return f"{text} Stop and report the error. {by}"
 
 
 def main() -> None:

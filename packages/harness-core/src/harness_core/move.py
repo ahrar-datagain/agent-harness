@@ -25,6 +25,8 @@ from harness_core import (
     credential_text,
     desk,
     files,
+    goes_on,
+    handed,
     hidden_files,
     host,
     locks,
@@ -39,6 +41,7 @@ from harness_core import (
     radar,
     secret_files,
     t3_runs,
+    waits,
     who_hears,
     words,
 )
@@ -1376,15 +1379,30 @@ def for_a_lead(helpers: Sequence[Mapping[str, Any]]) -> str:
     return f"{said}It knows its lead's address, and writes when it is finished or needs something."
 
 
+def tell(_: Path, job: Record) -> Record:
+    thread, text = job["thread"], job["text"]
+    if thread.startswith("-") or not text.startswith(move_there.HARNESS):
+        raise handed.No("move_invalid", "This is no message from the harness to a thread.")
+    try:
+        if move_there.asks(thread):
+            raise No("it waits for an answer from a person")
+        models = who_hears.selections([thread], required=job.get("required", ""))
+        who_hears.send(thread, "move:" + text, text, models, 40)
+    except move_t3.Refused:
+        raise handed.No("move_untold", "T3 did not accept the message") from None
+    except (No, move_t3.Changed) as exc:
+        raise handed.No("move_untold", str(exc)) from None
+    return {"ok": True}
+
+
 def _tell(config: paths.HarnessPaths, environment: str, thread: str, text: str) -> str:
     try:
-        if environment == move_t3.here():
-            move_there.tell({"thread": thread, "text": text})
-            return ""
-        if not (name := _machine_of(config, environment)):
+        name = ""
+        if environment != move_t3.here() and not (name := _machine_of(config, environment)):
             return "nobody here knows which machine of host.toml it is on"
-        machine, _ = target(config, name)
-        ask(name, machine, {"do": "tell", "thread": thread, "text": text})
+        handed.there(config, name, {"do": "move-tell", "thread": thread, "text": text, "required": goes_on.required()})
+    except handed.No as error:
+        return error.said
     except _FAILS as error:
         return reason(error).removesuffix(".")
     return ""
@@ -1625,9 +1643,13 @@ def _go(config: paths.HarnessPaths, move: str, wait: float, say: Say) -> Record:
         raise
     except Exception as error:
         said = f"You asked to go to {record['machine']}. You are still here: {reason(error)}"
-        until = time.monotonic() + _CARRY_S
-        with suppress(No):
-            while move_there.asks(record["thread"]) and time.monotonic() < until:
-                time.sleep(LOOK_S)
-            move_there.tell({"thread": record["thread"], "text": move_there.HARNESS + said})
+        with suppress(*_FAILS):
+            environment = move_t3.here()
+            text = move_there.HARNESS + said
+            if goes_on.required():
+                from harness_core import ticket_back
+
+                ticket_back.hands(config.state, desk.world(config.state, environment), [(environment, record["thread"])], f"move:{move}", text, time.time())
+            elif waits.until(lambda: not move_there.asks(record["thread"]), _CARRY_S, LOOK_S):
+                _tell(config, environment, record["thread"], text)
         raise

@@ -38,7 +38,7 @@ _HINTS: Final = {
     "radar": r"radar|file claims?|unowned (?:edits?|files?)",
     "waiting": r"waiting (?:list|hint|notice|messages?)|queued? messages?|messages? in the queue",
     "sent": r"sent messages?|delivery notice",
-    "scale": r"scale|n\+1|n_plus_one\w*|loops? over|per row",
+    "loops over rows": r"n\+1|n_plus_one\w*|loops? over|per row",
     "hand-over": r"hand[ -]?o(?:ver|ff)",
     "model versions": r"model[ -]versions?|record of models?",
     "compact": r"compaction|context (?:limit|left)|summ(?:ary|ing.up)",

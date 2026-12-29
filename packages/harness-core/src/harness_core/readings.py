@@ -37,6 +37,9 @@ FIX: Final = "fix"
 VOID: Final = "void"
 STATES: Final = (OPEN, GO, FIX, VOID)
 ROUNDS: Final = 3
+ORIGINAL: Final = "waiting for the original reader on the required provider"
+UNKNOWN: Final = "waiting for proof of which finding, writer and reader this repair belongs to"
+CAPTAIN: Final = "the captain checks this LOW repair, without starting another reader"
 GIVEN_UP: Final = "it was given up"
 NEEDLESS: Final = "nobody has to read it any more"
 STOPPED: Final = "it was stopped"
@@ -80,6 +83,19 @@ CREATE INDEX IF NOT EXISTS reading_hands_open ON reading_hands(over, due);
 CREATE INDEX IF NOT EXISTS readings_unit ON readings(thread, unit, at);
 CREATE INDEX IF NOT EXISTS readings_at ON readings(at);
 CREATE UNIQUE INDEX IF NOT EXISTS readings_once ON readings(tip) WHERE state <> 'void';
+CREATE TABLE IF NOT EXISTS reading_findings(
+  repo TEXT NOT NULL, number TEXT NOT NULL, reading TEXT NOT NULL, tip TEXT NOT NULL, writer TEXT NOT NULL, reader TEXT NOT NULL,
+  weight TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(repo, number, reading)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_findings_at ON reading_findings(at);
+CREATE INDEX IF NOT EXISTS reading_findings_reading ON reading_findings(reading);
+CREATE TABLE IF NOT EXISTS reading_successors(
+  source TEXT PRIMARY KEY, tip TEXT NOT NULL UNIQUE, appointment TEXT NOT NULL, at REAL NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_successors_at ON reading_successors(at);
+CREATE TABLE IF NOT EXISTS reading_starts(
+  source TEXT PRIMARY KEY, tip TEXT NOT NULL UNIQUE, reading TEXT NOT NULL UNIQUE
+) STRICT, WITHOUT ROWID;
 """
 
 _CHILDREN: Final = "orchestration_v2_projection_subagents"
@@ -146,6 +162,7 @@ class Reading(NamedTuple):
     target: Row
     handed: float = 0.0
     ticket: str = ""
+    also: tuple[str, ...] = ()
 
     def counted(self) -> str:
         return _counted(self.found)
@@ -198,6 +215,7 @@ class Known:
     stops: list[Stop] = field(default_factory=list[Stop])
     waits: dict[tuple[Address, str], str] = field(default_factory=dict[tuple[Address, str], str])
     repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])
+    successors: dict[str, list[Row]] = field(default_factory=dict[str, list[Row]])
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
@@ -210,6 +228,9 @@ class Known:
             if not last or (rank(last.state), last.when) <= (rank(one.state), one.when):
                 self.tips[one.tip, whose] = one
 
+    def separate(self) -> set[str]:
+        return {x.tip for x in self.world.lines if x.ready} | {r.tip for r in self.readings}
+
     def plan(self, lead: Address, unit: str) -> Plan | None:
         its = [one for one in self.plans if self.world.now(one.lead) == lead]
         its = [one for one in its if one.unit in (unit, "")]
@@ -221,6 +242,9 @@ class Known:
             return "", None
         its = (one for one in self.readings if one.unit == plan.joined and self.world.now(one.lead) == lead)
         return plan.joined, max(its, key=lambda one: one.when, default=None)
+
+    def queued(self, writer: Address, tip: str) -> bool:
+        return (threads.follow(self.world.moves, writer), tip) in self.repositories
 
     def why_waits(self, writer: Address, tip: str) -> str:
         mine = threads.follow(self.world.moves, writer), tip
@@ -296,6 +320,69 @@ def writing(state: Path, wait: float = 5, reads: bool = False) -> Any:
     return migration_view.writing(state, store(state), wait, _DDL, reads)
 
 
+def orders(db: sqlite3.Connection, ids: Collection[str]) -> dict[str, tuple[float, str, tuple[str, ...]]]:
+    if not ids or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():
+        return {}
+    ask = """SELECT r.id, h.at, h.about ->> '$.ticket', h.about ->> '$.order'
+             FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
+             JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip WHERE json_valid(h.about)"""
+    return {id_: (at, ticket or "", tuple(json.loads(order or "{}").get(id_, ()))) for id_, at, ticket, order in db.execute(ask, (json.dumps([*ids]),))}
+
+
+def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
+    latest = dict[tuple[str, str, str], float]()
+    for row in rows:
+        if row["state"] == GO and OURS in row["reader"]:
+            latest.setdefault((row["thread"], row["unit"], row["reader"]), row["at"])
+    if not latest or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_findings'").fetchone():
+        return []
+    ask = """
+        SELECT r.id, r.thread, r.unit, r.lead, r.repo, r.base, r.tip, r.round, r.at, r.state, r.reader, r.model,
+               r.attempt, r.began, r.ended, r.until, r.target, h.at AS handed, json_extract(h.about, '$.order.' || r.id) AS placed,
+               h.about -> ('$.piece.mends.' || r.tip) AS marks
+          FROM json_each(?) k CROSS JOIN readings first ON first.id = substr(k.value ->> 2, -8)
+          CROSS JOIN readings r INDEXED BY readings_unit
+            ON r.thread = k.value ->> 0 AND r.unit = k.value ->> 1 AND r.at BETWEEN first.at AND k.value ->> 3
+          JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip AND h.unit = r.unit AND h.lead = r.lead
+         WHERE r.reader = k.value ->> 2 AND r.state IN ('go','fix') AND json_valid(h.about)
+           AND h.about ->> '$.piece.repo' = r.repo AND h.about ->> '$.piece.tip' = r.tip AND h.about ->> '$.piece.base' = r.base
+           AND json_type(h.about, '$.order.' || r.id) = 'array'
+           AND (first.at < k.value ->> 3 OR json_array_length(h.about, '$.piece.mends.' || r.tip))"""
+    history = list[Row]()
+    wanted = set[tuple[str, str]]()
+    for order in db.execute(ask, (json.dumps([[*key, at] for key, at in latest.items()]),)):
+        one = dict(order)
+        numbers: object = json.loads(one.pop("marks") or "[]")
+        if not isinstance(numbers, list) or not all(isinstance(n, str) and re.fullmatch("[a-f0-9]{8}", n) for n in cast(list[object], numbers)):
+            continue
+        one["also"] = json.loads(one.pop("placed"))
+        one["target"] = json.loads(one["target"])
+        one["found"], one["why"], one["mends"] = [], "", cast(list[str], numbers)
+        wanted.update((one["repo"], number) for number in one["mends"])
+        history.append(one)
+    if not wanted:
+        return []
+    ask = """SELECT f.repo, f.number, f.reading, f.weight, f.tip, f.writer, f.reader, f.at, length(trim(f.what))
+               FROM json_each(?) k CROSS JOIN reading_findings f ON f.repo = k.value ->> 0 AND f.number = k.value ->> 1"""
+    by_id = {one["id"]: one for one in history}
+    links = defaultdict[tuple[str, str], list[tuple[str, str]]](list)
+    for repo, number, id_, weight, tip, writer, reader, at, size in db.execute(ask, (json.dumps(sorted(wanted)),)):
+        source = by_id.get(id_)
+        if not size or not source or (source["repo"], source["tip"], source["thread"], source["reader"], source["ended"]) != (repo, tip, writer, reader, at):
+            id_ = ""
+        links[repo, number].append((id_, weight))
+    returning = set[str]()
+    for one in history:
+        evidence = list[list[str]]()
+        for number in one["mends"]:
+            matches = links[one["repo"], number]
+            if any(weight != "LOW" for _, weight in matches):
+                returning.add(one["reader"])
+            evidence.append([number, *matches[0]] if len(matches) == 1 else [number, "", ""])
+        one["mends"] = evidence
+    return [one for one in history if one["reader"] in returning]
+
+
 def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:
     found: Row = {"readings": [], "plans": [], "stops": [], "waits": []}
     with migration_view.opened(store(state), wait) as db:
@@ -318,16 +405,19 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             found["plans"].append({**dict(row), "target": json.loads(row["target"])})
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):
             found["stops"].append(dict(row))
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_successors'").fetchone():
+            found["successors"] = [json.loads(row[0]) for row in db.execute("SELECT appointment FROM reading_successors ORDER BY at DESC LIMIT ?", (MOST,))]
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():
             ask = "SELECT thread, tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
-            ask = """SELECT r.id, h.at, iif(json_valid(h.about), h.about ->> '$.ticket', '') FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
-                       JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip"""
-            handed = {id_: (at, ticket or "") for id_, at, ticket in db.execute(ask, (json.dumps([one["id"] for one in found["readings"]]),))}
+            found["returns"] = _returns(db, found["readings"])
+            handed = orders(db, [one["id"] for one in found["readings"]])
             for one in found["readings"]:
-                one["handed"], one["ticket"] = handed.get(one["id"], (0.0, ""))
+                one["handed"], one["ticket"], also = handed.get(one["id"], (0.0, "", ()))
+                if also:
+                    one["also"] = list(also)
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
-                            json_extract(about, '$.piece.repo') AS repo
+                            json_extract(about, '$.piece.repo') AS repo, coalesce(json_extract(about, '$.piece.base'), '') AS base
                      FROM reading_hands WHERE over = 0 AND json_valid(about)
                        AND (json_type(about, '$.piece.tip') IS NULL OR json_extract(about, '$.piece.tip') = tip)
                        AND typeof(repo) = 'text' AND repo <> '' AND typeof(said) IN ('integer', 'real')
@@ -336,21 +426,27 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
     return found
 
 
+def reported(machine: str, row: Row, shift: float) -> Reading:
+    whose: Row = {"writer": (machine, row["thread"]), "when": row["at"] + shift}
+    whose |= {name: neighbours.address(row[name]) for name in ("lead", "reader")}
+    by, _, model = row["model"].partition("/")
+    whose["target"] = row.get("target") or {
+        "providerInstanceId": by,
+        "model": model,
+    }
+    whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
+    about: Row = {"ticket": ""} | row | whose | {"also": tuple(row.get("also", ()))}
+    return Reading(**{name: about[name] for name in Reading._fields})
+
+
 def _add(known: Known, machine: str, said: Row, shift: float) -> None:
     for row in said.get("readings", ()):
-        whose: Row = {"writer": (machine, row["thread"]), "when": row["at"] + shift}
-        whose |= {name: neighbours.address(row[name]) for name in ("lead", "reader")}
-        by, _, model = row["model"].partition("/")
-        whose["target"] = row.get("target") or {
-            "providerInstanceId": by,
-            "model": model,
-        }
-        whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
-        about = {"ticket": ""} | row | whose
-        known.add(Reading(**{name: about[name] for name in Reading._fields}))
+        known.add(reported(machine, row, shift))
     for row in said.get("plans", ()):
         lead, when = (machine, row["lead"]), row["at"] + shift
         known.plans.append(Plan(lead, row["unit"], row["target"], row["joined"], when))
+    for row in said.get("successors", ()):
+        known.successors.setdefault(row["tip"], []).append({**row, "machine": machine})
     for row in said.get("stops", ()):
         who, when = (machine, row["who"]), row["at"] + shift
         known.stops.append(Stop(who, row["unit"], bool(row["stops"]), when))
@@ -458,6 +554,23 @@ def says(state: Path, who: Address, units: Collection[str], stops: bool, now: fl
         )
 
 
+class Hand(NamedTuple):
+    thread: str
+    tip: str
+    unit: str
+    lead: Address
+    at: float
+    about: Row
+    began: float
+    over: float
+    due: float
+    next: Row
+    avoid: list[list[Any]]
+    ends: list[list[str]]
+    causes: list[str]
+    why: str
+
+
 class Piece(NamedTuple):
     folder: Path
     repo: str
@@ -472,6 +585,15 @@ class Piece(NamedTuple):
     seen: str = ""
     different: str = ""
     unread: Mapping[str, Sequence[str] | None] = {}
+    by_hand_s: int = 180
+    mends: Mapping[str, Sequence[str]] | None = None
+
+
+class Repair(NamedTuple):
+    before: Reading | None = None
+    why: str = ""
+    points: tuple[str, ...] = ()
+    successor: Row | None = None
 
 
 class Step(NamedTuple):
@@ -487,19 +609,6 @@ class Step(NamedTuple):
     round: int = 1
     attempt: int = 1
     unnamed: bool = False
-
-
-def unnamed(its: Known, lead: Address) -> str:
-    if lead == desk.NOBODY:
-        return "Nobody leads this project right now, so nobody has named a reader."
-    if lead[0] == its.world.here:
-        return "Your lead has not named a reader."
-    name, at = its.world.told.get(lead[0], ("", 0.0))
-    machine = threads.one_line(name, 60) or "the machine of your lead"
-    if "plans" not in its.world.readings.get(lead[0], (0, {}))[1]:
-        since = f" What is known of it is from {clock(at)}." if at else ""
-        return f"{machine} has said nothing here about who reads, so it isn't known whether your lead has named somebody.{since}"
-    return f"When {machine} last said something new, at {clock(at)}, your lead had named no reader."
 
 
 WRONG: Final = "not what the owner asked for"
@@ -538,7 +647,7 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece)
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
     if why := _decided(its, now(lead), unit, before):
         return Step(why)
-    return Step("" if plan else unnamed(its, now(lead)), unnamed=not plan)
+    return Step("" if plan else f"The harness will ask a reader in {since(piece.by_hand_s)} unless your lead assigns one by hand", unnamed=not plan)
 
 
 def _decided(its: Known, lead: Address, unit: str, before: Sequence[Reading]) -> str:
@@ -586,6 +695,28 @@ def thread_provider(thread: str, now: float) -> str:
     return os.environ.get("T3CODE_PROVIDER_INSTANCE_ID") or consult.normalize_provider(actor.current_actor().provider)
 
 
+def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair) -> Repair:
+    latest = next((one for one in reversed(before) if one.state in (GO, FIX)), None)
+    old = repair.before
+    if latest and latest.state == FIX:
+        if old and old.reader != latest.reader:
+            return Repair(why=UNKNOWN)
+        old = latest
+        if repair.why == CAPTAIN:
+            repair = Repair()
+    if old and (
+        old.writer != mine
+        or its.world.now(old.writer) != mine
+        or its.world.now(old.reader) != old.reader
+        or old.reader == mine
+        or not old.reader[1].startswith(OURS)
+    ):
+        return Repair(why=ORIGINAL)
+    if old and its.stopped(its.world.now(old.lead), old.unit):
+        return Repair(why=STOPPED)
+    return repair._replace(before=old)
+
+
 def chosen(
     its: Known,
     mine: Address,
@@ -594,7 +725,8 @@ def chosen(
     piece: Piece,
     place: Callable[[Row, set[str]], Place],
     *,
-    anew: bool = False,
+    repair: Repair,
+    returning: Mapping[Address, tuple[str, str]],
 ) -> Step:
     here, now = its.world.here, its.world.now
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
@@ -608,25 +740,50 @@ def chosen(
         if one.tip == piece.tip and one.state == VOID and one.why not in (GIVEN_UP, FULL, STOPPED, NEEDLESS) and not one.why.startswith(TAKEN)
     }
     verdicts = [one for one in before if one.state in (GO, FIX)]
-    old = verdicts[-1] if verdicts and not anew else None
-    if old and (not old.reader[1].startswith(OURS) or plan and plan.when >= old.when):
+    latest = verdicts[-1] if verdicts else None
+    repair = recheck(its, mine, verdicts, repair)
+    if repair.why:
+        return Step(repair.why)
+    old = repair.before
+    if repair.successor:
+        if not old or old != latest or old.id != repair.successor["fix"]:
+            return Step(UNKNOWN)
+        named = repair.successor["target"]
         old = None
-    if old:
+    elif old:
+        if not (current := returning.get(old.reader)):
+            return Step(ORIGINAL)
+        provider, model = current
         named = {**old.target, "environmentId": old.reader[0]}
+        if (named.get("providerInstanceId"), named.get("model")) != current:
+            named = {"environmentId": old.reader[0], "providerInstanceId": provider, "model": model}
     got = place(named, failed)
     if not got.machine:
         return Step(got.why, place=got)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}
-    same = old and (old.reader[0], old.target["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])
+    same = old and (old.reader[0], named["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])
+    if old and (not same or named["model"] != got.target["model"]):
+        return Step(ORIGINAL, place=got)
+    if repair.successor and not matches(named, got):
+        return Step("waiting for the appointed independent reviewer", place=got)
     ended = _ended(its, now(lead), unit, before)
     return Step(
         *("", None, {**got.target, **there}, got, old if same else None),
-        last=verdicts[-1] if verdicts else None,
+        last=old or latest,
         had=_looked(verdicts),
         drops=tuple(one.id for one in before if one.state == OPEN and not one.began),
         gives_up=tuple(one.id for one in [*before, *([last] if last else [])] if one.why == GIVEN_UP),
-        round=rounds(ended) + 1,
+        round=rounds(latest if repair.successor else ended) + 1,
         attempt=last.attempt + 1 if last else 1,
+    )
+
+
+def matches(target: Row, place: Place) -> bool:
+    return (
+        target["environmentId"] == place.machine
+        and target.get("projectId", place.project) == place.project
+        and all(target[key] == place.target.get(key) for key in ("providerInstanceId", "model"))
+        and target.get("options", {}).items() <= place.target.get("options", {}).items()
     )
 
 
@@ -649,6 +806,7 @@ YOUR FIRST QUESTION, before any other: is it what was asked for, in the words of
 the writer's `Asked:` line, at the top of their `PIECE.md`, or in the ticket. If it isn't there, use \
 `harness history find --owner "a few of their words"`. Begin your answer with one line, `IS IT THAT: yes`, or instead of \
 "yes": `part of it, missing is ...`, or `no, it is ...`, or `nobody asked for it, a user gets from it ...`."""
+READY_LINE: Final = "For each piece you reviewed, end your answer with `<piece> READY yes|no <commits>`. Give all 40 characters of each commit or both ends of BASE..TIP. Keep the same piece name after repairs."
 _NOT_IT: Final = f"""\
 If it is "no", look for no faults: end with FIX and the one line `HIGH {MISSING} · {WRONG}: it is ... · \
 from the first day on`. What is missing without a word of the writer goes under `## SAME DAY`."""
@@ -800,9 +958,30 @@ def not_read(piece: Piece, step: Step) -> str:
     return _UNREAD.format(commits=", ".join(oid[:12] for oid in new[:SHOWN]) + more) if new else ""
 
 
-def title(id_: str, unit: str, step: Step) -> str:
+def review_subject(unit: str, writer: str) -> str:
+    from harness_core import task_names
+
+    if unit.casefold() == "writer" and writer:
+        unit = desk.heading(writer)
+    ticket = threads.TICKET.match(unit)
+    name = unit[ticket.end() :].lstrip(" ·:,-") if ticket else unit
+    if task_names.leads(writer):
+        return " · ".join(filter(None, (name[:1].upper() + name[1:], ticket[0] if ticket else "")))
+    sentence = task_names.does(writer)
+    if sentence and task_names.plain(desk.unit_of(sentence)).casefold() == task_names.plain(desk.unit_of(name)).casefold():
+        sentence = ""
+    if sentence:
+        sentence = threads.one_line(sentence[0].upper() + sentence[1:], 72)
+        if ticket and not name:
+            return f"{ticket[0]}, {sentence}"
+    return " · ".join(filter(None, (sentence, name, ticket[0] if ticket else "")))
+
+
+def title(id_: str, unit: str, step: Step, writer: str = "") -> str:
+    subject = review_subject(unit, writer)
     effort = " ".join(str(x) for x in step.target.get("options", {}).values())
-    return f"reading {id_} · {unit}, round {step.round} · {step.target['model']} {effort}".strip()
+    model = f"{step.target['model']} {effort}".strip()
+    return f"REVIEWER · {subject} · round {step.round} · {model} · {id_}"
 
 
 NOTHING: Final = "it ended without a verdict"
@@ -1051,7 +1230,7 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         plan = its.plan(lead, line.unit)
         if plan and not plan.target:
             return "nobody has to read it"
-        return "no reader has begun yet" if plan else ""
+        return "no reader has begun yet" if plan or its.queued(line.sender, line.tip) else ""
     if one.state == OPEN and one.began:
         instead = f", {one.why}" if one.why else ""
         return f"being read by {_short(one.model)} for {since(now - one.when)}, round {one.round} of {ROUNDS}{instead}"
@@ -1075,7 +1254,8 @@ def broken() -> tuple[type[Exception], ...]:
 def _comes(its: Known, line: desk.Line) -> bool:
     lead = its.world.now(line.lead)
     plan = its.plan(lead, line.unit)
-    return bool(plan and plan.target and not its.stopped(lead, line.unit))
+    pending = bool(plan.target) if plan else its.queued(line.sender, line.tip)
+    return pending and not its.stopped(lead, line.unit)
 
 
 def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float, *, waking: bool = False) -> dict[str, str]:
@@ -1095,15 +1275,6 @@ def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float,
     except broken() as exc:
         said = f"whether it was read can't be seen right now ({type(exc).__name__})"
         return {line.key: said for line in ready}
-
-
-def unplanned(state: Path, world: World, mine: Address, lines: Collection[desk.Line], now: float) -> str:
-    if any(line.ready and line.tip for line in lines):
-        with suppress(*broken()):
-            its = known(state, world, now)
-            if not any(world.now(plan.lead) == mine for plan in its.plans):
-                return "You have named no reader, so nobody reads what is ready by itself: `harness desk plan --reader any`, or `--nobody` if none of it needs one."
-    return ""
 
 
 def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: float = 5) -> None:

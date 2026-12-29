@@ -32,11 +32,13 @@ from harness_core import (
     neighbours_place,
     older,
     own_changes,
+    parity,
     paths,
     pulls,
     pulls_ask,
     readings,
     stopped,
+    t3_list,
     threads,
     ticket_of,
     waiting,
@@ -622,14 +624,16 @@ class _Look:
             broken.add("could not note who gave the threads their work")
         stops: list[Row] = []
         try:
-            stops = stopped.read(seen.threads, state, now)
+            stops = stopped.read(seen.threads, state, now, rested)
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add(desk.NO_STOPS)
         live = kept.get("live", (0.0, {}))[1]
         try:
-            with self.step():
+            with self.step(), parity.PATCH_UNTIL.set(self.ends):
                 if (went := desk.went_live(state, short, live, now)) != live:
                     self.keep({"live": went})
+                if "next" in went:
+                    broken.add("could not see which hand-ins are live")
         except (*neighbours.broken(), TypeError, LookupError):
             broken.add("could not see which hand-ins are live")
         try:
@@ -1019,6 +1023,10 @@ def _say_all(
             **{key: getattr(t, key) for key in same},
             **({"no_start": True} if not t.began else {}),
             **({"asked": t.asked} if t.asked else {}),
+            **({"ended": t.ended} if t.ended else {}),
+            **({"typed": t.typed} if t.typed else {}),
+            **({"created": t.created} if t.created else {}),
+            **({"helper": True} if t.helper else {}),
             "ticket": tickets.get(t.id, {}).get("ticket") or t.ticket,
             **{"folder": at, "own": bool(t.folder)},
             "repos": sorted({ids[git] for git in in_ if git in ids}),
@@ -1040,7 +1048,8 @@ def _say_all(
     said["since"] = {name: had["since"].get(name, now) for name in missing}
     changed = say(db, here, {**new, THREADS: said}, now)
     calm = {
-        id_: {k: v for k, v in row.items() if k not in ("state", "last", "began", "no_start", "asked")} | {"waits": row["state"] == threads.WAITS}
+        id_: {k: v for k, v in row.items() if k not in ("state", "last", "began", "no_start", "asked", "ended", "typed")}
+        | {"waits": row["state"] == threads.WAITS}
         for id_, row in rows.items()
     }
     full = bool(said.get("full"))
@@ -1113,6 +1122,7 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
             now = time.time()
             keep_all(db, now, {"door": DOOR, "news": now})
     teller, memory, asker = Teller(config), Memory(), pulls_ask.Asker(config)
+    sidebar = t3_list.Beside(state)
     # One that stays open keeps all others from being the last, which would clean up: https://www.sqlite.org/wal.html
     stays = files.open_sqlite(neighbours.store(state))
     try:
@@ -1158,6 +1168,7 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                 asker.goes()
                 moves.goes()
                 readers.goes()
+                sidebar.goes()
             over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
             if over or (idle and not moves.open() and not readers.open() and teller.due() == float("inf")):
@@ -1177,6 +1188,7 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
         asker.ends()
         teller.ends()
         stays.close()
+        sidebar.ends()
     if teller.new.is_set():
         memory.git = compare_here(state)
     left = bool(neighbours_clash.settle(state, memory.git, time.time()).asks)
