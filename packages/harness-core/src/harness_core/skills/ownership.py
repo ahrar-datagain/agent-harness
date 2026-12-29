@@ -29,8 +29,8 @@ SCHEMA = "agent-harness/skill-ownership/1"
 class Identity:
     mode: str
     owner_uid: int
-    dev: int = field(compare=False)
-    """Only written down: a Mac gives the same disk another number when it starts anew."""
+    dev: int = field(compare=sys.platform != "darwin")
+    """A Mac gives the same disk another number when it starts anew, so there it is only written down."""
     ino: int
     target: str | None
     copy_id: str | None

@@ -503,6 +503,7 @@ def reconcile(*, apply: bool = False) -> dict[str, Any]:
                 count = 0
                 with t3_runs.history(
                     salt=state["salt"],
+                    known=state["host"],
                     high=state["high"],
                     migration=state["migration"],
                     size=PAGE_SIZE,
