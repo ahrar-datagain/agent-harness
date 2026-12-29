@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import subprocess
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -273,21 +272,31 @@ def pick_reviewer_target(workspace: Path, actor: radar.Actor, target_paths: Sequ
     from harness_core import limits_read, places
 
     policy = load_policy(workspace)
-    provider = readings.thread_provider(actor.thread_id, time.time())
     path_allowed = paths_allowed(workspace, policy, target_paths)
-
     snapshot = catalog.Catalog()
+    now = snapshot.now.timestamp()
+    config = paths.resolve()
+    provider = readings.thread_provider(actor.thread_id, now)
+    wish = start_provider.read(config, now)
+    preferred = wish.at(workspace)
     offers = {(row["providerInstanceId"], row["model"]): row for row in snapshot.readers()}
     ready = snapshot.ready()
     status = {
         "providers": ready,
-        **limits_read.said(snapshot, ready, state=paths.resolve().state),
+        **limits_read.said(snapshot, ready, state=config.state),
     }
     candidates: list[ModelSpec] = []
     seen: set[tuple[str, str]] = set()
     traces: dict[tuple[str, str], catalog.Report] = {}
     unresolved: dict[str, list[str]] = {}
     for spec in policy.allowed_models:
+        if wish.required and (
+            spec.providerInstanceId != preferred
+            or spec.provider != preferred
+            or (spec.driverKind and spec.driverKind != preferred)
+            or snapshot.instances.get(preferred) != preferred
+        ):
+            continue
         allowed = path_allowed(spec)
         model = spec
         if spec.line:
@@ -314,7 +323,7 @@ def pick_reviewer_target(workspace: Path, actor: radar.Actor, target_paths: Sequ
                 status,
                 model.providerInstanceId,
                 model.model,
-                snapshot.now.timestamp(),
+                now,
                 places.READER_LIMIT,
             )
         ):
@@ -330,11 +339,12 @@ def pick_reviewer_target(workspace: Path, actor: radar.Actor, target_paths: Sequ
             candidates.append(replace(model, options=options))
     issues = [f"{', '.join(names)} {why}" for why, names in unresolved.items()]
     if not candidates:
+        if wish.required:
+            issues.append(f"Wait for an eligible {preferred} reviewer.")
         raise ReviewerUnavailable(
             "consult_no_eligible_target",
             " ".join(issues) or "No reviewer can begin now.",
         )
-    preferred = start_provider.read(paths.resolve(), time.time()).at(workspace)
     candidates.sort(
         key=lambda m: (
             m.providerInstanceId == provider,
