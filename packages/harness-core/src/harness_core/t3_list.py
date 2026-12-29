@@ -3,6 +3,7 @@ import json
 import re
 import sqlite3
 import time
+import tomllib
 import uuid
 from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -12,9 +13,11 @@ from typing import Final, NamedTuple, cast
 from harness_core import (
     desk,
     files,
+    host,
     move_t3,
     neighbours,
     neighbours_list,
+    paths,
     t3_runs,
     threads,
     who_hears,
@@ -26,7 +29,9 @@ from harness_core.threads import Address
 type Places = dict[str, tuple[Row | None, str]]
 type Change = tuple[move_t3.ListOrder, str, Row]
 _WORKS: Final = threads.REQUESTED | {threads.RUNNING, threads.WAITS}
-_STAYS_S: Final = 600
+_DEFAULT_HOURS: Final = 12
+_MAX_HOURS: Final = 365 * 24
+_STOPPED_S: Final = 600
 _COLOURS: Final = "sky emerald violet orange pink teal amber indigo".split()
 _ROLE: Final = re.compile(r"^(LEAD|CAPTAIN|REVIEWER|WRITER)\b", re.I)
 
@@ -36,16 +41,37 @@ class Turn(NamedTuple):
     typed: float = 0
     helper: bool = False
     created: float = 0
+    queued: bool = False
 
 
 type Activity = dict[Address, Turn]
+
+
+def completed_hours(config: paths.HarnessPaths) -> tuple[int, str]:
+    try:
+        raw = host.read(config.config / "thread-list.toml")
+        if raw is None:
+            return _DEFAULT_HOURS, ""
+        data = tomllib.loads(raw.decode())
+        hours = data.get("completed_hours")
+        if len(data) == 1 and type(hours) is int and 1 <= hours <= _MAX_HOURS:
+            return hours, ""
+    except HarnessError, ValueError, RecursionError, OverflowError:
+        pass
+    return _DEFAULT_HOURS, f"Invalid thread-list.toml. Using {_DEFAULT_HOURS} hours. Set only completed_hours to a whole number from 1 to {_MAX_HOURS}."
 
 
 def activity(state: Path) -> Activity:
     with neighbours.opened(state) as db:
         parts = neighbours_list.parts(db, neighbours_list.THREADS) if db else []
     return {
-        (part.machine, thread): Turn(row["ended"] + part.shift if row.get("ended") else 0, row.get("typed", 0), row.get("helper", False), row.get("created", 0))
+        (part.machine, thread): Turn(
+            row["ended"] + part.shift if row.get("ended") else 0,
+            row.get("typed", 0),
+            row.get("helper", False),
+            row.get("created", 0),
+            thread in part.said.get("waits", {}).get("of", {}),
+        )
         for part in parts
         for thread, row in part.said["threads"].items()
     }
@@ -127,22 +153,28 @@ def _others(world: desk.World, visible: set[Address], projects: dict[Address, st
 
 
 def places(world: desk.World, now: float, turns: Activity) -> tuple[Places, float]:
+    stays_s = completed_hours(paths.resolve())[0] * 3600
     visible = {who for who in (world.states.keys() & world.titles.keys()) - world.done - world.moving if world.now(who) == who}
+    active = {who for who in visible if world.states[who] in _WORKS or (turns.get(who, Turn()).queued and who not in world.queue_held)}
     projects = {lead: name for lead, name in _names(world).items() if lead in visible}
     registered = set(projects)
     children = _children(world, visible, registered)
     local: Places = {}
     alarm = float("inf")
 
-    def latest(who: Address) -> float:
-        return max(world.began.get(who, 0), turns.get(who, Turn()).ended)
+    def expires(who: Address, minimum_s: int = 0) -> float:
+        last = turns.get(who, Turn()).ended or world.began.get(who, 0)
+        if not last or world.states[who] == "new":
+            return 0
+        keep = stays_s if world.rests(who) else _STOPPED_S
+        return last + max(minimum_s, keep)
 
     for name, members in _others(world, visible, projects, children).items():
         candidates = [who for who in members if not turns.get(who, Turn()).helper]
         if not candidates:
             continue
-        due = max(map(latest, members)) + 86_400
-        if not any(world.states[who] in _WORKS for who in members):
+        if active.isdisjoint(members):
+            due = max(expires(who, 86_400) for who in members)
             if due <= now:
                 local.update({who[1]: (None, "") for who in candidates if who[0] == world.here})
                 continue
@@ -160,16 +192,16 @@ def places(world: desk.World, now: float, turns: Activity) -> tuple[Places, floa
     for lead, name in projects.items():
         captains: dict[Address, str] = {}
         for who in children[lead]:
-            title, last = world.titles[who]
+            title = world.titles[who][0]
             if lead not in registered or not title.casefold().startswith("captain · "):
                 continue
             if world.states[who] in ("failed", "interrupted", "cancelled"):
-                due = (turns.get(who, Turn()).ended or last) + 86_400
+                due = expires(who, 86_400)
                 if due <= now:
                     continue
                 alarm = min(alarm, due)
             captains[who] = title.split(" · ", 2)[1]
-        group, order = _group(name), {lead: "d" + _letters(name, 3)}
+        group, order = _group(name), {lead: _letters(name, 3)}
         family = [lead]
         for parent in family:
             for who in children[parent]:
@@ -181,18 +213,18 @@ def places(world: desk.World, now: float, turns: Activity) -> tuple[Places, floa
                     step = _worker(world.titles[who][0], who[1])
                 order[who] = order[parent] + "n" + step
                 family.append(who)
+        if lead in registered and not active.isdisjoint(family):
+            active.add(lead)
         stays = {lead, *captains}
         for who in reversed(family):
-            work = world.states.get(who, "new")
-            if work in _WORKS or not stays.isdisjoint(children[who]):
+            if who in active or not stays.isdisjoint(children[who]):
                 stays.add(who)
-            if who not in stays and work != "new":
-                until = latest(who) + _STAYS_S
-                if until > now:
-                    stays.add(who)
-                    alarm = min(alarm, until)
+            if who not in stays and (until := expires(who)) > now:
+                stays.add(who)
+                alarm = min(alarm, until)
             if who[0] == world.here:
-                local[who[1]] = (group, order[who] + "b") if who in stays else (None, "")
+                rank = "d" if who in active else "e"
+                local[who[1]] = (group, rank + order[who] + "b") if who in stays else (None, "")
     return local, alarm
 
 
