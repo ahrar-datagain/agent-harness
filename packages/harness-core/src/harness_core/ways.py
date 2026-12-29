@@ -464,7 +464,7 @@ For each difference say one of these:
 meant: the words ask for exactly this, or it follows plainly from what they ask for. Copy letter by letter the words it rests on, at \
 most 20 words. That a commit is about the same part of the program isn't enough.
 not meant: the words say nothing of it or the opposite, and whoever uses the program would meet it. Something that is gone, empty, \
-refused, an error or a wrong amount is not meant unless the words name it.
+refused, an error or a wrong result is not meant unless the words name it.
 can't tell: the words could be read either way.
 version: nothing but the program's own version number, build number or build date.
 

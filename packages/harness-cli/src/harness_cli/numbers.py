@@ -10,7 +10,7 @@ from harness_core import paths, screen
 _HELD = "This machine is held right now, so nothing was counted. The timer tries it again in 20 minutes."
 _EXAMPLES = """\
   harness numbers                                 this week against the week before, for all projects of all machines
-  harness numbers --project shop --json           one project as data, with each of its days
+  harness numbers --project NAME --json           one project as data, with each of its days
   harness numbers why                             what has got worse, the versions that can have done it, three examples
   harness numbers did repaired "smaller changes"  somebody has acted on a number, so it stays
   harness numbers count                           count the days that are over now (each night does it)
