@@ -981,13 +981,11 @@ def build_consult_packet(
 
     brief = "\n".join(brief_lines)
     brief_for_scan = "\n".join(scan_lines)
-    if is_second_opinion:
-        title = f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}" if topic.strip() else f"Review ({pick['reviewer_provider']}): {ws.name}"
-    else:
-        focus = threads.one_line(topic.strip() or (targets[0] if targets else "workspace changes"), 72)
-        options = pick["target"].get("options", {})
-        effort = pick["resolution"]["applied_effort"] if pick.get("resolution") else next((v for k, v in options.items() if k in catalog.EFFORT_IDS), None)
-        title = f"REVIEWER · {ws.name} · {focus} · {pick['reviewer_model']} {effort or 'default effort'} (independent review)"
+    focus = threads.one_line(topic.strip() or (targets[0] if targets else "workspace changes"), 72)
+    options = pick["target"].get("options", {})
+    effort = pick["resolution"]["applied_effort"] if pick.get("resolution") else next((v for k, v in options.items() if k in catalog.EFFORT_IDS), None)
+    reason = "second opinion" if is_second_opinion else "independent review"
+    title = f"REVIEWER · {ws.name} · {focus} · {pick['reviewer_model']} {effort or 'default effort'} ({reason})"
 
     active_ruleset = ruleset if ruleset is not None else leak.Ruleset.local()
     for field_name, field_text, ignore_home in (
@@ -1026,18 +1024,15 @@ def build_consult_packet(
         packet["brief"] = f"Consult brief suppressed: {len(leak_hits)} outbound leak/secret hit(s) detected. Fix or redact sensitive terms before delegating."
         return packet
 
-    if is_second_opinion:
-        packet["delegate_task"] = {"role": "research", "mode": "async", "target": pick["target"], "title": title, "task": brief}
-    else:
-        launch = {
-            "clientRequestId": f"review-{token_hex(12)}",
-            "title": title,
-            "message": brief,
-            "modelSelection": start_provider.model(pick["target"]),
-            "notifyOnCompletion": True,
-        }
-        if radar.checkout_label(ws) != "root":
-            launch["workspaceStrategy"] = {"type": "existing_worktree", "worktreePath": ws_str}
-        packet["t3_thread_launch"] = launch
+    launch = {
+        "clientRequestId": f"review-{token_hex(12)}",
+        "title": title,
+        "message": brief,
+        "modelSelection": start_provider.model(pick["target"]),
+        "notifyOnCompletion": True,
+    }
+    if radar.checkout_label(ws) != "root":
+        launch["workspaceStrategy"] = {"type": "existing_worktree", "worktreePath": ws_str}
+    packet["t3_thread_launch"] = launch
     packet["brief"] = brief
     return packet
