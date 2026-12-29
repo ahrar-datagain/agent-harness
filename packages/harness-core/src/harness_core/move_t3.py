@@ -350,6 +350,21 @@ def _provider(model: Mapping[str, object], required: str) -> str:
     return local or required
 
 
+def check_return(thread: str, *, auto_settled: bool, completed: bool = True, required: str = "") -> Mapping[str, object] | None:
+    from harness_core import goes_on
+
+    if not required:
+        try:
+            if goes_on.open_thread(thread):
+                return None
+        except goes_on.ODD:
+            raise Deferred("cannot verify whether the thread is settled") from None
+    current = goes_on.selections([thread], auto_settled=auto_settled, completed=completed).get(thread)
+    if not current:
+        raise Deferred("waiting for the original thread to be eligible to return")
+    return current
+
+
 def says(
     thread: str,
     what: str,
@@ -362,14 +377,11 @@ def says(
     completed: bool = True,
     exact: bool = False,
 ) -> None:
-    from harness_core import goes_on
-
     text, fresh = (f"{text}\n\n{anew}", {"freshContext": True}) if anew else (text, {})
     with _orders("message.dispatch", {**_MESSAGE, **fresh}) as give:
-        if provider := _provider(model, required):
-            current = goes_on.selections([thread], auto_settled=auto_settled, completed=completed).get(thread)
-            if not current or current.get("instanceId") != provider or current.get("model") != model.get("model") or (exact and current != model):
-                raise Deferred("waiting for the original thread on the required provider")
+        current = check_return(thread, auto_settled=auto_settled, completed=completed, required=_provider(model, required))
+        if current and (current.get("instanceId") != model.get("instanceId") or current.get("model") != model.get("model") or (exact and current != model)):
+            raise Deferred("waiting for the original thread on the required provider")
         give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})
 
 
