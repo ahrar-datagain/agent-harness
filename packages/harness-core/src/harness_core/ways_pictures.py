@@ -1,5 +1,3 @@
-"""Before and after a changed step in a way with invented data. Pictures never go into the verdict."""
-
 import json
 import re
 import shutil
@@ -27,7 +25,6 @@ class Pair(NamedTuple):
 
 
 def keep(back: Path, store: Path, record: Row) -> None:
-    """Across retries, only ways without a pair of successful old runs are asked again."""
     try:
         offered = json.loads((back / "pictures.json").read_text())
         counts = record.setdefault("counts", {})
@@ -36,7 +33,7 @@ def keep(back: Path, store: Path, record: Row) -> None:
         if not added:
             return
         key = record.setdefault("id", token_hex(12))
-        dest = files.ensure_private_dir(store.parent / "pictures" / f"{store.stem}-{key}", base=store.parent)  # fmt: skip
+        dest = files.ensure_private_dir(store.parent / "pictures" / f"{store.stem}-{key}", base=store.parent)
         best = nlargest(ways_go.PAIRS, items + added, key=ways_go.rank)
         for row in added:
             if row in best:
@@ -61,8 +58,7 @@ def expire(config: paths.HarnessPaths, now: float) -> None:
                     shutil.rmtree(folder)
 
 
-def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]], *, record: bool = True) -> dict[str, list[Pair]]:  # fmt: skip
-    """All changes of this version, keyed by their tips, with their repository-relative files."""
+def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]], *, record: bool = True) -> dict[str, list[Pair]]:
     from harness_core import ways
 
     result: dict[str, list[Pair]] = {}
@@ -70,19 +66,19 @@ def pairs(root: Path, run: Row, changes: Mapping[str, Iterable[str]], *, record:
     if not data.get("items") or time.time() - run["at"] >= KEPT_S:
         return result
     store = ways.record_path(paths.resolve(), root)
-    folder = store.parent / "pictures" / f"{store.stem}-{paths.safe_name(data['id'], what='run')}"  # fmt: skip
+    folder = store.parent / "pictures" / f"{store.stem}-{paths.safe_name(data['id'], what='run')}"
     owners = {key: set(value) for key, value in changes.items()}
     previous = [one.get("owner") for one in data["items"]]
     for source in data["items"]:
         one = source if record else source.copy()
-        hits = [key for key, used in owners.items() if len(owners) == 1 or not used.isdisjoint(one["uses"])]  # fmt: skip
+        hits = [key for key, used in owners.items() if len(owners) == 1 or not used.isdisjoint(one["uses"])]
         if len(hits) != 1:
             one["owner"] = "several changes" if hits else "no change matched"
             continue
         one["owner"] = hits[0]
         before, now = (folder / n for n in ways_go.picture_names(one))
         if before.is_file() and now.is_file():
-            pair = Pair(one["name"], before, now, tuple(one["before_rows"]), tuple(one["now_rows"]))  # fmt: skip
+            pair = Pair(one["name"], before, now, tuple(one["before_rows"]), tuple(one["now_rows"]))
             result.setdefault(hits[0], []).append(pair)
     if record and previous != [one["owner"] for one in data["items"]]:
 

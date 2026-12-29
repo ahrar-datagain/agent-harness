@@ -1,12 +1,3 @@
-"""Which ticket a thread works on, and how far its record says it is.
-
-This is the one place for it: the list of threads and the tickets themselves ask here. Nobody has to say it. It is read from what is there
-anyway: the order, the title, the record of the piece, the branch, and the thread that gave the work. Only what names a ticket as the thread's own counts. An order that merely mentions one says nothing
-about whose it is, and then the thread has none.
-
-Each of these places speaks when it changes. The one that spoke last counts, so whoever goes on to the next piece takes its ticket
-along, and an old title doesn't hold them back."""
-
 import json
 import re
 import sqlite3
@@ -33,27 +24,16 @@ from harness_core.neighbours import Row
 
 KEY: Final = threads.TICKET
 PAGES: Final = 10
-"""So many published pages of one ticket are told, the last ones."""
 STEPS: Final = 40
-"""So many steps of one record are told. Nobody reads more of them on a ticket."""
 _LETTERS: Final = 400
 ORDER: Final = ".lane/ORDER.md"
-"""Where a thread that a ticket has started writes what exactly is to be built."""
 ORDER_LETTERS: Final = 8000
-"""So long an order may be. What is longer nobody reads on a phone."""
 _HEAD: Final = 3000
-"""So much of a file is read. What it is about stands at its beginning."""
 _FEW: Final = 1000
-"""The same of a message."""
 _BEGINS: Final = 1500
-"""So much of a message is asked whether it gives a new piece. Some have a megabyte of quotes in them."""
-_T3_OWN: Final = re.compile(
-    r"^\s*<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S
-)
+_T3_OWN: Final = re.compile(r"^\s*<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S)
 _LATE: Final = 60
-"""So many messages of a thread are read at the first look. One thread has nearly 10,000, and the last orders stand at the end."""
 _MANY: Final = 2000
-"""So many new messages of all threads are read in one look. What is left over comes at the next one."""
 _KEPT_S: Final = 60 * 86_400
 _KEYS: Final = "\tkeys"
 _PAGES: Final = "\tpages"
@@ -62,32 +42,26 @@ _CONFLICTS: Final = "\twalk_conflicts"
 _COMMITS: Final = "\tcommits"
 _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
-"""It isn't one of several: `ABC-1, ABC-2` or `ABC-1..9` gives nobody one of them."""
 _ONE: Final = re.compile(rf"{KEY.pattern}{_ALONE}")
-_FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*([A-Z][A-Z0-9]{{1,15}}-\d{{1,6}})\b{_ALONE}", re.I)  # fmt: skip
-"""`ticket ABC-1`."""
+_FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*([A-Z][A-Z0-9]{{1,15}}-\d{{1,6}})\b{_ALONE}", re.I)
 _FILE: Final = re.compile(
     r"\border\b[^\n]{0,80}?((?:~|/)[^\s`'\"()<>]+\.md)\b|((?:~|/)[^\s`'\"()<>]+\.md)[^\n]{0,20}\bis your order\b",
     re.I,
 )
 _BEGINS_WITH: Final = re.compile(rf"\W*({KEY.pattern}){_ALONE}")
-"""`ABC-1: what it does`, as the title of a commit."""
 _BOX: Final = re.compile(r"\[([ xX])\]\s+(.+?)(?=\s*(?:[·|;]|\s-)?\s*\[[ xX]\]\s|\s*$)")
-"""One step of a record. Several can stand on one line."""
 _BOXES: Final = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*\[[ xX]\]\s")
 _RECORDS: Final = (".lane/PIECE.md", "PIECE.md")
 
 _T3: Final = "orchestration_v2_projection_messages"
-_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _T3: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT")
-}  # fmt: skip
+_COLUMNS: Final[dict[str, Mapping[str, str]]] = {_T3: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT")}
 _INDEXES: Final = {_T3 + "_latest_user_idx": ("thread_id", "updated_at", "message_id")}
 _SAID: Final = "SELECT m.thread_id, m.updated_at, CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.text') END"
 _NEW: Final = f"""
     {_SAID} FROM json_each(?1) j CROSS JOIN {_T3} m INDEXED BY {_T3}_latest_user_idx
         ON m.thread_id = json_extract(j.value, '$[0]') AND m.role = 'user' AND m.updated_at > json_extract(j.value, '$[1]') ORDER BY m.updated_at LIMIT {_MANY}
 """
-_OF_ONE: Final = f"SELECT message_id FROM {_T3} INDEXED BY {_T3}_latest_user_idx WHERE thread_id = j.value AND role = 'user' ORDER BY updated_at"  # fmt: skip
+_OF_ONE: Final = f"SELECT message_id FROM {_T3} INDEXED BY {_T3}_latest_user_idx WHERE thread_id = j.value AND role = 'user' ORDER BY updated_at"
 _FIRST: Final = f"""
     {_SAID} FROM json_each(?1) j CROSS JOIN {_T3} m
         ON m.message_id IN (SELECT * FROM ({_OF_ONE} LIMIT 1) UNION SELECT * FROM ({_OF_ONE} DESC LIMIT {_LATE}))
@@ -96,8 +70,6 @@ _FIRST: Final = f"""
 
 
 class Of(NamedTuple):
-    """The ticket of a thread, since when it is that, and whether it belongs to whoever gave the thread its work."""
-
     ticket: str
     since: float
     helps: bool
@@ -109,42 +81,36 @@ def store(state: Path) -> Path:
 
 def _all(state: Path) -> Row:
     with migration_view.opened(store(state), 0.25) as db:
-        ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"  # fmt: skip
+        ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"
         rows = db.execute(ask).fetchall() if db else []
     its: Row = {name: json.loads(said) for name, said in rows}
-    return {name: one for name, one in its.items() if not one.get("ticket") or KEY.fullmatch(one["ticket"])}  # fmt: skip
+    return {name: one for name, one in its.items() if not one.get("ticket") or KEY.fullmatch(one["ticket"])}
 
 
 def _ours(found: Iterable[str], keys: Collection[str]) -> list[str]:
-    """Only a ticket of a project that Colophon has. `UTF-8` and `SHA-256` look like one, and so does the branch of a version 0.58.4."""
-    return list(dict.fromkeys(one for one in (x.upper() for x in found) if KEY.fullmatch(one) and one.rpartition("-")[0] in keys))  # fmt: skip
+    return list(dict.fromkeys(one for one in (x.upper() for x in found) if KEY.fullmatch(one) and one.rpartition("-")[0] in keys))
 
 
 def heading(text: str, keys: Collection[str]) -> str:
-    """The ticket in the first line that says something. If it names several, the first is the one in hand: `(ABC-7, before that ABC-3)`."""
     line = next((line for line in text.splitlines() if line.strip()), "")
     return next(iter(_ours(KEY.findall(line[:_LETTERS]), keys)), "")
 
 
 def given(text: str, keys: Collection[str]) -> str:
-    """The ticket that an order gives: as `ticket ABC-1`, or in its first line if it names only that one. If the order is a file, the
-    file says it, and what the message mentions beside it counts for nothing."""
     top = text[:_FEW]
     if (file := _FILE.search(top)) and (body := _read(file[1] or file[2])):
         top = body
     if len(named := _ours(_FORM.findall(top), keys)) == 1:
         return named[0]
-    return _only(next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS], keys)  # fmt: skip
+    return _only(next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS], keys)
 
 
 def _only(text: str, keys: Collection[str]) -> str:
-    """The ticket that a text names, if it names no other."""
     named = _ours(KEY.findall(text), keys)
     return named[0] if len(named) == 1 and _ours(_ONE.findall(text), keys) else ""
 
 
 def _read(name: str) -> str:
-    """The beginning of a file of ours that a message names. Nothing outside the home folder is opened for that."""
     with suppress(OSError, ValueError, RuntimeError):
         file = Path(name).expanduser().resolve()
         if file.is_relative_to(paths.resolve().home) and file.is_file():
@@ -154,24 +120,21 @@ def _read(name: str) -> str:
 
 
 def steps(text: str) -> list[tuple[str, bool]]:
-    """The steps of a record and which of them are ticked. A step can go on in the next lines."""
     found: list[tuple[str, bool]] = []
     open_ = False
     for line in text.splitlines():
         if _BOXES.match(line):
-            found += [(said.strip(" -·*"), box != " ") for box, said in _BOX.findall(line)]  # fmt: skip
+            found += [(said.strip(" -·*"), box != " ") for box, said in _BOX.findall(line)]
             open_ = True
         elif open_ and line.startswith("  ") and line.strip() and found:
             said, done = found[-1]
             found[-1] = (f"{said} {line.strip()}", done)
         else:
             open_ = False
-    return [(threads.one_line(said, _LETTERS), done) for said, done in found if said][:STEPS]  # fmt: skip
+    return [(threads.one_line(said, _LETTERS), done) for said, done in found if said][:STEPS]
 
 
 def _record(thread: threads.Thread) -> tuple[str, float]:
-    """The record of the piece in the thread's own worktree, and when it was written. In a folder that several share nobody can say
-    whose it is."""
     for name in _RECORDS if thread.folder else ():
         with suppress(OSError, ValueError):
             file = Path(thread.folder) / name
@@ -182,18 +145,17 @@ def _record(thread: threads.Thread) -> tuple[str, float]:
 
 
 def written(thread: threads.Thread) -> str:
-    """The order for its ticket that a thread has written which a ticket has started (`ticket_starts`). Only while it rests: until then it
-    may be in the middle of it."""
-    if not thread.id.startswith(desk.MADE) or not thread.folder or thread.state != "completed":  # fmt: skip
+    if not thread.id.startswith(desk.MADE) or not thread.folder or thread.state != "completed":
         return ""
     with suppress(OSError):
-        with (Path(thread.folder) / ORDER).open(encoding="utf-8", errors="replace") as lines:  # fmt: skip
+        with (Path(thread.folder) / ORDER).open(encoding="utf-8", errors="replace") as lines:
             return lines.read(ORDER_LETTERS).strip()
     return ""
 
 
-def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float) -> Row:  # fmt: skip
-    """What each place says now, and which of them spoke last."""
+def _speaks(
+    thread: threads.Thread, last: Row, orders: list[tuple[float, str]], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float
+) -> Row:
     from harness_core import packet
 
     first = not last
@@ -205,7 +167,7 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
         "order": last.get("order", ""),
         "new": last.get("new", 0.0),
     }
-    named = _ours(re.findall(r"(?<![a-z0-9])[a-z][a-z0-9]{1,15}-\d{1,6}(?![a-z0-9])", thread.branch, re.I), keys)  # fmt: skip
+    named = _ours(re.findall(r"(?<![a-z0-9])[a-z][a-z0-9]{1,15}-\d{1,6}(?![a-z0-9])", thread.branch, re.I), keys)
     said["branch"] = named[0] if len(named) == 1 else ""
     if first and orders:
         said["order"] = given(orders[0][1], keys)
@@ -221,11 +183,11 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
             since, ticket = new[-1]
             ticket = ticket or (said["record"] if record[1] > since else "")
         if said["commit"] and commit[1] >= since:
-            ticket, since = said["commit"], since if ticket in ("", said["commit"]) else commit[1]  # fmt: skip
+            ticket, since = said["commit"], since if ticket in ("", said["commit"]) else commit[1]
     else:
         ticket, since = last.get("ticket", ""), last.get("since", now)
         spoke = [(when, name) for when, name in new]
-        for place, when in (("branch", now), ("title", now), ("record", now), ("commit", commit[1] or now)):  # fmt: skip
+        for place, when in (("branch", now), ("title", now), ("record", now), ("commit", commit[1] or now)):
             if said[place] and said[place] != last.get(place, ""):
                 spoke.append((when, said[place]))
         if spoke:
@@ -238,30 +200,21 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
     return {**said, "ticket": ticket, "since": since}
 
 
-def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]], dict[str, str]]:  # fmt: skip
-    """What was written to each of these threads since the time that stands behind it: at the first look its first message and the last
-    ones. With it the time up to which it was read, as T3 writes it."""
+def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]], dict[str, str]]:
     found: dict[str, list[tuple[float, str]]] = {thread: [] for thread in ids}
     until = dict(ids)
     known = {thread: since for thread, since in ids.items() if since}
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:  # fmt: skip
-        rows = (
-            db.execute(_NEW, (json.dumps([*known.items()]),)).fetchall()
-            if known
-            else []
-        )
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:
+        rows = db.execute(_NEW, (json.dumps([*known.items()]),)).fetchall() if known else []
         if known.keys() != ids.keys():
-            rows += db.execute(_FIRST, (json.dumps(sorted(ids.keys() - known)),)).fetchall()  # fmt: skip
+            rows += db.execute(_FIRST, (json.dumps(sorted(ids.keys() - known)),)).fetchall()
     for thread, at, text in rows:
         found[thread].append((threads._seconds(at), str(text or "")))  # pyright: ignore[reportPrivateUsage]
         until[thread] = at
     return found, until
 
 
-def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:  # fmt: skip
-    """What this machine tells the others. A named walk may precede the first list of projects. Of pages only our own, with all
-    the builds known for their exact versions. If T3 is just being replaced, or keeps no Stop, `rests` is missing, and
-    `neighbours_look` says so. All else holds."""
+def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:
     known = _all(config.state)
     own: list[str] = known.get(_KEYS, {}).get("keys", [])
     keys = {*own, *heard}
@@ -271,9 +224,7 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         for versions in pages["walks"].values():
             for version, page in versions.items():
                 runs = builds.get((page["site_id"], version), {})
-                page["ran"] = sorted(
-                    [repo, oid] for repo, ids in runs.items() for oid in ids
-                )
+                page["ran"] = sorted([repo, oid] for repo, ids in runs.items() for oid in ids)
     if not keys:
         return pages if pages["walks"] else {}
     said: Row = {
@@ -283,18 +234,17 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         "orders": {one.id: text for one in open_ if (text := written(one))},
     }
     with suppress(HarnessError, sqlite3.Error, OSError):
-        said["rests"] = {id_: rest._asdict() for id_, rest in threads.rests([one.id for one in open_]).items()}  # fmt: skip
+        said["rests"] = {id_: rest._asdict() for id_, rest in threads.rests([one.id for one in open_]).items()}
     return said
 
 
-def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float) -> Row:  # fmt: skip
-    """The ticket of each thread of this machine, since when, whether it only helps there, and the steps of its record."""
+def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float) -> Row:
     state = config.state
     kept = _all(state)
     before = json.dumps(kept, sort_keys=True)
     commits = kept.get(_COMMITS, {})
     try:
-        orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})  # fmt: skip
+        orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})
     except HarnessError, sqlite3.Error, OSError:
         orders, until = {}, {}
     said: Row = {}
@@ -303,39 +253,35 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
         if not last and not orders.get(one.id):
             continue
         record = _record(one)
-        row = _speaks(one, last, orders.get(one.id, []), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)  # fmt: skip
+        row = _speaks(one, last, orders.get(one.id, []), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)
         row["until"] = until.get(one.id) or last.get("until", "")
         row["parent"], row["at"] = one.parent, now
-        kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}  # fmt: skip
-        fits = row["ticket"] and row["record"] in ("", row["ticket"]) and record[1] >= row["since"]  # fmt: skip
+        kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}
+        fits = row["ticket"] and row["record"] in ("", row["ticket"]) and record[1] >= row["since"]
         said[one.id] = {"steps": steps(record[0]) if fits else []}
     for id_ in said:
         found = _of(kept, id_)
-        said[id_] = {"ticket": found.ticket, "since": found.since, "helps": found.helps, "steps": [] if found.helps else said[id_]["steps"]}  # fmt: skip
+        said[id_] = {"ticket": found.ticket, "since": found.since, "helps": found.helps, "steps": [] if found.helps else said[id_]["steps"]}
     if json.dumps(kept, sort_keys=True) != before:
-        old = [name for name, one in kept.items() if name not in said and now - one.get("at", now) > _KEPT_S]  # fmt: skip
+        old = [name for name, one in kept.items() if name not in said and now - one.get("at", now) > _KEPT_S]
         with migration_view.writing(state, store(state)) as db:
-            neighbours_list.keep_all(db, now, {name: one for name, one in kept.items() if name[0] != "\t"})  # fmt: skip
+            neighbours_list.keep_all(db, now, {name: one for name, one in kept.items() if name[0] != "\t"})
             db.executemany("DELETE FROM kept WHERE name = ?", [(name,) for name in old])
     return {id_: one for id_, one in said.items() if one["ticket"]}
 
 
 def knows(state: Path, keys: Collection[str], now: float) -> None:
-    """The projects that Colophon has. One machine asks it, and tells the others."""
     with migration_view.writing(state, store(state)) as db:
         neighbours_list.keep_all(db, now, {_KEYS: {"keys": sorted(keys)}})
 
 
-def of_hand(state: Path, thread: str, unit: str, title: str, keys: Collection[str]) -> str:  # fmt: skip
-    """The ticket of a hand-in: the one with which the title of its commit begins, else the only one in the name that its writer gives it, else
-    the only one in that title. If none of them says one, it is the one on which its thread is now."""
+def of_hand(state: Path, thread: str, unit: str, title: str, keys: Collection[str]) -> str:
     begins, its = _BEGINS_WITH.match(title), of(state, thread)
-    said = (begins[1] if begins else "", _only(unit, keys), _only(title, keys), "" if its.helps else its.ticket)  # fmt: skip
+    said = (begins[1] if begins else "", _only(unit, keys), _only(title, keys), "" if its.helps else its.ticket)
     return next(iter(_ours(said, keys)), "")
 
 
 def handed(state: Path, thread: str, title: str, now: float) -> None:
-    """This thread has just handed in a commit with this title. If the title begins with a ticket, nothing says more surely whose it is."""
     if not (named := _BEGINS_WITH.match(title)):
         return
     with migration_view.writing(state, store(state)) as db:
@@ -346,7 +292,6 @@ def handed(state: Path, thread: str, title: str, now: float) -> None:
 
 
 def walk_id(ticket: str, site: str, outcome: str, first: str = "") -> str:
-    """One ID from the first version on a pin until unlink. Older pins had no first version."""
     name = f"harness ticket\n{ticket}\n{site}\n{outcome}"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name + (f"\n{first}" if first else "")))
 
@@ -362,7 +307,6 @@ def walk_pin(
     *,
     published_at: float | None = None,
 ) -> Row:
-    """The publisher's clock identifies the declaration. Colophon's clock dates the page."""
     named = datetime.fromtimestamp(when, UTC)
     purpose = f"Walk for {ticket} at ticket version {at}, named {named:%Y-%m-%d %H:%M:%S.%f} UTC."
     if published_at is not None:
@@ -389,10 +333,6 @@ type _Builds = dict[tuple[str, str], dict[str, set[str]]]
 
 
 def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
-    """The latest declarations, and the builds seen on each version across machines. Another machine's last list may still name
-    the previous version of a pin, so the newest declaration counts. Two different ones of one moment leave no agreed version.
-    Moving one ticket can remove the only report of a conflicting build, so the disagreement is remembered as long as a pin
-    names that version of the site. What was added since this look stays."""
     builds: _Builds = {}
     pins: _Pins = {}
     active: set[tuple[str, str]] = set()
@@ -417,28 +357,16 @@ def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
     for site, version, repo, oid in before:
         if (site, version) in active:
             builds.setdefault((site, version), {}).setdefault(repo, set()).add(oid)
-    conflicts = {
-        (site, version, repo, oid)
-        for site, version in active
-        for repo, ids in builds.get((site, version), {}).items()
-        if len(ids) > 1
-        for oid in ids
-    }
+    conflicts = {(site, version, repo, oid) for site, version in active for repo, ids in builds.get((site, version), {}).items() if len(ids) > 1 for oid in ids}
     if conflicts != before:
         with migration_view.writing(state, store(state)) as db:
             last = migration_view.kept(db, _CONFLICTS).get(_CONFLICTS, {})
             added = {tuple(row) for row in last.get("ran", ())} - before
-            neighbours_list.keep_all(
-                db, time.time(), {_CONFLICTS: {"ran": sorted(conflicts | added)}}
-            )
+            neighbours_list.keep_all(db, time.time(), {_CONFLICTS: {"ran": sorted(conflicts | added)}})
     return pins, builds
 
 
 def walk_runs(state: Path) -> dict[tuple[str, str, str, str, str], set[str]]:
-    """Declared builds by ticket, outcome, artifact, page version and repository.
-
-    No build gives an empty repository and set. Keep conflicts and let Colophon check the pin still exists.
-    """
     pins, builds = _observations(state, _all(state))
     return {
         (ticket, outcome, walk_id(ticket, site, outcome, first), version, repo): ids
@@ -448,14 +376,7 @@ def walk_runs(state: Path) -> dict[tuple[str, str, str, str, str], set[str]]:
     }
 
 
-def published(
-    state: Path, thread: str, link: str, now: float, proof: Row | None = None
-) -> set[str]:
-    """Keep the old pairs and the facts of the proven version together. Return tickets with no known writer. A recheck belongs
-    to the named tickets even outside their threads. Only a first report can advance a general link, also if its old pair has
-    aged out while the version is still known. A repeated --shows has a time of its own, and that of the version is Colophon's.
-    Only explicitly named outcomes move, and the receipts keep the history. Build evidence belongs to the version and doesn't
-    renew another ticket's declaration."""
+def published(state: Path, thread: str, link: str, now: float, proof: Row | None = None) -> set[str]:
     proof = proof or {}
     if proof and (proof["state"] != "proven" or proof["link"] != link):
         raise ValueError("Only a proven walk can be noted for the ticket.")
@@ -465,25 +386,16 @@ def published(
         shows.setdefault(one["ticket"], {})[one["outcome"]] = one
     tickets = set(shows) or {_of(kept, thread).ticket} - {""}
     with migration_view.writing(state, store(state)) as db:
-        rows = db.execute(
-            "SELECT name, said FROM kept WHERE name IN (?, ?)", (_PAGES, _WALKS)
-        )
+        rows = db.execute("SELECT name, said FROM kept WHERE name IN (?, ?)", (_PAGES, _WALKS))
         saved = {name: json.loads(said) for name, said in rows}
         before: Row = saved.get(_PAGES, {})
         pages = {key: its for key, its in before.items() if now - its[-1][1] < _KEPT_S}
         walks: Row = saved.get(_WALKS, {})
         same: dict[str, Row] = {}
         if proof:
-            same = {
-                key: prior
-                for key, versions in walks.items()
-                if (prior := versions.get(proof["version_id"]))
-                and prior["site_id"] == proof["site_id"]
-            }
+            same = {key: prior for key, versions in walks.items() if (prior := versions.get(proof["version_id"])) and prior["site_id"] == proof["site_id"]}
             if not shows:
-                tickets = {
-                    key for key, prior in same.items() if prior["shows"]
-                } or tickets
+                tickets = {key for key, prior in same.items() if prior["shows"]} or tickets
         if not tickets and not same:
             return set()
         for ticket in tickets:
@@ -495,13 +407,9 @@ def published(
             if proof:
                 versions = walks.setdefault(ticket, {})
                 if proof["version_id"] in versions and ticket not in same:
-                    raise ValueError(
-                        "Two sites claim the same page version on this ticket."
-                    )
-                page = versions.setdefault(
-                    proof["version_id"], {"at": now, "shows": {}, "ran": []}
-                )
-                page.update(link=link, site_id=proof["site_id"], named=bool(shows or page["shows"]))  # fmt: skip
+                    raise ValueError("Two sites claim the same page version on this ticket.")
+                page = versions.setdefault(proof["version_id"], {"at": now, "shows": {}, "ran": []})
+                page.update(link=link, site_id=proof["site_id"], named=bool(shows or page["shows"]))
                 if proof.get("published_at") is not None:
                     page["published_at"] = proof["published_at"]
                 same[ticket] = page
@@ -512,16 +420,11 @@ def published(
                         page.setdefault("pins", {})[outcome] = first
                 for old in versions.values():
                     if old is not page and old["site_id"] == page["site_id"]:
-                        old["shows"] = {i: s for i, s in old["shows"].items() if i not in named}  # fmt: skip
+                        old["shows"] = {i: s for i, s in old["shows"].items() if i not in named}
                         if "pins" in old:
-                            old["pins"] = {i: p for i, p in old["pins"].items() if i in old["shows"]}  # fmt: skip
+                            old["pins"] = {i: p for i, p in old["pins"].items() if i in old["shows"]}
                 recent = dict(pages[ticket])
-                walks[ticket] = {
-                    v: p
-                    for v, p in versions.items()
-                    if p["shows"]
-                    or (not p["named"] and p["at"] == recent.get(p["link"]))
-                }
+                walks[ticket] = {v: p for v, p in versions.items() if p["shows"] or (not p["named"] and p["at"] == recent.get(p["link"]))}
         if same:
             receipts.share_walk_builds(same.values(), proof.get("ran", ()))
         neighbours_list.keep_all(db, now, {_PAGES: pages, _WALKS: walks})
@@ -529,18 +432,11 @@ def published(
         return set()
     known = {one.get("ticket") for one in kept.values()}
     if tickets - known:
-        known.update(
-            one["ticket"]
-            for _, said in _told(state)
-            for one in said.get("threads", {}).values()
-            if not one["helps"]
-        )
+        known.update(one["ticket"] for _, said in _told(state) for one in said.get("threads", {}).values() if not one["helps"])
     return tickets - known
 
 
 def _of(kept: Row, thread: str) -> Of:
-    """Its own ticket, or else that of whoever gave it the work. Whoever was given a piece that names no ticket has none: that
-    of its lead isn't its own either."""
     seen: set[str] = set()
     who = thread
     while who and who not in seen and (row := kept.get(who)):
@@ -554,7 +450,6 @@ def _of(kept: Row, thread: str) -> Of:
 
 
 def of(state: Path, thread: str) -> Of:
-    """The ticket of one thread of this machine, as of the last look."""
     try:
         return _of(_all(state), thread)
     except sqlite3.Error, OSError, HarnessError, ValueError, TypeError:
@@ -562,12 +457,10 @@ def of(state: Path, thread: str) -> Of:
 
 
 def _lines(said: object) -> str:
-    """A text of several lines without anything that a screen would take for a command."""
-    return "".join(one for one in str(said)[:ORDER_LETTERS] if one == "\n" or one.isprintable())  # fmt: skip
+    return "".join(one for one in str(said)[:ORDER_LETTERS] if one == "\n" or one.isprintable())
 
 
 def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
-    """What a machine says of this, in the form in which it may be kept."""
     return {
         "threads": {
             id_(thread): {
@@ -579,15 +472,14 @@ def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
             for thread, one in said.get("threads", {}).items()
         },
         "keys": [text(30)(key) for key in said.get("keys", [])],
-        "pages": {
-            text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]]
-            for key, its in said.get("pages", {}).items()
-        },
+        "pages": {text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]] for key, its in said.get("pages", {}).items()},
         "walks": {
             id_(key): {
                 id_(version): {
-                    "link": text(_LINK)(p["link"]), "site_id": id_(p["site_id"]),
-                    "at": time_(p["at"]), "named": bool(p["named"]),
+                    "link": text(_LINK)(p["link"]),
+                    "site_id": id_(p["site_id"]),
+                    "at": time_(p["at"]),
+                    "named": bool(p["named"]),
                     "published_at": time_(p["published_at"]) if p.get("published_at") is not None else None,
                     "shows": {id_(i): [int(v), id_(words), time_(at)] for i, (v, words, at) in p["shows"].items()},
                     "pins": {id_(i): id_(first) for i, first in p.get("pins", {}).items() if i in p["shows"]},
@@ -607,4 +499,4 @@ def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
             }
             for thread, one in said.get("rests", {}).items()
         },
-    }  # fmt: skip
+    }

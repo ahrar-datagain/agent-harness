@@ -1,5 +1,3 @@
-"""Read only the paired pictures of these Git trees on each writer's machine, in one visit."""
-
 import base64
 import json
 import re
@@ -74,8 +72,7 @@ def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
 
             command = [
                 *machines.reach(hosts[name]).reach,
-                'export PATH=$HOME/.local/bin:$PATH; timeout -k 3 15 "$(dirname "$(readlink -f ~/.local/bin/harness)")/python" -I -B -c '
-                + shlex.quote(_READ),
+                'export PATH=$HOME/.local/bin:$PATH; timeout -k 3 15 "$(dirname "$(readlink -f ~/.local/bin/harness)")/python" -I -B -c ' + shlex.quote(_READ),
             ]
         try:
             got = subprocess.run(

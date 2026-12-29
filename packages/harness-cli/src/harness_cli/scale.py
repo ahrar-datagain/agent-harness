@@ -9,9 +9,7 @@ from harness_core.guard.settings import PROBLEMS
 from . import review_hooks
 
 
-def entry(
-    event: str, root: Path, is_codex: bool, acp: bool = False
-) -> settings.Registration:
+def entry(event: str, root: Path, is_codex: bool, acp: bool = False) -> settings.Registration:
     return review_hooks.entry("scale", event, root, is_codex, acp)
 
 
@@ -37,19 +35,11 @@ def run(argv: Sequence[str]) -> int:
             print("Unknown session. Use the original agent context.")
             return 3
         try:
-            records = {
-                slot: scale.unpack(files.read_state(slot)) for slot in sorted(slots)
-            }
+            records = {slot: scale.unpack(files.read_state(slot)) for slot in sorted(slots)}
             if opts.action == "acknowledge":
-                (slot,) = [
-                    path
-                    for path, (_, ticket) in records.items()
-                    if ticket and ticket == opts.ticket
-                ]
+                (slot,) = [path for path, (_, ticket) in records.items() if ticket and ticket == opts.ticket]
                 scale.acknowledge(slot, opts.ticket)
-                print(
-                    "Closed the reminders only. No evidence or release status changed."
-                )
+                print("Closed the reminders only. No evidence or release status changed.")
             else:
                 for topics, ticket in records.values():
                     if not topics:
@@ -64,8 +54,6 @@ def run(argv: Sequence[str]) -> int:
                 print("No pending reminders. This does not establish coverage.")
             return 0
         except PROBLEMS:
-            print(
-                "Cannot read or acknowledge this version. Check session state and the latest ticket."
-            )
+            print("Cannot read or acknowledge this version. Check session state and the latest ticket.")
             return 3
     return review_hooks.manage("scale", entry, opts, config)

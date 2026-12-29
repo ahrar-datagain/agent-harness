@@ -1,14 +1,3 @@
-"""A finished walk on Colophon: check the folder, send it, read it back, try the door from outside.
-
-A local file is called deletable only when its exact bytes were read back from the live version, at an
-address whose door was tried signed out, in the same run. Everything before that is sent, never finished.
-
-The program's sign-in cannot hand out a file's bytes, so a key of its own does it. It is taken from the
-vault after everything here was checked, and only `colophon publish` gets it from us. A key belongs to one
-workspace, so no `colophon switch` elsewhere can move a walk. It could also delete or open any site there:
-this module sends GET requests and runs `colophon publish`, and nothing else.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -79,21 +68,16 @@ NEW_KEY: Final = (
     f" | harness creds put {KEY} --scope colophon"
     ' --label "Publish and read back walks" --from-stdin'
 )
-_MONTH: Final = (
-    "(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?"
-    "|oct(ober)?|nov(ember)?|dec(ember)?)"
-)
+_MONTH: Final = "(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)"
 _MM, _DD, _YEAR = "(0[1-9]|1[0-2])", r"(0[1-9]|[12]\d|3[01])", r"(19|20)\d\d"
 _DATE: Final = re.compile(
     rf"(^|-)({_YEAR}{_MM}?|({_YEAR}|\d\d)?({_MM}-?{_DD}|{_DD}-?{_MM})({_YEAR}|\d\d)?"
     rf"|\d\d?-?{_MONTH}|{_MONTH}-?(\d\d?|\d{{4}}))(?=-|$)"
 )
-# Answers after which a walk may be there all the same. Any other refusal comes before it is stored.
 _UNSURE: Final = re.compile(
     r"\d{3}\b|could not |publish failed|no answer|the answer|.*may have been added",
     re.I,
 )
-# What Cloudflare puts into every open page, new each time: one script, right before its end.
 _CLOUDFLARE: Final = re.compile(
     rb"<script>\(function\(\)\{[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/"
     rb"[^<]*</script>(?=\s*(</body\s*>|$))",
@@ -105,12 +89,6 @@ type Files = Mapping[str, tuple[int, str]]
 
 @dataclass(frozen=True)
 class Call:
-    """What was asked for.
-
-    ``everyone`` makes a walk that anyone with the link can open. It needs ``whose`` data its pictures show
-    and ``who`` looked at every one of them. Without it, only members of the workspace can open the walk.
-    """
-
     config: paths.HarnessPaths
     workspace: Path
     folder: Path
@@ -136,15 +114,10 @@ def _key(config: paths.HarnessPaths) -> str:
 
 
 def _wrong_words(call: Call) -> str:
-    """What is wrong with what was asked for, before anything is read or copied. A prefix may end anywhere in the printed ID,
-    also at a dash."""
     if not re.fullmatch(r"(?=.{4,48}$)[a-z0-9]+(-[a-z0-9]+)*", call.subject):
         return "A subject has 4 to 48 small letters, digits and single hyphens."
     if _DATE.search(call.subject):
-        return (
-            "The subject holds a date. A walk keeps one address, and its versions have "
-            "the dates. A number that is no date is joined to a word: form1120."
-        )
+        return "The subject holds a date. A walk keeps one address, and its versions have the dates. A number that is no date is joined to a word: form1120."
     said = [bool(text.strip()) for text in (call.whose, call.who)]
     if call.everyone and not all(said):
         return "Say whose data the pictures and recordings show and who looked at every one."
@@ -168,17 +141,12 @@ def _wrong_words(call: Call) -> str:
 
 
 def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
-    """Resolve object prefixes directly. A branch or tag with a hexadecimal name is no build. The first line of the page's words
-    has its markup, so only the two readings of the text count. A shorter number printed there must itself identify this
-    build."""
     requested = {name.lower() for name in call.ran}
     if not requested:
         return []
     words = walk.words["index.html" + ONE_LINE].partition("\n")[2]
     named = set(re.findall(r"\b[0-9a-f]{7,64}\b", words.lower()))
-    prefixes = requested | {
-        n[:i] for n in requested for i in range(7, len(n)) if n[:i] in named
-    }
+    prefixes = requested | {n[:i] for n in requested for i in range(7, len(n)) if n[:i] in named}
     found: dict[str, list[tuple[Path, str]]] = {name: [] for name in prefixes}
     options = ["--disambiguate=" + n for n in prefixes]
     for repo in repos:
@@ -196,26 +164,19 @@ def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
     for name in sorted(requested):
         matches = found[name]
         if len(matches) != 1:
-            raise Stop(
-                f"--ran {name} must name exactly one commit in one repository of this program."
-            )
+            raise Stop(f"--ran {name} must name exactly one commit in one repository of this program.")
         repo, oid = matches[0]
         printed = {oid[:i] for i in range(7, len(oid) + 1)} & named
         if not any(len(found.get(n, matches)) == 1 for n in printed):
-            raise Stop(
-                f"The page does not name {name}. Write down which build you walked, as the page itself says it."
-            )
+            raise Stop(f"The page does not name {name}. Write down which build you walked, as the page itself says it.")
         builds.add((own_changes.identity(repo, oid), oid))
     return sorted(builds)
 
 
-def _ticket_rows(
-    key: str, workspace: str, version: int = 0
-) -> tuple[Row, dict[str, Row]]:
-    """Read all outcomes, or the pinned outputs at that same ticket revision."""
+def _ticket_rows(key: str, workspace: str, version: int = 0) -> tuple[Row, dict[str, Row]]:
     pins = bool(version)
     what = "outputs" if pins else "outcomes"
-    args = ["context", "view", key, "--limit", "200"] if pins else ["work", "list", key, "--kind", "criterion"]  # fmt: skip
+    args = ["context", "view", key, "--limit", "200"] if pins else ["work", "list", key, "--kind", "criterion"]
     args += ["--workspace-id", workspace, "--json"]
     items: dict[str, Row] = {}
     seen, more = set[str](), list[str]()
@@ -226,7 +187,7 @@ def _ticket_rows(
         except colophon_tickets.TicketCallError as exc:
             raise Stop(f"Could not read the {what} of {key}. {exc.reason}") from exc
         version = version or page["issue_version"]
-        if type(version) is not int or version <= 0 or (page["key"], page["issue_version"]) != (key, version):  # fmt: skip
+        if type(version) is not int or version <= 0 or (page["key"], page["issue_version"]) != (key, version):
             raise Stop(f"Colophon did not give one version of {key}. Try again.")
         for item in page["artifacts" if pins else "items"]:
             id_ = item["id"]
@@ -235,7 +196,7 @@ def _ticket_rows(
                 raise Stop(f"Colophon did not give the {what} of {key} in full.")
             items[id_] = item
         cursor = page["next"]
-        count = page["summary"]["artifact_count"] if pins else page["work"]["criterion_count"]  # fmt: skip
+        count = page["summary"]["artifact_count"] if pins else page["work"]["criterion_count"]
         if not cursor and len(items) == count:
             return page, items
         if not cursor or cursor in seen:
@@ -250,9 +211,6 @@ def _reuse_pins(
     prior: Mapping[tuple[str, str], dict[str, tuple[bool, int]]],
     shows: list[Row],
 ) -> None:
-    """Choose pins for one ticket revision. Colophon hides removed links and never reuses
-    their IDs. A repeat keeps its old ID. A different page renews a standing pin. An absent link may still be in flight: without
-    an unlink since its first declaration both versions must use the same ID."""
     links: dict[str, Row] | None = None
     removed = 0
     for one in shows:
@@ -268,17 +226,11 @@ def _reuse_pins(
                 removed = next((h["issue_version"] for h in history if h["removed"]), 0)
                 if not removed and page.get("history_next"):
                     removed = history[-1]["issue_version"]
-            keep = [
-                first
-                for first in known
-                if ticket_of.walk_id(key, site, outcome, first) in links
-            ]
+            keep = [first for first in known if ticket_of.walk_id(key, site, outcome, first) in links]
             if not keep:
                 keep = [first for first, (_, at) in known.items() if at >= removed]
         if len(keep) > 1:
-            raise Stop(
-                f"More than one walk link for {key}:{outcome}. Check the ticket before publishing."
-            )
+            raise Stop(f"More than one walk link for {key}:{outcome}. Check the ticket before publishing.")
         if keep:
             one["pin_version"] = keep[0]
 
@@ -290,7 +242,6 @@ class _Requested(NamedTuple):
 
 
 def _local_proof(call: Call, walk: Walk) -> _Requested:
-    """Check the project, commits and page text before reading the live walk."""
     if not call.shows and not call.ran:
         return _Requested({}, [], set())
     repos = [repo for repo, _ in where.repositories(call.workspace)]
@@ -305,27 +256,19 @@ def _local_proof(call: Call, walk: Walk) -> _Requested:
                 settings: dict[str, str] = dict(db.execute(query)) if db else {}
             if bound := settings.get("colophon_workspace_id"):
                 workspaces.add(bound)
-            projects[p] = colophon_tickets.discover_project(
-                p, saved=settings.get("project_key", "")
-            )[0]
+            projects[p] = colophon_tickets.discover_project(p, saved=settings.get("project_key", ""))[0]
         for value in call.shows:
             key, _, prefix = value.partition(":")
             asked.setdefault(key, set()).add(prefix.lower())
         configured = {projects[p] or projects[call.workspace] for p in repos}
         if projects[call.workspace]:
             configured.add(projects[call.workspace])
-        if len(configured) != 1 or any(
-            key.partition("-")[0] not in configured for key in asked
-        ):
-            raise Stop(
-                'Name a ticket of the project of this folder, or write `[work] project = "KEY"` into its .harness.toml.'
-            )
+        if len(configured) != 1 or any(key.partition("-")[0] not in configured for key in asked):
+            raise Stop('Name a ticket of the project of this folder, or write `[work] project = "KEY"` into its .harness.toml.')
     return _Requested(asked, ran, workspaces)
 
 
-def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str], None], site: str, unchanged: str) -> Row:  # fmt: skip
-    """Which outcomes the walk shows and which builds ran. The links of one ticket are read at the same revision, before the
-    next ticket."""
+def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str], None], site: str, unchanged: str) -> Row:
     if not request.outcomes and not request.builds:
         return {}
     shows: list[Row] = []
@@ -334,7 +277,7 @@ def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str],
         own = ticket_of.of(call.config.state, thread).ticket if thread else ""
         if own and own not in asked:
             say(f"This thread works on {own}. Only the named tickets get the walk.")
-        prior = receipts.walk_pins(call.config, call.workspace, call.subject, workspace, site, unchanged) if site else {}  # fmt: skip
+        prior = receipts.walk_pins(call.config, call.workspace, call.subject, workspace, site, unchanged) if site else {}
         for key, prefixes in asked.items():
             page, items = _ticket_rows(key, workspace)
             version = page["issue_version"]
@@ -344,13 +287,9 @@ def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str],
                 start = bisect_left(ids, prefix)
                 matches = [i for i in ids[start : start + 2] if i.startswith(prefix)]
                 if len(matches) != 1 or items[matches[0]].get("origin"):
-                    choices = [f"{i}  {it['title']}" for i, it in items.items() if not it.get("origin")]  # fmt: skip
-                    available = (
-                        "\n".join(choices) or "There are no outcomes of its own."
-                    )
-                    raise Stop(
-                        f"--shows {key}:{prefix} needs at least eight letters of exactly one current outcome of {key}.\n{available}"
-                    )
+                    choices = [f"{i}  {it['title']}" for i, it in items.items() if not it.get("origin")]
+                    available = "\n".join(choices) or "There are no outcomes of its own."
+                    raise Stop(f"--shows {key}:{prefix} needs at least eight letters of exactly one current outcome of {key}.\n{available}")
                 chosen.add(matches[0])
             selected = [
                 dict(
@@ -364,16 +303,12 @@ def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str],
             _reuse_pins(workspace, site, prior, selected)
             for one in selected:
                 outcome = one["outcome"]
-                say(
-                    f"Shows {key} at version {version}, {outcome} — {items[outcome]['title']}"
-                )
+                say(f"Shows {key} at version {version}, {outcome} — {items[outcome]['title']}")
             shows.extend(selected)
     return {"shows": shows, "ran": request.builds}
 
 
 class Live(NamedTuple):
-    """The live version against the folder. Nothing in the three lists means proven."""
-
     version: str
     added: list[str]
     changed: list[str]
@@ -381,10 +316,7 @@ class Live(NamedTuple):
 
 
 class Service:
-    """The calls this command needs. Each is a GET, so none of them can change or delete anything."""
-
-    def __init__(self, config: paths.HarnessPaths, stopping: Stopping, *, signed_out: bool = False) -> None:  # fmt: skip
-        """Signed out it only sees what anybody sees, and needs no key."""
+    def __init__(self, config: paths.HarnessPaths, stopping: Stopping, *, signed_out: bool = False) -> None:
         self.stopping = stopping
         self._origin = colophon_tickets.service_address()
         self.key = "" if signed_out else _key(config)
@@ -395,15 +327,10 @@ class Service:
         self.stopping.wait_for(partial(self._over.wait, seconds))
 
     def _go_on(self) -> None:
-        """End here once nobody waits for this any more. A part of an answer says nothing about the whole."""
         if self._over.is_set() or self.stopping.asked:
             raise KeyboardInterrupt
 
-    def get[T](
-        self, url: str, use: Callable[[http.client.HTTPResponse], T], key: str = ""
-    ) -> T:
-        """GET one address, and never follow a redirect: the key goes nowhere but where it is sent. Colophon takes 120 requests
-        a minute from one key, and says how long to wait then."""
+    def get[T](self, url: str, use: Callable[[http.client.HTTPResponse], T], key: str = "") -> T:
         parts = urlsplit(url)
         connect = http.client.HTTPSConnection
         if parts.scheme != "https":
@@ -418,8 +345,6 @@ class Service:
                 headers["Colophon-Workspace-Id"] = self.workspace
 
         def once() -> tuple[T] | list[int]:
-            """What ``use`` made of the answer, or how long to wait before each further try. A line that broke is only spoken of
-            when trying again does not help."""
             line = connect(parts.hostname or "", parts.port, timeout=60)
             try:
                 line.request("GET", url.partition(parts.netloc)[2], headers=headers)
@@ -430,9 +355,7 @@ class Service:
                             busy[0] = min(int(asked), 60)
                         return busy
                     if key and answer.status in (401, 403):
-                        raise Stop(
-                            f"Colophon answers {answer.status} to the key. Does it still hold? {NEW_KEY}"
-                        )
+                        raise Stop(f"Colophon answers {answer.status} to the key. Does it still hold? {NEW_KEY}")
                     return waits if answer.status >= 500 else (use(answer),)
             except OSError, http.client.HTTPException:
                 return waits
@@ -449,7 +372,6 @@ class Service:
             self.pause(got.pop(0))
 
     def json(self, path: str) -> dict[str, Any]:
-        """The answer, or nothing when there is no such thing."""
 
         def read(answer: http.client.HTTPResponse) -> dict[str, Any]:
             if answer.status == 404:
@@ -461,10 +383,7 @@ class Service:
 
         return self.get(f"{self._origin}/api/v1/{path}", read, self.key)
 
-    def understood(
-        self, done: subprocess.CompletedProcess[str], rules: leak.Ruleset
-    ) -> tuple[str, bool]:
-        """What the program said, and whether that is a clear no: nothing was kept."""
+    def understood(self, done: subprocess.CompletedProcess[str], rules: leak.Ruleset) -> tuple[str, bool]:
         answer = done.stderr or done.stdout
         said = colophon_tickets.ticket_reason(answer, rules, hide=(self.key,))
         errors = re.findall(r"^error: (.+)", done.stderr, re.M)
@@ -478,7 +397,6 @@ class Service:
         )
 
     def site(self, subject: str) -> dict[str, Any] | None:
-        """The site at this address, with its versions, the newest first."""
         cursor = ""
         while True:
             page = self.json(f"sites?limit=200{cursor}")
@@ -498,7 +416,6 @@ class Service:
         *,
         at_the_door: bool = False,
     ) -> bool:
-        """Whether this answer holds the file as it was sent. Only a page is ever held in memory."""
         if answer.status != 200:
             return False
         is_page = media.suffix(name) == "html"
@@ -519,18 +436,13 @@ class Service:
         return (size, digest.hexdigest()) == tuple(sent)
 
     def read(self, path: str, name: str, sent: tuple[int, str], site_id: str) -> bool:
-        """Read one file back through Colophon, whoever may open it."""
         return self.get(
             f"{self._origin}/api/v1/{path}",
             lambda answer: self.came_back(answer, name, sent, site_id),
             self.key,
         )
 
-    def door(
-        self, url: str, name: str, sent: tuple[int, str], site_id: str, everyone: bool
-    ) -> None:
-        """Open one address signed out, and stop at anything that should not be seen there. The address is one that nobody asked
-        for before, so no cache answers with an older one."""
+    def door(self, url: str, name: str, sent: tuple[int, str], site_id: str, everyone: bool) -> None:
         once = f"{url}?once={secrets.token_hex(6)}"
         home = urlsplit(url).netloc
 
@@ -554,19 +466,13 @@ class Service:
             raise Stop(f"Signed out, {name} {seen}. Have this address checked now.")
 
     def leads_to(self, url: str) -> str:
-        """Where an address of an open walk sends whoever opens it."""
         once = f"?once={secrets.token_hex(6)}"
         return self.get(
             url + once,
-            lambda answer: (
-                answer.getheader("Location", "").removesuffix(once)
-                if answer.status == 302
-                else ""
-            ),
+            lambda answer: answer.getheader("Location", "").removesuffix(once) if answer.status == 302 else "",
         )
 
     def live(self, site: Mapping[str, Any], sent: Files) -> Live:
-        """Read the live version back and compare every file, four at a time."""
         site_id = site["id"]
 
         def sizes() -> tuple[str, dict[str, int]]:
@@ -581,7 +487,6 @@ class Service:
             return self.read(path, name, sent[name], site_id)
 
         def all_of_them() -> list[bool]:
-            """No request goes on after a run that was stopped."""
             with ThreadPoolExecutor(4) as pool:
                 try:
                     return list(pool.map(same, both))
@@ -602,7 +507,6 @@ class Service:
         )
 
 
-# A full disk, a file that went away, or an answer of Colophon in a new form, beside our own.
 _FAULTS: Final = (
     *(Stop, HarnessError, KeyboardInterrupt),
     *(OSError, sqlite3.Error, LookupError, TypeError, ValueError),
@@ -610,7 +514,6 @@ _FAULTS: Final = (
 
 
 def _reason(error: BaseException) -> tuple[str, ...]:
-    """What ended a run, in words for a person."""
     if isinstance(error, Stop):
         return error.lines
     if isinstance(error, KeyboardInterrupt):
@@ -627,7 +530,6 @@ def due(
     say: Callable[[str], None],
     stopping: Stopping,
 ) -> dict[str, Any]:
-    """Name every version and recording of this project's walks that may go at Colophon. Only reads."""
     result: dict[str, Any] = {"state": "not_looked", "due": []}
     try:
         if runs := receipts.walks(config, workspace):
@@ -647,8 +549,6 @@ def due(
 
 
 def publish(call: Call) -> dict[str, Any]:
-    """Check, send, read back, try the door. The same call goes on wherever an earlier one was cut off. What a run has left that
-    was killed goes first. Once the walk is proven, no later fault changes that."""
     subject, lines = call.subject, list[str]()
     result: dict[str, Any] = {"state": "not_sent", "subject": subject, "lines": lines}
     result |= {"deletable": [], "open_alone": []}
@@ -673,9 +573,7 @@ def publish(call: Call) -> dict[str, Any]:
                 call.config.ensure_state_dir(area)
                 walk = take(
                     *(call.folder, area / "site", call.everyone),
-                    recordings_apart=workspace_policy.recordings_in_bucket(
-                        call.workspace
-                    ),
+                    recordings_apart=workspace_policy.recordings_in_bucket(call.workspace),
                     look=call.stopping.look,
                 )
                 service = _run(call, walk, last, result, say)
@@ -696,9 +594,7 @@ def publish(call: Call) -> dict[str, Any]:
         except _FAULTS:
             say("Older versions were not looked at. Later: harness ui publish --due")
     if said and result["state"] == "proven":
-        say(
-            f"The private copy of this walk stays in {area}. {said[0]}. harness gc names it."
-        )
+        say(f"The private copy of this walk stays in {area}. {said[0]}. harness gc names it.")
     elif said:
         sent = result["state"] == "not_finished"
         for line in said[:20]:
@@ -707,13 +603,9 @@ def publish(call: Call) -> dict[str, Any]:
             say(f"And {len(said) - 20} more like these.")
         if sent:
             whom = "anyone with the link" if call.everyone else "the workspace"
-            say(
-                f"It may be at Colophon already, or still arrive. It was meant for {whom}."
-            )
+            say(f"It may be at Colophon already, or still arrive. It was meant for {whom}.")
         elif last and last.get("state") != "proven" and last.get("files"):
-            say(
-                "An earlier run was not finished, so the walk can be at Colophon all the same."
-            )
+            say("An earlier run was not finished, so the walk can be at Colophon all the same.")
         for one in result["open_alone"]:
             say(f"Open already for anyone with its address, without a page: {one}.")
         if result["open_alone"]:
@@ -723,31 +615,20 @@ def publish(call: Call) -> dict[str, Any]:
 
 
 def _note(call: Call, result: dict[str, Any], say: Callable[[str], None]) -> None:
-    """A missing thread or a failed handoff cannot undo a proven walk."""
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     shows = result.get("shows", [])
     if not (thread or shows or result.get("ran")):
         return
     when = time.time()
     try:
-        manual = ticket_of.published(
-            call.config.state, thread, result["link"], when, result
-        )
+        manual = ticket_of.published(call.config.state, thread, result["link"], when, result)
         if manual:
-            say(
-                "No thread is known for "
-                + ", ".join(sorted(manual))
-                + ". Pin the page by hand."
-            )
+            say("No thread is known for " + ", ".join(sorted(manual)) + ". Pin the page by hand.")
     except HarnessError, OSError, sqlite3.Error, ValueError:
-        say(
-            "The ticket handoff failed. Run the same command again or pin the page by hand."
-        )
+        say("The ticket handoff failed. Run the same command again or pin the page by hand.")
         manual = {s["ticket"] for s in shows}
     for key in sorted({s["ticket"] for s in shows} - manual):
-        say(
-            f"The ticket writer will link the walk on {key}. Check for refused links with harness tickets show {key} on the writing machine."
-        )
+        say(f"The ticket writer will link the walk on {key}. Check for refused links with harness tickets show {key} on the writing machine.")
     for key in sorted(manual):
         v = next(s["version"] for s in shows if s["ticket"] == key)
         pins = [
@@ -765,16 +646,10 @@ def _note(call: Call, result: dict[str, Any], say: Callable[[str], None]) -> Non
             if s["ticket"] == key
         ]
         body = shlex.quote(json.dumps({"artifacts": pins}))
-        say(
-            f"printf '%s\\n' {body} | colophon context update {key} --workspace-id {shlex.quote(result['workspace'])} --if-version {v} --file -"
-        )
+        say(f"printf '%s\\n' {body} | colophon context update {key} --workspace-id {shlex.quote(result['workspace'])} --if-version {v} --file -")
 
 
 def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
-    """Stop at a secret or a private name in anything that can be read as text, and say what was not read. What a workspace
-    allows among its members never counts for a page that anyone can open. There only the names of those whose data the pictures
-    show may stand, and somebody said those out loud. One name lets that name through. A pattern of the list would let every
-    other name of it through too."""
     scan = WorkspaceScan(call.config)
     listed = bool(scan.private.literals() or scan.private.regexes())
     if call.everyone and not listed:
@@ -784,11 +659,7 @@ def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
         )
     allows = not call.everyone and workspace_policy.allow_private_names(call.workspace)
     rules = scan.ruleset(call.workspace) if allows else leak.Ruleset.local(scan.private)
-    told = {
-        hit.pattern_id
-        for hit in leak.scan_text(rules, call.whose).hits
-        if hit.is_denylist
-    }
+    told = {hit.pattern_id for hit in leak.scan_text(rules, call.whose).hits if hit.is_denylist}
     named = told & {f"denylist:L{line}" for line, _ in scan.private.literals()}
     texts = [name for name in walk.files if media.suffix(name) in TEXTS]
     hits = list(leak.scan_tree(rules, walk.copy, paths=texts).hits)
@@ -831,12 +702,7 @@ def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
     return rules
 
 
-def _is_ours(
-    service: Service, last: Mapping[str, Any], site: Mapping[str, Any]
-) -> bool:
-    """Whether this project published the site: by its id, or by the content of a send that was cut off. An upload that was cut
-    off can still arrive beside the next one. Then there are several versions, and Colophon says of each what it changed against
-    the one before: nothing."""
+def _is_ours(service: Service, last: Mapping[str, Any], site: Mapping[str, Any]) -> bool:
     if last["site_id"]:
         return last["site_id"] == site["id"]
     changes = [one["changes"] for one in site["versions"][:-1]]
@@ -854,12 +720,8 @@ def _our_site(
     access: str,
     last: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """The site at this address if there is one, or a stop when this walk may not become a version of it."""
     if last and last["workspace"] != place["id"]:
-        raise Stop(
-            f"The last version of this walk is in another workspace than {place['subdomain']}, "
-            "the one of the key. Has the key been changed?"
-        )
+        raise Stop(f"The last version of this walk is in another workspace than {place['subdomain']}, the one of the key. Has the key been changed?")
     site = service.site(call.subject)
     if site is None:
         return None
@@ -874,8 +736,7 @@ def _our_site(
         )
     if site["visibility"] != access:
         raise Stop(
-            f"This address is {site['visibility']} and stays so, with all its earlier versions. "
-            f"This walk would be {access}: give it a subject of its own."
+            f"This address is {site['visibility']} and stays so, with all its earlier versions. This walk would be {access}: give it a subject of its own."
         )
     return site
 
@@ -887,8 +748,6 @@ def _try_doors(
     recordings: Recordings,
     everyone: bool,
 ) -> list[str]:
-    """Open the page, a picture and a recording signed out. Returns what was tried. Those in the bucket were tried at their own
-    addresses. Here it is the way to them."""
     tried = ["index.html"]
     for kinds in (PICTURES, RECORDINGS):
         tried += [name for name in pages if media.suffix(name) in kinds][:1]
@@ -899,21 +758,14 @@ def _try_doors(
     for name, file in recordings.known.items():
         url: str = file["url"]
         if urlsplit(url).netloc != urlsplit(home).netloc:
-            raise Stop(
-                f"{name} is at another host than its walk. Whoever signs in for the walk could not play it."
-            )
+            raise Stop(f"{name} is at another host than its walk. Whoever signs in for the walk could not play it.")
         if everyone and service.leads_to(f"{home}{name}") != url:
-            raise Stop(
-                f"Signed out, {name} of this walk does not lead to its recording."
-            )
+            raise Stop(f"Signed out, {name} of this walk does not lead to its recording.")
     return [*tried, *recordings.known]
 
 
 def _together(now: Live, recordings: tuple[list[str], list[str], list[str]]) -> Live:
-    """What changes in the page and in its recordings. One that goes another way than before is a change."""
-    added, changed, removed = (
-        {*one, *other} - {LINES} for one, other in zip(now[1:], recordings, strict=True)
-    )
+    added, changed, removed = ({*one, *other} - {LINES} for one, other in zip(now[1:], recordings, strict=True))
     moved = added & removed
     lists = (added - moved, changed | moved, removed - moved)
     return Live(now.version, *(sorted(one) for one in lists))
@@ -926,12 +778,6 @@ def _run(
     result: dict[str, Any],
     say: Callable[[str], None],
 ) -> Service:
-    """Comparing recordings can take minutes, so the ticket is read only afterwards, before anything is sent. First goes every
-    recording, whole and open to nobody else than its walk, then the page that shows them. The record of one that was refused is
-    kept for whoever cleans up, and without files it can never claim an address. An address that somebody made meanwhile is
-    recognised next time only by what is in it. In the end the site is looked at once more, because somebody can open, end or
-    change an address while its files are read. The result is kept before it is said, and without the list of files: that is
-    true now, and not when it is read again."""
     rules = _screen(call, walk, say)
     request = _local_proof(call, walk)
     service = Service(call.config, call.stopping)
@@ -946,9 +792,7 @@ def _run(
         in_bucket=workspace_policy.recordings_in_bucket(call.workspace),
         wait=call.say,
     )
-    pages = {
-        name: file for name, file in walk.files.items() if name not in recordings.sent
-    }
+    pages = {name: file for name, file in walk.files.items() if name not in recordings.sent}
     if site and last:
         sent = {name: tuple(file) for name, file in last["files"].items()}
         sent.pop(LINES, None)
@@ -963,28 +807,19 @@ def _run(
     now = _together(now, recordings.against(there))
     counts = [len(now.added), len(now.changed), len(now.removed)]
     unchanged = "" if any(counts) else now.version
-    proof = _proof(
-        call, request, service.workspace, say, site["id"] if site else "", unchanged
-    )
+    proof = _proof(call, request, service.workspace, say, site["id"] if site else "", unchanged)
     where = "into your bucket" if recordings.sent else "to Colophon, with the page"
     has_some = any(media.suffix(name) in RECORDINGS for name in walk.files)
+    say(f"Goes to: {place['subdomain']}, {site['url'] if site else call.subject + ' (new)'}" + (f". Recordings: {where}." if has_some else ""))
     say(
-        f"Goes to: {place['subdomain']}, {site['url'] if site else call.subject + ' (new)'}"
-        + (f". Recordings: {where}." if has_some else "")
-    )
-    say(
-        "  unlisted: anyone with the link can open it, and every earlier version too. "
-        "A picture that went out once cannot be taken back singly."
+        "  unlisted: anyone with the link can open it, and every earlier version too. A picture that went out once cannot be taken back singly."
         if call.everyone
         else "  private: only members of the workspace can open it."
     )
     if call.everyone:
-        say(
-            f"  The pictures and recordings show data of: {call.whose}. "
-            f"Every one looked at by: {call.who}."
-        )
+        say(f"  The pictures and recordings show data of: {call.whose}. Every one looked at by: {call.who}.")
     if site and unchanged:
-        previous = receipts.walk_builds(call.config, call.workspace, call.subject, service.workspace, site["id"], unchanged)  # fmt: skip
+        previous = receipts.walk_builds(call.config, call.workspace, call.subject, service.workspace, site["id"], unchanged)
         if previous:
             proof["ran"] = sorted(previous.union(proof.get("ran", ())))
     if proof:
@@ -994,9 +829,7 @@ def _run(
             say("Which build ran is unknown.")
         elif call.everyone:
             say("Anyone with the link can read the build on this page.")
-    old = (
-        f" against version {number(site, now.version)}" if site and now.version else ""
-    )
+    old = f" against version {number(site, now.version)}" if site and now.version else ""
     say("Changes{}: {} added, {} changed, {} removed".format(old, *counts))
     for mark, some in (("+", now.added), ("~", now.changed), ("-", now.removed)):
         for name in some if now.version else ():
@@ -1036,15 +869,12 @@ def _run(
             raise
         record |= recordings.record(last)
         if done == "Sent":
-            is_same = (
-                site["id"] == before["id"] if before else len(site["versions"]) == 1
-            )
+            is_same = site["id"] == before["id"] if before else len(site["versions"]) == 1
             record["site_id"] = site["id"] if is_same else ""
             save(record, row=row)
             if not is_same:
                 raise Stop(
-                    "Somebody made this address anew while the walk was sent. The walk may now be a version "
-                    "of a page of theirs. Have this address checked now."
+                    "Somebody made this address anew while the walk was sent. The walk may now be a version of a page of theirs. Have this address checked now."
                 )
             if site["visibility"] != access:
                 raise Stop(
@@ -1066,9 +896,7 @@ def _run(
     except TypeError, ValueError, OverflowError, OSError:
         published_at, date = None, "publication time unknown"
     say(f"{done}: version {sent_as}, {date}.")
-    say(
-        f"Read back: {len(walk.files)} of {len(walk.files)} files are there, unchanged."
-    )
+    say(f"Read back: {len(walk.files)} of {len(walk.files)} files are there, unchanged.")
     tried = _try_doors(service, site, pages, recordings, call.everyone)
     before = site
     site = service.json(f"sites/{site['id']}")
@@ -1080,8 +908,7 @@ def _run(
         or site["url"] != before["url"]
     ):
         raise Stop(
-            f"This address was changed in the meantime. It is {site.get('visibility', 'deleted')}, and "
-            f"this walk is {access}. Have this address checked now."
+            f"This address was changed in the meantime. It is {site.get('visibility', 'deleted')}, and this walk is {access}. Have this address checked now."
         )
     ended = [day for day in (site["expires_at"], recordings.ends()) if day]
     say(f"Signed out: {', '.join(tried)} {'open' if call.everyone else 'refused'}.")
@@ -1089,25 +916,15 @@ def _run(
     link = f"Link: {site['url']}"
     told = [link]
     if ended:
-        told.append(
-            f"May be deleted here: nothing, the address ends {day(min(ended))}."
-        )
+        told.append(f"May be deleted here: nothing, the address ends {day(min(ended))}.")
     else:
         told.append(f"May be deleted here: {len(free)} of {len(walk.files)} files")
         told += [f"  {path}" for path in free]
         if recordings.sent and any(media.suffix(one) in RECORDINGS for one in free):
-            told.append(
-                "The only copy of these recordings is then the one in your bucket. After Disconnect at Colophon "
-                "no walk plays them again."
-            )
-    told.append(
-        f"Nothing was deleted. Record: harness ui status --receipt walk-{call.subject}"
-    )
+            told.append("The only copy of these recordings is then the one in your bucket. After Disconnect at Colophon no walk plays them again.")
+    told.append(f"Nothing was deleted. Record: harness ui status --receipt walk-{call.subject}")
     proven = f"Proven on {day(datetime.now().astimezone().isoformat())}."
-    again = (
-        "For a fresh list of files you may delete, run harness ui publish again without --shows or --ran. "
-        "Repeating --shows can move a pin."
-    )
+    again = "For a fresh list of files you may delete, run harness ui publish again without --shows or --ran. Repeating --shows can move a pin."
     if call.shows:
         told.append(again)
     lines = [*result["lines"], link, f"{proven} {again}"]
@@ -1130,20 +947,16 @@ def _run(
 
 
 def _stop_if_held(site: Mapping[str, Any], is_changed: bool = False) -> None:
-    """Stop where the newest version is not live and sending the same again would only add another."""
     versions = site["versions"]
     status = versions[0]["status"] if versions else ""
     live = site["live_version_id"]
     lives = f"Live is {f'version {number(site, live)}' if live else 'nothing'}."
     if status in ("held", "draft"):
         raise Stop(
-            f"Colophon holds version {len(versions)} back ({status}). {lives} Somebody has to let it through "
-            "at Colophon first. Sending it again does not help."
+            f"Colophon holds version {len(versions)} back ({status}). {lives} Somebody has to let it through at Colophon first. Sending it again does not help."
         )
     if status == "failed" and not is_changed:
-        raise Stop(
-            f"Colophon has rejected version {len(versions)} for good. {lives} Only a changed walk can go out."
-        )
+        raise Stop(f"Colophon has rejected version {len(versions)} for good. {lives} Only a changed walk can go out.")
 
 
 def _send(
@@ -1153,9 +966,6 @@ def _send(
     walk: Walk,
     rules: leak.Ruleset,
 ) -> dict[str, Any]:
-    """One publish, then the site as it really is, whatever the program answered. A private walk always names its access: were
-    the site deleted since we looked, Colophon would make a new one that anyone with the link can open. An open one never does.
-    A new site is open without that, and a page that the team made at this address meanwhile must not be opened."""
     before = site["versions"][0]["id"] if site and site["versions"] else None
     access = "" if call.everyone else "private"
     try:
@@ -1182,8 +992,6 @@ def _send(
 
 
 def _still_same(folder: Path, sent: Files) -> list[str]:
-    """The files here that are still exactly what was read back, with no link anywhere on the way. What is gone or closed to us
-    is not ours to call deletable."""
     same: list[str] = []
     top = folder.resolve()
     for name, (_, digest) in sent.items():

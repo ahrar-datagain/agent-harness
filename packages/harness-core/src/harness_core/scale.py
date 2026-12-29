@@ -1,5 +1,3 @@
-"""Local reminders for workflow changes. No project imports, shell commands or remote reads."""
-
 import hashlib
 import json
 import os
@@ -16,7 +14,9 @@ from harness_core.errors import HarnessError
 EVENTS = ("UserPromptSubmit", "PostToolUse", "SessionStart")
 ACP_EVENTS = ("PreInvocation", "PostToolUse", "SessionStart")
 LOCK_S = 1.0
-PLAN = "Use scale-architect. Trace one real operation through readers and workers. Identify existing mechanisms, cost per completion and the first capacity limit."
+PLAN = (
+    "Use scale-architect. Trace one real operation through readers and workers. Identify existing mechanisms, cost per completion and the first capacity limit."
+)
 REVIEW = "Check correctness, isolated scopes and work at 1 and 1,000 items, skew and fixed output with more history. Use the evidence check before claiming readiness."
 HINTS = {
     "database": "Check the actual plan, keyed page, buffers and row growth.",
@@ -50,16 +50,11 @@ GROWTH = re.compile(
     re.I,
 )
 LOOP = re.compile(r"\b(?:for|while)\b\s*[(\w]|\.(?:forEach|map|flatMap)\(")
-IO = re.compile(
-    r"\.(?:get|set|save|load|execute|fetch|query|request|post|publish|send|produce|commit|flush|insert|find|findOne|scalar|execute_activity)\s*\("
-)
-CODE = frozenset(
-    ".py .pyi .js .jsx .ts .tsx .mjs .sql .java .kt .scala .go .rb .cs .rs .php .yaml .yml .tf .toml .graphql .prisma".split()
-)
+IO = re.compile(r"\.(?:get|set|save|load|execute|fetch|query|request|post|publish|send|produce|commit|flush|insert|find|findOne|scalar|execute_activity)\s*\(")
+CODE = frozenset(".py .pyi .js .jsx .ts .tsx .mjs .sql .java .kt .scala .go .rb .cs .rs .php .yaml .yml .tf .toml .graphql .prisma".split())
 
 
 def changed(data: dict[str, Any]) -> str:
-    """Only inspect code in the edit payload. Never follow a supplied path."""
     tool = data.get("tool_name")
     args = data.get("tool_input")
     if not isinstance(args, dict):
@@ -77,15 +72,11 @@ def changed(data: dict[str, Any]) -> str:
         lines: list[str] = []
         for line in source.splitlines():
             if line.startswith("*** "):
-                active = line.startswith(
-                    ("*** Add File: ", "*** Update File: ", "*** Move to: ")
-                ) and relevant(line.partition(": ")[2])
+                active = line.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")) and relevant(line.partition(": ")[2])
             elif active and line.startswith(("+", "-")):
                 lines.append(line[1:])
         return "\n".join(lines)
-    if tool not in ("Write", "Edit", "MultiEdit") or not relevant(
-        args.get("file_path")
-    ):
+    if tool not in ("Write", "Edit", "MultiEdit") or not relevant(args.get("file_path")):
         return ""
     edits = args.get("edits", [args])
     if not isinstance(edits, list):
@@ -119,7 +110,6 @@ def location(state: Path, session: object = None) -> Path | None:
 
 
 def locations(state: Path) -> set[Path]:
-    """CLI reads only directly observed native IDs and their legacy slots."""
     from harness_core.actor import native_markers
 
     markers = native_markers()
@@ -131,15 +121,12 @@ def locations(state: Path) -> set[Path]:
 
 
 def _seen(data: files.JSON) -> set[str]:
-    if not isinstance(data, list) or not all(
-        isinstance(t, str) and t in HINTS for t in data
-    ):
+    if not isinstance(data, list) or not all(isinstance(t, str) and t in HINTS for t in data):
         raise ValueError
     return set(cast(list[str], data))
 
 
 def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
-    """The pending lock serializes new writers. Never add a second advisory wait for old writers."""
     new = topics.copy()
 
     def claim(data: files.JSON) -> files.JSON:
@@ -148,14 +135,11 @@ def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
         return list(sorted(seen | topics))
 
     if topics:
-        files.update_state(
-            slot.with_suffix(".seen"), claim, default=[], timeout_s=timeout_s
-        )
+        files.update_state(slot.with_suffix(".seen"), claim, default=[], timeout_s=timeout_s)
     return new
 
 
 def _update_advisory(slot: Path, change: Callable[[files.JSON], files.JSON]) -> bool:
-    """False while somebody else writes there. Nothing is noted then, so a later step says it."""
     try:
         files.update_state(slot, change, timeout_s=LOCK_S)
         return True
@@ -173,11 +157,7 @@ def unpack(data: files.JSON) -> tuple[set[str], str]:
     if data.get("notify", True) is not True:
         raise ValueError
     topics, ticket = data["topics"], data["ticket"]
-    if (
-        not isinstance(topics, list)
-        or not isinstance(ticket, str)
-        or not re.fullmatch("[a-f0-9]{24}", ticket)
-    ):
+    if not isinstance(topics, list) or not isinstance(ticket, str) or not re.fullmatch("[a-f0-9]{24}", ticket):
         raise ValueError
     valid = {k for k in topics if isinstance(k, str) and k in HINTS}
     if not valid or sorted(valid) != topics:
@@ -204,12 +184,10 @@ _T3_ENVELOPE_TAGS = re.compile(
     r"<(t3_code_instructions|runtime_info|workspace_folders|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</\1>",
     re.I,
 )
-# Case-sensitive: match T3's inner <user_request>, never Antigravity's outer <USER_REQUEST>.
 _USER_REQUEST_TAG = re.compile(r"<user_request>\s*([\s\S]*?)\s*</user_request>")
 
 
 def _prompt_body(prompt: str) -> str:
-    """Inspect only the current user message, not T3 wrappers or historical handoffs."""
     cleaned = _T3_ENVELOPE_TAGS.sub("", prompt)
     match = _USER_REQUEST_TAG.search(cleaned)
     body = match.group(1) if match else cleaned
@@ -219,9 +197,7 @@ def _prompt_body(prompt: str) -> str:
     return body
 
 
-def context(
-    event: str, data: dict[str, Any], state: Path, *, defer: bool = False
-) -> str:
+def context(event: str, data: dict[str, Any], state: Path, *, defer: bool = False) -> str:
     if data.get("hook_event_name") != event:
         return ""
     if event == "UserPromptSubmit":
@@ -274,9 +250,7 @@ def context(
         elif queued:
             new.update(_claim(slot, fresh))
         elif fresh:
-            new.update(
-                fresh - _seen(files.read_state(slot.with_suffix(".seen"), default=[]))
-            )
+            new.update(fresh - _seen(files.read_state(slot.with_suffix(".seen"), default=[])))
         result: dict[str, files.JSON] = {
             "topics": list(sorted(current | found)),
             "ticket": secrets.token_hex(12),
@@ -294,7 +268,6 @@ def context(
 
 
 def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
-    """Return only static guidance. An ACP post-edit event cannot append context."""
     if payload.get("hookEventName") != event:
         return ""
     sid = payload.get("conversationId")
@@ -355,7 +328,6 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
 
 
 def _beside(what: str, ask: Callable[[], str]) -> str:
-    """What one of those that come along says. One that fails takes nothing from the others, and is named."""
     from harness_core import unsaid
 
     with unsaid.noted(what):
@@ -364,7 +336,6 @@ def _beside(what: str, ask: Callable[[], str]) -> str:
 
 
 def hook() -> None:
-    """These events can supply context only. Omit untrusted values from it."""
     event = sys.argv[2]
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):
@@ -373,11 +344,7 @@ def hook() -> None:
     try:
         data = json.load(sys.stdin.buffer)
         handler = acp_context if acp else context
-        message = (
-            handler(event, cast(dict[str, Any], data), Path(sys.argv[3]))
-            if isinstance(data, dict)
-            else ""
-        )
+        message = handler(event, cast(dict[str, Any], data), Path(sys.argv[3])) if isinstance(data, dict) else ""
     except (
         OSError,
         ValueError,
@@ -394,18 +361,16 @@ def hook() -> None:
 
         payload, state = cast(dict[str, Any], data), Path(sys.argv[3]).parent
         shared_wake.at_event(state)
-        said = _beside("Migrations", lambda: migration_view.at_event(event, payload, state))  # fmt: skip
+        said = _beside("Migrations", lambda: migration_view.at_event(event, payload, state))
         tells = not acp or event != "PostToolUse"
-        others = _beside("Other threads", lambda: neighbours.at_event(payload, state, tells))  # fmt: skip
+        others = _beside("Other threads", lambda: neighbours.at_event(payload, state, tells))
         waits = ""
         if os.environ.get("T3CODE_THREAD_ID") and (
-            event in ("UserPromptSubmit", "PreInvocation")
-            or event == "PostToolUse"
-            and payload.get("tool_name") == "apply_patch"
+            event in ("UserPromptSubmit", "PreInvocation") or event == "PostToolUse" and payload.get("tool_name") == "apply_patch"
         ):
             from harness_core import waiting
 
-            waits = _beside("Waiting messages", lambda: waiting.at_event(event, payload, state))  # fmt: skip
+            waits = _beside("Waiting messages", lambda: waiting.at_event(event, payload, state))
         message = "\n\n".join(filter(None, (message, said, others, waits)))
     if message or acp:
         from harness_core import inbox, said_once

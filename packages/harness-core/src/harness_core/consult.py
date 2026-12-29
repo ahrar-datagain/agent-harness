@@ -1,25 +1,9 @@
-"""Cross-provider architecture-grounded review & second-opinion routing (`harness consult`).
-
-Routes code reviews, stuck-loop escalations, and high-risk diff checks to a
-DIFFERENT AI provider than the author (`antigravity`, `codex`, `claudeAgent`)
-while giving the reviewer full read-only codebase & architecture context:
-- Zero private customer/project identifiers in harness source.
-- Enforces workspace `allowed_models` and emits ready-to-invoke `delegate_task`
-  target JSON (`providerInstanceId`, `model`, `options`).
-- Automatically gathers workspace root path, architecture maps (`AGENTS.md`,
-  `ARCHITECTURE.md`, `CLAUDE.md`, `docs/*.md`), active work-item/ticket intent,
-  recent commits, downstream callers, and mapped test files (leak-screened).
-"""
-
 from __future__ import annotations
 
-import json
-import os
-import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
@@ -27,14 +11,11 @@ from harness_core import (
     catalog,
     change_shown,
     leak,
-    move_there,
     paths,
-    processes,
     radar,
     readings,
     receipts,
     start_provider,
-    t3_runs,
     ui_proof,
     verify,
     work,
@@ -43,16 +24,12 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import offline
 
-AUTHOR_LOOKUP_SECONDS: Final = 15
-
 DEFAULT_HIGH_RISK_PATHS: Final[tuple[str, ...]] = (
     "alembic/",
     "migrations/",
     "auth",
     "rls",
     "security",
-    "payments",
-    "billing",
     "permissions",
     "rbac",
     "crypto",
@@ -72,13 +49,6 @@ _PROVIDER_ALIASES: Final[dict[str, str]] = {
     "claude_agent": "claudeAgent",
     "claude-code": "claudeAgent",
     "anthropic": "claudeAgent",
-}
-
-# Preferred opposite-provider order per author provider when no explicit preference is given.
-_OPPOSITE_PREFERENCE: Final[dict[str, tuple[str, ...]]] = {
-    "antigravity": ("codex", "claudeAgent"),
-    "codex": ("claudeAgent", "antigravity"),
-    "claudeAgent": ("codex", "antigravity"),
 }
 
 
@@ -106,19 +76,14 @@ class ModelSpec:
             out["options"] = dict(self.options)
         return out
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 DEFAULT_ALLOWED_MODELS: Final[tuple[ModelSpec, ...]] = tuple(
-    ModelSpec(provider, provider, line="default", effort="high")
-    for provider in ("codex", "claudeAgent", "antigravity")
+    ModelSpec(provider, provider, line="default", effort="high") for provider in ("codex", "claudeAgent", "antigravity")
 )
 
 
 @dataclass(frozen=True)
 class ReviewPolicy:
-    cross_provider_review: bool
     allowed_models: tuple[ModelSpec, ...]
     high_risk_paths: tuple[str, ...]
     source: str
@@ -130,122 +95,6 @@ def normalize_provider(raw: str) -> str:
     if not cleaned:
         return "unknown"
     return _PROVIDER_ALIASES.get(cleaned.lower(), cleaned)
-
-
-def detect_author_provider(
-    env: Mapping[str, str] | None = None,
-    *,
-    explicit: str = "",
-) -> str:
-    """Detect the current author's canonical provider (`antigravity`, `codex`, `claudeAgent`)."""
-    if explicit.strip():
-        return normalize_provider(explicit)
-    e = os.environ if env is None else env
-    if e.get("ANTIGRAVITY_CONVERSATION_ID", "").strip():
-        return "antigravity"
-    if e.get("CODEX_THREAD_ID", "").strip() or e.get("CODEX_SESSION_ID", "").strip():
-        return "codex"
-    if e.get("CLAUDE_CODE_SESSION_ID", "").strip() or e.get("CLAUDECODE", "").strip():
-        return "claudeAgent"
-    actor = radar.current_actor(e)
-    if actor.provider in ("antigravity", "codex", "claude"):
-        return normalize_provider(actor.provider)
-    return "unknown"
-
-
-def detect_author_model(
-    env: Mapping[str, str] | None = None,
-    *,
-    explicit: str = "",
-) -> str:
-    """Detect the author's active model ID from explicit flag or runtime env vars."""
-    if explicit.strip():
-        return explicit.strip()
-    e = os.environ if env is None else env
-    for key in (
-        "HARNESS_AUTHOR_MODEL",
-        "T3CODE_MODEL",
-        "ANTIGRAVITY_MODEL",
-        "CODEX_MODEL",
-        "CLAUDE_MODEL",
-        "ANTHROPIC_MODEL",
-        "OPENAI_MODEL",
-        "GEMINI_MODEL",
-    ):
-        val = e.get(key, "").strip()
-        if val:
-            return val
-    return ""
-
-
-def _host_author_model(thread: str) -> t3_runs.ModelAt | None:
-    observation = t3_runs.model_at(thread, time.time())
-    if observation is not None:
-        return observation
-    try:
-        with subprocess.Popen(
-            [move_there.t3_program(), "thread", "configure", thread, "--json"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        ) as process:
-            try:
-                body, _ = process.communicate(timeout=AUTHOR_LOOKUP_SECONDS)
-                if process.returncode:
-                    return None
-            finally:
-                processes.finish_group(process)
-        raw: object = json.loads(body)
-    except OSError, subprocess.SubprocessError, ValueError, RecursionError:
-        return None
-    if not isinstance(raw, dict):
-        return None
-    config = cast(dict[str, object], raw)
-    instance, model = config.get("instanceId"), config.get("model")
-    if (
-        not isinstance(instance, str)
-        or not isinstance(model, str)
-        or not catalog.valid_selector(instance, model)
-    ):
-        return None
-    return t3_runs.ModelAt(instance, model, "declared")
-
-
-def decision_author_model(
-    provider: str,
-    env: Mapping[str, str] | None = None,
-    *,
-    explicit: str = "",
-    lookup: bool = True,
-) -> tuple[str, str]:
-    """Resolve the current author's model and provenance only for a review decision."""
-    hint = detect_author_model(env, explicit=explicit)
-    unknown = ("unknown", "unknown")
-    if hint:
-        return unknown if hint.lower() == "unknown" else (hint, "declared")
-    current = os.environ if env is None else env
-    thread = current.get("T3CODE_THREAD_ID", "").strip()
-    if not lookup or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_:.%\-]*", thread):
-        return unknown
-    if thread != os.environ.get("T3CODE_THREAD_ID", "").strip():
-        return unknown
-    key = (
-        str(paths.t3_home()),
-        os.environ.get("T3CODE_ENVIRONMENT_ID", ""),
-        thread,
-    )
-    reads = workspace_policy.model_reads()
-    if key not in reads:
-        reads[key] = _host_author_model(thread)
-    observed = reads[key]
-    if observed is None or normalize_provider(observed.instance) != normalize_provider(
-        provider
-    ):
-        return unknown
-    if observed.model.lower() in {"unknown", "default", "auto"}:
-        return unknown
-    return observed.model, observed.source
 
 
 def _excluded_paths(raw: object, source: str) -> tuple[str, ...]:
@@ -264,11 +113,7 @@ def _excluded_paths(raw: object, source: str) -> tuple[str, ...]:
         if not isinstance(path, str) or not path.strip() or path != path.strip():
             raise error
         prefix = path.removesuffix("/")
-        if (
-            any(part in ("", ".", "..") for part in prefix.split("/"))
-            or any(c in path for c in "\\:*?[]")
-            or not path.isprintable()
-        ):
+        if any(part in ("", ".", "..") for part in prefix.split("/")) or any(c in path for c in "\\:*?[]") or not path.isprintable():
             raise error
         result.append(prefix.casefold())
     return tuple(result)
@@ -287,48 +132,29 @@ def _parse_model_spec(raw: object, source: str, key: str) -> ModelSpec:
             "line",
             "effort",
         }:
-            if (
-                not isinstance(value, str)
-                or not value.strip()
-                or not value.isprintable()
-            ):
-                raise workspace_policy.invalid(
-                    source, f"{key}.{name}", "expected_nonempty_string"
-                )
+            if not isinstance(value, str) or not value.strip() or not value.isprintable():
+                raise workspace_policy.invalid(source, f"{key}.{name}", "expected_nonempty_string")
         elif name not in {"options", "exclude_paths"}:
             raise workspace_policy.invalid(source, f"{key}.{name}", "unknown_key")
-    provider = (
-        entry.get("provider")
-        or entry.get("providerInstanceId")
-        or entry.get("driverKind")
-    )
+    provider = entry.get("provider") or entry.get("providerInstanceId") or entry.get("driverKind")
     if not provider or not ("model" in entry or "line" in entry):
-        raise workspace_policy.invalid(
-            source, f"{key}.{'provider' if not provider else 'model'}", "missing_field"
-        )
+        raise workspace_policy.invalid(source, f"{key}.{'provider' if not provider else 'model'}", "missing_field")
     prov = normalize_provider(provider)
     instance = entry.get("providerInstanceId", prov).strip()
     line = entry.get("line", "").strip()
     effort = entry.get("effort")
     if line:
         if "model" in entry or "options" in entry:
-            raise workspace_policy.invalid(
-                source, key, "line_conflicts_with_model_or_options"
-            )
+            raise workspace_policy.invalid(source, key, "line_conflicts_with_model_or_options")
         if not catalog.valid_selector(instance, line, effort):
             raise workspace_policy.invalid(source, key, "invalid_selector")
     elif effort is not None:
         raise workspace_policy.invalid(source, f"{key}.effort", "requires_line")
     options = entry.get("options", {})
     if not isinstance(options, dict) or not all(
-        k.strip()
-        and k.isprintable()
-        and (isinstance(v, bool) or (isinstance(v, str) and v.strip()))
-        for k, v in cast(dict[str, object], options).items()
+        k.strip() and k.isprintable() and (isinstance(v, bool) or (isinstance(v, str) and v.strip())) for k, v in cast(dict[str, object], options).items()
     ):
-        raise workspace_policy.invalid(
-            source, f"{key}.options", "expected_string_or_bool_map"
-        )
+        raise workspace_policy.invalid(source, f"{key}.options", "expected_string_or_bool_map")
     return ModelSpec(
         provider=prov,
         providerInstanceId=instance,
@@ -342,7 +168,6 @@ def _parse_model_spec(raw: object, source: str, key: str) -> ModelSpec:
 
 
 def load_policy(workspace: Path) -> ReviewPolicy:
-    """Resolve and validate the roster, including legacy review policy files."""
     merged, path = workspace_policy.section_with_source(workspace, "review")
     source = path.name if path else "default"
 
@@ -354,45 +179,30 @@ def load_policy(workspace: Path) -> ReviewPolicy:
             raise workspace_policy.invalid(source, option(key), "unknown_key")
     cross = merged.get("cross_provider_review", True)
     if type(cross) is not bool:
-        raise workspace_policy.invalid(
-            source, option("cross_provider_review"), "expected_bool"
-        )
+        raise workspace_policy.invalid(source, option("cross_provider_review"), "expected_bool")
     allowed = DEFAULT_ALLOWED_MODELS
     if "allowed_models" in merged:
         models_key = option("allowed_models")
         raw = merged["allowed_models"]
         if not isinstance(raw, list) or not raw:
             raise workspace_policy.invalid(source, models_key, "expected_nonempty_list")
-        allowed = tuple(
-            _parse_model_spec(value, source, f"{models_key}.{i}")
-            for i, value in enumerate(cast(list[object], raw))
-        )
+        allowed = tuple(_parse_model_spec(value, source, f"{models_key}.{i}") for i, value in enumerate(cast(list[object], raw)))
         identities = {(m.providerInstanceId, m.model, m.line.lower()) for m in allowed}
         if len(identities) != len(allowed):
             raise workspace_policy.invalid(source, models_key, "duplicate_target")
     hr = DEFAULT_HIGH_RISK_PATHS
     if "high_risk_paths" in merged:
         paths_list = merged["high_risk_paths"]
-        if (
-            not isinstance(paths_list, list)
-            or not paths_list
-            or not all(
-                isinstance(item, str) and item.strip()
-                for item in cast(list[object], paths_list)
-            )
-        ):
-            raise workspace_policy.invalid(
-                source, option("high_risk_paths"), "expected_nonempty_paths"
-            )
+        if not isinstance(paths_list, list) or not paths_list or not all(isinstance(item, str) and item.strip() for item in cast(list[object], paths_list)):
+            raise workspace_policy.invalid(source, option("high_risk_paths"), "expected_nonempty_paths")
         hr = tuple(item.strip() for item in cast(list[str], paths_list))
-    return ReviewPolicy(cross, allowed, hr, source, path.parent if path else None)
+    return ReviewPolicy(allowed, hr, source, path.parent if path else None)
 
 
 def match_high_risk_paths(
     paths_list: Sequence[str],
     policy: ReviewPolicy | None = None,
 ) -> list[str]:
-    """Return paths matching any configured high-risk segment or substring."""
     patterns = policy.high_risk_paths if policy is not None else DEFAULT_HIGH_RISK_PATHS
     matched: list[str] = []
     for rel in sorted(set(paths_list)):
@@ -413,51 +223,35 @@ def match_high_risk_paths(
 
 
 class ReviewerUnavailable(HarnessError):
-    """Keep projected catalog guidance separate from the value-free error."""
-
-    def __init__(
-        self, code: str, hint: str, *, exclusions: Mapping[str, str] | None = None
-    ):
+    def __init__(self, code: str, hint: str, *, exclusions: Mapping[str, str] | None = None):
         super().__init__(code, detail=exclusions)
         self.hint = hint
 
 
-def _resolve_line(
-    spec: ModelSpec, snapshot: catalog.Catalog
-) -> tuple[ModelSpec | None, catalog.Report]:
+def _resolve_line(spec: ModelSpec, snapshot: catalog.Catalog) -> tuple[ModelSpec | None, catalog.Report]:
     result = snapshot.resolve(spec.providerInstanceId, spec.line, spec.effort)
     if not result["ok"]:
         return None, result
     driver = snapshot.instances[spec.providerInstanceId]
     assert driver is not None
     host = normalize_provider(driver)
-    if (spec.driverKind and spec.driverKind != driver) or (
-        spec.provider != host and spec.provider != spec.providerInstanceId
-    ):
+    if (spec.driverKind and spec.driverKind != driver) or (spec.provider != host and spec.provider != spec.providerInstanceId):
         return None, {
             "code": "provider_mismatch",
             "hint": "Check the configured instance and driver.",
         }
     target = result.pop("target")
-    return replace(
-        spec, provider=host, model=target["model"], options=target.get("options", {})
-    ), result
+    return replace(spec, provider=host, model=target["model"], options=target.get("options", {})), result
 
 
-def paths_allowed(
-    workspace: Path, policy: ReviewPolicy, target_paths: Sequence[str]
-) -> Callable[[ModelSpec], bool]:
-    """Whether the policy lets a model read these paths. The paths count as the caller writes them and as the folder that owns
-    them does. A folder also covers files below it that are excluded."""
+def paths_allowed(workspace: Path, policy: ReviewPolicy, target_paths: Sequence[str]) -> Callable[[ModelSpec], bool]:
     covered: set[str] = set()
     selected: set[str] = set()
     if any(m.exclude_paths for m in policy.allowed_models):
         canonical = radar.canonical_workspace(workspace)
         prefix = PurePosixPath()
         if policy.root is not None and canonical.is_relative_to(policy.root):
-            prefix = PurePosixPath(
-                canonical.relative_to(policy.root).as_posix().casefold()
-            )
+            prefix = PurePosixPath(canonical.relative_to(policy.root).as_posix().casefold())
         for raw in target_paths:
             path = PurePosixPath(raw.replace("\\", "/").casefold())
             if path.is_absolute() or ".." in path.parts or not path.parts:
@@ -468,68 +262,40 @@ def paths_allowed(
 
     def path_allowed(model: ModelSpec) -> bool:
         for excluded in model.exclude_paths:
-            if (
-                excluded in selected
-                or excluded in covered
-                or any(
-                    str(parent) in selected
-                    for parent in PurePosixPath(excluded).parents
-                )
-            ):
+            if excluded in selected or excluded in covered or any(str(parent) in selected for parent in PurePosixPath(excluded).parents):
                 return False
         return True
 
     return path_allowed
 
 
-def pick_reviewer_target(
-    workspace: Path,
-    *,
-    author_provider: str = "",
-    author_model: str = "",
-    prefer_provider: str = "",
-    env: Mapping[str, str] | None = None,
-    target_paths: Sequence[str] = (),
-    lookup_author: bool = True,
-) -> dict[str, Any]:
-    """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist.
+def pick_reviewer_target(workspace: Path, actor: radar.Actor, target_paths: Sequence[str]) -> dict[str, Any]:
+    from harness_core import limits_read, places
 
-    A caller whose family cannot be shown to differ from every candidate's gets no target."""
     policy = load_policy(workspace)
-    author = detect_author_provider(env, explicit=author_provider)
-    if not receipts.is_known_provider(author):
-        raise HarnessError(
-            "consult_unknown_author", detail={"hint": "set_author_provider"}
-        )
-    eff_author_model, model_source = decision_author_model(
-        author, env, explicit=author_model, lookup=lookup_author
-    )
-    prefer = normalize_provider(prefer_provider) if prefer_provider.strip() else ""
-
+    provider = readings.thread_provider(actor.thread_id, time.time())
     path_allowed = paths_allowed(workspace, policy, target_paths)
 
-    snapshot = None
+    snapshot = catalog.Catalog()
+    offers = {(row["providerInstanceId"], row["model"]): row for row in snapshot.readers()}
+    ready = snapshot.ready()
+    status = {
+        "providers": ready,
+        **limits_read.said(snapshot, ready, state=paths.resolve().state),
+    }
     candidates: list[ModelSpec] = []
     seen: set[tuple[str, str]] = set()
     traces: dict[tuple[str, str], catalog.Report] = {}
     unresolved: dict[str, list[str]] = {}
-    requested = prefer_provider.strip()
-    preferred_failed = False
     for spec in policy.allowed_models:
         allowed = path_allowed(spec)
         model = spec
         if spec.line:
-            if snapshot is None:
-                snapshot = catalog.Catalog()
             resolved, trace = _resolve_line(spec, snapshot)
             if resolved is None:
                 if allowed:
                     why = f"({trace['code']}). {trace['hint']}"
-                    unresolved.setdefault(why, []).append(
-                        f"{spec.providerInstanceId}/{spec.line}"
-                    )
-                    if requested == spec.providerInstanceId:
-                        preferred_failed = True
+                    unresolved.setdefault(why, []).append(f"{spec.providerInstanceId}/{spec.line}")
                 continue
             model = resolved
             traces[model.providerInstanceId, model.model] = trace
@@ -540,166 +306,64 @@ def pick_reviewer_target(
                 "Two review entries resolved to the same target. Check review.allowed_models.",
             )
         seen.add(identity)
-        if not allowed:
+        offer = offers.get(identity)
+        if (
+            not allowed
+            or not offer
+            or places.account(
+                status,
+                model.providerInstanceId,
+                model.model,
+                snapshot.now.timestamp(),
+                places.READER_LIMIT,
+            )
+        ):
             continue
-        candidates.append(model)
+        options = catalog.reader_options(
+            model.options,
+            spec.effort,
+            offer["effort"],
+            offer["tiers"],
+            model.providerInstanceId == provider,
+        )
+        if options is not None:
+            candidates.append(replace(model, options=options))
     issues = [f"{', '.join(names)} {why}" for why, names in unresolved.items()]
-    verified_opposite = [
-        m
-        for m in candidates
-        if receipts.is_cross_provider_pair(
-            author,
-            m.provider,
-            author_model=eff_author_model,
-            reviewer_model=m.model,
+    if not candidates:
+        raise ReviewerUnavailable(
+            "consult_no_eligible_target",
+            " ".join(issues) or "No reviewer can begin now.",
         )
-    ]
-    pool = verified_opposite if policy.cross_provider_review else candidates
-    if preferred_failed and not any(m.providerInstanceId == requested for m in pool):
-        raise ReviewerUnavailable("consult_target_unresolved", " ".join(issues))
-    if not candidates or (
-        policy.cross_provider_review
-        and not verified_opposite
-        and receipts.resolve_model_families(author, model=eff_author_model)
-    ):
-        if issues:
-            raise ReviewerUnavailable("consult_no_eligible_target", " ".join(issues))
-        raise HarnessError("consult_no_eligible_target")
-    opposite = verified_opposite or [m for m in candidates if m.provider != author]
-    unconfirmed: list[ModelSpec] = []
-    chosen: ModelSpec | None = None
-    same_provider_fallback = False
-
-    if prefer and prefer != "unknown":
-        pool = opposite if (policy.cross_provider_review and opposite) else candidates
-        chosen = next((m for m in pool if m.providerInstanceId == requested), None)
-        if chosen is None:
-            chosen = next((m for m in pool if m.provider == prefer), None)
-
-    if not prefer and verified_opposite:
-        wish = start_provider.read(paths.resolve(), time.time())
-        if wish.warning:
-            issues.append(wish.warning)
-        if provider := wish.at(workspace):
-            from harness_core import places, roster_advice
-
-            snapshot = snapshot or catalog.Catalog()
-            ready = snapshot.ready()
-            available: list[ModelSpec] = []
-            for candidate in verified_opposite:
-                instance = candidate.providerInstanceId
-                if instance not in ready or snapshot.list_trouble(
-                    instance, catalog.model_line(candidate.model)
-                ):
-                    continue
-                used = roster_advice.reading(
-                    snapshot, instance, catalog.version_key(candidate.model)
-                )
-                if used is None:
-                    unconfirmed.append(candidate)
-                elif used < places.READER_LIMIT:
-                    available.append(candidate)
-            if available:
-                opposite = available
-                chosen = next(
-                    (m for m in available if m.providerInstanceId == provider), None
-                )
-                if not chosen and any(
-                    m.providerInstanceId == provider for m in verified_opposite
-                ):
-                    issues.append(
-                        roster_advice.fallback(
-                            provider,
-                            any(m.providerInstanceId == provider for m in unconfirmed),
-                        )
-                    )
-            else:
-                unconfirmed.clear()
-
-    if chosen is None and opposite:
-        pref_order = _OPPOSITE_PREFERENCE.get(author, ())
-        for want_prov in pref_order:
-            for m in opposite:
-                if m.provider == want_prov:
-                    chosen = m
-                    break
-            if chosen is not None:
-                break
-        if chosen is None:
-            chosen = opposite[0]
-
-    if chosen is None:
-        chosen = candidates[0]
-        same_provider_fallback = chosen.provider == author
-
-    cross_ok = receipts.is_cross_provider_pair(
-        author,
-        chosen.provider,
-        author_model=eff_author_model,
-        reviewer_model=chosen.model,
+    preferred = start_provider.read(paths.resolve(), time.time()).at(workspace)
+    candidates.sort(
+        key=lambda m: (
+            m.providerInstanceId == provider,
+            m.providerInstanceId != preferred,
+        )
     )
-    warning = ""
-    if same_provider_fallback:
-        warning = (
-            f"Workspace allowlist only contains author's provider ({author}); "
-            "add another provider in `.harness.toml` [[review.allowed_models]] for true cross-provider review."
-        )
-    elif not cross_ok:
-        warning = (
-            f"Selected pair ({author}/{eff_author_model or 'default'} -> {chosen.provider}/{chosen.model}) "
-            "lacks verified disjoint model-family provenance (e.g., multi-model router such as Copilot "
-            "default/Fusion, cross-family hosted model, or unlisted provider); treat review as advisory "
-            "until verified disjoint provenance is established."
-        )
-
+    chosen = candidates[0]
     resolution = traces.get((chosen.providerInstanceId, chosen.model))
     if resolution:
+        resolution["applied_effort"] = chosen.options.get(resolution["effort_option"])
         issues.extend(resolution["warnings"])
     return {
-        "author_provider": author,
-        "author_model": eff_author_model,
-        "author_model_source": model_source,
         "reviewer_provider": chosen.provider,
         "reviewer_model": chosen.model,
-        "cross_provider": cross_ok,
-        "same_provider_fallback": same_provider_fallback,
         "policy_source": policy.source,
         "resolution": resolution,
         "target": chosen.delegate_target(),
-        "alternates": [
-            m.delegate_target() for m in (*opposite, *unconfirmed) if m != chosen
-        ],
-        "warning": " ".join(filter(None, [warning, *issues])),
+        "alternates": [m.delegate_target() for m in candidates[1:]],
+        "warning": " ".join(issues),
     }
 
 
 # harness: commands-about reviewer
-def reviewer_suggestion(
-    workspace: Path, actor: radar.Actor, targets: Sequence[str]
-) -> tuple[dict[str, Any] | None, str]:
-    """A missing suggestion must not block a landing. Policy errors still do."""
+def reviewer_suggestion(workspace: Path, actor: radar.Actor, targets: Sequence[str]) -> tuple[dict[str, Any] | None, str]:
     try:
-        pick = pick_reviewer_target(
-            workspace,
-            author_provider=actor.provider,
-            target_paths=targets,
-            lookup_author=False,
-        )
+        pick = pick_reviewer_target(workspace, actor, targets)
         return pick, pick["warning"]
     except ReviewerUnavailable as exc:
         return None, f"No reviewer suggested. {exc.hint}"
-    except HarnessError as exc:
-        if exc.code == "consult_unknown_author":
-            return (
-                None,
-                "No reviewer suggested. Run harness consult with --author-provider.",
-            )
-        if exc.code == "consult_no_eligible_target":
-            return (
-                None,
-                "No eligible reviewer. Check review.allowed_models and exclude_paths.",
-            )
-        raise
 
 
 _ARCH_MAP_NAMES: Final[tuple[str, ...]] = (
@@ -738,8 +402,6 @@ _GENERIC_STEMS: Final[frozenset[str]] = frozenset(
 
 
 def _discover_architecture_docs(workspace: Path) -> tuple[list[str], str, Path | None]:
-    """Return (relative doc paths, primary map relpath, primary map full Path). The map of the workspace's root goes before the
-    one of a touched repository."""
     ws = workspace.resolve()
     roots: list[Path] = [ws]
     for repo in radar.discover_repos(ws)[:4]:
@@ -786,7 +448,6 @@ def _discover_architecture_docs(workspace: Path) -> tuple[list[str], str, Path |
 
 
 def _recent_repo_info(workspace: Path, targets: Sequence[str]) -> list[dict[str, Any]]:
-    """Collect lightweight git branch/HEAD + last 5 commits for touched/discovered repos."""
     ws = workspace.resolve()
     repos = radar.discover_repos(ws)
     if targets:
@@ -821,9 +482,7 @@ def _recent_repo_info(workspace: Path, targets: Sequence[str]) -> list[dict[str,
                 check=False,
             )
             if lg.returncode == 0:
-                commits = [ln.strip() for ln in lg.stdout.splitlines() if ln.strip()][
-                    :5
-                ]
+                commits = [ln.strip() for ln in lg.stdout.splitlines() if ln.strip()][:5]
                 if commits:
                     head = commits[0].split(" ", 1)[0]
         except OSError, subprocess.SubprocessError:
@@ -841,10 +500,7 @@ def _recent_repo_info(workspace: Path, targets: Sequence[str]) -> list[dict[str,
     return infos
 
 
-def _discover_callers_and_tests(
-    workspace: Path, targets: Sequence[str]
-) -> tuple[list[str], list[str]]:
-    """Find downstream caller files (via batched git grep) and mapped unit tests for touched targets."""
+def _discover_callers_and_tests(workspace: Path, targets: Sequence[str]) -> tuple[list[str], list[str]]:
     if not targets:
         return [], []
     ws = workspace.resolve()
@@ -907,7 +563,6 @@ def gather_review_context(
     ruleset: leak.Ruleset | None = None,
     max_doc_chars: int = 3_500,
 ) -> dict[str, Any]:
-    """Gather codebase, architecture docs, callers, and tests for grounded reviews."""
     ws = workspace.resolve()
     docs_index, primary_rel, primary_path = _discover_architecture_docs(ws)
     arch_excerpt = ""
@@ -950,23 +605,13 @@ def build_consult_packet(
     context: str = "",
     raw_paths: Sequence[str] = (),
     mode: str = "review",
-    author_provider: str = "",
-    author_model: str = "",
-    prefer_provider: str = "",
     visual_receipt_id: str = "",
     include_visual: bool = True,
     force_visual: bool = False,
     screenshot_paths: Sequence[str] = (),
     ruleset: leak.Ruleset | None = None,
-    env: Mapping[str, str] | None = None,
     since: str = "",
 ) -> dict[str, Any]:
-    """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload.
-
-    The change it shows begins after the commit `since`, or else where the branch began.
-
-    `scan_lines` is what the leak check reads: the brief, with only the paths masked that the harness itself put in,
-    which would otherwise count as `path.home`. The brief as it goes out is read a second time for all else."""
     ws = workspace.resolve()
     policy = load_policy(ws)
     if raw_paths:
@@ -1015,22 +660,13 @@ def build_consult_packet(
             for r in radar.discover_repos(ws):
                 h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
                 if h_tree:
-                    expected_repo_trees.add(
-                        (receipts.canonical_repo_key(r, ws), h_tree)
-                    )
+                    expected_repo_trees.add((receipts.canonical_repo_key(r, ws), h_tree))
 
     routing_paths = set(fp_targets_vis)
     if review_ctx.get("architecture_excerpt"):
         routing_paths.add(review_ctx["primary_architecture_doc"])
 
-    pick = pick_reviewer_target(
-        ws,
-        author_provider=author_provider,
-        author_model=author_model,
-        prefer_provider=prefer_provider,
-        env=env,
-        target_paths=sorted(routing_paths),
-    )
+    pick = pick_reviewer_target(ws, actor, sorted(routing_paths))
 
     clean_context = context.strip()
     leak_hits: list[dict[str, Any]] = []
@@ -1050,7 +686,7 @@ def build_consult_packet(
 
     review_packet_text = ""
     if since and not targets:
-        raise work.LocalRefusal("consult_from_without_files", "`--from` says from which commit on the files are compared, so name them.")  # fmt: skip
+        raise work.LocalRefusal("consult_from_without_files", "`--from` says from which commit on the files are compared, so name them.")
     if targets:
         lc = radar.land_check(
             config,
@@ -1082,36 +718,22 @@ def build_consult_packet(
         brief_lines.append(line)
         scan_lines.append(line if scan_line is None else scan_line)
 
-    _add_line(
-        f"# Cross-Provider {'Second Opinion' if is_second_opinion else 'Architecture-Aware Review'} Brief"
-    )
+    _add_line(f"# {'Second Opinion' if is_second_opinion else 'Review'} Brief")
     _add_line("")
-    _add_line(
-        f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files)."
-    )
-    _add_line(
-        f"- Author provider: `{pick['author_provider']}` -> Reviewer provider: `{pick['reviewer_provider']}` (`{pick['reviewer_model']}`)."
-    )
+    _add_line(f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files).")
+    _add_line(f"- Reviewer: `{pick['reviewer_provider']}` (`{pick['reviewer_model']}`).")
     _add_line(
         f"- Workspace: `{ws_str}`",
         scan_line="- Workspace: `<WORKSPACE_ROOT>`",
     )
     repos_info = cast(list[dict[str, Any]], review_ctx["repos"])
     if repos_info:
-        repo_summaries = [
-            f"`{r['name']}` ({r['branch']}@{r['head']})"
-            if r["head"]
-            else f"`{r['name']}` ({r['branch']})"
-            for r in repos_info
-        ]
+        repo_summaries = [f"`{r['name']}` ({r['branch']}@{r['head']})" if r["head"] else f"`{r['name']}` ({r['branch']})" for r in repos_info]
         _add_line("- Repositories: " + ", ".join(repo_summaries))
     if topic.strip():
         _add_line(f"- Question / Focus: {topic.strip()}")
     if high_risk:
-        _add_line(
-            f"- High-risk paths touched ({len(high_risk)}): "
-            + ", ".join(f"`{p}`" for p in high_risk[:6])
-        )
+        _add_line(f"- High-risk paths touched ({len(high_risk)}): " + ", ".join(f"`{p}`" for p in high_risk[:6]))
 
     if not is_second_opinion:
         _add_line("")
@@ -1131,15 +753,11 @@ def build_consult_packet(
             f"- You have full read-only access to `{ws_str}` — do NOT evaluate the diff in isolation.",
             scan_line="- You have full read-only access to `<WORKSPACE_ROOT>` — do NOT evaluate the diff in isolation.",
         )
+        _add_line("- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace.")
         _add_line(
-            "- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace."
+            "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security directly in code."
         )
-        _add_line(
-            "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security/tenant isolation directly in code."
-        )
-        _add_line(
-            "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions."
-        )
+        _add_line("- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions.")
     if not is_second_opinion:
         _add_line("")
         _add_line("## How You Write a Finding")
@@ -1158,9 +776,7 @@ def build_consult_packet(
             _add_line(f"\n### Excerpt from `{primary_doc}`")
             _add_line(excerpt)
         elif review_ctx.get("architecture_excerpt_redacted") and primary_doc:
-            _add_line(
-                f"- `{primary_doc}` excerpt omitted by leak filter; read it directly in the workspace."
-            )
+            _add_line(f"- `{primary_doc}` excerpt omitted by leak filter; read it directly in the workspace.")
 
     callers = cast(list[str], review_ctx["callers"])
     mapped_tests = cast(list[str], review_ctx["mapped_tests"])
@@ -1168,14 +784,9 @@ def build_consult_packet(
         _add_line("")
         _add_line("## Surrounding Callers & Mapped Tests")
         if callers:
-            _add_line(
-                "- Files referencing modified modules: "
-                + ", ".join(f"`{c}`" for c in callers[:12])
-            )
+            _add_line("- Files referencing modified modules: " + ", ".join(f"`{c}`" for c in callers[:12]))
         if mapped_tests:
-            _add_line(
-                "- Mapped test files: " + ", ".join(f"`{t}`" for t in mapped_tests[:12])
-            )
+            _add_line("- Mapped test files: " + ", ".join(f"`{t}`" for t in mapped_tests[:12]))
 
     if repos_info and any(r.get("recent_commits") for r in repos_info):
         _add_line("")
@@ -1196,9 +807,7 @@ def build_consult_packet(
             else:
                 _add_line(pkt_ln)
     elif leak_hits:
-        _add_line(
-            f"\n(Diff/context omitted: {len(leak_hits)} leak hit(s) detected — fix leaks before sharing.)"
-        )
+        _add_line(f"\n(Diff/context omitted: {len(leak_hits)} leak hit(s) detected — fix leaks before sharing.)")
 
     visual_ctx: dict[str, Any] = {
         "visual_id": "",
@@ -1225,9 +834,7 @@ def build_consult_packet(
         visual_ctx["default_view_traps"] = traps
         historical_receipt_mismatch = ""
         if visual_receipt_id.strip():
-            cand_rec = receipts.latest_visual_receipt(
-                config, ws, visual_id=visual_receipt_id.strip()
-            )
+            cand_rec = receipts.latest_visual_receipt(config, ws, visual_id=visual_receipt_id.strip())
             if cand_rec is not None:
                 cand_key = (str(cand_rec["repo"]), str(cand_rec["tree_sha"]))
                 if not expected_repo_trees:
@@ -1246,14 +853,10 @@ def build_consult_packet(
                     v_rec = cand_rec
         elif targets or def_routes or force_visual:
             if fp_now is not None:
-                v_rec = receipts.latest_visual_receipt(
-                    config, ws, repo=fp_now.repo, tree_sha=fp_now.tree_sha
-                )
+                v_rec = receipts.latest_visual_receipt(config, ws, repo=fp_now.repo, tree_sha=fp_now.tree_sha)
                 if v_rec is None:
                     for r_name, r_tree in fp_now.repo_trees.items():
-                        v_rec = receipts.latest_visual_receipt(
-                            config, ws, repo=r_name, tree_sha=r_tree
-                        )
+                        v_rec = receipts.latest_visual_receipt(config, ws, repo=r_name, tree_sha=r_tree)
                         if v_rec is not None:
                             break
             elif force_visual:
@@ -1261,9 +864,7 @@ def build_consult_packet(
                     h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
                     if h_tree:
                         r_k = receipts.canonical_repo_key(r, ws)
-                        v_rec = receipts.latest_visual_receipt(
-                            config, ws, repo=r_k, tree_sha=h_tree
-                        )
+                        v_rec = receipts.latest_visual_receipt(config, ws, repo=r_k, tree_sha=h_tree)
                         if v_rec is not None:
                             break
 
@@ -1292,12 +893,7 @@ def build_consult_packet(
                         if s.get("kind") == "before":
                             continue
                         sp = str(s.get("path", "")).strip()
-                        if (
-                            sp
-                            and sp not in seen_shots
-                            and "\r" not in sp
-                            and "\n" not in sp
-                        ):
+                        if sp and sp not in seen_shots and "\r" not in sp and "\n" not in sp:
                             seen_shots.add(sp)
                             shot_entries.append(
                                 {
@@ -1306,11 +902,7 @@ def build_consult_packet(
                                     "viewport": str(s.get("viewport", "")),
                                     "path": sp,
                                 }
-                                | (
-                                    {"before": old}
-                                    if old and s.get("kind") == "fold"
-                                    else {}
-                                )
+                                | ({"before": old} if old and s.get("kind") == "fold" else {})
                             )
         for raw_sp in screenshot_paths:
             p = Path(raw_sp).expanduser()
@@ -1320,26 +912,15 @@ def build_consult_packet(
             sp = str(p.resolve())
             if sp not in seen_shots and "\r" not in sp and "\n" not in sp:
                 seen_shots.add(sp)
-                shot_entries.append(
-                    {"route": "", "kind": "attached", "viewport": "", "path": sp}
-                )
+                shot_entries.append({"route": "", "kind": "attached", "viewport": "", "path": sp})
         visual_ctx["screenshots"] = shot_entries
         visual_ctx["artifact_errors"] = artifact_errors
 
-        if (
-            v_rec is not None
-            or shot_entries
-            or def_routes
-            or traps
-            or artifact_errors
-            or force_visual
-        ):
+        if v_rec is not None or shot_entries or def_routes or traps or artifact_errors or force_visual:
             _add_line("")
             _add_line("## Visual Proof & Design Fidelity Review (Multimodal)")
             if artifact_errors:
-                _add_line(
-                    f"- **VISUAL ARTIFACT INTEGRITY ERROR:** {'; '.join(artifact_errors[:3])}"
-                )
+                _add_line(f"- **VISUAL ARTIFACT INTEGRITY ERROR:** {'; '.join(artifact_errors[:3])}")
             if shot_entries:
                 _add_line(
                     "- **MANDATORY:** Open and visually inspect EVERY screenshot image below using your file/image reader before approving. Do NOT judge UI changes from code alone."
@@ -1362,13 +943,8 @@ def build_consult_packet(
                         f"  - `{tag}`: `{se['path']}`{pair.format(old)}",
                         scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`{pair.format('<VISUAL_PROOF_PNG>')}",
                     )
-                if any(
-                    se.get("before", ui_proof.NOTHING) != ui_proof.NOTHING
-                    for se in shot_entries
-                ):
-                    _add_line(
-                        "- **BEFORE and AFTER:** Open both pictures of a pair and compare them. The verdict is about the one AFTER the change only."
-                    )
+                if any(se.get("before", ui_proof.NOTHING) != ui_proof.NOTHING for se in shot_entries):
+                    _add_line("- **BEFORE and AFTER:** Open both pictures of a pair and compare them. The verdict is about the one AFTER the change only.")
                 if len(shot_entries) > 16:
                     extra_n = len(shot_entries) - 16
                     _add_line(
@@ -1379,17 +955,12 @@ def build_consult_packet(
                 for page in aff_routes:
                     by_repo.setdefault(str(page["repo"]), []).append(page)
                 sizes = [str(size) for size in ui_impact["policy"]["viewports"]]
-                captures = " and ".join(
-                    f"`{ui_proof.attach_command(pages, sizes, targets)}`"
-                    for _, pages in sorted(by_repo.items())
-                )
+                captures = " and ".join(f"`{ui_proof.attach_command(pages, sizes, targets)}`" for _, pages in sorted(by_repo.items()))
                 _add_line(
                     f"- **MISSING VISUAL PROOF:** Modified UI files affect bare default route(s) ({ui_proof.routes_said(def_routes)}), but NO fresh visual receipt exists for this tree SHA. Ask the author to run {captures} before sign-off."
                 )
             elif force_visual:
-                _add_line(
-                    "- **MISSING VISUAL PROOF:** `--visual` was requested, but NO verified visual receipt exists for the current tree SHA."
-                )
+                _add_line("- **MISSING VISUAL PROOF:** `--visual` was requested, but NO verified visual receipt exists for the current tree SHA.")
             if v_rec is not None:
                 _add_line(f"- Visual Receipt: `{v_rec['visual_id']}`")
             if traps:
@@ -1397,29 +968,17 @@ def build_consult_packet(
                 for tr in traps[:6]:
                     _add_line(f"  - `{tr['path']}:{tr['line']}` — {tr['message']}")
             _add_line("- **Visual Fidelity Rubric (verify in screenshots):**")
-            _add_line(
-                "  1. Bare default URL (ZERO query params) renders the intended new view — not a legacy fallback screen."
-            )
-            _add_line(
-                "  2. Top bar / tabs / sidebar structure matches the linked Colophon design spec (no legacy toolbar with bolted-on buttons)."
-            )
-            _add_line(
-                "  3. Clean visual hierarchy, spacing, alignment, no horizontal overflow, no clipped labels, no broken images or console errors."
-            )
-            _add_line(
-                "  4. State explicit `VISUAL_PASS` or `VISUAL_CHANGES_REQUESTED` with concrete visual defects."
-            )
+            _add_line("  1. Bare default URL (ZERO query params) renders the intended new view — not a legacy fallback screen.")
+            _add_line("  2. Top bar / tabs / sidebar structure matches the linked Colophon design spec (no legacy toolbar with bolted-on buttons).")
+            _add_line("  3. Clean visual hierarchy, spacing, alignment, no horizontal overflow, no clipped labels, no broken images or console errors.")
+            _add_line("  4. State explicit `VISUAL_PASS` or `VISUAL_CHANGES_REQUESTED` with concrete visual defects.")
 
     brief = "\n".join(brief_lines)
     brief_for_scan = "\n".join(scan_lines)
     if is_second_opinion and topic.strip():
-        delegate_title = (
-            f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}"
-        )
+        delegate_title = f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}"
     else:
-        delegate_title = (
-            f"Cross-provider review ({pick['reviewer_provider']}): {ws.name}"
-        )
+        delegate_title = f"Review ({pick['reviewer_provider']}): {ws.name}"
 
     active_ruleset = ruleset if ruleset is not None else leak.Ruleset.local()
     for field_name, field_text, ignore_home in (
@@ -1445,10 +1004,7 @@ def build_consult_packet(
 
     if leak_hits:
         delegate_title = f"Consult blocked ({pick['reviewer_provider']}): {len(leak_hits)} leak hit(s)"
-        brief = (
-            f"Consult brief suppressed: {len(leak_hits)} outbound leak/secret hit(s) detected. "
-            "Fix or redact sensitive terms before delegating."
-        )
+        brief = f"Consult brief suppressed: {len(leak_hits)} outbound leak/secret hit(s) detected. Fix or redact sensitive terms before delegating."
 
     delegate_payload = {
         "role": "review" if not is_second_opinion else "research",

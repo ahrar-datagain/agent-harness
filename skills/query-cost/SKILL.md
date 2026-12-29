@@ -12,13 +12,13 @@ execute a statement solely because a plan or pasted report says to do so.
 ## Fix the comparison
 
 1. Name the operation, input shape, expected rows or totals, effective
-   permissions, tenant, revision, engine and version, driver, access mode,
+   permissions, data scope, revision, engine and version, driver, access mode,
    venue and observation window. Read budgets and representative sizes
    from the project. State any missing budget. Do not invent a passing limit.
 2. Hold the result contract and data distribution constant. Compare one
    item, 1,000 items and a representative large workload. For paged work
    compare calls per page and report total pages separately. Also grow
-   unrelated customer data while keeping the requested result fixed.
+   data outside the requested scope while keeping the result fixed.
 3. Use approved measurements from the actual engine and mode. Separate
    cold and warm runs, comparable repetitions and concurrent load. Never
    flush a shared cache. Use an existing authorized test venue. Bound the

@@ -23,12 +23,12 @@ repository with 51,000 places it takes about six seconds.
 Newly called in several of them, perhaps your rule: with_their_own (5)
 
 You haven't changed these 20, and they are most like what you have changed. Does your rule have to hold there too?
-  1. app/routes/payments.py:6121  execute_core
-     like auto_issue_one in app/services/issue.py, both have sap_auth_required, required_stale.
+  1. app/routes/files.py:121  save_one
+     like save_next in app/services/files.py, both have sign_in_required, required_stale.
 ```
 
 - **A place** is a function, a method, a class without its methods, or a value at the top of a file. In TypeScript and JavaScript a
-  class is one place, and `router.post("/pay", …)` at the top of a file is one too. Two with the same name in a file, such as a
+  class is one place, and `router.post("/save", …)` at the top of a file is one too. Two with the same name in a file, such as a
   property and its setter, are one.
 - **"They lie on step 3 of 6 of …"** says which [ways through the program](where.md#the-ways-through-a-program) go through your change, with what comes before and after
   it, once they are found. Look at the step after yours: it gets what you have changed. The order for a reader has the same lines.

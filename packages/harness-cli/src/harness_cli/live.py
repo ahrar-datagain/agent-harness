@@ -31,10 +31,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true")
     those = parser.add_subparsers(dest="action")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
-    go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")  # fmt: skip
-    go.add_argument("--unseen", action="store_true", help="You have looked yourself: send it even if nobody can go its main ways. That is written down.")  # fmt: skip
-    go.add_argument("--ahead", action="store_true", help="As the harness calls it while the last version is watched: look at the next one, and send nothing.")  # fmt: skip
-    go.add_argument("--lands", action="store_true", help="As the harness calls it when a piece has its reader's yes: put it on the main line.")  # fmt: skip
+    go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")
+    go.add_argument("--unseen", action="store_true", help="You have looked yourself: send it even if nobody can go its main ways. That is written down.")
+    go.add_argument("--ahead", action="store_true", help="As the harness calls it while the last version is watched: look at the next one, and send nothing.")
+    go.add_argument("--lands", action="store_true", help="As the harness calls it when a piece has its reader's yes: put it on the main line.")
     yes = those.add_parser("yes", help="Yes to the version that waits for one.")
     no = those.add_parser("no", help="No to it, and why.")
     yes.add_argument("id", nargs="?", default="", metavar="LIVE-ID")
@@ -44,9 +44,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _root(at: Path) -> Path:
-    """The main checkout. Whoever asks may stand in a worktree."""
     try:
-        store = calm_git.look(at, "rev-parse", "--path-format=absolute", "--git-common-dir")  # fmt: skip
+        store = calm_git.look(at, "rev-parse", "--path-format=absolute", "--git-common-dir")
     except HarnessError:
         raise HarnessError("live_no_repository") from None
     git = Path(store.decode().rstrip("\n"))
@@ -81,21 +80,21 @@ def run(argv: Sequence[str]) -> int:
         )
     if args.action in ("yes", "no"):
         who = _me()
-        one = live.answer(config, root, args.id, who, " ".join(getattr(args, "why", ())))  # fmt: skip
+        one = live.answer(config, root, args.id, who, " ".join(getattr(args, "why", ())))
         if args.action == "yes":
             live.begin(root)
-        print(json.dumps(asdict(one)) if args.json else f"{one.key} {one.new[:9]}: {'it goes out now' if args.action == 'yes' else 'it stays where it is'}.")  # fmt: skip
+        print(json.dumps(asdict(one)) if args.json else f"{one.key} {one.new[:9]}: {'it goes out now' if args.action == 'yes' else 'it stays where it is'}.")
         return 0
     found, lines = live.shown(config, root, time.time())
-    print(json.dumps(found, ensure_ascii=False, indent=1) if args.json else "\n".join(lines))  # fmt: skip
+    print(json.dumps(found, ensure_ascii=False, indent=1) if args.json else "\n".join(lines))
     return 0
 
 
-def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool, lands: bool, unseen: bool, as_json: bool) -> int:  # fmt: skip
+def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool, lands: bool, unseen: bool, as_json: bool) -> int:
     how = live.plan(root)
     if not live.mine(config, how):
         on = how.on or "the machine that keeps the commits of all"
-        print(f"This project goes live from {on}: `harness handed run --on {how.on or 'MACHINE'} -- harness live go`.", file=sys.stderr)  # fmt: skip
+        print(f"This project goes live from {on}: `harness handed run --on {how.on or 'MACHINE'} -- harness live go`.", file=sys.stderr)
         return 3
     by = "by itself" if by_itself else _me()
     stays.load("harness_core", "harness_cli")
@@ -110,13 +109,13 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool,
             return 1 if one and one.state == live.NOT_OUT else 0
         done = live.Go(root, by, by_hand=not by_itself, unseen=unseen).all()
     except live.Unseen as exc:
-        print(f"Nobody can see what is live, so nothing goes out: {exc.said}", file=sys.stderr)  # fmt: skip
+        print(f"Nobody can see what is live, so nothing goes out: {exc.said}", file=sys.stderr)
         return 1
     if as_json:
         print(json.dumps([asdict(one) for one in done], ensure_ascii=False, indent=1))
     for one in () if as_json else done:
-        print(f"{one.key} {one.new[:9]} {one.title}: {one.state}." + (f" {one.why}" if one.why else ""))  # fmt: skip
-        for note in (*one.steps, *one.notes, *(f"The way `{name}`: {said}" for name, said in one.asks.items()), *one.alone):  # fmt: skip
+        print(f"{one.key} {one.new[:9]} {one.title}: {one.state}." + (f" {one.why}" if one.why else ""))
+        for note in (*one.steps, *one.notes, *(f"The way `{name}`: {said}" for name, said in one.asks.items()), *one.alone):
             print(f"  {note}")
     if not done and not as_json:
         print("\n".join(live.shown(config, root, time.time())[1]))

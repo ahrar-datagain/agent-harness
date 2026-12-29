@@ -7,18 +7,17 @@ ABOUT = "Somebody asks what was decided: a note is written, found, replaced and 
 
 shop()
 t3(("first", "The prices", ""))
-# Claude Code makes this folder when it saves its first note about a project.
 notes = HOME / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(SHOP)) / "memory"
 notes.mkdir(parents=True)
 
 
 def add(name: str, about: str, text: str, *more: str) -> None:
-    harness("1-add", "memory", "add", "--type", "project", "--name", name, "--description", about, "--body-file", "-", *more, text=text)  # fmt: skip
+    harness("1-add", "memory", "add", "--type", "project", "--name", name, "--description", about, "--body-file", "-", *more, text=text)
 
 
-add("rounding", "Prices are rounded to two places", "Decided by the owner. Half a cent goes up.\n")  # fmt: skip
+add("rounding", "Prices are rounded to two places", "Decided by the owner. Half a cent goes up.\n")
 add("tax", "Tax comes after the discount", "**Why:** the law wants it so.\n")
-add("rounding-up", "Prices are always rounded up", "The owner changed their mind.\n", "--replaces", "rounding.md")  # fmt: skip
+add("rounding-up", "Prices are always rounded up", "The owner changed their mind.\n", "--replaces", "rounding.md")
 harness("2-find", "memory", "find", "How do we round prices?", "cent two places")
 harness("2-find", "memory", "find", "discount")
 harness("2-find", "memory", "find", "ships")
@@ -43,7 +42,7 @@ talk.write_text(
                 "message": {"role": who, "content": text},
             }
         )
-        + "\n"  # fmt: skip
+        + "\n"
         for n, (who, text) in enumerate(said)
     )
 )
