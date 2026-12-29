@@ -796,12 +796,12 @@ def not_read(piece: Piece, step: Step) -> str:
 def review_subject(unit: str, writer: str) -> str:
     from harness_core import task_names
 
-    if unit.casefold() in ("writer", "reviewer") and writer:
+    if unit.casefold() == "writer" and writer:
         unit = desk.heading(writer)
     ticket = threads.TICKET.match(unit)
     name = unit[ticket.end() :].lstrip(" ·:,-") if ticket else unit
     sentence = task_names.does(writer)
-    if sentence.casefold() == name.casefold():
+    if sentence and task_names.plain(desk.unit_of(sentence)).casefold() == task_names.plain(desk.unit_of(name)).casefold():
         sentence = ""
     if sentence:
         sentence = threads.one_line(sentence[0].upper() + sentence[1:], 72)

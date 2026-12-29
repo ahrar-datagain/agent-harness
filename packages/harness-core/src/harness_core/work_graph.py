@@ -195,7 +195,6 @@ class Look:
         self.its = {who for who in world.projects if self._ours(who)}
         self.lead = self._lead()
         self.lands = min((x["since"] for x in landing.by_itself(state, self.repos).values()), default=float("inf"))
-        self.names = task_names.names(world, self.its)
         self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}
         self.rests = {(machine, id_): (shift, one) for machine, (shift, said) in world.tickets.items() for id_, one in said.get("rests", {}).items()}
@@ -211,6 +210,7 @@ class Look:
         self.asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
         self._collect()
         self.builds = {who for who, _ in self.hands}
+        self.names = task_names.names(world, (who for who in self.its if not self._only_reads(who)))
         self.files = _files(state)
         self.holds = {
             threads.follow(world.moves, who) for (id_, _), by in (self.files.changes if self.files else {}).items() if id_ in self.repos for who in by

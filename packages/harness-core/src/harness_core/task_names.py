@@ -29,10 +29,12 @@ def plain(unit: str) -> str:
 
 def does(title: str) -> str:
     heading, *parts = title.split("·")
-    if heading.strip().casefold() in ("writer", "reviewer") and parts:
+    role = heading.strip().casefold()
+    if role in desk.ROLES and parts:
         heading = desk.heading(title)
+        first = parts[0].strip()
         parts = [part for part in parts if part.strip() != heading]
-        if not heading.isupper():
+        if role in ("writer", "reviewer") and not heading.isupper() and first == heading:
             parts.insert(0, heading)
     if threads.TICKET.fullmatch(desk.unit_of(heading)):
         parts.insert(0, _KEYED.sub("", heading))
@@ -40,7 +42,7 @@ def does(title: str) -> str:
         text = _BRACKET.sub("", _ADDRESS.sub("", part).strip())
         if re.fullmatch(r"round \d+", text):
             break
-        if text and not _MODEL.match(text) and not threads.TICKET.fullmatch(text):
+        if text and not text.isupper() and not _MODEL.match(text) and not re.fullmatch(r"\d+(?:,\s*\d+)*", text):
             return threads.one_line(text)
     return ""
 
