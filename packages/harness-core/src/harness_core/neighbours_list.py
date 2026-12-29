@@ -48,6 +48,7 @@ NEW: Final = (
     "requested threads by provider, separate from running agents in machine activity",
     "verified work, observed releases and token coverage for each project's nightly numbers",
     "individual ordinary helper outcomes with the original run, launch and first observation",
+    "a helper's turn that nobody of its piece began",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -653,6 +654,7 @@ def plain_turns(said: Any, *, outcomes: bool = False) -> list[Row]:
                 began=began,
                 since=since,
                 held=row["held"],
+                other=bool(row.get("other")),
             )
         return {
             **fields,

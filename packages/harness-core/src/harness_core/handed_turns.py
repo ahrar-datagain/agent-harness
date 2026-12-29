@@ -23,7 +23,16 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
-from harness_core import desk, handed, neighbours, readings, t3_runs, threads, who_hears
+from harness_core import (
+    desk,
+    handed,
+    neighbours,
+    readings,
+    t3_runs,
+    threads,
+    who_hears,
+    words,
+)
 from harness_core.errors import HarnessError
 from harness_core.handed import Turn, World
 from harness_core.neighbours import Row, since
@@ -64,7 +73,7 @@ _ERRORS: Final = {
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _MESSAGES: dict.fromkeys(
-        ("thread_id", "role", "updated_at", "payload_json"), "TEXT"
+        ("thread_id", "message_id", "role", "updated_at", "payload_json"), "TEXT"
     )  # fmt: skip
 }
 _INDEXES: Final = {
@@ -207,7 +216,8 @@ def _since(state: Path, now: float) -> float:
 
 # Restrict the ordinal walk to the retention window. A very long run can have begun before it.
 _HISTORY: Final = f"""
-    SELECT r.thread_id, r.run_id, r.requested_at, {threads.started("r")}, r.completed_at, r.status
+    SELECT r.thread_id, r.run_id, r.requested_at, {threads.started("r")}, r.completed_at, r.status,
+           CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.userMessageId') END
       FROM json_each(?1) k CROSS JOIN {_RUNS} r INDEXED BY {_RUN_INDEX}
      WHERE r.thread_id = k.value AND r.ordinal > coalesce((
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUN_INDEX}
@@ -217,7 +227,8 @@ _HISTORY: Final = f"""
 """
 _SENT: Final = f"""
     SELECT m.thread_id, m.updated_at, json_extract(m.payload_json, '$.senderThreadId'),
-           json_extract(m.payload_json, '$.linkedSender.environmentId'), json_extract(m.payload_json, '$.linkedSender.threadId')
+           json_extract(m.payload_json, '$.linkedSender.environmentId'), json_extract(m.payload_json, '$.linkedSender.threadId'),
+           m.message_id, {words.TYPED}
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = k.value AND m.role = 'user' AND m.updated_at >= ?2 AND json_valid(m.payload_json)
      ORDER BY m.thread_id, m.updated_at
@@ -280,6 +291,11 @@ def _evidence(
     return how or end.how, end.ended, end.said if not how or how == end.how else "", ""
 
 
+def _of_its_piece(board: desk.World, me: Address, sender: Address) -> bool:
+    """Whether a message comes from whoever leads this thread or is above that one, or from a helper of its own."""
+    return who_hears.above(board, sender, me) or who_hears.above(board, me, sender)
+
+
 def _outcomes(
     state: Path,
     board: desk.World,
@@ -307,16 +323,20 @@ def _outcomes(
     with t3_runs.table_reader(
         {**_RUN_COLUMNS, **_COLUMNS},
         {**_RUN_INDEXES, **_INDEXES},
-        functions=("json_extract", "json_valid", "coalesce"),
+        functions=("json_extract", "json_valid", "coalesce", "glob"),
     ) as db:
         runs = db.execute(_HISTORY, args).fetchall()
         messages = db.execute(_SENT, args).fetchall()
 
     wrote: dict[str, list[float]] = defaultdict(list)
-    for name, at, local, machine, linked in messages:
+    by: dict[str, Address] = {}
+    for name, at, local, machine, linked, message, typed in messages:
         sender = (machine, linked) if linked else (here, local)
+        if typed:
+            by[message] = desk.NOBODY
         if not all(isinstance(part, str) and part for part in sender):
             continue
+        by[message] = sender
         lead = who_hears.leads(board, (here, name))
         if sender == launch[name] or who_hears.whose(board, sender) == lead:
             wrote[name].append(_time(at))
@@ -338,8 +358,6 @@ def _outcomes(
             for name, run, *values in rows:
                 hooks[name, run].append(_Hook(*values))
 
-    # An older writer can have left a provider hold with no history row. It can disprove a
-    # clean end, but cannot supply words for a specific run.
     known = {(name, hook.ended) for (name, _), items in hooks.items() for hook in items}
     for name in launch:
         if name in latest:
@@ -351,16 +369,14 @@ def _outcomes(
     results: list[Row] = []
     seen: set[str] = set()
     missing = {key for key in hooks if key[1]}
-    active = Counter(row[0] for row in runs if row[-1] == "running")
-    for name, run, request, start, end, status in runs:
+    active = Counter(row[0] for row in runs if row[5] == "running")
+    for name, run, request, start, end, status, message in runs:
         one = recent[name]
         key = name, desk.key(run, request)
         missing.discard(key)
         requested, began, ended = map(_time, (request, start, end))
         running = status == "running"
         if running:
-            # Both hooks independently identified this run. T3 may never
-            # record the end, or may record it after our next exchange.
             if (
                 active[name] != 1
                 or one.state != "running"
@@ -374,7 +390,6 @@ def _outcomes(
         elif status not in ("completed", "failed") or ended and ended < cutoff:
             continue
         if one.began and began > one.began:
-            # The look of this thread was earlier than the query of its runs.
             continue
         if began == one.began:
             seen.add(name)
@@ -410,9 +425,12 @@ def _outcomes(
                 began=began,
                 since=since,
                 held=held,
+                other=at < requested
+                and message in by
+                and by[message] != launch[name]
+                and not _of_its_piece(board, (here, name), by[message]),
             )
         )
-    # A pruned projection can leave only the hook. Say what cannot be proved, without attributing its text.
     gaps = {name for name, _ in missing}
     gaps.update(
         name for name in launch.keys() & rested.keys() if rested[name].state == "new"
@@ -588,6 +606,12 @@ def _same(title: str, brought: str) -> bool:
 def problem(turn: Turn) -> bool:
     """A provider can have reported the hold before there is a run record."""
     return bool(turn.held or turn.how in (ERROR, LIMIT, SIGNED_OUT))
+
+
+def nobodys(turn: Turn) -> bool:
+    """Whether its lead waits for nothing from this turn: another agent or a person began it with a message of their own. That it failed
+    they hear all the same."""
+    return turn.other and not problem(turn)
 
 
 def _current(found: World, turn: Turn) -> bool:
@@ -824,6 +848,8 @@ def candidates(
     """Oldest first within each queue. Skip acknowledged work before paging."""
     since_ = now - handed.OLD_S
     for key, turn in group:
+        if nobodys(turn):
+            continue
         if not (at_step and problem(turn)) and turn.ended <= since_:
             continue
         if not at_step and (turn.ended <= found.since or backfill(found, turn, now)):
@@ -1008,6 +1034,8 @@ def stands(turn: Turn, found: World, now: float) -> str:
             if earlier_receipt(found, turn)
             else " (earlier receipt may predate the failure)"
             if uncertain_failure(found, turn)
+            else " (nobody of its piece began that one)"
+            if nobodys(turn)
             else ""
         )
         return f"{name}: {_how(turn, found)}, {since(now - turn.ended)} ago [{turn.id}]{note}"

@@ -200,6 +200,7 @@ class Turn(NamedTuple):
     began: float = 0
     history: bool = False
     held: str = ""
+    other: bool = False
 
     @property
     def complete(self) -> bool:
@@ -573,6 +574,7 @@ def _turn(machine: str, row: Row, shift: float) -> Turn:
         row["began"] + shift if row.get("began") else 0,
         0 < row["ended"] <= row.get("since", 0),
         row.get("held", ""),
+        row.get("other", False),
     )
 
 
@@ -1919,7 +1921,6 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
     """Whoever is on this machine and may have something back, and after how many seconds there may be more."""
     from harness_core import handed_turns
 
-    # As long as `watch` asks for it. After that it is in the list, and nobody comes back for it any more.
     leads = [found.giver(one) for one in found.out.values() if not one.over and not found.told(one.id) and one.begun + one.longest > now - OLD_S]  # fmt: skip
     waits: list[float] = []
     for job in found.jobs.values():
@@ -1930,13 +1931,12 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
                 since = max(job.when, found.board.last.get(lead, 0))
                 if since + who_hears.HOUR_S > now:
                     waits.append(since + who_hears.HOUR_S - now + 1)
-    # All outcomes of one helper have the same route on each side of
-    # the one-hour wait. Resolve it once per look, again after fresh().
     routes: dict[tuple[Address, Address | None, bool], who_hears.Hears | None] = {}
     eligible: set[Address] = set()
     for turn in found.turns:
         if (
             turn.held
+            or handed_turns.nobodys(turn)
             or handed_turns.backfill(found, turn, now)
             or max(turn.wrote, turn.ended) < now - OLD_S
         ):
@@ -1967,12 +1967,10 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
                 continue
             if mine:
                 eligible.add(to.whom)
-            # Whoever leads it has stopped. If they don't go on, somebody above hears it then.
             if to.how == who_hears.LATER:
                 since = max(turn.ended, found.board.last.get(to.whom, 0))
                 waits.append(max(since + who_hears.HOUR_S - now, 0) + 1)
         elif mine and found.now(turn.who)[0] != found.here:
-            # Its machine may not reach this one. A day after the last message nobody waits like that any more.
             leads.append(to.whom)
             waits.append(AGAIN_S)
     return sorted(eligible | {lead for lead in leads if lead[0] == found.here}), waits

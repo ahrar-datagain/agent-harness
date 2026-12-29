@@ -637,10 +637,7 @@ def everywhere(
     """For the other machines: what is open, and for some days what is over. Who gave these threads their work, when those have
     `left` that are on another machine now, and which have stopped here."""
     said = _own(state, now, history=True)
-    # A newer one-off note can have replaced a report that named the lead before assignments existed.
-    # Only its addresses and time go along with an open or moved writer, never the text.
     active = set(names) | left.keys()
-    # Notices have their own retention. A large change of lead cannot displace hand-ins.
     lines = sorted(
         (row for row in said["lines"] if not row["thread"].startswith(NOTICED + LED)),
         key=lambda row: -row["at"],
@@ -669,8 +666,6 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        # First those of questions, which are six letters. An answer that is missing elsewhere opens its question again. And
-        # with which provider a stopped thread goes on, because its own machine waits for that.
         "marks": dict(
             sorted(
                 said["marks"].items(),
@@ -680,7 +675,6 @@ def everywhere(
                 ),
             )[: 4 * MOST]
         ),
-        # One row per desk or writer/lead pair. A large assignment must not push other desks out.
         "heirs": said["heirs"],
     }
 
