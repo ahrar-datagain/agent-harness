@@ -183,13 +183,34 @@ has no page. The comparison comes from the [hand-in](desk.md), then the [main
 ways](ways.md). Each difference belongs to the smallest hand-in containing the
 commit the verdict names. A writer can explain why a change cannot be shown.
 If a machine is away, run the same command later to pick up its pictures.
+The manual command can publish a page. Only the automatic publisher follows
+later corrections and withdrawals of the pages it sent.
 
 One site holds a project's month. Keep the generated folders under `changes/` in
 the publisher's state directory with that publisher. They hold the previous pages
 and their addresses. A correction to the title leaves the address alone. A second
 send with the same files creates no version. A new send checks the sign-in gate.
 
-For the comparison a picture pair takes precedence. Otherwise the reviewer
-supplies up to four rows about the title, each with a label and the two results.
+Only pictures attached by the writer appear on the page. A pair takes precedence.
+Otherwise the reviewer supplies up to four rows about the title, each with a
+label and the two results.
 In their absence a writer's two texts count only if neither exceeds four lines.
-The rest stays on the ticket. A missing example says so on the page.
+The page distinguishes a long comparison from a missing one. On a live ticket
+the full comparison is under what was done.
+
+Once the desk can carry reviewer rows, the machine writing the tickets checks
+new releases before its regular ticket update. A project needs its own record
+of a successful release. That record gives the date. The ticket writer can
+identify the commit under which a hand-in landed after a squash. The first check
+sets the start time. Earlier releases can still be shown by hand. A release
+never waits for a page. A missing hand-in commit waits for the next check
+without holding up other pages. To replace refused pictures, hand in changed
+words with the new pair. Pictures alone do not start another run.
+
+A page that passed the sign-in check has one address. It goes on the ticket’s
+“Live since” line for that hand-in and in `live.before[].url` beside `says`.
+Without a confirmed address the sentence stays on its own. On a title correction,
+a saved example stays only if it still matches the writer's comparison and the
+reviewer's rows and passes the current privacy check. For 60 days a published
+page follows corrections even after another hand-in or a later refusal by a
+reader. Saying `nothing` for the title takes down the page and its link.
