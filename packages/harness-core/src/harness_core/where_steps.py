@@ -250,11 +250,13 @@ def _given(program: Program, i: int) -> list[tuple[int, str]]:
 
 def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
     """Whoever starts a process of its own doesn't wait for it, so that is a door too. The name by which somebody calls a
-    command goes before one that it asks for itself, and a word that a command itself asks for is no way in of its own."""
+    command goes before one that it asks for itself. Small constant tables of handlers count alongside a command table
+    used by the same code in the same file. The first table supplies the name."""
     doors = _web(program, repo, commit)
     installed = _programs(program, repo, commit)
     rows: list[_Door] = []
-    gives = set[int]()
+    large = set[int]()
+    tables: dict[int, list[_Door]] = {}
     for i, some in program.facts.items():
         name = program.places[i][1]
         given: list[_Door] = []
@@ -281,8 +283,18 @@ def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
             else:
                 doors.append(_Door(kind, label or name, i))
         if len({door.place for door in given}) >= _ROWS or len(given) >= 2 * _ROWS:
-            rows[:0] = given
-            gives.add(i)
+            large.add(i)
+        elif not given or not name.isupper() or any(program.places[d.place][1].isupper() for d in given):  # fmt: skip
+            continue
+        tables[i] = given
+    gives = large.copy()
+    for i, used in program.to.items():
+        if not large.isdisjoint(used):
+            local = {j for j in used if j in tables and program.places[j][0] == program.places[i][0]}  # fmt: skip
+            if local & large:
+                gives.update(local)
+    ordered = sorted(gives, key=lambda i: (program.places[i][0], program.places[i][2]))
+    rows[:0] = [door for i in ordered for door in tables[i]]
     known = {door.place for door in (*doors, *rows)}
     behind = {j for door in (*doors, *rows) for j in _reached(program, door.place, frozenset(), DEEP) if j != door.place}  # fmt: skip
     doors += [door for door in rows if door.place not in behind]
