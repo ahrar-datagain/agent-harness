@@ -420,10 +420,11 @@ def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bo
     return any(bad.key in _MENDS.findall(one.text) for one in since.values()) or any(one.startswith(back) for one in all_)  # fmt: skip
 
 
-def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False) -> Ready:  # fmt: skip
+def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False, tip: str = "") -> Ready:  # fmt: skip
     """The newest version of the main line in which everything may go out. Whoever calls it by hand says yes to what no reader has
-    seen, and to a version that went back once. Nobody says yes to what a reader has refused."""
-    tip = _line(root, how)
+    seen, and to a version that went back once. Nobody says yes to what a reader has refused. Only a part of the line is judged once
+    more by itself: it can lie beside what is live, or have what was refused without its repair."""
+    tip = tip or _line(root, how)
     if not old or not tip or old == tip:
         return Ready()
     if not _commit(root, old):
@@ -446,6 +447,8 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         else:
             good.add(id_)
     commit = _newest(tip, since, good)
+    if commit and commit != tip:
+        commit = ready(config, root, how, old, now, by_hand, commit).commit
     if commit and commit != tip and not _GIVEN.search(how.put):
         waits["`put` doesn't say $COMMIT, so it takes all that is on the main line, and that isn't ready as a whole."] = None  # fmt: skip
         commit = ""
