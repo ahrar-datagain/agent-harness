@@ -182,7 +182,7 @@ def _came(conf: paths.HarnessPaths, id_: str, name: str) -> None:
 
 def _entry(v: Server, old: list[Held]) -> str:
     """Under its name, or with a number behind it if that is somebody else's. The older value goes first. Then each is read
-    again and compared."""
+    again and compared. Another machine can bring its own at the same moment and take the name first. Then it is a clash."""
     ours = {one.about["id"] for one in old}
     all_ = v.all()
     taken = {one.name for one in all_ if not (one.about and one.about["id"] in ours)}
@@ -190,7 +190,6 @@ def _entry(v: Server, old: list[Held]) -> str:
     for one in old:
         now = v.get(name, why=_LOOK)
         if now.version and now.about.get("id") not in ours:
-            # Another machine brings its own at the same moment, and has taken this name since we looked.
             raise Clash
         if now.about.get("id") != one.about["id"]:
             v.put(one._replace(name=name, version=now.version))
@@ -243,7 +242,8 @@ def delete(conf: paths.HarnessPaths) -> tuple[Over, bool]:
 
 def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
     """Nobody can write there while it is looked at once more, and then every table goes in the same moment. So whoever comes with
-    the older hook after that hears that nothing was kept, and never writes into a file that is just being deleted."""
+    the older hook after that hears that nothing was kept, and never writes into a file that is just being deleted. Not as one
+    script, because that would end the transaction first, and the lock with it."""
     with ExitStack() as open_:
         boxes: list[tuple[sqlite3.Connection, Collection[str]]] = []
         for box in (*_BOXES, "here"):
@@ -255,7 +255,6 @@ def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
         if _what_lies(conf) != before:
             return False
         for db, tables in boxes:
-            # Not as one script, because that would end the transaction first, and the lock with it.
             for one in (*(f"DROP TABLE {name}" for name in tables), "COMMIT"):
                 # harness: allow-loop-io the same four files, and a few tables in each
                 db.execute(one)

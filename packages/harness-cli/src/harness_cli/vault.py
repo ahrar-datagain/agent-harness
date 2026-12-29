@@ -339,6 +339,7 @@ def _sign_in(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
 
 
 def _do(args: argparse.Namespace, command: list[str]) -> int:
+    """The store of before is still looked for: a thread from then can run the older hook, and that one knows no server."""
     conf, now = paths.resolve(), time.time()
     if args.do in (None, "list"):
         rows, others, odd = vault.listing(conf)
@@ -348,7 +349,6 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         for name in odd:
             lines.append(f"{one_line(name, 60)} can't be read, so nobody gets it: it was put in, changed or deleted in the server's own page. A person at a terminal can take it out.")  # fmt: skip
         if vault_over.there(conf):
-            # Also after the change: a thread from before can still run the older hook, and that one knows no server.
             lines.append("Something lies in the store of before on this machine. `harness vault come-over` brings it to the server.")  # fmt: skip
         print(json.dumps(rows) if args.json else "\n".join(lines))
     elif args.do == "give":

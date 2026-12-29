@@ -83,13 +83,12 @@ def _named_itself(conf: paths.HarnessPaths) -> str:
 
 def _own_key(conf: paths.HarnessPaths, use: str) -> bytes:
     """A number that this machine has made up once, so that nobody else can tell from a name which folder it stands for. It
-    opens nothing."""
+    opens nothing. Of two who come first at the same moment one is too late, and both read the same."""
     from harness_core import files
 
     path = conf.keys_dir / "vault.key"
     conf.ensure_config_dir(path.parent)
     if not os.path.lexists(path):
-        # Of two who come first at the same moment, one is too late, and both read the same.
         files.atomic_write(path, secrets.token_bytes(32), replace=False)
     return hmac.digest(path.read_bytes(), use.encode(), "sha256")
 
@@ -133,11 +132,11 @@ def _folder(conf: paths.HarnessPaths, ws: Path, repos: Sequence[Path]) -> str:
 
 
 def _repository(conf: paths.HarnessPaths, ws: Path) -> str:
+    """Before its first commit it is only the folder, because whatever comes there next can be something else."""
     from harness_core import vault_origin
 
     first = vault_origin.first(ws)
     name, from_ = vault_origin.of(conf, ws)
-    # Before its first commit it is only the folder: whatever comes there next can be something else.
     known_ = f"{first}@{from_}" if first else ""
     return f"{_plain(name) or _plain(ws.name)}#{known_}~{_place(conf, ws)}"
 
@@ -314,8 +313,8 @@ def lists(conf: paths.HarnessPaths) -> dict[str, tuple[str, ...]]:
 
 
 def settings(conf: paths.HarnessPaths) -> Settings:
+    """`keeper` named the machine with the vault before there was a server. It says nothing any more."""
     said = _said(conf)
-    # Before there was a server, a file could name the machine that kept the vault. That line says nothing any more.
     if unknown := said.keys() - {"keeper", *_LISTS}:
         raise no("settings", key=min(unknown))
     return Settings(**_lists(said))
