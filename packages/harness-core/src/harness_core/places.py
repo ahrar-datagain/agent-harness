@@ -119,7 +119,6 @@ def decide(
     if tool == BULK:
         answer = _direct(config, wish, tool, call, thread, now)
     else:
-        wish = start_provider.for_call(wish, call)
         answer = _decide(config, payload, tool, call, thread, now, deadline, wish)
     notice = wish.warning
     if wish.provider and answer:
@@ -220,6 +219,7 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
             here = migration_view.kept(db, "here")["here"]["id"]
             world = neighbours_list.placement(db)
         own, parent = threads.about(thread)
+        instance = parent.get("instanceId", "")
         projects = {
             (m, p["id"])
             for m, offer in world.offers.items()
@@ -248,7 +248,7 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
 
         def change(one: Row) -> Row:
             nonlocal warning
-            choice = start_provider.for_call(wish, one) if tool == BULK else wish
+            choice = start_provider.for_call(wish, one, instance)
             if not choice.provider or one.get("scratch"):
                 return one
             helper = tool != LAUNCH
@@ -263,7 +263,6 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
                 elif now - world.machines[machine][2] > neighbours_place.FRESH_S:
                     said = {}
                 offers[machine] = said
-            instance = parent.get("instanceId", "")
             target = writer(
                 offers[machine],
                 wish.provider,
@@ -1360,6 +1359,7 @@ def _place(
     call, strategy, route, worktree, parent, here, now, end = order
     rules = places_files.rules(config)
     own, model = threads.about(thread)
+    wish = start_provider.for_call(wish, call, model.get("instanceId", ""))
     wanted = str((strategy if parent else call).get("projectId") or own)
     auto = route == machines.AUTO
     named = bool(route) and not auto

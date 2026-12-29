@@ -106,7 +106,7 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         )
 
 
-def for_call(wish: Preference, call: Row) -> Preference:
+def for_call(wish: Preference, call: Row, inherited: str = "") -> Preference:
     if not wish.provider:
         return wish
     from harness_core import goes_on
@@ -134,7 +134,7 @@ def for_call(wish: Preference, call: Row) -> Preference:
             not match["choice"]
             or match["choice"].lower().removesuffix(" code")
             != goes_on.NAMES[wish.provider].lower()
-            or requested(call, "target" in call).get("providerInstanceId")
+            or requested(call, "target" in call, inherited).get("providerInstanceId")
             == wish.provider
         ):
             return Preference()
