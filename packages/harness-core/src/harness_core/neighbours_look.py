@@ -1226,7 +1226,6 @@ def _say_all(
         more = {**more, "older": last}
     tickets_: Row = more.get("tickets", {})
     if tickets_ and "rests" not in tickets_:
-        # Or each ticket would say for a minute that nobody has stopped anything, and then the other thing again.
         known = before.get(THREADS, (0, {}))[1].get("tickets", {}).get("rests", {})
         tickets_ = more["tickets"] = {**tickets_, "rests": known}
     new: dict[str, Row] = {}
@@ -1236,7 +1235,6 @@ def _say_all(
     for git, repo in repos.items():
         last = before.get(names[git], (0, {}))[1]
         new[names[git]] = work.part(git, repo, last.get("people", {}))
-    # A part that is no more is said to be empty, so that nobody keeps the last one.
     new |= {
         name: {}
         for name in before.keys()
@@ -1244,7 +1242,6 @@ def _say_all(
     }
     with suppress(HarnessError, OSError, ValueError):
         counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]
-        # New once a night, and once an hour if somebody has begun (`numbers.began`). Every other look leaves it at that.
         if counted.get("until") and {**counted, "made": 0} != {**last, "made": 0}:
             new[NUMBERS] = counted
     decided = False
@@ -1253,15 +1250,11 @@ def _say_all(
         last = before.get(TEXTS, (0, {}))[1]
         if said_ := improve.exchange(work.config.state, last, others, now):
             new[TEXTS] = said_
-            # A text that is missed has to be back everywhere at once. What was only counted goes along some time.
             decided = said_["decided"] != last.get("decided")
-    # In a form that nobody takes it stays here alone, and `harness compact packets` says so. All the rest goes out.
     with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
-        # As it stands in the list, or a name with a quote in it would be news each minute.
         pieces = plain(PACKETS, packet.own(work.config.state, now))
         if {**pieces, "made": 0} != {**before.get(PACKETS, (0, {}))[1], "made": 0}:
             new[PACKETS] = pieces
-    # What could not be read stays as it was known last.
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
     tickets: Row = tickets_.get("threads", {})
@@ -1278,6 +1271,7 @@ def _say_all(
         return {
             **{key: getattr(t, key) for key in same},
             **({"no_start": True} if not t.began else {}),
+            **({"asked": t.asked} if t.asked else {}),
             "ticket": tickets.get(t.id, {}).get("ticket") or t.ticket,
             **{"folder": at, "own": bool(t.folder)},
             "repos": sorted({ids[git] for git in in_ if git in ids}),
@@ -1297,21 +1291,17 @@ def _say_all(
         **more,
     }
     changed = say(db, here, {**new, THREADS: said}, now)
-    # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one. That somebody
-    # waits for a person is rare, and as long as it stands nobody gets their address.
     calm = {
         id_: {
             k: v
             for k, v in row.items()
-            if k not in ("state", "last", "began", "no_start")
+            if k not in ("state", "last", "began", "no_start", "asked")
         }
         | {"waits": row["state"] == threads.WAITS}
         for id_, row in rows.items()
     }
-    # That a disk is too full is news. How many GB are left is not. The same goes for what somebody has read.
     full = bool(said.get("full"))
     quiet: Row = {**new[HANDED], "read": [], "made": 0}
-    # That a step is ticked goes along with the next exchange as well.
     named = {id_: one["ticket"] for id_, one in tickets.items()}, tickets_.get("rests")
     from harness_core import listener_cost
 

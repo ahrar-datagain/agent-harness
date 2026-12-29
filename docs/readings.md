@@ -29,8 +29,8 @@ If nobody has room, the line says at what time somebody will.
 
 `stop` and `go-on` also work in a shell without a thread. Then they count for all units of all leads, and only a shell lifts
 what a shell has stopped. By its name a lead can also stop a piece of whoever they lead, or of the whole project if they lead that, and
-only they lift it. A piece that was dropped by its name stays dropped until its name is said again: `stop` and `go-on` for all units
-leave it alone. Another machine hears it with the next exchange, usually within a minute.
+only they lift it. That goes for the piece of a closed thread too. A piece that was dropped by its name stays dropped until its name
+is said again: `stop` and `go-on` for all units leave it alone. Another machine hears it with the next exchange, usually within a minute.
 
 ## As a writer
 

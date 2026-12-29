@@ -332,10 +332,11 @@ def above(world: World, lead: Address, writer: Address) -> bool:
 
 
 def over(world: World, lead: Address, who: Address) -> bool:
-    """Whether this one decides about the pieces of `who`: as a lead above them, or because they lead the whole project."""
+    """Whether this one decides about the pieces of `who`: as a lead above them, or because they lead the whole project. Of a closed thread
+    that no list knows any more its hand-ins say which project that is. They never say who hears of something."""
     if above(world, lead, who):
         return True
-    repos = world.repos.get(_now(world, who))
+    repos = _place(world, who)[1] or world.handed_in.get(_now(world, who), ())
     return bool(repos) and whose(world, belongs(world, repos)) == whose(world, lead)
 
 
@@ -802,7 +803,6 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
         world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
         world.fresh = False
         return False
-    # Read the queue before replacing any of the old picture. A failed read must leave no permission to wake.
     try:
         held = {(here, id_) for id_ in waiting.held()}
     except OSError, sqlite3.Error, HarnessError:
@@ -815,7 +815,6 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
     open_ = {one.id for one in look.threads}
     gone = {(here, old): to for old, (to, _) in look.moved.items()}
     moves = world.moves | gone
-    # The first look after a move may already find the destination at rest, even after a round trip.
     targets = (threads.follow(moves, (here, name)) for name in known.union(also))
     try:
         rested = threads.put_to_rest({name for machine, name in targets if machine == here} - open_, since)  # fmt: skip
@@ -829,6 +828,7 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
         world.projects,
         world.last,
         world.began,
+        world.asked,
         world.titles,
         world.rested,
     ):
@@ -837,7 +837,6 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
     world.done = {who for who in world.done if who[0] != here}
     world.queue_held = {who for who in world.queue_held if who[0] != here} | held
     world.moving = {who for who in world.moving if who[0] != here}
-    # A thread can start in a known checkout before its own row is published.
     by_root = {
         one.folder or one.root: repos
         for one in look.threads
@@ -856,6 +855,8 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
                 world.repos.get(who) or world.origins.get(who, ("", ()))[1],
             )
         world.began[who], world.titles[who] = one.began, (one.title, one.last)
+        if one.asked:
+            world.asked[who] = one.asked
         if one.moving:
             world.moving.add(who)
         if one.finished:
@@ -863,7 +864,6 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
         else:
             world.last[who] = one.last
     world.moves = moves
-    # Whoever has taken over still leads.
     world.moved = {**gone, **world.moved}
     world.left |= {(here, old): when for old, when in look.left.items()}
     world.machines[here], world.listed[here] = "", now

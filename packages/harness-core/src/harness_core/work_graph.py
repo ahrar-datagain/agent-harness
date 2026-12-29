@@ -317,14 +317,11 @@ class Look:
         world = self.world
         title, seen = world.titles.get(address, ("", 0.0))
         state, last = self.how(address), max(world.last.get(address, 0.0), seen)  # fmt: skip
-        # A desk question belongs to its piece. A newer turn can already be working on another one.
-        requested = (
-            (world.began.get(address) or last) if state in threads.REQUESTED else 0
-        )
+        since = world.asked.get(address) or world.began.get(address) or last
+        requested = since if state in threads.REQUESTED else 0
         hangs = state == "failed" or state in threads.BY_HAND
         how = HANGS if hangs else ALIVE if state == threads.RUNNING else QUIET
         if not last:
-            # It is closed. What it said last is all that is known of it.
             last = max((line.when for (one, _), line in self.lines.items() if one == address), default=0.0)  # fmt: skip
         return Who(
             address,

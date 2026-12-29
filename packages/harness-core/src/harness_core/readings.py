@@ -300,6 +300,14 @@ class Known:
             held += [one for one in [named if named.stops else words[-1]] if one.stops]
         return next((one for one in held if one.unit), held[0] if held else None)
 
+    def dropped_by(self, mine: Address) -> list[str]:
+        """What this one has dropped by its name and not taken back. All shells are one."""
+        said: dict[str, bool] = {}
+        for one in sorted(self.stops, key=lambda one: one.when):
+            if one.unit and (self.world.now(one.who) == mine if mine[1] else not one.who[1]):  # fmt: skip
+                said[one.unit] = one.stops
+        return sorted(unit for unit, stops in said.items() if stops)
+
     def renewed(self, lead: Address, unit: str, plans: bool = True) -> float:
         """Since when the rounds of a unit count: somebody has let it go on, or has named another reader for it."""
         words = [one for some in self._words(lead, unit) for one in some]
