@@ -109,6 +109,9 @@ def may_begin_a_list() -> None:
     raise HarnessError("history_secrets_fit")
 
 
+# --- a run ---------------------------------------------------------------------------------------------------------
+
+
 def write(
     homes: Homes,
     *,
@@ -274,6 +277,8 @@ class _Run:
         if self.stop():
             raise _Stopped
 
+    # --- secrets --------------------------------------------------------------------------------------------------------
+
     def redact(self, text: str) -> str:
         """``text`` without secrets. A new one is on the list, on the disk, before this returns."""
         done = Redactor(self.known)(text)
@@ -330,6 +335,8 @@ class _Run:
         self.known.save()
         self.state.secrets = self.known.which(0)
         self._save()
+
+    # --- what has to be read ------------------------------------------------------------------------------------------
 
     def _changed(self, homes: Homes) -> list[_Job]:
         """Every source that is not as it was read, or that lacks a file. What was forgotten is removed here, with everything
@@ -430,6 +437,8 @@ class _Run:
                 fork = state.forks.get(fork)
             yield job, session.said(job.source, self.days.zone, job.threads)
 
+    # --- writing --------------------------------------------------------------------------------------------------------
+
     def _write(self, job: _Job, raw: Said) -> None:
         state, key, said = self.state, job.key, self._clean(raw)
         if job.above | job.forked and said.entries:
@@ -516,6 +525,8 @@ def _drop(state: State, key: str) -> None:
     state.alone = [other for other in state.alone if other != key]
     state.damaged = [name for name in state.damaged if Path(name).stem[11:] != key]
 
+
+# --- forgetting ----------------------------------------------------------------------------------------------------
 
 # The app copies a thread as a link: its scheme, the environment, then the thread.
 _LINK: Final = re.compile("t3-thread:" + r"//v2/[^/]+/")

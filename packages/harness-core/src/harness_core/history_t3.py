@@ -246,6 +246,9 @@ def _parts[T](whole: Sequence[T], size: int) -> Iterator[Sequence[T]]:
     return (whole[n : n + size] for n in range(0, len(whole), size))
 
 
+# --- what has changed ----------------------------------------------------------------------------------------------
+
+
 def revisions(tids: Iterable[str] | None = None) -> dict[str, list[Any]]:
     """The revision of every thread that is not deleted, or of those in ``tids``. A project's title is in no thread's
     log, so it belongs to it."""
@@ -294,6 +297,8 @@ def batches(tids: Iterable[str]) -> Iterator[list[str]]:
     if group:
         yield group
 
+
+# --- reading threads -----------------------------------------------------------------------------------------------
 
 _OUTCOMES: Final = {
     "accept": "Approved",

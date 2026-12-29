@@ -162,6 +162,9 @@ def label(doc: Doc) -> str:
     return f'"{cut}{"…" if len(words) > len(cut) else ""}"' if cut else NAMELESS
 
 
+# --- words from other programs -----------------------------------------------------------------------------------------
+
+
 def key_of(name: str) -> str:
     return hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()[:12]
 

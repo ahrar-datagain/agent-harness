@@ -161,6 +161,8 @@ def _places(low: str, *words: str) -> Iterator[int]:
             at = low.find(word, at + 1)
 
 
+# --- private keys ------------------------------------------------------------------------------------------------------
+
 _KEY: Final = "private key"
 _PART: Final = "possible key"
 _EDGE: Final = re.compile(
@@ -271,6 +273,8 @@ def _parts(text: str, first: int, close: int) -> Iterator[Found]:
         if len(chunk[0]) >= 40 and _KEY_START.match(chunk[0]):
             yield Found(chunk.start(), chunk.end(), _PART, True)
 
+
+# --- passwords in a sentence -------------------------------------------------------------------------------------------
 
 _PASSWORD: Final = (
     r"(?:pass(?:word|wort|wd|phrase|code)|pwd|kennwort|contrase[nñ]a|mot de passe)"
@@ -506,6 +510,8 @@ def _before(text: str, low: str) -> Iterator[Found]:
                 yield Found(m.start("v"), m.start("v") + len(value), kind, True)
 
 
+# --- a secret in a command or an address -------------------------------------------------------------------------------
+
 _LINE: Final = r"[^\n]{0,200}?[ \t]"
 _FLAGS: Final = {
     word: re.compile(rf"(?i){shape}[\"']?(?P<v>[^\s\"']{{4}})")
@@ -576,6 +582,8 @@ def _addresses(text: str, low: str) -> Iterator[Found]:
         yield Found(start, m.end(), "dsn secret", True)
 
 
+# --- a value below its name --------------------------------------------------------------------------------------------
+
 _BELOW: Final = r"(?:[\\\"'`*_“”‘’)\] \t]{0,20}\r?\n[ \t]{0,40}(?:\r?\n[ \t]{0,40})?(?:[>+*-][ \t]{1,8})?(?:```\w{0,20}[ \t]{0,8}\r?\n[ \t]{0,40})?)?"
 """From a name and its sign to a value on the next line: over an empty line, into a list, a quotation or a block."""
 
@@ -590,6 +598,8 @@ def _alone(text: str, start: int, end: int = 0) -> bool:
 
 _TAIL: Final = re.compile(r"[\\\"'`*_“”‘’)\],;. \t\r]{0,20}(?:\n|\Z)")
 
+
+# --- codes -------------------------------------------------------------------------------------------------------------
 
 _GROUPS: Final = r"(?:\d{3}[ -]\d{3}(?: \d{3})?|\d{4} \d{4}|\d\d(?: \d\d){2,3})(?! ?\d)"
 """A code as it is written to be read aloud. Only a sign or "is" makes one of it: "code 200 404" is something else."""
@@ -629,6 +639,8 @@ def _codes(text: str, low: str) -> Iterator[Found]:
         ):
             yield Found(*m.span("v"), "code", True)
 
+
+# --- a credential named beside its value -------------------------------------------------------------------------------
 
 # The names of credentials, each beside the letters to look for. Some count only where a word begins.
 _ALONE: Final = "(?<![A-Za-z0-9])"
@@ -798,6 +810,8 @@ def _labels(text: str, low: str) -> Iterator[Found]:
             yield Found(start, end, "code" if code else "possible secret", True)
 
 
+# --- tables ------------------------------------------------------------------------------------------------------------
+
 _NAME: Final = re.compile(
     r"(?i)(?:secrets?|tokens?|passw\w{0,20}+|passphrases?|credentials?|api[_-]?keys?|private[_-]?keys?"
     r"|kennwort|contrase[nñ]a|mot de passe|(?P<key>(?<!\w)keys?)|(?P<pin>(?<!\w)(?:pin|otp)))\b"
@@ -902,6 +916,8 @@ SHAPES: Final[Mapping[str, Callable[[str, str], Iterator[Found]]]] = {
 }
 """What `find` looks for beside private keys and the shared leak rules. Each gets the text and the text in small letters."""
 
+
+# --- what a reader may look for elsewhere ------------------------------------------------------------------------------
 
 _BEHIND: Final = (
     rf"{_QUOTE}[ \t]{{0,3}}(?::=|:|(?<![=!<>~])=(?![=>~])|(?i:\b(?:is|was|hai|ist|es|est)\b)[ \t]?[:=]?)"

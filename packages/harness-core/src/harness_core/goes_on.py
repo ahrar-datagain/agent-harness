@@ -383,6 +383,8 @@ def _seconds(said: object) -> float:
     return 0.0
 
 
+# ---- Who stays with its own provider ------------------------------------------------------------------------------------
+
 _READS: Final = re.compile(
     r"""^\W*(?:(?:outside|second|final|last|fresh|independent|cross-provider)\s+)*
         (?:review(?:er|s)?|readers?|reading|evaluation)\b(?!['’]s)
@@ -530,6 +532,8 @@ def _way(said_: object, instance: str) -> Way:
 def _effort(way: Way) -> str:
     return next((x.partition("=")[2] for x in way.options if x.partition("=")[0] in EFFORTS), "")  # fmt: skip
 
+
+# ---- What the next provider would get -----------------------------------------------------------------------------------
 
 _BUDGET: Final = 72_000
 """T3 hands on 64,000 bytes at most. A little more is looked at, because its own count can't be repeated to the byte."""
@@ -698,6 +702,9 @@ def typed(names: Collection[str]) -> dict[str, float]:
     return {thread: _seconds(at) for thread, at, typed_, _ in reversed(rows) if typed_}
 
 
+# ---- Who has room -------------------------------------------------------------------------------------------------------
+
+
 @dataclass
 class Room:
     """What T3 on this machine knows of each provider now. While nobody uses it, it reads what is used only if somebody asks for
@@ -753,6 +760,9 @@ def filtered(names: Collection[str]) -> set[str]:
     """The providers whose own filter has stopped one of these threads of this machine."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         return {str(by) for (by,) in db.execute(_FILTERED, (json.dumps([*names]),))}
+
+
+# ---- What to do ---------------------------------------------------------------------------------------------------------
 
 
 def step(
@@ -1293,6 +1303,9 @@ def _order(stop: Stop) -> str:
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         row = db.execute(_ORDER, (stop.run,)).fetchone()
     return str(row[0] or "") if row else ""
+
+
+# ---- What whoever waits for it reads ------------------------------------------------------------------------------------
 
 
 class Said(NamedTuple):
