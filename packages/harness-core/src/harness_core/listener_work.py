@@ -508,12 +508,12 @@ def _dear(ask: Ask) -> str:
     rows = [*listener_cost.cost(ask.state).items()][-2:-1]
     told = listener_cost.folder(ask.state) / "told"
     ms, waited, steps = listener_cost.per_step([row for _, row in rows])
-    if steps < FEW:
-        return ""
     share = ms * steps / 3_600_000 / (os.cpu_count() or 1)
-    if share <= DEAR_SHARE and waited <= DEAR_WAIT_MS:
+    if steps > 0 and share <= DEAR_SHARE and waited <= DEAR_WAIT_MS:
         if told.exists():
             who_hears.matter(ask.state, "listener", "OUR CHECKS", "")
+        return ""
+    if steps < FEW:
         return ""
     with suppress(FileNotFoundError):
         if time.time() - told.stat().st_mtime < 86_400:
