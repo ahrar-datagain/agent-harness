@@ -41,7 +41,11 @@ _ITS_OWN: Final = frozenset(
     "GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_CONFIG_DIR GH_HOST GH_REPO".split()
 )
 """A thread's own sign-in, which nobody reads here. Without these the checkout decides again."""
-_CALM: Final = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+_CALM: Final = {
+    "GH_PROMPT_DISABLED": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GH_NO_UPDATE_NOTIFIER": "1",
+}
 _OPEN: Final = """query($after: String) { viewer { login
   pullRequests(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
     totalCount pageInfo { hasNextPage endCursor }
@@ -61,8 +65,9 @@ _REMOTE: Final = re.compile(
     re.IGNORECASE,
 )
 """A repository's name in a remote. The host can have an alias. A company's GitHub is another one."""
-GREEN: Final = frozenset(("SUCCESS", "NEUTRAL", "SKIPPED"))
-RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
+_GREEN: Final = frozenset(("SUCCESS", "NEUTRAL", "SKIPPED"))
+_AT_WORK: Final = frozenset(("", "PENDING", "EXPECTED"))
+_RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
 _HOLD: Final = re.compile(r"\bon[ -]hold until\b[\s:*_`]*(\S*)", re.IGNORECASE)
 _LABELS: Final = frozenset(("on hold", "on-hold"))
 _WRITES: Final = frozenset(("ADMIN", "MAINTAIN", "WRITE"))
@@ -85,26 +90,39 @@ def _surroundings() -> dict[str, str]:
     return env | _CALM | {"PATH": f"{Path.home() / '.local/bin'}:{env.get('PATH', '')}"}
 
 
-def into(at: Path, branch: str) -> dict[str, Row] | None:
-    """Our open pull requests into this branch by their last commit, or None if GitHub doesn't answer."""
-    with suppress(OSError, subprocess.SubprocessError, ValueError):
-        ask = ["gh", "pr", "list", "--author", "@me", "--base", branch, "--json", "number,headRefOid,mergeable,statusCheckRollup"]  # fmt: skip
-        done = subprocess.run(ask, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, timeout=ANSWER_S)  # fmt: skip
-        return {one["headRefOid"]: one for one in json.loads(done.stdout)}
+def _says(at: Path, *words: str) -> str | None:
+    """What a program answers there, or None if it fails or takes too long. Why that was is shown to nobody: it can name an account."""
+    with suppress(OSError, subprocess.SubprocessError):
+        done = subprocess.run(words, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ALL_S)  # fmt: skip
+        return None if done.returncode else done.stdout
     return None
 
 
-def squash(at: Path, number: int, tip: str) -> bool:
-    """Merge one as a single commit, if this is still its last. False if GitHub doesn't, or doesn't say so in time."""
-    with suppress(OSError, subprocess.SubprocessError):
-        ask = ["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", tip]
-        return not subprocess.run(ask, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, timeout=ALL_S).returncode  # fmt: skip
-    return False
+def fetched(at: Path, branch: str) -> bool:
+    """Bring the newest of a branch from GitHub."""
+    return _says(at, "git", "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}") is not None  # fmt: skip
 
 
-def checks(pull: Row) -> dict[str, str]:
-    """What each check of `into` has said. One that is at work has said nothing yet."""
-    return {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}  # fmt: skip
+def into(at: Path, branch: str) -> dict[str, Row] | None:
+    """Our last pull requests into this branch by the commit they end with, or None if GitHub doesn't answer."""
+    said = _says(at, "gh", "pr", "list", "--state", "all", "--author", "@me", "--base", branch, "--json", "number,state,headRefOid,mergeable,statusCheckRollup")  # fmt: skip
+    return None if said is None else {one["headRefOid"]: one for one in reversed(json.loads(said))}  # fmt: skip
+
+
+def checks(at: Path, pull: Row) -> tuple[list[str], bool]:
+    """Which checks don't say yes, and whether all have spoken. The jobs of GitHub Actions can begin some seconds after another check is
+    done, and before that only their suite is there. Other programs can have one that never begins."""
+    said = {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}  # fmt: skip
+    red = [name for name, its in said.items() if its not in (*_GREEN, *_AT_WORK)]
+    if red or not said or not _GREEN.issuperset(said.values()):
+        return red, False
+    ask = '[.check_suites[] | select(.app.slug == "github-actions") | .status == "completed"] | all'
+    return [], (_says(at, "gh", "api", f"repos/{{owner}}/{{repo}}/commits/{pull['headRefOid']}/check-suites", "--jq", ask) or "").strip() == "true"  # fmt: skip
+
+
+def squash(at: Path, pull: Row) -> bool:
+    """Merge it as a single commit, if it still ends with the same one. False if GitHub doesn't, or doesn't say so in time."""
+    return _says(at, "gh", "pr", "merge", str(pull["number"]), "--squash", "--match-head-commit", pull["headRefOid"]) is not None  # fmt: skip
 
 
 def _gh(at: Path, query: str, *more: str) -> Row:
@@ -249,7 +267,7 @@ def _red(node: Row) -> bool:
     """Whether a check has failed. One that a maintainer has to release first has not, and none that was skipped. GitHub
     calls all of them together failed for one that was only called off, so each is looked at for itself."""
     checks = _nodes(node["statusCheckRollup"] or {}, "contexts")
-    return any((one.get("conclusion") or one.get("state")) in RED for one in checks)
+    return any((one.get("conclusion") or one.get("state")) in _RED for one in checks)
 
 
 def judge(node: Row, login: str, rule: Row, now: float) -> tuple[Row | None, bool]:

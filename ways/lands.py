@@ -91,9 +91,11 @@ note("3-live", f"Live now: {', '.join(there) or 'nothing new'}. Files there: {',
 gh = HOME / ".local/bin/gh"
 gh.parent.mkdir(parents=True, exist_ok=True)
 gh.write_text(f"""#!/bin/sh
-case "$2" in
-list) echo '[{{"number": 7, "headRefOid": "{tips["one"]}", "mergeable": "MERGEABLE", "statusCheckRollup": [{{"name": "test", "conclusion": "SUCCESS"}}]}}]' ;;
-merge) git push -q origin "$(git commit-tree "$6^{{tree}}" -p origin/main -m 'Piece one (#7)'):refs/heads/main" ;;
+state=OPEN; [ -f "$HOME/merged" ] && state=MERGED
+case "$1 $2" in
+"pr list") echo '[{{"number": 7, "state": "'$state'", "headRefOid": "{tips["one"]}", "mergeable": "MERGEABLE", "statusCheckRollup": [{{"name": "test", "conclusion": "SUCCESS"}}]}}]' ;;
+"pr merge") git push -q origin "$(git commit-tree "$6^{{tree}}" -p origin/main -m 'Piece one (#7)'):refs/heads/main"; touch "$HOME/merged" ;;
+"api "*) echo true ;;
 esac
 """)
 gh.chmod(0o755)

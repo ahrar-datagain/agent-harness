@@ -24,7 +24,6 @@ from harness_core import (
     neighbours,
     parity,
     paths,
-    places,
     pulls_ask,
     readings,
     threads,
@@ -40,7 +39,7 @@ type Row = dict[str, Any]
 _KEPT, _LOOKED, _LOCK = "landing.json", "landing-looked.json", "landing.lock"
 _TRIES: Final = 5
 """So often it judges anew if somebody says something in the very moment in which the line is to move."""
-_PAUSE_S: Final = 30
+_PAUSE_S, _MERGED = 30, 200
 _RED, _CLASH, _ALONG = "red", "clash", "along"
 _ANEW: Final = "commit, and hand it in once more"
 _DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}"}  # fmt: skip
@@ -353,8 +352,10 @@ class Pulls(Lands):
 
     def one(self) -> bool:
         """Checks take ten minutes. While some are at work it looks again every half minute, also at what got its yes meanwhile."""
-        places.fetch(self.root, self.branch)
         self.at_work = False
+        if not pulls_ask.fetched(self.root, self.branch):
+            self.keeps(waits=["GitHub doesn't answer."])
+            return False
         if super().one():
             return True
         if self.at_work:
@@ -363,28 +364,28 @@ class Pulls(Lands):
 
     def handed(self, its: Said, line: str) -> list[Piece]:
         """Squashed, it lies there as another commit."""
-        found = super().handed(its, line)
-        there = desk.lies_on(self.root, {x.tip for x in found}, line, time.time())
-        return [x for x in found if x.tip not in there]
+        return [x for x in super().handed(its, line) if x.tip not in self.kept.get("merged", [])]  # fmt: skip
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:  # fmt: skip
         """The first that can be merged, and what the others wait for."""
         found = pulls_ask.into(self.root, self.branch) if pieces else {}
         self.pulls, later = found or {}, list[Piece]()
-        for one in pieces:
+        merged = [x.tip for x in pieces if self.pulls.get(x.tip, {}).get("state") == "MERGED"]  # fmt: skip
+        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:])
+        for one in (x for x in pieces if x.tip not in merged):
             pull = self.pulls.get(one.tip)
-            said_ = pulls_ask.checks(pull) if pull else {}
             why, kind = "its checks at GitHub are at work", ""
-            if not pull:
+            if not pull or pull["state"] != "OPEN":
                 why = "GitHub doesn't answer" if found is None else "no open pull request of ours ends with it"  # fmt: skip
             elif pull["mergeable"] == "CONFLICTING":
                 why, kind = "its pull request clashes with today's main line", _CLASH
-            elif red := [name for name, its in said_.items() if its in pulls_ask.RED]:
-                why, kind = f"red at GitHub: {_some(red)}", _RED
-            elif said_ and pulls_ask.GREEN.issuperset(said_.values()):
-                return one.tip, [one], later
             else:
-                self.at_work = True
+                red, done = pulls_ask.checks(self.root, pull)
+                if done:
+                    return one.tip, [one], later
+                if red:
+                    why, kind = f"red at GitHub: {_some(red)}", _RED
+                self.at_work |= not red
             later.append(one._replace(why=why, kind=kind))
         return line, [], later
 
@@ -398,7 +399,7 @@ class Pulls(Lands):
         its = said(self.state, now)
         if not any(not x.why for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip == new])):  # fmt: skip
             return True, ""
-        done = pulls_ask.squash(self.root, self.pulls[new]["number"], new)
+        done = pulls_ask.squash(self.root, self.pulls[new])
         return done, "" if done else "GitHub doesn't merge its pull request"
 
 
