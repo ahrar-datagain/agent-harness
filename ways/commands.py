@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from unittest.mock import patch
 
-from invented import HOME, SHOP, git, harness, shop, t3
+from invented import HOME, ROOT, SHOP, git, harness, shop, t3
 
 from harness_core import own_changes
 
@@ -19,7 +19,7 @@ STEPS = {
     "map": ("where the prices", "where --parts", "where --ways", "where --show src/prices.py:price", "reach HEAD~1..HEAD", "ui routes src/prices.py"),  # fmt: skip
     "desk": ("desk", "desk open", "handed", "older", "readings --days 1", "tickets", "numbers", "bench label"),  # fmt: skip
     "machine": ("machines", "disk", "move", "gc", "copies status", "history status", "compact status", "listener texts", "live"),  # fmt: skip
-    "people": ("rules", "roster", "vault list", "creds list", "memory status", "skills inventory", "ways", "ways last", "hooks loss status", "doctor"),  # fmt: skip
+    "people": ("rules", "roster", "vault list", "creds list", "memory status", "ways", "ways last", "hooks loss status", "doctor"),  # fmt: skip
 }  # fmt: skip
 """Each of these is one person's hour. They don't need one another."""
 
@@ -34,6 +34,15 @@ def prices() -> list[int]:
 """
 
 shop()
+harness(
+    "people",
+    "skills",
+    "install",
+    "--dry-run",
+    "--home",
+    f"claude={HOME}/.claude/skills",
+    at=ROOT,
+)
 t3(("lead", "Lead", ""), ("first", "Prices", "lead"))
 (SHOP / "src/app.py").write_text(PAGE)
 (SHOP / "src/swallows.py").write_text("try:\n    import prices\nexcept Exception:\n    pass\n")  # fmt: skip

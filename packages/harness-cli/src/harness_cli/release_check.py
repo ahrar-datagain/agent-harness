@@ -487,9 +487,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
             f"Run harness skills validate in the export and correct {exc.code}."
         )
     if release is not None:
-        report["retry"] = (
-            "Check that the export's skills can be published with harness skills bundle."
-        )
+        report["retry"] = "Check that the release can carry the exported skills."
         try:
             report["skills_bundle"] = carry_skills(tree, work, candidate, release)
         except HarnessError as exc:

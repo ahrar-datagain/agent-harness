@@ -91,7 +91,6 @@ class Links:
                 self.store,
                 self.homes,
                 repair=repair,
-                display=self.scanner.display,
             )
             if report.found.manifest is None:
                 raise HarnessError(report.found.reason or "skill_source_invalid")
@@ -1306,7 +1305,7 @@ def inspect(
                 "skills.kept",
                 "unknown",
                 "What is kept was not looked at, because the list of private names cannot be read.",
-                "Run harness skills inventory --kept. It says what is wrong with that list.",
+                "Check the entries and permissions of the private list, then run harness doctor again.",
             )
         )
     else:
@@ -1358,10 +1357,7 @@ def onboard(
     except (OSError, HarnessError) as failure:
         code = failure.code if isinstance(failure, HarnessError) else ""
         what, step = {
-            "state_lock_busy": (
-                "Another skills move or repair is running.",
-                "Wait for it to finish and run harness doctor --fix again.",
-            ),
+            "state_lock_busy": authoring.said("state_lock_busy"),
             "skill_bundle_writable": authoring.said("skill_bundle_writable"),
         }.get(
             code,

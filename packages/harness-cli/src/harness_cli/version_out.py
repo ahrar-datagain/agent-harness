@@ -145,22 +145,20 @@ def _env(home: Path | None = None) -> dict[str, str]:
 
 def pack(tree: Path, work: Path, commit: str, wheels: Sequence[Path]) -> bytes:
     """What goes to each machine: our wheels, what they need from others by the lock and its checksums, and the skills."""
-    out, home = work / "out", work / "home-of-skills"
+    out = work / "out"
     (out / "wheels").mkdir(parents=True)
-    home.mkdir(mode=0o700)
     for one in wheels:
         shutil.copy(one, out / "wheels")
     _does(["uv", "--no-config", "export", "-q", "--frozen", "--all-packages", "--no-dev", "--no-emit-workspace", "--format", "requirements-txt", "-o", str(out / "needs.txt")], tree, _env())  # fmt: skip
     pin = hashlib.sha256((tree / "skills/manifest.json").read_bytes()).hexdigest()
-    _does([sys.executable, "-m", "harness_cli", "skills", "bundle", "--release-root", str(tree), "--revision", commit, "--pin", pin], tree, _env(home))  # fmt: skip
-    data = version_there.data(home)
+    release_check.carry_skills(tree, out, commit, pin)
     (out / "package.json").write_text(json.dumps({"commit": commit, "pin": pin}))
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w:gz") as tar:
         for name in ("package.json", "needs.txt", "wheels"):
             tar.add(out / name, name)
-        tar.add(data / "skill-revisions" / f"{commit}.json", f"skill-revisions/{commit}.json")  # fmt: skip
-        tar.add(data / "skill-releases" / pin, f"skill-releases/{pin}")
+        tar.add(out / "skill-revisions" / f"{commit}.json", f"skill-revisions/{commit}.json")  # fmt: skip
+        tar.add(out / "skill-releases" / pin, f"skill-releases/{pin}")
     return packed.getvalue()
 
 
