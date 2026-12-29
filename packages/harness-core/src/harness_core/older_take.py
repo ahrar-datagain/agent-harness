@@ -110,14 +110,15 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
 def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:  # fmt: skip
     """The words of these texts, each fault with its place in Git, and what can't be taken. That is only said of who has written it, and not
     of who orders a report or passes it on. What is due the same day was seen in the piece itself, and the rest in the version from which
-    that began. Lines to take out are in the commit that was read, so they count only from a reader of the harness: of others nobody knows it."""
+    that began. Which one, says the verdict: its reader may have the next version already. Lines to take out are in the commit that was read,
+    so they count only from a reader of the harness: of others nobody knows it."""
     if not texts:
         return [], []
     repos = older.repositories(state)
-    readers: dict[threads.Address, readings.Reading] = {}
+    readers = defaultdict[threads.Address, list[readings.Reading]](list)
     known = readings.known(state, world, now).readings
     for one in sorted(known, key=lambda one: one.at):
-        readers[world.now(one.reader)] = one
+        readers[world.now(one.reader)].append(one)
     asked = {one.id for one in known}
     roots: dict[str, dict[str, Path]] = {}
     rows: list[tuple[Word, Finding, list[str]]] = []
@@ -132,7 +133,8 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
             row = threads.one_line(said.text.split("\n")[lines[0] - 1], 90)
             shown = f": “{row}”" if older_read.safe(row) else ""
             wrong.append((said, f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`."))  # fmt: skip
-        reading = readers.get(reader)
+        its, ids = readers.get(reader, []), _VERDICT.findall(said.text)
+        reading = next((one for one in its if one.id in ids), its[-1] if its else None)
         faults = [one for one in report.faults if reading or not one.out]
         if not faults:
             continue
@@ -169,7 +171,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                 group=head.name,
                 cause=head.cause,
                 ticket=head.ticket,
-                told=any(id_ in asked for id_ in _VERDICT.findall(said.text)),
+                told=any(id_ in asked for id_ in ids),
             )  # fmt: skip
             rows.append((word, one, [work.repo] if work and work.repo in repos else options))  # fmt: skip
     return _placed(rows, repos), wrong
