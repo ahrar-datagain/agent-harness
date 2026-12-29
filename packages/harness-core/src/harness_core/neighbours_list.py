@@ -445,13 +445,9 @@ def _desk(said: Any) -> Row:
         }
 
     def ask(row: Row) -> Row:
-        from harness_core.desk import KINDS
-
-        if row["kind"] not in KINDS:
-            raise ValueError("no such kind")
         return {
             **{"id": _id(row["id"]), "thread": _id(row["thread"])},
-            **{"lead": _addresses(row["lead"]), "kind": str(row["kind"])},
+            **{"lead": _addresses(row["lead"]), "kind": _texts(20)(row["kind"])},
             **route(row),
             "unit": _texts(160)(row["unit"]),
             **{key: _texts(400)(row[key]) for key in ("text", "meanwhile")},
