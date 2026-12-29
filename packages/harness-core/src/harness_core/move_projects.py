@@ -83,13 +83,14 @@ def _packed(project: Path, goes: Iterable[Path]) -> Generator[bytes]:
     pipe = _Pipe()
 
     def fill() -> None:
+        """What is gone since we looked is passed over. The comparison says whether it matters."""
         try:
             with tarfile.open(fileobj=cast(Any, pipe), mode="w|") as tar:
                 for path in goes:
                     try:
                         tar.add(path, str(path.relative_to(project)), recursive=False)
                     except FileNotFoundError:
-                        continue  # Gone since we looked. The comparison says whether it matters.
+                        continue
         finally:
             pipe.blocks.put(b"")
 
@@ -101,7 +102,8 @@ def _packed(project: Path, goes: Iterable[Path]) -> Generator[bytes]:
 def carry(
     config: paths.HarnessPaths, project: Path, name: str, say: move.Say = print
 ) -> dict[str, Any]:
-    """Set a project up on another machine: the code, its place in T3, the folder for moved threads, and the way back."""
+    """Set a project up on another machine: the code, its place in T3, the folder for moved threads, and the way back. `from` is
+    what the other machine tries over ssh."""
     machine, _ = move.target(config, name)
     if not project.is_dir():
         raise No(f"There is no folder {project}.")
@@ -118,7 +120,7 @@ def carry(
     job: dict[str, Any] = {
         "do": "project",
         "project": there,
-        "from": known["host"],  # What the other machine tries over ssh.
+        "from": known["host"],
         "origin": str(project),
         "title": next(
             (

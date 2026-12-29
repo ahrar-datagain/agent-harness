@@ -38,8 +38,8 @@ from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 
 type Purpose = Literal["release", "hand-in", "check", "look"]
-# Small ones that come again and again. For them a machine keeps folders ready, and a newer one ends the older one.
 SMALL: Final = ("check", "look")
+"""Small ones that come again and again. Folders are kept ready for them, and a newer ends an older."""
 type Ending = Literal[
     "finished",
     "no_room",
@@ -50,7 +50,6 @@ type Ending = Literal[
     "not_started",
     "incomplete",
 ]
-# Whether each has an exit code, and whether somebody may have looked at what was left. `None` is either way.
 ENDINGS: Final[Mapping[str, tuple[bool | None, bool | None]]] = {
     "finished": (True, None),
     "incomplete": (None, None),
@@ -61,6 +60,7 @@ ENDINGS: Final[Mapping[str, tuple[bool | None, bool | None]]] = {
     "not_started": (False, False),
     "no_room": (False, False),
 }
+"""Whether it has an exit code, and whether somebody may have looked at what was left. None: either."""
 
 GIB: Final = 1 << 30
 BEAT_S: Final = 5.0
@@ -69,17 +69,18 @@ START_S: Final = 20.0
 STOP_S: Final = 10
 _UNIT: Final = re.compile(r"harness-run-([0-9a-f]{8})-([0-9a-f]{16})\.service")
 _CGROUPS: Final = "/sys/fs/cgroup"
-# Where the user's manager puts what `systemd-run --user` starts. A run that is somewhere else is refused.
 _SLICE: Final = (
     f"/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice"
 )
+"""Where the user's manager puts what `systemd-run --user` starts. A run elsewhere is refused."""
 _RECORD: Final = (
     "outcome",
     "exit_code",
     "reason",
     "ran_s",
     "looked",
-)  # And whether more follows: "over".
+)
+"""It also has "over", which says whether more follows."""
 _NAME: Final = re.compile(r"[0-9a-f]{16}")
 
 _PROPERTIES: Final = (
@@ -124,12 +125,13 @@ class Run:
     state: str
     result: str
     alive: bool
-    age: float  # Zero until its supervisor has said that it is ready.
+    age: float
+    """Zero until its supervisor has said that it is ready."""
     cpu_ns: int
-    # Why nobody can say what it takes. Its size means nothing then, and it counts as all there is.
     unknown: str = ""
-    # Memory that it holds right now and that is missing for everybody else. Of a file the kernel can drop it is none.
+    """Why nobody can say what it takes. Its size means nothing then, and it counts as all there is."""
     resident: int = 0
+    """Memory that it holds and all others lack. Without that of files, which the kernel can drop."""
 
     @property
     def name(self) -> str:
@@ -142,7 +144,8 @@ class Step:
     argv: Sequence[str]
     cwd: Path
     env: Mapping[str, str]
-    counts: bool = False  # Whether the time of a step before the command is taken off the limit of the command.
+    counts: bool = False
+    """Whether the time of a step before the command is taken off the limit of the command."""
 
     def row(self) -> dict[str, Any]:
         return {
@@ -291,7 +294,7 @@ class Stop:
     def by_signal(self) -> None:
         """For a signal handler. It counts at once, and takes no lock: the code it interrupts may hold it."""
         self._signalled = True
-        threading.Thread(target=self.set).start()  # Wakes whoever waits.
+        threading.Thread(target=self.set).start()
 
     def set(self) -> None:
         with self._turn:
@@ -335,9 +338,9 @@ class UserServices:
     """The one user service manager. No answer from it means that no run can be held, so none is started."""
 
     def __init__(self, folder: Path, cpus: frozenset[int] = frozenset()) -> None:
-        """A service does not inherit where its caller is kept, for example by taskset. So it is told `cpus`."""
+        """A service does not inherit where its caller is kept, for example by taskset. So it is told `cpus`. Each state folder
+        is a room of its own, so a test with a throwaway home never meets the real one."""
         self.cpus = cpus or frozenset(os.sched_getaffinity(0))
-        # Each state folder is a room of its own. A test with a throwaway home never meets the real one.
         self.place = hashlib.sha256(os.fsencode(folder)).hexdigest()[:8]
         self.env = {
             "PATH": os.environ.get("PATH", os.defpath),
@@ -372,11 +375,12 @@ class UserServices:
         return done.stdout
 
     def _groups(self) -> list[str]:
+        """Empty if nothing has ever been started in there."""
         prefix = f"harness-run-{self.place}-"
         try:
             return [x for x in os.listdir(_CGROUPS + _SLICE) if x.startswith(prefix)]
         except FileNotFoundError:
-            return []  # Nothing has ever been started in there.
+            return []
         except OSError:
             why = {"reason": "groups_not_readable"}
             raise HarnessError("room_no_manager", detail=why) from None
@@ -385,6 +389,7 @@ class UserServices:
         """Populated groups in this room and seconds since systemd wrote their unit, without calling the manager.
 
         Only for display. Admission still needs the manager's list, including starts with no group yet.
+        A service can end between the two reads. Its ID is never used as a label.
         """
         folder = Path(self.env["XDG_RUNTIME_DIR"]) / "systemd/transient"
         found: list[tuple[str, float | None]] = []
@@ -410,18 +415,18 @@ class UserServices:
                 if note["v"] == 1:
                     label = note["label"] or note["for"]
             except OSError, StopIteration, ValueError, TypeError, KeyError:
-                # A service can end between the two reads. Never use its ID as a label.
                 label = ""
             found.append((label, age))
         return found
 
     def runs(self) -> list[Run]:
-        """Every run of this room, in one call however many there are. Also those that the manager does not list."""
-        # Looked up before the manager is asked. So one that starts meanwhile is listed.
+        """Every run of this room, in one call however many there are. Also those that the manager does not list. The groups are
+        looked up before the manager is asked, so that one that starts meanwhile is listed. `--all` also names a service that is
+        over while a process of it still lives."""
         names = self._groups()
         out = self._call(
             "show",
-            "--all",  # Also a service that is over while a process of it still lives.
+            "--all",
             f"harness-run-{self.place}-*.service",
             *(f"--property={name}" for name in _PROPERTIES),
         )
@@ -540,11 +545,12 @@ def _resident(unit: str) -> int:
 
 
 def _run(unit: str, row: Mapping[str, str], now: float) -> Run | None:
-    """What one run counts as, from what the manager says and what the kernel sees. The table is in docs/room.md."""
+    """What one run counts as, from what the manager says and what the kernel sees. The table is in docs/room.md. The supervisor
+    lives in the group for as long as the run does. So an empty one is no run that is about to work, whatever the manager still
+    says, unless it is only being started. The manager has no description for a unit that it has just dropped, and such a one
+    holds nothing."""
     state, inside = row.get("ActiveState", ""), somebody(unit)
     elsewhere = _CGROUPS + row.get("ControlGroup", "") not in (_CGROUPS, group_of(unit))
-    # The supervisor lives in this group for as long as the run does. So an empty one is no run that is about to work,
-    # whatever the manager still says. Only one that is being started may not be in there yet.
     alive = inside is not False or elsewhere or state == "activating"
     unknown = "not_to_be_seen" if inside is None else ""
     unknown = "listed_elsewhere" if elsewhere else unknown
@@ -557,7 +563,6 @@ def _run(unit: str, row: Mapping[str, str], now: float) -> Run | None:
         purpose, label = str(note["for"]), str(note["label"])
     except ValueError, KeyError, TypeError, HarnessError:
         if not alive:
-            # It holds nothing. The manager answers like this for a unit it has just dropped.
             return None
         unknown = unknown or ("listed_without_a_size" if row else "not_listed")
     since = _count(row.get("ActiveEnterTimestampMonotonic", "")) / 1e6
@@ -577,10 +582,10 @@ def _run(unit: str, row: Mapping[str, str], now: float) -> Run | None:
 
 
 def unknown(run: Run) -> HarnessError:
-    """Nobody can say what this one takes. However old it is, that does not count: it may be needed."""
+    """Nobody can say what this one takes. However old it is, that does not count: it may be needed. When it was made is asked
+    of a file in its folder, because the time of the folder itself changes with what is made in it."""
     group = Path(group_of(run.unit))
     try:
-        # When it was made. The time of the folder itself changes with what is made in it.
         began = datetime.fromtimestamp((group / "cgroup.events").stat().st_mtime)
         since = began.strftime("%Y-%m-%dT%H:%M")
     except OSError:
@@ -613,6 +618,8 @@ class _Life(threading.Thread):
         self.turn, self.over = threading.Lock(), threading.Event()
 
     def run(self) -> None:
+        """A full pipe has signs in it that nobody has read yet. If the service is gone, the caller learns that from its
+        process."""
         while not self.over.wait(self.every):
             with self.turn:
                 if self.over.is_set():
@@ -620,9 +627,9 @@ class _Life(threading.Thread):
                 try:
                     os.write(self.pipe.fileno(), b".")
                 except BlockingIOError:
-                    continue  # It is full of signs that nobody has read yet.
+                    continue
                 except OSError:
-                    return  # The service is gone. The caller learns that from its process.
+                    return
 
     def close(self) -> None:
         """At once, whoever asks for it. The supervisor then begins nothing more and ends."""
@@ -641,8 +648,8 @@ class Started:
     life: _Life
     refused: str
     until: float
-    # Once the manager has listed it as active, in its place, and the kernel has seen somebody there.
     seen: bool = False
+    """Once the manager lists it as active and in its place, and the kernel has seen somebody there."""
 
 
 def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
@@ -650,6 +657,7 @@ def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
 
     The service starts without a job. The last byte is written when the manager lists the service as active, so whoever
     asks next counts it already. Until then every failure, and every wish to stop, leaves a service with nothing to run.
+    `until` is the last stop of the manager itself, with the time that it gives a run to end.
     """
     name = secrets.token_hex(8)
     unit = f"harness-run-{services.place}-{name}.service"
@@ -667,7 +675,6 @@ def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
     pipe = process.stdin.fileno()
     os.set_blocking(pipe, False)
     life = _Life(process.stdin, BEAT_S)
-    # The manager's own last stop, and the time it gives a run to end.
     until = time.monotonic() + ask.work.longest + 2 * SILENCE_S + 5 * STOP_S
     started = Started(unit, name, info, fd, process, life, "", until)
     try:
@@ -677,7 +684,6 @@ def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
             or ("" if stop.before(lambda: os.write(pipe, b"\n")) else "cancelled")
         )
     except OSError as error:
-        # The last byte is not written, so nothing can have begun.
         started.refused = type(error).__name__
     except BaseException:
         life.close()
@@ -690,7 +696,8 @@ def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
 
 
 def _listed(services: Services, started: Started, stop: Stop) -> str:
-    """Wait until the manager lists the service as active, and the kernel sees it there. Otherwise why not."""
+    """Wait until the manager lists the service as active, and the kernel sees it there. Otherwise why not. One look without an
+    answer is no reason to give up."""
     until = time.monotonic() + START_S
     while started.process.poll() is None:
         if stop.is_set():
@@ -700,7 +707,7 @@ def _listed(services: Services, started: Started, stop: Stop) -> str:
         try:
             run = find(services, started.unit)
         except HarnessError:
-            run = None  # One look without an answer is no reason to give up.
+            run = None
         if run is not None and run.unknown == "listed_elsewhere":
             return "group_elsewhere"
         if run is not None and run.state == "active" and run.alive and not run.unknown:
@@ -726,7 +733,9 @@ def _send(pipe: int, body: bytes, stop: Stop) -> str:
 def follow(
     services: Services, runs: Path, run: Started, stop: Stop, *, waited: float = 0.0
 ) -> Outcome:
-    """Wait for the end, then say what is known. No error leaves this: it is told beside what is known."""
+    """Wait for the end, then say what is known. No error leaves this: it is told beside what is known. A service that comes
+    late finds no folder then, and ends. What it has used only this side sees, and once. One without `machine_history` must
+    still give back its result."""
     trouble, mine, ended, removed = "", None, False, False
     try:
         _wait(run, stop)
@@ -737,7 +746,6 @@ def follow(
         run.life.close()
     said = _outcome(_record(run.fd), mine, run, stop.is_set(), trouble)
     if ended or run.refused:
-        # A service that comes late finds no folder then, and ends.
         with suppress(HarnessError, OSError):
             with fs.SafeDir.open(runs, root=runs) as area:
                 area.remove_tree(run.name, run.info)
@@ -745,8 +753,6 @@ def follow(
     with suppress(OSError):
         os.close(run.fd)
     if said.cpu_us and said.peak_bytes and said.ran_s:
-        # Only the executing side sees this once, after any number of steps.
-        # A receiver without the observation module must still return its result.
         with suppress(ImportError):
             from harness_core.machine_history import record_run
 
@@ -776,19 +782,19 @@ def _wait(run: Started, stop: Stop) -> None:
 
 
 def _left(services: Services, run: Started) -> tuple[Run | None, bool]:
-    """The manager's last word on a run, and whether nothing of it is alive. The second is the kernel's word alone."""
+    """The manager's last word on a run, and whether nothing of it is alive. The second is the kernel's word alone. If
+    systemd-run went away before the run did, the run is stopped. It has had somebody in it, so an empty group is not one that
+    is still to come."""
     mine = None
     try:
         mine = find(services, run.unit)
         if mine is not None and mine.alive:
-            # systemd-run went away before the run did.
             services.stop(run.unit)
             mine = find(services, run.unit) or replace(mine, alive=False)
         if mine is not None and not mine.alive:
             services.forget([run.unit])
     except HarnessError:
         pass
-    # It has had somebody in it, so an empty one is not one that is still to come.
     elsewhere = mine is not None and mine.unknown == "listed_elsewhere"
     return mine, run.seen and not elsewhere and somebody(run.unit) is False
 
@@ -798,8 +804,8 @@ def find(services: Services, unit: str) -> Run | None:
 
 
 def sweep(services: Services, folder: Path, runs: Sequence[Run]) -> None:
-    """Clear what dead callers left. A folder that cannot be told apart is left, and holds no room."""
-    # A living caller still wants to read there why its run ended.
+    """Clear what dead callers left. A folder that cannot be told apart is left, and holds no room. A failed one stays while its
+    caller lives, who still wants to read there why it ended."""
     services.forget(
         [
             run.unit
@@ -817,7 +823,7 @@ def clear(
     alive: Collection[str],
     remove: Callable[[fs.SafeDir, str, os.stat_result], None] = fs.SafeDir.remove_tree,
 ) -> None:
-    """Remove the folders of these names that nobody holds."""
+    """Remove the folders of these names that nobody holds. One that can't be removed `harness machines` lists."""
     for name in os.listdir(area.fd):
         if not names.fullmatch(name) or name in alive:
             continue
@@ -826,7 +832,7 @@ def clear(
             if info is not None and unheld(area.path / name):
                 remove(area, name, info)
         except HarnessError, OSError:
-            continue  # `harness machines` lists it.
+            continue
 
 
 def _outcome(
@@ -837,7 +843,8 @@ def _outcome(
     trouble: str,
 ) -> Outcome:
     """What is proven. That a command has not begun is known if the last byte was not written, or if the supervisor says
-    so. How one ended is known from the supervisor, and from two words of the manager, which end the supervisor too."""
+    so. How one ended is known from the supervisor, and from two words of the manager, which end the supervisor too. The manager
+    calls it a success when the supervisor ended by itself. That says nothing of the command."""
     if run.refused == "cancelled":
         return Outcome("cancelled", reason="before_the_command")
     if run.refused:
@@ -856,7 +863,6 @@ def _outcome(
         return Outcome("timed_out", reason="last_stop")
     if stopped:
         return Outcome("cancelled")
-    # The manager calls it a success when the supervisor ended by itself. That says nothing of the command.
     why = "no_result" if result in ("", "success") else result
     return Outcome("lost", reason=trouble or why)
 

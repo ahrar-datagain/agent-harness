@@ -173,7 +173,8 @@ _FROM_DOES: Final = (
 
 
 def _held(text: str) -> Iterator[Fact]:
-    """What was taken out of a table, held by a name, and then changed or thrown away: `page.published = True`."""
+    """What was taken out of a table, held by a name, and then changed or thrown away: `page.published = True`. What another
+    place takes out stands with a call: that place says what it gives."""
     sets = set[str](_PY_SETS.findall(text))
     drops = set[str](_PY_DROPS.findall(text) if ".delete(" in text else ())
     if not sets | drops:
@@ -187,7 +188,6 @@ def _held(text: str) -> Iterator[Fact]:
         ]:
             holds.setdefault(name, some[0])
         elif call := _PY_CALL.match(said):
-            # Another place takes it out, and says what it gives.
             holds.setdefault(name, f"@{call[1]}")
     for what, some in ((CHANGES, sets), (REMOVES, drops)):
         yield from (Fact(what, holds[name]) for name in some if name in holds)

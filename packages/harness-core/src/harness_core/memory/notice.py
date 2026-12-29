@@ -27,10 +27,10 @@ WARN_SHARE: Final = 0.8
 
 def hint(config: paths.HarnessPaths, workspace: Path, warns: bool = True) -> str:
     """The one line of a session's start and of a handoff, or nothing. It holds nothing from a note. A policy table that is
-    not valid is said here if it `warns`, and stops neither of the two."""
+    not valid is said here if it `warns`, and stops neither of the two. Every session waits for this. It counts names and shows
+    none, so the quick look at them is enough. What else is wrong `find` says, to whoever asks."""
     try:
         mine = given(config, workspace, stores.caller())
-        # Every session waits for this. It counts names and shows none, so the quick look at them is enough.
         counts = [
             (store.origin, len(_listing(store, notes.credential_word).notes))
             for store in mine
@@ -38,7 +38,7 @@ def hint(config: paths.HarnessPaths, workspace: Path, warns: bool = True) -> str
     except HarnessError as exc:
         if warns and exc.code.startswith("workspace_policy"):
             return "Notes warning · " + render(exc)
-        return ""  # `find` says what is wrong, to whoever asks
+        return ""
     except OSError:
         return ""
     if not (count := sum(number for _, number in counts)):

@@ -48,24 +48,23 @@ __all__ = [
     "holds",
 ]
 
-# A folder or a file of ours cannot be opened. What it holds could be neither used, cleaned nor found, so everything stops.
 UNREADABLE: Final = "history_text_unreadable"
-# What reading gives if there is no file. Nothing that a file can hold is equal to it, so an empty one is damaged.
+"""A folder or file of ours can't be opened. It could be neither used, cleaned nor found: all stops."""
 NO_FILE: Final = cast(JSON, ())
+"""What reading gives if there is no file. No file can hold it, so an empty one counts as damaged."""
 
 # All code that decides what is replaced. When it changes, the whole text is cleaned once.
 VERSION: Final = hashlib.sha256(
     Path(__file__).read_bytes() + credential_text.VERSION.encode()
 ).hexdigest()[:16]
 _SHORT, _LONG = 8, 200
-# Small letters, capitals, digits and signs, each as what comes before the first one and the one itself. The signs that
-# ordinary names are made of do not count.
 _KINDS: Final = (
     r"(?=[^a-z]*+[a-z])",
     r"(?=[^A-Z]*+[A-Z])",
     r"(?=[^0-9]*+[0-9])",
     r"(?=[\w\s./:-]*+[^\w\s./:-])",
 )
+"""Small letters, capitals, digits, signs: what comes before the first one, and that one itself."""
 _MIXED: Final = re.compile("|".join(map("".join, combinations(_KINDS, 3))))
 _ADDRESS: Final = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
 _WORD: Final = re.compile(rf"\S{{{_SHORT},}}")
@@ -116,18 +115,18 @@ class Known:
     def __init__(
         self, path: Path, which: Which | None = None, *, fresh: bool = False
     ) -> None:
+        """A list that can't be opened isn't lost: a new one would forget what only this one knows."""
         self.path = path
         self._key = secrets.token_bytes(32)
         self._values: dict[str, _Value] = {}
-        # How many of them are in the file. None of a new list, whatever file is there.
         self._stored: int | None = None
+        """So many are in the file. None for a new list, whatever file is there."""
         try:
             if not fresh and (raw := read_state(path, default=NO_FILE)) != NO_FILE:
                 self._load(cast(dict[str, Any], raw))
             if which and self.which(which.values) != which:
                 raise ValueError
         except HarnessError as exc:
-            # One that cannot be opened is not lost, and a new one would forget what only this one knows.
             lost = exc.code == "state_file_invalid"
             code = "history_secrets_lost" if lost else UNREADABLE
             raise HarnessError(code, paths=[path]) from None
@@ -181,18 +180,15 @@ class Known:
         return frozenset(new)
 
     def save(self) -> Which:
-        """Put what is used onto the list."""
+        """Put what is used onto the list. If a person starts a new list, the damaged one stays beside it."""
         if self._stored != len(self._values):
             ensure_private_dir(self.path.parent)
             beside = self.path.with_suffix(".lost")
             if self._stored is None and self.path.exists() and not beside.exists():
-                # A person starts a new one. The damaged one stays beside it.
                 self.path.replace(beside)
             atomic_write(self.path, self._whole())
             self._stored = len(self._values)
         return self.which()
-
-    # --- finding them again ---------------------------------------------------------------------------------------------
 
     def clean(self, text: str) -> str:
         """``text`` with a note in the place of every remembered value."""
@@ -218,9 +214,9 @@ class Known:
 
     def _inside(self, word: str) -> Iterator[tuple[int, int, str]]:
         """Compare what lies between two boundaries, if a remembered value is as long. The boundaries ahead are one
-        number, a bit for each place up to the longest value, so one step finds all lengths that fit."""
+        number, a bit for each place up to the longest value, so one step finds all lengths that fit.
+        A flag stands right before its value, as in `-pVALUE`."""
         edges = [m.start() for m in _BOUNDARY.finditer(word)]
-        # A flag stands directly before its value, as in `-pVALUE`.
         starts = sorted({*edges, *(m.end() for m in _FLAG.finditer(word))})
         ahead = seen = before = 0
         for start in starts:

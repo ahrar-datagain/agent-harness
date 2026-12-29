@@ -99,6 +99,7 @@ class Rest:
         self.pool.shutdown()
 
     def _goes(self, rest: Sequence[Mapping[str, Any]]) -> None:
+        """It is marked as tried only at the end: a machine that is away can take minutes to say nothing."""
         from harness_core import move, move_there
 
         with suppress(move_there.No, HarnessError, OSError, sqlite3.Error):
@@ -115,7 +116,6 @@ class Rest:
                 with suppress(move_there.No, HarnessError, OSError, sqlite3.Error):
                     move.bring_to_an_end(self.config, [one["thread"]])
             finally:
-                # Only now: a machine that is away can take minutes to say nothing.
                 tried.touch(mode=0o600)
 
     def _cards(self, waits: Sequence[Mapping[str, Any]]) -> list[str]:

@@ -21,9 +21,9 @@ def apart(command: Sequence[str], *, idle: bool = False) -> subprocess.Popen[byt
     A new session alone isn't enough. Where a clean-up watches the agents, it ends all that a command of theirs leaves running,
     unless that has a unit of its own. So it gets one, which also keeps its memory out of the listener's. It's a scope: the same
     process with the same surroundings, only that the service manager holds it. A Mac has no such manager. There, and where it
-    doesn't answer, the program runs as it is. `idle`: only with what no other program wants. To be nice says nothing outside of its own unit."""
+    doesn't answer, the program runs as it is. `idle`: only with what no other program wants. To be nice says nothing outside of
+    its own unit. Without a description of its own the whole call would stand in the journal, with what it is about."""
 
-    # Where nobody holds units, this is all there is.
     last = ("nice", "-n", "19") if idle else ()
 
     def begin(*before: str) -> subprocess.Popen[bytes]:
@@ -40,7 +40,6 @@ def apart(command: Sequence[str], *, idle: bool = False) -> subprocess.Popen[byt
     if manager := shutil.which("systemd-run"):
         child = begin(
             *(manager, "--user", "--scope", "--quiet", "--collect"),
-            # Without one of its own the whole call would stand in the journal, with what it is about.
             "--description=Harness, in the background",
             f"--property=RuntimeMaxSec={APART_S}",
             *(("--property=CPUWeight=idle",) if idle else ()),
@@ -52,10 +51,10 @@ def apart(command: Sequence[str], *, idle: bool = False) -> subprocess.Popen[byt
 
 
 def _has_moved(child: subprocess.Popen[bytes]) -> bool:
-    """Whether it runs in its unit. That takes some 40 ms, and only then may the command of an agent end."""
+    """Whether it runs in its unit. That takes some 40 ms, and only then may the command of an agent end. In a service no hook
+    waits for this: that has a manager, and nobody clears up after it."""
     here = _unit("self")
     if here.endswith(_LISTENER):
-        # A service: it has a manager, and nobody clears up after it. So no hook waits for this.
         return True
     until = time.monotonic() + _MOVES_S
     while (code := child.poll()) is None:
@@ -83,17 +82,18 @@ def finish_group(
 
     A wrapper can exit successfully after its children close all three pipes.
     communicate() alone then leaves those children running.
+    macOS can answer EPERM for a group whose processes have all ended.
     """
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError, PermissionError:
-        # macOS can return EPERM for a group of already exited children.
         if process.poll() is None:
             process.kill()
     process.wait(timeout=timeout)
 
 
 def alive(pid: int) -> bool:
+    """A number that no process can have comes from a damaged file."""
     if pid <= 0:
         return False
     try:
@@ -104,5 +104,4 @@ def alive(pid: int) -> bool:
     except PermissionError:
         return True
     except OverflowError:
-        # No process has such a number. It comes from a damaged file.
         return False

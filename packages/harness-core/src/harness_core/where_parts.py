@@ -50,12 +50,12 @@ def around(links: Links, files: Iterable[str]) -> Around:
 
 def groups(near: Around, fine: float) -> list[set[str]]:
     """Groups in which more hangs together than chance says. `fine`: the higher, the smaller. Always in the same order, so the
-    same program has the same groups on every machine."""
+    same program has the same groups on every machine. Each turn makes the sum better, but the last digits could go round in a
+    circle, so the turns are counted."""
     names = list(near)
     group = {n: {name} for n, name in enumerate(names)}
     number = {name: n for n, name in enumerate(names)}
     links = {number[one]: {number[other]: much for other, much in row.items()} for one, row in near.items()}  # fmt: skip
-    # What lies inside a group already, twice as each line has two ends.
     inside = dict.fromkeys(links, 0.0)
     while True:
         weight = {n: sum(row.values()) + inside[n] for n, row in links.items()}
@@ -65,7 +65,6 @@ def groups(near: Around, fine: float) -> list[set[str]]:
         of = {n: n for n in links}
         total = dict(weight)
         moved = True
-        # Each turn makes the sum better, but the last digits could go round in a circle.
         for _ in range(100):
             if not moved:
                 break
@@ -115,11 +114,11 @@ class _Group:
 
 def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor: float = 0) -> list[set[str]]:  # fmt: skip
     """What is small goes to the group that it hangs on most. What hangs on nothing stays out. How large each group is stands beside it:
-    a large program begins with thousands of them, and to add all of that up again for each took two minutes."""
+    a large program begins with thousands of them, and to add all of that up again for each took two minutes. A lone script or
+    migration is no part, unless it is a good share of the whole."""
     whole = sum(size.values())
     floor = floor or SMALLEST * whole
     rows = [_Group(sum(size[file] for file in some), min(some), some) for some in groups]  # fmt: skip
-    # A lone script or migration is no part, unless it is a good share of the whole.
     rows = [row for row in rows if len(row.files) > 1 or near[row.first] or row.lines >= ALONE * whole]  # fmt: skip
     of = {file: row for row in rows for file in row.files}
     done: list[_Group] = []
@@ -142,7 +141,8 @@ def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor:
 
 
 def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
-    """The parts of a program that nobody has divided yet, the largest first."""
+    """The parts of a program that nobody has divided yet, the largest first. Where little hangs together, as in a folder of
+    scripts, only the folders say what belongs together."""
 
     def cut(fine: float) -> list[set[str]]:
         return _large(near, size, groups(near, fine))
@@ -158,7 +158,6 @@ def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
     while len(found) > MOST - _ROOM and swallows(size, found) and fine > 0.3:
         fine -= 0.1
         found = cut(fine)
-    # A folder of scripts that have nothing to do with each other, for example: then only the folders say what belongs together.
     whole, held = sum(size.values()), {file for some in found for file in some}
     left = _folders(near.keys() - held, size)
     if sum(_lines(size, some) for some in left) > LARGE * whole:
@@ -285,8 +284,11 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
     are new and have more to do with each other than with the rest are a new part, if they are not too few. If the parts have
     become a good deal worse than what one would find today, they are found anew, and `match` keeps what can be kept."""
     floor = SMALLEST * sum(size.values())
-    parts = {part: some & near.keys() for part, some in before.items()}
-    parts = {part: some for part, some in parts.items() if some and _lines(size, some) >= floor / 4}  # fmt: skip
+
+    def remaining(parts: Parts) -> Parts:
+        return {n: some for n, some in parts.items() if some and _lines(size, some) >= floor / 4}  # fmt: skip
+
+    parts = remaining({n: some & near.keys() for n, some in before.items()})
     old = {file for some in parts.values() for file in some}
     fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}  # fmt: skip
     for some in groups(fresh, 1.0) if fresh else []:
@@ -295,6 +297,10 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
             next_ += 1
     settle(near, parts)
     _belong(near, parts)
+    left = remaining(parts)
+    if len(left) < len(parts):
+        parts = left
+        settle(near, parts)
     now = group(near, size)
     no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)  # fmt: skip
     if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):  # fmt: skip

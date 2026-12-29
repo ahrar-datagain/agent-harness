@@ -103,9 +103,9 @@ def letters(content: object) -> int:
 
 
 def first(file: Path, claude: bool) -> Begun | None:
-    """How a record begins. Nothing if there is no step yet, or if it goes on from an older conversation."""
+    """How a record begins. Nothing if there is no step yet, or if it goes on from an older conversation. The last line can be
+    half written."""
     with file.open("rb") as lines:
-        # The last line can be half written.
         rows = (cast(Row, json.loads(raw)) for raw in islice(lines, LINES) if raw.endswith(b"\n"))  # fmt: skip
         return _claude(rows) if claude else _codex(rows)
 
@@ -124,6 +124,7 @@ def _claude(rows: Iterable[Row]) -> Begun | None:
 
 
 def _codex(rows: Iterable[Row]) -> Begun | None:
+    """An answer before the first turn means that T3 has put an older conversation in front of it."""
     order, turn, version, by, folder = 0, False, "", "", ""
     for row in rows:
         said = cast(Row, row.get("payload") or {})
@@ -133,7 +134,7 @@ def _codex(rows: Iterable[Row]) -> Begun | None:
         elif what == "task_started":
             turn = True
         elif what == "message" and said.get("role") == "assistant" and not turn:
-            return None  # T3 has put an older conversation in front of the first turn.
+            return None
         elif what == "message" and said.get("role") == "user":
             parts = cast(list[Row], said.get("content") or [])
             order += sum(len(text) for one in parts if not (text := str(one.get("text") or "")).startswith(_NO_ORDER))  # fmt: skip
@@ -144,20 +145,21 @@ def _codex(rows: Iterable[Row]) -> Begun | None:
 
 
 def look(config: paths.HarnessPaths, now: float) -> None:
-    """Once an hour, in a process of its own: what has begun since the last look, and in the first one all of the last two weeks."""
+    """Once an hour, in a process of its own: what has begun since the last look, and in the first one all of the last two
+    weeks. An hour is looked at twice, because one that had no first step at the last look has one now. One that Claude has
+    started inside a turn has no beginning of its own, and one that was taken up again has the same first step in another
+    file."""
     from harness_core import history_sessions
     from harness_core.history_text import project_of
 
     file = _file(config.state)
     kept = cast(Row, files.read_state(file, default={}))
-    # A conversation that had no first step at the last look has one now, so an hour is looked at twice.
     since = max(float(kept.get("at") or 0) - 3_600, now - KEPT_S)
     rows = {at: row for at, row in cast(dict[str, list[Any]], kept.get("rows") or {}).items() if row[0] > now - KEPT_S}  # fmt: skip
     homes = history_sessions.Homes(config.home / ".codex", config.home / ".claude")
     new = dict[str, New]()
     for source in history_sessions.sources(homes).values():
         with suppress(OSError, ValueError, LookupError, TypeError):
-            # One that Claude has started inside a turn has no beginning of its own.
             if "/" in source.id or source.files[-1].stat().st_mtime < since:
                 continue
             program = source.id.partition(":")[0]
@@ -165,7 +167,6 @@ def look(config: paths.HarnessPaths, now: float) -> None:
             if not begun or not begun.tokens or begun.order > LONG:
                 continue
             at = datetime.fromisoformat(begun.at).timestamp()
-            # One that was taken up again carries the same first step in another file.
             key = f"{program} {begun.at} {begun.tokens}"
             if at > now - KEPT_S and key not in rows:
                 new[key] = New(program, source.native, at, begun)
@@ -185,7 +186,8 @@ class New(NamedTuple):
 
 def _kinds(state: Path, new: dict[str, New], now: float) -> dict[str, str]:
     """Which kind of conversation each one is, as far as anybody knows it, with as many questions for one as for a thousand. If T3 can't
-    answer now, this look counts for nothing and the next one takes its place: else whoever leads would stand there as a helper."""
+    answer now, this look counts for nothing and the next one takes its place: else whoever leads would stand there as a helper.
+    Whoever leads later on led when it began, too: what it needs, it needs from the beginning."""
     from harness_core import desk, readings, rules_lead, t3_runs, threads
 
     of, lead, readers = dict[tuple[str, str], str](), set[str](), set[str]()
@@ -194,7 +196,6 @@ def _kinds(state: Path, new: dict[str, New], now: float) -> dict[str, str]:
             its = [one.native for one in new.values() if one.program == program]
             of |= {(program, native): thread for native, thread in t3_runs.threads_of(driver, its).items()}  # fmt: skip
         begun = {of[one[:2]]: one.at for one in sorted(new.values(), key=lambda one: -one.at) if one[:2] in of}  # fmt: skip
-        # Whoever leads later on led when it began, too: what it needs, it needs from the beginning.
         lead = rules_lead.leading(state, begun)
         known = readings.known(state, desk.world(state, here), now).readings
         readers = {one.reader[1] for one in known if one.reader}

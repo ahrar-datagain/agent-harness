@@ -47,13 +47,13 @@ class Runs(NamedTuple):
 
 
 def of(state: Path, repo: Path, version: older_git.Version | None = None) -> Runs:
-    """What is known here of one repository. `version` is its live line, for whoever has asked for that already."""
+    """What is known here of one repository. `version` is its live line, for whoever has asked for that already. One that was
+    looked at ahead keeps its place in the list, so that isn't the order in which they went live."""
     version = version or older_git.version(repo)
     runs = Runs(repo, version.tip, version.ref)
     if not live.plan(repo).seen:
         return runs
     all_ = live.runs(paths.resolve(state_dir=str(state)), repo)
-    # One that was looked at ahead keeps its place in the list, so that isn't the order in which they went live.
     there = sorted((one for one in all_ if one.state == live.LIVE and one.seen_at), key=lambda one: one.seen_at)  # fmt: skip
     versions = ((there[0].old, 0.0), *((one.new, one.seen_at) for one in there)) if there else ()  # fmt: skip
     last = there[-1].seen_at if there else 0
@@ -98,7 +98,9 @@ def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tup
     older here than elsewhere, and the lines of a piece change with later work.
 
     `before` is what was said of it the last time, here or on another machine. It says when, because old versions and the log of Git are
-    forgotten. Whether it still runs is looked up, and what was taken back or has gone back doesn't, whoever has said it before."""
+    forgotten. Whether it still runs is looked up, and what was taken back or has gone back doesn't, whoever has said it before.
+    Whatever came after a version has the work too, so nobody has to ask Git for one that still counts. Where the lines have
+    changed since, the version that had it then is found."""
     if not runs.tip:
         return None
     versions = runs.versions or ((runs.tip, 0.0),)
@@ -106,9 +108,7 @@ def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tup
     if when and taken_back(runs.repo, commit, runs.tip, was):
         return 0.0, ""
     if was and any(at and name.startswith(was) for name, at in versions):
-        # Whatever came after it has it too, and nobody has to ask Git.
         return before
-    # Where the lines have changed since, the version that had it then is found.
     its = [one for one in (commit, was) if one]
     for one in its:
         first = _first(runs.repo, versions, one)
@@ -117,7 +117,6 @@ def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tup
         if first == 0:
             here = (when, was) if was else _since(runs.repo, runs.ref, versions[0][0], commit)  # fmt: skip
             return when or here[0], here[1]
-    # It is on the live line, and what runs doesn't have it any more.
     if when and any(_here(runs.repo, one, runs.line) for one in its):
         return 0.0, ""
     return None
@@ -154,9 +153,10 @@ def _back(repo: Path, version: str) -> tuple[frozenset[str], frozenset[str]]:
 
 @lru_cache(maxsize=1024)
 def _gone(repo: Path, commit: str, version: str, back: frozenset[str], by: frozenset[str]) -> bool:  # fmt: skip
+    """To look through the whole line takes a second, and is only needed to see whether the same change has come once more
+    since."""
     [full] = who_has.commits_of(repo, [commit])
     if older_git.alike(repo, commit, back):
-        # To look through the whole line takes a second, and is only needed to see whether the same change has come once more since.
         return older_git.publication(repo, version, {commit}).get(commit, "") in back
     if not full or _in(repo, full, version) or older_git.carried(repo, version, {full}):  # fmt: skip
         return False
@@ -181,12 +181,12 @@ def _here(repo: Path, commit: str, line: str) -> bool:
 
 @lru_cache(maxsize=1024)
 def _since(repo: Path, ref: str, version: str, commit: str) -> tuple[float, str]:
-    """When this work came onto the live line and with which version, by the log that Git keeps of it here."""
+    """When this work came onto the live line and with which version, by the log that Git keeps of it here. What once came onto
+    the line stays there, so the first with it is found in six questions."""
     [full] = who_has.commits_of(repo, [commit])
     log = parity.read(repo, "log", "-g", "-n", "60", "--date=unix", "--format=%H%x00%gd", ref, "--")  # fmt: skip
     rows = [line.split("\0") for line in log.decode().splitlines() if "\0" in line]
     there = [(oid, float(when.rpartition("@{")[2].rstrip("}"))) for oid, when in rows]
-    # The newest stands first. What once came onto the line stays there, so the first with it is found in six questions.
     first = bisect_left(there, True, key=lambda one: not _in(repo, full, one[0]))
     return (
         (there[first - 1][1], there[first - 1][0]) if first else (time.time(), version)
@@ -194,7 +194,9 @@ def _since(repo: Path, ref: str, version: str, commit: str) -> tuple[float, str]
 
 
 def _in(repo: Path, tip: str, line: str) -> bool:
-    """Whether work is in a version: as the same commit, or, if a lead has put it together anew, with nearly all the lines it has added."""
+    """Whether work is in a version: as the same commit, or, if a lead has put it together anew, with nearly all the lines it
+    has added. Which file a line stands in now says nothing: a part can have been moved while it was put together. A short line
+    stands everywhere, and a few are no proof."""
     if not parity.outside(repo, {tip}, [line]):
         return tip not in _back(repo, line)[0]
     base = parity.read(repo, "merge-base", line, tip, missing=True).decode().strip()
@@ -205,10 +207,8 @@ def _in(repo: Path, tip: str, line: str) -> bool:
     if len(names) > _MANY:
         return False
     there = parity.read(repo, "cat-file", "--batch", data=b"".join(line.encode() + b":" + name + b"\n" for name in names if b"\n" not in name))  # fmt: skip
-    # Which file a line stands in now says nothing: a part can have been moved while it was put together.
     now = {one.strip() for one in there.splitlines()}
     diff = parity.read(repo, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color", base, tip)  # fmt: skip
     added = [one[1:].strip() for one in diff.splitlines() if one[:1] == b"+" and one[:4] != b"+++ "]  # fmt: skip
-    # A short line stands everywhere, and a few are no proof.
     added = [one for one in added if len(one) > _SHORT]
     return len(added) >= _ENOUGH and sum(one in now for one in added) >= _MOST * len(added)  # fmt: skip

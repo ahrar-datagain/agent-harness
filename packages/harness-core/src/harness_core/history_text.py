@@ -34,8 +34,8 @@ __all__ = [
     "words_of",
 ]
 
-# The title of a session that has none. What it is about is seen from its first words, wherever it is shown.
 NAMELESS: Final = "a session without a name"
+"""The title of a session that has none. Its first words say what it is about, wherever it is shown."""
 STILL_OPEN: Final = "T3 was still writing this when it was read"
 _FIRST_WORDS: Final = 80
 
@@ -70,8 +70,8 @@ class Said:
     title: str
     about: dict[str, str]
     entries: list[Entry] = field(default_factory=list[Entry])
-    # How many entries of the source could not be read or are of a kind this version does not know.
     unread: int = 0
+    """Entries of the source that couldn't be read, or are of a kind that this version doesn't know."""
 
 
 def changed[T: (Doc, Said)](what: T, by: Callable[[str], str]) -> T:
@@ -160,9 +160,6 @@ def label(doc: Doc) -> str:
     words = " ".join(first.text.split()) if first else ""
     cut = words[:_FIRST_WORDS].rstrip()
     return f'"{cut}{"…" if len(words) > len(cut) else ""}"' if cut else NAMELESS
-
-
-# --- words from other programs -----------------------------------------------------------------------------------------
 
 
 def key_of(name: str) -> str:

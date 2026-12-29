@@ -61,12 +61,12 @@ def report(
     why = f"{why[:199]}…" if len(why) > 200 else why
 
     def keep(said: Any) -> Any:
+        """`refused_since` and `idle_since` say since when it goes on as now: that it must not, and that it leaves much of what
+        it could remove. To remove a little of that each day changes nothing."""
         if name not in said and len(said) >= MOST:
             raise HarnessError("disk_cleaner_too_many")
         old = said.get(name, {})
         row = {"at": now, "every": every, "removed": removed, "could": could}
-        # Since when it goes on as now: that it must not, and that it leaves much of what it could remove. To remove a little
-        # of that each day changes nothing.
         row |= {"refused": why, "refused_since": 0.0, "idle_since": 0.0}
         if why:
             row["refused_since"] = min(old.get("refused_since") or now, now)

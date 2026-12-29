@@ -46,6 +46,7 @@ def environment() -> str:
     """The lines for a service that looks where this session looks: the search path, and every folder that is not in its
     usual place."""
     home = paths.resolve().home
+    paths.t3_home(home=home)
     env = {"PATH": f"{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin"}
     env |= {
         name: value
@@ -113,7 +114,7 @@ class Stays(NamedTuple):
             "StartLimitIntervalSec=0\n\n[Service]\n"
             f"ExecStart={harness} {self.command}\n{environment()}"
             "Restart=always\nRestartSec=5\n"
-            # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
+            # bfq and mq-deadline honour idle I/O. A disk with [none] ignores it: https://docs.kernel.org/block/ioprio.html
             f"Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax={self.memory}\n\n"
             "[Install]\nWantedBy=default.target\n"
         )
@@ -139,14 +140,15 @@ class Stays(NamedTuple):
         return "on" if active and asks("enabled", self.unit) == "enabled" else "off"
 
     def apply(self) -> None:
-        """Write the service and switch it on. Again changes nothing but to bring it up to date."""
-        # This file goes along with a command that runs on another machine, and that end has only the few files it needs (`trip.CODE`).
+        """Write the service and switch it on. Again changes nothing but to bring it up to date. Without a manager for this user
+        nothing is written: the program alone can be there without one. It starts anew even if it runs, because what is new in
+        the file holds only from then. The import stands in here because this file goes along with a command to another machine,
+        and that end has only the few files that it needs (`trip.CODE`)."""
         from harness_core.installation import runs_from_installed
 
         if not runs_from_installed(paths.resolve(), Path(__file__)):
             raise HarnessError(self.not_installed)
         before = self.there()
-        # Without a manager for this user nothing is written. The program alone can be there without one.
         systemctl("daemon-reload")
         at = folder()
         at.mkdir(parents=True, exist_ok=True)
@@ -154,7 +156,6 @@ class Stays(NamedTuple):
             atomic_write(at / self.unit, self.text().encode(), mode=0o644)
         systemctl("daemon-reload")
         systemctl("enable", self.unit)
-        # Also if it runs already: what is new in the file holds only from its next start.
         systemctl("restart", self.unit)
 
     def remove(self) -> bool:
@@ -185,8 +186,8 @@ class Timer(NamedTuple):
     """The service and the timer of one run. Its errors begin with `area`, so that each command explains its own."""
 
     area: str
-    # The first line of both files. One of the same name without it is somebody else's, and is never touched.
     mark: str
+    """The first line of both files. One of the same name without it is somebody else's, never touched."""
 
     @property
     def service(self) -> str:
@@ -212,7 +213,8 @@ class Timer(NamedTuple):
     def state(
         self, wanted: Mapping[str, str]
     ) -> Literal["none", "old", "elsewhere", "off", "ok"]:
-        """Whether the timer is there as this version writes it, looks where this session looks, and waits for its time."""
+        """Whether the timer is there as this version writes it, looks where this session looks, and waits for its time. A timer
+        can be enabled for the next start of the machine and still not run now."""
         present = self.present()
         if not present:
             return "none"
@@ -220,14 +222,13 @@ class Timer(NamedTuple):
             return "old"
         if places(present) != places(wanted):
             return "elsewhere"
-        # A timer can be enabled for the next start of the machine and still not run now.
         on = asks("enabled", self.timer), asks("active", self.timer)
         return "ok" if on == ("enabled", "active") else "off"
 
     def apply(self, wanted: Mapping[str, str]) -> None:
-        """Write the timer and switch it on. Again changes nothing."""
+        """Write the timer and switch it on. Again changes nothing. Without a manager for this user nothing is written: the
+        program alone can be there without one."""
         present = self.present()
-        # Without a manager for this user nothing is written. The program alone can be there without one.
         systemctl("daemon-reload")
         folder().mkdir(parents=True, exist_ok=True)
         for name, text in wanted.items():

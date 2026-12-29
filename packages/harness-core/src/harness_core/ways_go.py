@@ -84,8 +84,8 @@ class Plan(NamedTuple):
     cores: int = 2
     memory_gb: float = 4
     limit_s: int = 600
-    # What a machine has to say in its `[room] can`, or nobody goes there.
     needs: Sequence[str] = ()
+    """What a machine has to say in its `[room] can`, or nobody goes there."""
     wait_s: float = math.inf
     """So long they wait for room. After that they go without it. A project that doesn't say it never goes without room."""
 
@@ -94,17 +94,16 @@ class Plan(NamedTuple):
 class Way:
     name: str
     state: str
-    # The shortest that says it: the wish, the difference or the last words of what failed.
     said: str = ""
+    """The shortest that says it: the wish, the difference or the last words of what failed."""
     differences: list[Difference] = field(default_factory=list[Difference])
-    # For each of them whether somebody wanted it, and the words that say so or why not.
     verdicts: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
-    # What a person should know besides: what came only once, what can't be compared.
+    """For each of them whether somebody wanted it, and the words that say so or why not."""
     notes: list[str] = field(default_factory=list[str])
+    """What a person should know besides: what came only once, what can't be compared."""
     seconds: tuple[float, float] = (0, 0)
-    # It fails on one machine and not on another one, or puts out something else there. That is no reason to stop, and somebody
-    # should know it.
     alone: str = ""
+    """It fails or differs on one machine only. That stops nothing, and somebody should know it."""
 
     @property
     def stuck(self) -> bool:
@@ -123,13 +122,13 @@ class Task:
 
 class Gone(NamedTuple):
     ways: list[Way]
-    # Every copy that went, the old ones first. None if a version couldn't even be built.
     trips: _Trips | None
+    """Every copy that went, the old ones first. None if a version couldn't even be built."""
 
 
 def environment(home: Path) -> dict[str, str]:
+    """A service has none of a person's own programs in its path, and neither has a run on another machine."""
     env = {k: v for k, v in os.environ.items() if _GIVEN.fullmatch(k)}
-    # A service has none of a person's own programs in its path, and neither has a run on another machine.
     given = (env.get("PATH") or os.defpath).split(":")
     rest = (*(str(home / one) for one in _PROGRAMS), "/opt/homebrew/bin", "/usr/local/bin")  # fmt: skip
     env["PATH"] = ":".join(dict.fromkeys((str(home / ".local/bin"), *given, *rest)))
@@ -165,6 +164,7 @@ class _Trip:
         return _COMMIT.sub(lambda x: "$COMMIT" if self.commit.startswith(x[0]) else x[0], text)  # fmt: skip
 
     def names(self) -> list[tuple[str, str]]:
+        """Some programs make one name out of a whole path."""
         own = str(self.folder)
         return [
             (f"http://127.0.0.1:{self.port}", "$AT"),
@@ -179,7 +179,6 @@ class _Trip:
             ),  # fmt: skip
             *((f"{own}/out/{way}", "$OUT") for way in self.ways),
             (own, "$RUN"),
-            # Some programs make one name out of a whole path.
             (re.sub(r"[^A-Za-z0-9]", "-", own), "$RUN"),
             (str(self.source), "$SOURCE"),
         ]
@@ -244,13 +243,13 @@ class Place:
 
     env: dict[str, str]
     stop: Stop
-    # So many copies at once.
     wide: int
+    """So many copies at once."""
     config: paths.HarnessPaths | None = None
     purpose: Purpose = "hand-in"
     wait: float = 3600
-    # What it waits for as long as no copy goes, and nothing once one does.
     waits: Callable[[str], None] = lambda _why: None
+    """What it waits for as long as no copy goes, and nothing once one does."""
     going: set[int] = field(default_factory=set[int])
     """The threads whose copy goes right now."""
     patience: float = math.inf
@@ -309,6 +308,8 @@ class Place:
         self.waits("")
 
     def _alone(self, argv: list[str], folder: Path, env: dict[str, str], limit: float) -> str:  # fmt: skip
+        """It ends with a word first, because a copy has a group of its own: nobody else would end it or let it put something
+        away."""
         with subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, start_new_session=True) as child:  # fmt: skip
             until = time.monotonic() + limit
             try:
@@ -319,7 +320,6 @@ class Place:
                         return "timed out"
             finally:
                 if child.poll() is None:
-                    # First a word. A copy that runs has a group of its own: nobody would ever end it, or let it put something away.
                     with suppress(OSError):
                         os.killpg(child.pid, signal.SIGINT)
                     with suppress(subprocess.TimeoutExpired):
@@ -368,7 +368,7 @@ type _Trips = tuple[list[_Trip], list[_Trip]]
 
 
 def go(folder: Path, task: Task, place: Place) -> Gone:
-    """All ways on both versions, which lie in `folder` as `old` and `new`."""
+    """All ways on both versions, which lie in `folder` as `old` and `new`. What isn't there a second time was chance."""
     plans, commits, names = task.plans, task.commits, task.names
     before, after = plans["old"], plans["new"]
     with ThreadPoolExecutor(place.wide) as those:
@@ -382,10 +382,10 @@ def go(folder: Path, task: Task, place: Place) -> Gone:
         count = iter(range(1, 9))
 
         def trips(asked: Mapping[str, int], what: Sequence[str]) -> _Trips:
-            """What has a copy of its own goes all ways: a later one can rest on what an earlier one has done."""
+            """What has a copy of its own goes all ways: a later one can rest on what an earlier one has done. Old and new go
+            side by side, also where only two go at once, so both have the same machine at the same time."""
             todo = [
                 (which, _Trip(folder / str(next(count)), folder / which, commit))
-                # Old and new side by side, also where only two go at once: so both have the same machine at the same time.
                 for number in range(max(asked.values()))
                 for which, commit in zip(plans, commits, strict=True)
                 if number < asked[which]
@@ -403,7 +403,6 @@ def go(folder: Path, task: Task, place: Place) -> Gone:
         ways = [_look(name, before, after, olds, news, folder) for name in names]
         again = [way.name for way in ways if way.differences or way.state == FAILS]
         if again and not place.stop.is_set():
-            # What isn't there a second time was chance.
             more = trips({"old": 1, "new": 1}, again)
             olds, news = [*olds, *more[0]], [*news, *more[1]]
             ways = [_look(way.name, before, after, olds, news, folder) if way.name in again else way for way in ways]  # fmt: skip
@@ -455,12 +454,11 @@ def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_T
 
 
 def _other(before: str, after: str, folder: Path) -> bool:
-    """Whether the command or a file that it names has changed."""
+    """Whether the command or a file that it names has changed. The program itself may change: that is what this is for."""
     if before != after:
         return True
     for word in after.split():
         if "ways" not in Path(word).parts:
-            # The program itself may change, that is what this is for.
             continue
         a, b = folder / "old" / word, folder / "new" / word
         with suppress(OSError):

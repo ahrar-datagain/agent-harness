@@ -69,10 +69,10 @@ type Reading = tuple[float, int]
 
 class Date(NamedTuple):
     level: Level
-    # Days until less than the floor is free, zero below it, or infinity.
     days: float
-    # What goes in a day.
+    """Days until less than the floor is free. 0: it is already, infinity: never as it goes now."""
     a_day: float
+    """What goes in a day."""
     floor: int
 
 
@@ -135,18 +135,18 @@ def _days(rows: Sequence[Reading], size: int, now: float) -> list[float]:
 def judge(
     rows: Sequence[Reading], size: int, free: int, floor: int, now: float
 ) -> Date:
-    """Whether somebody has to do something, and by when."""
-    # Whoever has just kept this very reading, rounded to a second, has not read twice.
+    """Whether somebody has to do something, and by when. Whoever has just kept this very reading, rounded to a second, has not
+    read twice. One day alone says nothing yet, and of two the smaller one is sure. What comes and goes, as copies of databases
+    do, falls for an hour or two and is back. So the pace is that of the stretch between two readings in which the least went,
+    of the last three. If it goes too fast to wait for that, the last hours count, or the last reading before them. As low as it
+    was lately is no news, unless it was too full then: somebody has cleared it, and that says nothing about a swing."""
     rows = [*(row for row in rows if now - row[0] >= 60), (now, free)]
     left = free - floor
     days = _days(rows, size, now)
-    # One day alone says nothing yet. Of two, the smaller one is sure.
     a_day = median(days) if len(days) == 3 else min(days) if len(days) == 2 else 0.0
     until = max(0.0, left / a_day) if a_day > 0 else float("inf")
     if left <= 0:
         return Date("now", 0.0, max(a_day, 0.0), floor)
-    # What comes and goes, as copies of databases do, falls for an hour or two and is back. So the pace is that of the stretch
-    # between two readings in which the least went, of the last three.
     paces, last, sure = list[float](), rows[-1], False
     for row in reversed(rows):
         if (took := last[0] - row[0]) >= EVERY_S:
@@ -155,15 +155,11 @@ def judge(
             if sure := len(paces) == _SURE or took >= _LONG_S:
                 break
     pace = min(paces) if sure else 0.0
-    # Whoever waits so long to be sure is too late if it goes so fast. If nobody has read it for hours, the last reading before
-    # says how fast.
     few = [row for row in rows if row[0] >= now - _FEW_S]
     at, top = max(few if len(few) > 1 else rows[-2:], key=lambda row: (row[1], row[0]))
     fast = (top - free) / max(now - at, HOUR)
     if at_once := left <= max(pace, fast) * _AT_ONCE_S:
         pace = max(pace, fast)
-    # As long as it was as low lately and came back, that is no news. If it was too full then, somebody has cleared it, and that
-    # says nothing about a swing.
     since = max((row[0] for row in rows if row[1] <= floor), default=0.0)
     lately = [row[1] for row in rows if max(since, now - 3 * DAY) < row[0] < now - _FEW_S]  # fmt: skip
     if left <= pace * _HALF_S and (at_once or free < min(lately, default=size)):
@@ -183,9 +179,9 @@ def needs(config: paths.HarnessPaths) -> int:
 
 
 def floor(config: paths.HarnessPaths, size: int) -> int:
-    """How much has to stay free here: what T3 needs, what runs keep free by `[room]`, and a twentieth on every disk."""
+    """How much has to stay free here: what T3 needs, what runs keep free by `[room]`, and a twentieth on every disk. What is
+    wrong with the settings is said by those who need them. A full disk is full without them, too."""
     room: Any = {}
-    # What is wrong with that file is said by those who need it. A full disk is full without it, too.
     with suppress(HarnessError):
         room = host.settings(config).get("room", {})
     kept: Any = (
@@ -247,7 +243,8 @@ def others(
     config: paths.HarnessPaths, mounts: Path = Path("/proc/self/mounts")
 ) -> dict[str, str]:
     """What else is nearly full: any other disk of this machine, or the number of files that a disk can hold. By what each
-    is called here, so that one of them can be told from the next."""
+    is called here, so that one of them can be told from the next. A Windows disk stands there as 9p. Loop devices are always
+    full, because nothing is ever written to them."""
     home = os.stat(config.home).st_dev
     disks = {home: ("The disk", os.statvfs(config.home))}
     try:
@@ -257,7 +254,6 @@ def others(
     for row in rows:
         source, at, kind, *_ = row.split(" ")
         at = at.replace("\\040", " ")
-        # A Windows disk stands there as 9p. Loop devices are always full, because nothing is ever written to them.
         real = source.startswith("/dev/") and not source.startswith("/dev/loop")
         if real or kind in ("9p", "drvfs") or at == "/dev/shm":
             with suppress(OSError):
@@ -295,10 +291,10 @@ def alarm(
 def line(
     config: paths.HarnessPaths, said: Mapping[str, Any], now: float, *, keep: bool
 ) -> str:
-    """Whether the disk is too full, or soon is, by what was `read` of it. Nothing if nobody has to do anything."""
+    """Whether the disk is too full, or soon is, by what was `read` of it. Nothing if nobody has to do anything. Where nothing
+    can be kept, on a full disk or in a session that may only read, it says the same."""
     rows = said["free"]
     if keep and (not rows or not 0 <= now - rows[-1][0] < EVERY_S):
-        # On a full disk nothing can be kept, and a session that may only read keeps nothing either. Both say the same.
         with suppress(OSError, HarnessError):
             said = note(config, now)
     date, size, free = _today(config, said, now)

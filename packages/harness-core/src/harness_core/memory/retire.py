@@ -87,9 +87,9 @@ def text(said: Record) -> bytes:
 
 def put(store: stores.Store, rel: str, sha: str, said: Record | None = None) -> bool:
     """Retire this version. ``False`` if it was retired already, by whomever. Of several at once one wins, and what stands in
-    the file is all from that one."""
+    the file is all from that one. It is written under another name first. Whoever takes a mark back at this moment looks at its
+    own name, and never at that one."""
     name = mark(rel, sha)
-    # Whoever takes a mark back at this moment looks at its name, and never at this one.
     fresh = f".{name}.{secrets.token_hex(8)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
     with folders.opened(store) as top, folders.marks(top) as where:
@@ -128,7 +128,7 @@ def _read(where: int, name: str) -> Record | None:
     """The mark of this name. None if the harness has not made it so. Raises `FileNotFoundError` if there is none.
 
     It is opened once, and all that is said is about that file: while others retire and take back, the same name can be another
-    file a moment later."""
+    file a moment later. An older harness made it empty."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
     try:
         fd = os.open(name, flags, dir_fd=where)
@@ -140,7 +140,6 @@ def _read(where: int, name: str) -> Record | None:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
         said = os.read(fd, _FILE_MOST)
-        # An older harness made it empty.
         return record(json.loads(said)) if said else Record()
     except OSError, ValueError:
         return None

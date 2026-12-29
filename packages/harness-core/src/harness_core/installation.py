@@ -91,7 +91,6 @@ def launcher_prefix(
                     return None, None, "runtime_unreadable"
                 found = os.stat(launcher.name, dir_fd=folder, follow_symlinks=False)
                 if found.st_uid != os.geteuid():
-                    # Someone else's file, like someone else's folder or record.
                     return None, None, "runtime_unreadable"
                 runs = stat.S_ISREG(found.st_mode) and os.access(
                     launcher.name, os.X_OK, dir_fd=folder
@@ -100,7 +99,6 @@ def launcher_prefix(
                 return None, None, "launcher_not_executable"
             return prefix, data, None
         if _names_runtime(link, (data, config.data.absolute())):
-            # It names the runtime, yet that is not where it leads: a link below the data folder.
             reason = "runtime_linked"
     except OSError, HarnessError:
         reason = "runtime_unreadable"
@@ -160,13 +158,11 @@ def managed(config: paths.HarnessPaths, found: Installation) -> bool:
         try:
             os.stat(link)
         except FileNotFoundError:
-            # It leads to nothing. Where the system stops says what it led to.
             return Path(os.path.realpath(link)).is_relative_to(
                 data / "runtime"
             ) or _names_runtime(link, (data, config.data.absolute()))
     except OSError, RuntimeError:
         pass
-    # Something is there, and nobody can tell where it leads.
     return True
 
 
@@ -179,17 +175,15 @@ def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
     Python runs them, and so is every build under a home that has no launcher. The launcher and its
     prefix decide alone (`launcher_prefix`). The release record is not asked: a managed prefix is the
     installation whatever its record holds, and whether or not it can be read.
+    The one reason for "can't be read" stands for a home without a launcher too, and that is a plain no.
     """
     prefix, _data, reason = launcher_prefix(config)
     if prefix is None:
         if reason != "runtime_unreadable":
             return False
-        # That reason stands for two states. A home with no launcher at all is every checkout, test and
-        # CI run: a plain no. Anything else under it could not be read.
         return None if _launcher_there(config) else False
     try:
-        # Not strict: code inside an archive has no file of its own to follow, and lies where its path says.
-        return code.resolve().is_relative_to(prefix)
+        return code.resolve(strict=False).is_relative_to(prefix)
     except OSError:
         return None
 

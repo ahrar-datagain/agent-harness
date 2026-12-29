@@ -74,7 +74,6 @@ def decide(
     if not reserved <= opened <= now or opened - reserved >= WINDOW:
         return host, "use_host"
     if action == "shown" and card == saved["card"] and "opened" not in saved:
-        # Use the host's card time. If the host supplies none, keep the earlier reservation.
         stamp = at or reserved
         if reserved <= stamp <= now and stamp - reserved < WINDOW:
             saved = {**saved, "opened": stamp.isoformat()}
@@ -100,6 +99,7 @@ def choose(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    """A helper of T3 on another model goes on with the file of its parent's thread."""
     fallback = {
         "route": "host",
         "action": "use_host",
@@ -108,7 +108,6 @@ def choose(
     try:
         import fcntl
 
-        # A T3 model switch must keep using the parent thread's existing file.
         name = next(key for key in MARKERS if key in os.environ)
         identity = os.environ[name].strip()
         if not identity:
@@ -117,7 +116,6 @@ def choose(
         base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
         if not base.is_absolute():
             return fallback
-        # The name from before: what running sessions chose lies there.
         folder = base / "agent-harness" / "video-walkthrough"
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -143,8 +141,8 @@ def choose(
                     return fallback
                 raw = path.read_bytes()
                 old = json.loads(raw)
-                # Only this helper writes state. Conflicting duplicate keys fail closed.
-                if type(old) is not dict or json.dumps(old).encode() != raw:
+                written_here = type(old) is dict and json.dumps(old).encode() == raw
+                if not written_here:
                     return fallback
                 old = cast(dict[str, Any], old)
                 if old != {"route": "host"} and not re.fullmatch(

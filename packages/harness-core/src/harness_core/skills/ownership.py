@@ -13,7 +13,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from harness_core import files, fs
 from harness_core.errors import HarnessError
@@ -88,13 +88,15 @@ def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
             raise OSError(code, "file identity")
     if not 0 < handle.size <= 128:
         return None
-    # The kernel mount id can change across boots. Exclude it and any padding.
+    # Not the number of the mount, which can change: https://man7.org/linux/man-pages/man2/name_to_handle_at.2.html
     kind = handle.kind.to_bytes(4, "big", signed=True)
     return hashlib.sha256(kind + bytes(handle.body[: handle.size])).hexdigest()
 
 
 _PROVEN: dict[tuple[int, str], bool | None] = {}
 _LOCK = Lock()
+_REUSE_TRIES: Final = 64
+"""Of 3,000 probes beside sixteen busy others 9 needed more than eight, and none more than twenty."""
 
 
 def _probe_generation(scratch: Path, mode: str) -> bool | None:
@@ -120,11 +122,7 @@ def _probe_generation(scratch: Path, mode: str) -> bool | None:
                 return False
             with fs.SafeDir.open(second, root=scratch) as sample:
                 sample.remove_file("probe", (second / "probe").lstat())
-        # A fresh inode trivially has a different handle. Require actual reuse.
-        # Alone, the first recreation gets the inode back. While sixteen others made folders on the same
-        # volume, 9 of 3,000 probes needed more than eight attempts and none more than twenty.
-        # Bound setup to 64 attempts, then withhold the capability.
-        for _ in range(64):
+        for _ in range(_REUSE_TRIES):
             with fs.SafeDir.open(Path(area), root=scratch) as parent:
                 gone = parent.remove_link if mode == "link" else parent.remove_empty
                 gone(second.name, second.lstat())
@@ -192,8 +190,7 @@ class Pending:
     phase: str = ""
 
     def document(self) -> dict[str, files.JSON]:
-        # Keep prepared receipts from the original schema readable. A missing
-        # destination can still have a committed receipt from an earlier repair.
+        """Leaves out what is empty and newer than the first receipts, so that older releases can read it."""
         data = asdict(self)
         if not self.phase:
             del data["phase"]
@@ -423,7 +420,7 @@ class Destination:
         )
 
     def forget(self) -> None:
-        # The destination lock is held. Never remove lock files or backups.
+        """The destination's lock is held. The lock file and the backups stay."""
         with tree.directory(self.private, owned=True) as fd:
             os.unlink(self.receipt.name, dir_fd=fd)
             os.fsync(fd)
@@ -449,7 +446,7 @@ class Destination:
                     with tree.directory(path, owned=True):
                         return True
                 except FileNotFoundError:
-                    return True  # Exact target whose release has disappeared.
+                    return True
         except OSError, HarnessError:
             return False
 
@@ -483,7 +480,6 @@ def records(state: Path, *, unread: set[str] | None = None) -> dict[str, Receipt
         except HarnessError:
             record = None
         else:
-            # A folder with only its lock holds no receipt, and that is certain.
             certain = record is None or record.destination_key == key
         if record and certain:
             result[key] = record

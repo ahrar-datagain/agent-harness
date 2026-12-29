@@ -52,11 +52,11 @@ class File:
 
     @classmethod
     def read(cls, path: str, text: str) -> File:
+        """A decorator belongs to the definition below it."""
         one = cls(path, text.splitlines())
         if reach.is_program(path):
             for _, spans in reach.read(path, text).places:
                 for a, b in spans:
-                    # A decorator belongs to the definition below it.
                     head = next(
                         (
                             line
@@ -202,7 +202,9 @@ def undone(repo: Path, base: str, commit: str, by: Collection[str]) -> bool:
 
 
 def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
-    """Map each known repair to the actual live commit. Compare patches in bulk, as for git cherry."""
+    """Map each known repair to the actual live commit. Compare patches in bulk, as for git cherry. Another number proves
+    something only if the same change came after the two went apart. With several branches that place can be much older than one
+    of them, and a change that already lies behind a branch doesn't publish its new repair."""
     if not live or not wanted:
         return {}
     numbers = sorted(wanted)
@@ -214,7 +216,6 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
     here = {c: c for c in commits if c not in outside}
     pending = set(commits) & outside.keys()
     if pending:
-        # A different number is evidence only when the same change came after the fork.
         start = (
             parity.read(
                 repo, "merge-base", "--octopus", live, *sorted(pending), missing=True
@@ -234,8 +235,6 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
                     by_patch.setdefault(patch, oid)
                 elif patch in by_patch:
                     matches[oid] = by_patch[patch]
-            # With several branches the common base can be much older than one branch.
-            # A matching patch already behind that branch does not publish its new repair.
             if matches:
                 behind = _included(outside | past, matches.items())
                 here.update((a, b) for a, b in matches.items() if (a, b) not in behind)

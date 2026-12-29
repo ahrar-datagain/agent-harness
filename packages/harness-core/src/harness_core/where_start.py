@@ -34,7 +34,7 @@ from harness_core.needs import ONE_PROJECT
 
 type Row = dict[str, Any]
 
-FORM: Final = 6
+FORM: Final = 7
 """It goes up with every change of the text. Then each one is written anew."""
 MOST: Final = 900
 """So many tokens it has at most, however large the program is, by a careful count (`tokens`)."""
@@ -138,9 +138,14 @@ def _is_due(at: Path, around: Sequence[tuple[Path, Path]]) -> bool:
 
 def _is_old(kept: Row, commits: Sequence[str]) -> bool:
     """Whether the text says how it was at an earlier commit or lacks the ways, and may be made anew."""
-    if kept.get("retry") and not 0 <= time.time() - kept["made"] < where_shared.TRY_S:
+    if not kept:
         return True
-    return not kept or (kept["of"] != commits or kept["ways"] is None) and not 0 <= time.time() - kept["made"] < SHARE * kept["took"]  # fmt: skip
+    wait = SHARE * kept["took"]
+    if kept["of"] == commits and kept["ways"] is not None:
+        if not kept.get("retry"):
+            return False
+        wait = max(wait, kept["retry"])
+    return not 0 <= time.time() - kept["made"] < wait
 
 
 def everywhere() -> None:
@@ -198,14 +203,17 @@ def keep(folder: str) -> None:
 
                 if not kept:
                     write({**made(None), "asks": True})
-                # Until the ways of this picture are there, everybody has the text of before.
                 ways, retry = _ways(root, here, parts)
                 if old:
-                    write({**made(ways), "retry": retry or bool(parts.get("tried"))})
+                    write(
+                        {
+                            **made(ways),
+                            "retry": max(retry, where_shared.retry_after(parts)),
+                        }
+                    )
                 else:
                     write({**kept, "mapped": commits})
             except where.NoAnswer as exc:
-                # That is so as long as the commit is. Any other reason can be gone the next time.
                 if exc.code != "where_no_code":
                     raise
                 text = ""
@@ -213,7 +221,6 @@ def keep(folder: str) -> None:
                     text = f"There is no map of this program, because hardly any of it is in Python, TypeScript or JavaScript.{exc.others} Search it with `git grep`."  # fmt: skip
                 write({**new, "made": time.time(), "took": time.time() - began, "why_not": exc.why, "ways": 0, "text": text})  # fmt: skip
     except HarnessError as exc:
-        # Another one is at it.
         if exc.code != "state_lock_busy":
             raise
     finally:
@@ -222,13 +229,13 @@ def keep(folder: str) -> None:
 
 def _ways(
     root: Path, here: where_shared.Program, parts: Row
-) -> tuple[list[Row] | None, bool]:
+) -> tuple[list[Row] | None, int]:
     """Only the pinned code repositories count. The workspace can also contain a repository of notes."""
     with suppress(*_BROKEN):
         kept = ways_found.keep(root, LIMIT_S, pinned=(here, parts))
         if kept["commits"] == parts["commits"]:
-            return ways_found.whole(kept), bool(kept.get("tried"))
-    return None, False
+            return ways_found.whole(kept), where_shared.retry_after(kept)
+    return None, 0
 
 
 def _text(kept: Mapping[str, Any], often: Sequence[tuple[str, int]], left: str, ways: Sequence[Mapping[str, Any]]) -> str:  # fmt: skip

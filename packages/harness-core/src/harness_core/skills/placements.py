@@ -37,11 +37,8 @@ from .report import Home
 from .snapshot import Visit
 
 SCHEMA = "agent-harness/skill-inventory/1"
-# Folders reached by a walk from the top stay open while rows need them, the
-# most recently used last. A fifth closes the oldest, so a thousand trees
-# never hold a thousand descriptors. It is a cache and no limit: a tree whose
-# folder was closed is walked again.
 KEPT = 4
+"""So many folders stay open, as a cache. A further one closes the oldest, which is then walked again."""
 
 type Kind = Literal[
     "checkout_link",
@@ -62,24 +59,20 @@ type Match = Literal[
     "absent",
     "unreadable",
 ]
-# "current": the object is the recorded one, proven by a generation only that object has.
-# "equal_unproven": it equals its record, and the record holds nothing that would
-# tell it from an equal object made later. Every link's record is like that today.
 type Record = Literal[
     "none", "current", "equal_unproven", "identity_changed", "pending", "invalid"
 ]
+"""equal_unproven: equal to its record, which can't tell it from an equal one made later. Every link."""
 type HomeState = Literal["ok", "absent", "unreadable"]
 type Writer = Literal["repair", "move", "person", "nobody"]
 type Show = Callable[[Path], str]
 type Label = Callable[[str], str]
-# A link's text and the place it names, made fit to show.
 type Written = Callable[[str, Path], str]
+"""A link's text and the place it names, made fit to show."""
 type Identity = tuple[int, int]
 type Verdict = tuple[Match, str | None]
-# Where to walk to prove a place: a tree's root with the root the system found
-# for the text (None where no text names it), or a listed home's folder. Then
-# the name to open there.
 type Proposal = tuple[Literal["tree", "home"], Path, Identity | None, str]
+"""Where the walk begins, that root as the system finds it (None: no text names one), and the name."""
 
 
 # A record that names the very object in its place, whether or not it can prove that.
@@ -125,24 +118,24 @@ class Placement:
     home: int
     skill: str
     kind: Kind
-    # The place the link's text names, as written from the link's own folder.
     target: Path | None
-    # The folder the system finds through the link. None where it finds none.
+    """What the link's text names, seen from the link's own folder."""
     resolves_to: Path | None
+    """The folder that the system finds through the link."""
     release_id: str | None
     match: Match
     reason: str | None
     record: Record
     record_reason: str | None
     receipt: Receipt | None
-    # The link's text, letter for letter.
     text: str | None = None
-    # The same three for the receipt of a placement made from a release.
+    """The link's text, letter for letter."""
     release_record: Record = "none"
+    """The receipt of a placement made from a release, and the next two are about it as well."""
     release_reason: str | None = None
     release_receipt: Receipt | None = None
-    # The name of this placement's folder in either folder of receipts.
     key: str = ""
+    """The name of its folder in both folders of receipts."""
 
     @property
     def writer(self) -> Writer:
@@ -153,7 +146,6 @@ class Placement:
     ) -> dict[str, object]:
         literal: str | None = None
         if self.text is not None and self.target is not None:
-            # Without a screen for the text itself, the place it names is shown instead.
             literal = written(self.text, self.target) if written else show(self.target)
         return {
             "home": self.home,
@@ -178,11 +170,10 @@ class HomeView:
     state: HomeState
     reason: str | None = None
     placements: int = 0
-    # None where the folder was not listed, so nothing in it was counted.
     unnamed: int | None = 0
-    # The folder itself, reached without a link and proven to be the one the
-    # system finds at the home's path. None where it was not.
+    """None: the folder wasn't listed, so nothing in it was counted."""
     folder: Path | None = None
+    """Reached without a link, and the one that the system finds at the home's path. None: it wasn't."""
 
     def to_dict(self, label: Label) -> dict[str, object]:
         return {
@@ -202,12 +193,11 @@ class Inventory:
     placements: tuple[Placement, ...]
     records_reason: str | None
     hashed_files: int
-    # What a census cost: every entry of every listed folder and every record
-    # read. None where only the release's skills were asked about.
     entries_listed: int | None = None
+    """What a census cost, with the next one. None: only the release's skills were asked about."""
     records_read: int | None = None
-    # Why the receipts of placements made from a release could not be read.
     release_records_reason: str | None = None
+    """Why the receipts of placements made from a release can't be read."""
 
     def to_dict(
         self, show: Show, label: Label, written: Written | None = None
@@ -333,7 +323,6 @@ def _unproved(failure: BaseException) -> Verdict:
         steps: dict[str, Verdict] = {
             "link": ("not_compared", "skill_target_relinked"),
             "not_folder": ("not_compared", "skill_tree_type"),
-            # The system saw a folder there a moment ago.
             "missing": ("not_compared", "skill_tree_changed"),
             "owner": ("not_compared", "skill_tree_owner"),
             "name": ("not_compared", "skill_tree_path"),
@@ -342,9 +331,13 @@ def _unproved(failure: BaseException) -> Verdict:
     if isinstance(failure, HarnessError):
         return "not_compared", failure.code
     if isinstance(failure, FileNotFoundError | NotADirectoryError):
-        # The path proposed for the walk is not made of the folders themselves.
         return "not_compared", "skill_tree_changed"
     return "unreadable", "skill_tree_unreadable"
+
+
+# What the folders are stays so for this run. A failure of the system may pass.
+def _lasts(verdict: Verdict) -> bool:
+    return verdict[0] == "not_compared"
 
 
 class _Unproved(Exception):
@@ -365,7 +358,6 @@ def records_linked(state_dir: Path) -> bool:
         with tree.below(top, state.parts[1:]) as fd:
             walked = _ident(os.fstat(fd))
     except tree.Refused as refusal:
-        # Missing, or something that is no folder: the pass over the records says so itself.
         return refusal.why in ("link", "name")
     finally:
         os.close(top)
@@ -387,8 +379,8 @@ class _Records:
         """``whole`` reads every receipt in one pass. Without it each is read by its own key."""
         self.state = state.absolute() if state is not None else None
         self.reason: str | None = None
-        # None until the one pass over the receipts has succeeded.
         self.index: Mapping[str, Receipt] | None = {} if state is None else None
+        """None: the receipts haven't been read yet."""
         self.unread: set[str] = set()
         if self.state is None:
             return
@@ -451,31 +443,26 @@ class _Survey:
         self.reference = reference
         self.spec: Manifest | None = reference.manifest
         self.visits = {False: Visit(), True: Visit(checkout=True)}
-        # One comparison per folder, however many placements reach it.
         self.compared: dict[tuple[int, int, str, bool], Verdict] = {}
-        # Per digest: the manifest of the store's bundle of that name, or why the
-        # folder of that name is not that bundle.
+        """By folder, skill and kind of source. However many placements reach a folder, it is compared once."""
         self.bundles: dict[str, Manifest | str] = {}
-        # Folders walked from the top and kept open, with what closes each and
-        # the identity of the tree root the walk passed.
-        # A folder may be reached both ways, as a listed home and as the
-        # ``skills`` of a tree. Each way is walked and kept on its own.
+        """By its digest, the manifest of a bundle in the store, or why the folder isn't one."""
         self.kept: OrderedDict[
             tuple[str, Path], tuple[int, ExitStack, Identity | None]
         ] = OrderedDict()
-        # Why a walk refused a folder, so it is not walked again for every row.
+        """Open folders, each with what closes it and the root that was walked. One can be here in both ways."""
         self.refused: dict[tuple[str, Path], Verdict] = {}
-        # What the system finds for a piece of a link's text, from the link's folder.
+        """Why a walk refused a folder, so that it isn't walked again for each row."""
         self.found: dict[tuple[Path | None, str], Identity | None] = {}
-        # The tree root each root text proposes for the walk.
+        """What the system finds for a piece of a link's text, from the link's folder."""
         self.proposed: dict[tuple[Path | None, str], Path | None] = {}
+        """The root of a tree that a text proposes for the walk."""
         self.releases: Identity | None | Literal[False] = False
         if (
             reference.manifest is not None
             and reference.release_id is not None
             and reference.root == store.root(reference.release_id)
         ):
-            # The reference was verified whole before this run began.
             self.bundles[reference.release_id] = reference.manifest
 
     def close(self) -> None:
@@ -597,8 +584,6 @@ class _Survey:
         named = self.names(written)
         release_id = self.bundle_of(named, name)
         if release_id is not None:
-            # A bundle that is gone altogether is named by the link's text alone.
-            # While its folder is there its manifest is asked.
             if not os.path.lexists(self.store.root(release_id)):
                 return "release_link", release_id, None
             issue = self.shipped_by(release_id, name)
@@ -632,6 +617,7 @@ class _Survey:
         a verified bundle, the tree given as the reference, another listed
         folder. What a place looks like proves nothing, so every other link is
         some other link.
+        The kind goes by the folders that the walk will pass, not by the letters of the text.
         """
         if _own_form(text, name):
             names = _names(text)
@@ -642,8 +628,6 @@ class _Survey:
                 if store is not None and store == self.finds(
                     fd, folder, _without(text, 3)
                 ):
-                    # The text names the store's folder for that release, however
-                    # it gets to the store. That folder has to be the release itself.
                     root = self.store.root(names[-3])
             if root is None and _recorded(known, text):
                 root = self.proposes(folder, piece)
@@ -652,10 +636,8 @@ class _Survey:
             if root is not None:
                 seen = self.finds(fd, folder, piece)
                 if seen is None:
-                    # The system found the folder through the link and not its tree.
                     return "checkout_link", None, "skill_tree_changed", None
                 proposal: Proposal = ("tree", root, seen, name)
-                # The kind follows the folders the walk will pass, not the letters of the text.
                 if root.parent == self.store.releases and DIGEST.fullmatch(root.name):
                     issue = self.shipped_by(root.name, name)
                     if issue is not None:
@@ -674,8 +656,6 @@ class _Survey:
                 root = self.store.root(release_id)
                 return "release_link", release_id, None, ("tree", root, None, name)
             if where.parent in self.folders:
-                # Another listed folder's own entry. Under this skill's name it is a
-                # placement the listing compares in its own right.
                 if where.name != name:
                     return "other_link", None, None, None
                 return "other_link", None, None, ("home", where.parent, None, name)
@@ -719,6 +699,8 @@ class _Survey:
         Every folder on the way is the user's or root's and none is a link. A
         tree's root has to be the root the system finds for the text that
         names it, and nothing below a root that is not is opened.
+        Room is made only once the folder is reached, so a refused walk closes no folder that a later row needs. That the root
+        isn't the one of this text is no refusal of the folder: another text may name it rightly.
         """
         key = kind, at
         changed: Verdict = ("not_compared", "skill_tree_changed")
@@ -739,19 +721,14 @@ class _Survey:
                 with tree.directory(at, owned=True) as root:
                     passed = _ident(os.fstat(root))
                     if root_seen is not None and passed != root_seen:
-                        # This text's own matter: another text may name this root rightly.
                         raise _Unproved(changed)
                     fd = closing.enter_context(tree.below(root, ["skills"], owned=True))
         except (tree.Refused, HarnessError, OSError) as failure:
             closing.close()
             verdict = _unproved(failure)
-            if verdict[0] == "not_compared":
-                # What the folders are stays so for this run. A failure of the
-                # system may pass, so the next row tries again.
+            if _lasts(verdict):
                 self.refused[key] = verdict
             raise _Unproved(verdict) from None
-        # Room is made only once the folder is reached, so a walk that is refused
-        # closes no folder that a later row steps down from.
         while len(self.kept) >= KEPT:
             _, (_, oldest, _) = self.kept.popitem(last=False)
             oldest.close()
@@ -771,7 +748,6 @@ class _Survey:
             parent = self.keeps(kind, at, root_seen)
             with tree.below(parent, [leaf], owned=True) as folder:
                 if _ident(os.fstat(folder)) != seen:
-                    # Not the folder the system finds through the link.
                     return ("not_compared", "skill_tree_changed"), None
                 place = (at / "skills" if kind == "tree" else at) / leaf
                 return self.compare(folder, place, name, checkout), place
@@ -781,13 +757,13 @@ class _Survey:
             return _unproved(failure), None
 
     def compare(self, at: int, place: Path, name: str, checkout: bool) -> Verdict:
-        """Compare the folder that is open at ``at``. Everything is read below that descriptor."""
+        """Compare the folder that is open at ``at``. Everything is read below that descriptor.
+        A failure of the system may pass, so that one isn't kept."""
         spec = self.spec
         assert spec is not None
         key = (*_ident(os.fstat(at)), name, checkout)
         if key in self.compared:
             return self.compared[key]
-        # Bounded: a folder larger than the release stops the walk where that is certain.
         issue = self.visits[checkout].compare(
             place, spec.release_id, spec.skills[name], bounded=True, at=at
         )
@@ -795,11 +771,8 @@ class _Survey:
         if issue is None:
             verdict = "match", None
         elif issue == "skill_tree_unreadable":
-            # A failure of the system may pass, so the next placement that
-            # reaches this folder has it read again, as `keeps` does for a walk.
             return "unreadable", issue
         elif issue == "skill_tree_leftovers":
-            # Stopped before the end, so whether it matches is not known.
             verdict = "not_compared", issue
         else:
             verdict = "differs", issue
@@ -828,7 +801,6 @@ class _Survey:
         text: str | None = None
         where: Path | None = None
         release_id: str | None = None
-        # What the row says where nothing is compared, and the folder to prove where something is.
         verdict: Verdict | None = None
         proposal: Proposal | None = None
         seen: Identity | None = None
@@ -841,7 +813,6 @@ class _Survey:
             target = folder / text
             issue: str | None
             try:
-                # The system follows the link. Its answer stands, whatever the text looks like.
                 found = os.stat(name, dir_fd=fd)
             except OSError as failure:
                 kind, release_id, issue = self.by_text(target, name, text, known)
@@ -853,7 +824,6 @@ class _Survey:
                 )
                 seen = _ident(found)
                 if proposal is None:
-                    # Not ours to open, and the reason says why.
                     verdict = "not_compared", issue or "skill_target_foreign"
                 elif not stat.S_ISDIR(found.st_mode):
                     verdict = "not_compared", "skill_tree_type"
@@ -973,9 +943,6 @@ def inventory(
                 views.append(HomeView(home, "unreadable", issue))
                 continue
             with ExitStack() as opened:
-                # The folder's place was worked out above, once. That is a
-                # proposal too: the walk without links has to reach the folder
-                # the system finds at the home's own path.
                 names = set(shipped)
                 names.update(
                     name
@@ -990,7 +957,6 @@ def inventory(
                         views.append(HomeView(home, "unreadable", lost))
                         continue
                     if not census:
-                        # Every place in it is empty. The records tell whether one was moved.
                         for name in sorted(names):
                             rows.append(survey.place(position, folder, name, False, -1))
                     views.append(HomeView(home, "absent"))
@@ -1003,7 +969,6 @@ def inventory(
                     if _ident(os.fstat(fd)) != seen:
                         raise HarnessError("skill_tree_changed")
                 except FileNotFoundError:
-                    # The system finds the home and the walk does not: not the same place.
                     views.append(HomeView(home, "unreadable", "skill_tree_changed"))
                     continue
                 except HarnessError as failure:
@@ -1017,14 +982,10 @@ def inventory(
                         rows.append(survey.place(position, folder, name, True, fd))
                     views.append(HomeView(home, "ok", None, len(names), None, folder))
                     continue
-                # The one pass over a home: each name and whether it is a link.
-                # Names and listed types only, so an entry the harness does not
-                # know costs no further look.
                 try:
                     with os.scandir(fd) as found:
                         entries = {entry.name: entry.is_symlink() for entry in found}
                 except OSError:
-                    # Opened and not listed, as when no descriptor is left for the listing.
                     views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
                     continue
                 listed += len(entries)

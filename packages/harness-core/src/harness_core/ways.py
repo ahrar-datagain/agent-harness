@@ -88,12 +88,12 @@ class Result:
     new: str
     live: str
     ways: list[Way] = field(default_factory=list[Way])
-    # Why nothing was compared. Empty if it was.
     why: str = ""
+    """Why nothing was compared. Empty if it was."""
     seconds: float = 0
     tokens: int = 0
-    # The other machine that went the ways, or why none did although there are some.
     on: str = ""
+    """The other machine that went the ways, or why none did although there are some."""
     here: str = ""
 
     @property
@@ -172,14 +172,14 @@ def live(root: Path) -> tuple[str, str]:
 
 
 class Wish(NamedTuple):
-    # What somebody asked for, in their words.
     words: str
-    # The commits that only the new version has: which, and what they say.
+    """What somebody asked for, in their words."""
     commits: list[tuple[str, str]]
-    # The first lines of those that only the old one has.
+    """The commits that only the new version has: which, and what they say."""
     undone: list[str]
-    # There are older commits whose words nobody has read.
+    """The first lines of those that only the old one has."""
     cut: bool = False
+    """There are older commits whose words nobody has read."""
 
     def where(self, copy: str) -> str | None:
         """Where the copy stands. None if it stands nowhere."""
@@ -231,7 +231,7 @@ def _export(root: Path, commit: str, to: Path) -> None:
 
 def _remove(folder: Path) -> None:
     def again(act: Callable[[str], object], path: str, _error: BaseException) -> None:
-        # Some programs leave folders that nobody may write to.
+        """Some programs leave folders that nobody may write to."""
         with suppress(OSError):
             os.chmod(os.path.dirname(path), 0o700)
             os.chmod(path, 0o700)
@@ -327,10 +327,10 @@ class _Looks:
         self.stop, self.tell = stop, tell
         self.purpose: Purpose = purpose
         self.told = ""
-        # What was asked for. Nobody looks it up before something is different.
         self.wants: Wish | None = None
-        # What was said of a difference of a way, letter by letter the same.
+        """What was asked for. Nobody looks it up before something is different."""
         self.judged: dict[tuple[str, Difference], Verdict] = {}
+        """What was said of a difference of a way that is the same letter by letter."""
 
     def go(self, task: Task, keep: Path | None) -> None:
         found = {name: list[tuple[str, Way]]() for name in task.names}
@@ -344,7 +344,6 @@ class _Looks:
             if self.stop.is_set():
                 return
             if not ways:
-                # This one has gone them already, and no other one can.
                 break
             ways = [way for way in ways if way.name in open_]
             self._think(ways)
@@ -395,10 +394,11 @@ class _Looks:
 
     def _think(self, ways: Sequence[Way]) -> None:
         """Whether somebody wanted what is different. What was said of it on one machine isn't asked again on the next, and holds for no
-        other one, however alike: 100 that became 105 can be wanted, and 100 that became 99,999 beside it not."""
+        other one, however alike: 100 that became 105 can be wanted, and 100 that became 99,999 beside it not. Where no model
+        could say anything, the next machine asks again."""
 
         def at(way: Way, one: Difference) -> tuple[str, Difference]:
-            # How often it occurs changes nothing about it.
+            """How often it occurs changes nothing about it."""
             return way.name, one._replace(times=1)
 
         if new := [(way, one) for way in ways for one in way.differences if at(way, one) not in self.judged]:  # fmt: skip
@@ -413,7 +413,6 @@ class _Looks:
                 way.notes.append(f"only the words of the newest {_COMMITS} commits were read")  # fmt: skip
             way.verdicts = [self.judged[at(way, one)] for one in way.differences]
             _sum_up(way)
-        # Where no model could say anything, the next machine asks again.
         self.judged = {one: said for one, said in self.judged.items() if said[0] != NOBODY}  # fmt: skip
 
 
@@ -428,12 +427,12 @@ def _settled(looks: Sequence[tuple[str, Way]]) -> Way | None:
     """What counts of all that the machines have said of a way. None as long as one more has to be asked.
 
     A program that is broken is broken everywhere. So where nothing is wrong on one machine, the others lack something, or somebody else
-    keeps them busy. And what is wrong counts when two of them say the same, on which the old version could be gone."""
+    keeps them busy. And what is wrong counts when two of them say the same, on which the old version could be gone. That one
+    machine was only busy is no news. What it puts out is another matter."""
     if fine := next((way for _, way in looks if not way.stuck and way.state != UNASKED), None):  # fmt: skip
         for on, way in looks:
             if way is not fine and way.state not in (SAME, ASKED):
                 said = f"{way.state} on {on or HERE}, and not on another machine: {way.said}"  # fmt: skip
-                # That one was only busy is no news. What it puts out is another matter.
                 if way.state == FAILS or any(one.file != TIME for one in _unwanted(way, NOT_MEANT, OPEN)):  # fmt: skip
                     fine.alone = fine.alone if way.state != FAILS and fine.alone else said  # fmt: skip
                 fine.notes += [said] if said not in fine.notes else []
@@ -477,13 +476,13 @@ def _last(looks: Sequence[tuple[str, Way]]) -> Way:
 
 
 def _version(root: Path, commit: str) -> Plan:
+    """The settings can also stand in the folder around several repositories, which has no versions, or beside a repository that
+    others read too, where Git doesn't know the file. Then they hold for every version."""
     table: dict[str, Any] = {}
     with suppress(ValueError):
         if calm_git.look(root, "ls-tree", "--name-only", commit, "--", ".harness.toml"):
             table = tomllib.loads(calm_git.look(root, "show", f"{commit}:.harness.toml").decode())  # fmt: skip
     if "ways" not in table:
-        # The settings can also stand in the folder around several repositories, which has no versions, or beside a repository that
-        # others read too, where Git doesn't know the file. Then they hold for every version.
         around, file = workspace_policy.section_with_source(root, "ways")
         if file and not ((file.parent / ".git").exists() and calm_git.look(file.parent, "ls-files", "--", file.name)):  # fmt: skip
             return plan(around)
@@ -581,7 +580,6 @@ def _sum_up(way: Way) -> None:
     for kinds in ((NOT_MEANT,), (OPEN, NOBODY)):
         if those := [(one, said) for one, (is_, said) in both if is_ in kinds]:
             way.state = UNASKED
-            # The shortest that says something.
             shortest = min(those, key=lambda x: (EMPTY in (x[0].old, x[0].new), len(x[0].line())))  # fmt: skip
             more = f" · and {len(those) - 1} more" if len(those) > 1 else ""
             sure = "" if NOT_MEANT in kinds else "perhaps: "

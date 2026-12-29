@@ -123,8 +123,8 @@ def _each_time(text: str) -> str:
 
 
 class Lesson(NamedTuple):
-    # The folder of its note, and the name.
     key: Key
+    """The folder of its note, and the name."""
     not_for: tuple[str, ...]
     unless: tuple[str, ...]
     text: str
@@ -194,8 +194,8 @@ class Came(NamedTuple):
     role: str
     text: str
     first: bool
-    # What was said in this thread already.
     got: frozenset[Key]
+    """What was said in this thread already."""
 
 
 def _got(config: paths.HarnessPaths, db: sqlite3.Connection, me: str) -> frozenset[Key]:  # fmt: skip
@@ -219,16 +219,16 @@ def _look(config: paths.HarnessPaths, me: str, body: str) -> Came | None:
 
 
 def arrived(me: str, body: str) -> Came | None:
-    """What T3 knows of a message (`sent`) that has just come. None if it doesn't know the thread."""
+    """What T3 knows of a message (`sent`) that has just come. None if it doesn't know the thread. Another message can have come
+    right behind the first one, so that is told by itself and not by how many there are. Only the first order names the role of
+    a helper, who has it in all that follow."""
     link = _LINK.match(body)
     message = unquote(str(json.loads(link[1])["itemId"]).removeprefix(_ITEM)) if link else ""  # fmt: skip
     if not (came := threads.came(me, message)):
         return None
     body = came.text or body
     role = _ROLE.match(body)
-    # Another message can have come right behind the first one, so it is told by itself and not by how many there are.
     same = message == came.first if message else _begin(body) == _begin(came.first_text)
-    # Only the first order names the role of a helper. It has it in all that follow.
     its = role or _ROLE.match(came.first_text)
     return Came(came.title, its[1] if its else "", body[role.end() :] if role else body, same, frozenset())  # fmt: skip
 
@@ -280,10 +280,10 @@ def folder(payload: Row) -> str:
 
 def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later: list[Callable[[], str]]) -> str:  # fmt: skip
     """What this thread is told beside a message of another agent that has just come. The lessons of its own project go to
-    `later`, because to find their folder takes longer than a prompt waits."""
+    `later`, because to find their folder takes longer than a prompt waits. A message never waits for a note, and it comes
+    without one if that can't be read."""
     if not (body := sent(payload)):
         return ""
-    # A message never waits for a note, and it comes without one if that can't be read.
     with suppress(*neighbours.broken(), LookupError):
         if not (came := _look(config, me, body)):
             return ""
@@ -325,11 +325,10 @@ def _say(config: paths.HarnessPaths, me: str, came: Came, moment: str, known: Co
 
 
 def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: Came, moment: str, now: float) -> str:  # fmt: skip
-    """The lessons of the thread's own project."""
+    """The lessons of the thread's own project. They come behind the messages, as one of the texts that are said as they are."""
     with suppress(*neighbours.broken()):
         its = stores.project_stores(config, Path(folder(payload) or "."))
         said = _say(config, me, came, moment, lessons(config, its, provider, moment), now)  # fmt: skip
-        # It comes behind the messages, as one of the texts that are said as they are.
         return said_once.in_event("\n\n".join(said))
     return ""
 

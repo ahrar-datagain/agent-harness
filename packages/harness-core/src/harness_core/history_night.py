@@ -29,8 +29,6 @@ _ASKS: Final = timedelta(hours=50)
 # Two clocks, or one that is set right, differ by less. A time further ahead is wrong.
 _AHEAD: Final = timedelta(minutes=10)
 
-# These say that the settings or what lies in the folder are damaged. A run stops at them as well. Every other error is
-# the reader's own, a sandbox for example, and says nothing about the night.
 _DAMAGED: Final = (
     "history_config_invalid",
     "history_dir_not_empty",
@@ -40,6 +38,7 @@ _DAMAGED: Final = (
     "history_zone_changed",
     "history_zone_unset",
 )
+"""The settings or the folder are damaged, so a run stops too. Any other error is the reader's own."""
 
 # Every other night ends in the same way, until a person does something.
 _WAITING_IS_NO_HELP: Final = ("history_secrets_lost", "t3_run_schema")
@@ -53,10 +52,10 @@ _BAD: Final = ("late", "died", "failed")
 class Health(NamedTuple):
     state: Verdict
     what: str = ""
-    # The last good night, in the owner's zone.
     good: datetime | None = None
-    # Whether it has lasted so long that a person has to know.
+    """The last good night, in the owner's zone."""
     asks: bool = False
+    """It has lasted so long that a person has to know."""
 
     @property
     def bad(self) -> bool:
@@ -70,11 +69,11 @@ def _set_up() -> datetime:
 
 
 def health(now: datetime | None = None) -> Health:
+    """What the last run said comes first. It may have stopped at the list of secrets as well."""
     try:
         config = settings()
         state = look(config)
         found = judge(config, state, now)
-        # What the last run said comes first. It may have stopped at the list too.
         if state and not found.asks:
             try:
                 Known(config.secrets, state.secrets)
@@ -135,7 +134,6 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing. Bring each back, or remove it to have it written again."
         return Health("failed", what, whole, asks=True)
     if good is None and not began and now - _set_up() <= _LATE:
-        # The first night has not come yet.
         return Health("new", "The first run comes tonight. Until then there is nothing to find.")  # fmt: skip
     if good is None or now - good > _LATE:
         since = f"since {shown(good)}" if good else "yet"
@@ -149,9 +147,6 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         what = f"The run of {shown(began)} was stopped. The next one goes on."
         return Health("stopped", what, whole)
     return Health("good", "", whole)
-
-
-# --- the line at session start -------------------------------------------------------------------------------------
 
 
 def line(*, now: datetime | None = None) -> str:
@@ -173,8 +168,6 @@ def line(*, now: datetime | None = None) -> str:
     return f"History: {found.what} The next run tries again."
 
 
-# --- the timer -----------------------------------------------------------------------------------------------------
-
 _NIGHTLY: Final = user_timer.Timer(
     "history",
     "# Written by `harness history nightly`. A change here is overwritten.",
@@ -182,7 +175,9 @@ _NIGHTLY: Final = user_timer.Timer(
 
 
 def units() -> dict[str, str]:
-    """The timer and its service. They call the installed program, so an update needs no new files."""
+    """The timer and its service. They call the installed program, so an update needs no new files.
+    An idle class counts only for the schedulers bfq and mq-deadline. Exit code 1 is a run that ended with something to look
+    at, and 2 a wrong command: neither gets better by itself, so it isn't started again."""
     config, chosen = paths.resolve(), settings()
     harness = config.home / ".local/bin/harness"
     hour = f"{chosen.nightly:%H:%M}:00 {chosen.zone.key}"
@@ -191,10 +186,8 @@ def units() -> dict[str, str]:
         "# A busy source ends the run with 75: again after 20 minutes, three times.\n"
         "StartLimitIntervalSec=12h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
         f"ExecStart={quoted(str(harness))} history write --gives-way\n{environment()}"
-        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
         "TimeoutStartSec=2h\nTimeoutStopSec=3min\n"
-        # 1 is a run that ended with something to look at, 2 a wrong command. Neither gets better by itself.
         "Restart=on-failure\nRestartSec=20min\nRestartPreventExitStatus=1 2\n"
     )
     timer = (

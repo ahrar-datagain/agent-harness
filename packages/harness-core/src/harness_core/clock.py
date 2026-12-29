@@ -242,7 +242,7 @@ def line(*, tz: dt.tzinfo | None = None, clock: Clock = SYSTEM) -> str:
 class _ClockParser(argparse.ArgumentParser):
     @override
     def error(self, message: str) -> Never:
-        # argparse's diagnostic can contain arbitrary input. Preserve the usage status.
+        """Argparse's own words can hold any input, so they are never passed on. Its exit code stays."""
         self.exit(2, "error code=clock_cli_invalid\n")
 
 
