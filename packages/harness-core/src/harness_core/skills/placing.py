@@ -217,8 +217,21 @@ def is_ours(dest: Destination) -> bool:
     ):
         return False
     pin = record.release_id
-    spec = load(dest.releases_root / pin, pin)
-    return Visit(None).compare(dest.path, pin, spec.skills[dest.path.name]) is None
+    its = load(dest.releases_root / pin, pin).skills.get(dest.path.name)
+    return its is not None and Visit(None).compare(dest.path, pin, its, bounded=True) is None  # fmt: skip
+
+
+def forget_moved(dest: Destination) -> bool:
+    """Forget a copy that `put_aside` had moved when it was stopped. One that somebody else took away stays on record."""
+    with files.exclusive_lock(dest.private / "install.lock"):
+        record = dest.read({})
+        if record is None or record.pending or identify(dest.path) is not None:
+            return False
+        listed = kept.entries(dest.private)[0]
+        if not any(one.object == record.identity == identify(one.place) for one in listed):  # fmt: skip
+            return False
+        dest.forget()
+    return True
 
 
 def put_aside(dest: Destination, timer: clock.Clock, discovery: set[Path]) -> bool:
@@ -243,7 +256,12 @@ def put_aside(dest: Destination, timer: clock.Clock, discovery: set[Path]) -> bo
             tree.directory(dest.path.parent) as src,
             tree.directory(work, owned=True) as dst,
         ):
-            swap.move_at(src, dest.path.name, dst, place.name)
+            try:
+                swap.move_at(src, dest.path.name, dst, place.name)
+            except OSError:
+                if identify(dest.path) == old:
+                    kept.strike(entry)
+                raise
             if ownership.identify(place, dir_fd=dst) != old:
                 swap.move_at(dst, place.name, src, dest.path.name)
                 kept.strike(entry)

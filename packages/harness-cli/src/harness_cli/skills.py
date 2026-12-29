@@ -1537,16 +1537,20 @@ def _release_rows(
         held = row.release_receipt
         if row.skill not in position:
             begun = held is not None and held.pending is not None and held.pending.phase == "retiring"  # fmt: skip
+            stopped = repair and row.kind == "missing" and held is not None and held.identity.mode == "copy"  # fmt: skip
             if (
                 row.kind != "missing"
                 and row.release_record in placements.EQUAL
                 or begun
+                or stopped
             ):
                 place = inside[row.home] / row.skill
                 link = ownership.Destination(place, records, root / "skills" / row.skill, store.releases, "link")  # fmt: skip
                 goes, why = row.kind == "release_link" or begun, ""
                 try:
-                    if row.kind == "copy" and not repair:
+                    if stopped:
+                        goes = placing.forget_moved(link)
+                    elif row.kind == "copy" and not repair:
                         goes = placing.is_ours(link)
                     elif row.kind == "copy":
                         goes = placing.put_aside(link, SYSTEM, {*inside, *agents})
@@ -1555,8 +1559,8 @@ def _release_rows(
                 except (OSError, HarnessError) as exc:
                     goes, why = False, getattr(exc, "code", "skill_io_error")
                 if goes:
-                    removed.append((row.home, row.skill, row.kind == "copy"))
-                else:
+                    removed.append((row.home, row.skill, stopped or row.kind == "copy"))
+                elif why or not stopped:
                     retired.append((row.home, row.skill, why))
             continue
         listed[row.home, position[row.skill]] = row

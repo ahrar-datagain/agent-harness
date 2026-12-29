@@ -68,7 +68,10 @@ def own(state: Path) -> Row:
 
 @lru_cache(4)
 def _own(at: Path, _: int) -> Row:
-    return cast(Row, files.read_state(at, default={}))
+    """Until the first night an older harness has left `_turns` and `results` there. The others get neither of them, so with them
+    each look would take this for something new."""
+    row = cast(Row, files.read_state(at, default={}))
+    return {key: row[key] for key in row.keys() - {"_turns", "results"}}
 
 
 def part(row: Mapping[str, Any], *keys: str) -> Row:

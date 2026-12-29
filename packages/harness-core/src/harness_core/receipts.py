@@ -3165,31 +3165,19 @@ def standing_rejection(
 
     `capture` is the caller's own evidence, and `holds` says whether its pass is still an independent one. If that is the pass that
     would clear the rejection and it doesn't hold, the rejection stands."""
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return None
-        numbered = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
-        ).fetchone()
-    with open_db(config, workspace, write=not numbered) as conn:
-        try:
-            row = conn.execute(
-                """WITH mine AS (SELECT * FROM capture_verdicts
-                     WHERE kind='visual' AND repo=? AND tree_sha=?),
-                   passed AS (SELECT m.seq, m.receipt_id FROM mine m
-                     JOIN review_dispatches d ON d.dispatch_id=m.dispatch_id
-                     WHERE m.review_verdict='pass' AND m.cross_provider=1
-                       AND d.state='completed' AND d.verdict='pass' AND d.kind='visual'
-                       AND d.evaluator_identity_source='self_declared'
-                       AND d.receipt_id=m.receipt_id AND d.manifest_sha=m.manifest_sha
-                     ORDER BY m.seq DESC LIMIT 1)
-                   SELECT f.receipt_id, f.reviewer_provider, f.review_summary, f.seq,
-                          (SELECT seq FROM passed), (SELECT receipt_id FROM passed)
-                     FROM mine f WHERE f.review_verdict='fail' ORDER BY f.seq DESC LIMIT 1""",
-                (repo, tree_sha),
+    try:
+        with open_db(config, workspace) as conn:
+            if conn is None:
+                return None
+            numbered = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
             ).fetchone()
-        except sqlite3.Error as exc:
-            raise HarnessError("receipt_read_failed") from exc
+            row = _newest_rejection(conn, repo, tree_sha) if numbered else None
+        if not numbered:
+            with open_db(config, workspace, write=True) as conn:
+                row = _newest_rejection(conn, repo, tree_sha)
+    except sqlite3.Error as exc:
+        raise HarnessError("receipt_read_failed") from exc
     if row is None:
         return None
     rejected, by, summary, at, passed_at, passed = row
@@ -3197,6 +3185,25 @@ def standing_rejection(
     if at > (passed_at or 0) or (own and not holds):
         return Rejection(rejected, by, summary, repo)
     return None
+
+
+def _newest_rejection(conn: sqlite3.Connection, repo: str, tree_sha: str) -> Any:
+    """The newest rejection of these pictures, and beside it the newest independent pass."""
+    return conn.execute(
+        """WITH mine AS (SELECT * FROM capture_verdicts
+             WHERE kind='visual' AND repo=? AND tree_sha=?),
+           passed AS (SELECT m.seq, m.receipt_id FROM mine m
+             JOIN review_dispatches d ON d.dispatch_id=m.dispatch_id
+             WHERE m.review_verdict='pass' AND m.cross_provider=1
+               AND d.state='completed' AND d.verdict='pass' AND d.kind='visual'
+               AND d.evaluator_identity_source='self_declared'
+               AND d.receipt_id=m.receipt_id AND d.manifest_sha=m.manifest_sha
+             ORDER BY m.seq DESC LIMIT 1)
+           SELECT f.receipt_id, f.reviewer_provider, f.review_summary, f.seq,
+                  (SELECT seq FROM passed), (SELECT receipt_id FROM passed)
+             FROM mine f WHERE f.review_verdict='fail' ORDER BY f.seq DESC LIMIT 1""",
+        (repo, tree_sha),
+    ).fetchone()
 
 
 def lookup_fresh_visual_receipt(
