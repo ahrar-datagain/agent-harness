@@ -15,7 +15,6 @@ import re
 import shlex
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -76,7 +75,7 @@ AGAIN: Final = os.EX_TEMPFAIL
 """`put` and `check` end with this if nobody could look at the version and nothing was sent. Then it stays and is tried again by itself."""
 LATE_S: Final = 600
 """After so long whoever sent a version, and the lead, hear that it doesn't run yet."""
-LOOKS: Final = (0, 60, 180, 300)
+LOOKS: Final = (0, 60, 120)
 """So many seconds after a version is seen running it is looked at."""
 LATER_S: Final = (1800, 3600, 7200)
 """And so long afterwards it is looked at once more, as long as it is the one that is live. Some things only show in use."""
@@ -377,18 +376,19 @@ class _Commit(NamedTuple):
     title: str
     text: str
     files: list[str]
+    at: int
 
 
 def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
     """What `new` has and `old` hasn't, the oldest first. Of a merge only the files that aren't as Git joins them by itself. So a clash that
     somebody has solved is in there, also if they took one side as it was, and what Git joined isn't. Git doesn't say that of a merge of
     more than two, so there it is all that differs from any of them."""
-    asked = calm_git.look(root, "log", "--topo-order", "--reverse", "--remerge-diff", "--name-only", "--format=%x01%H%x00%P%x00%s%x00%B%x02", f"{old}..{new}", "--")  # fmt: skip
+    asked = calm_git.look(root, "log", "--topo-order", "--reverse", "--remerge-diff", "--name-only", "--format=%x01%H%x00%P%x00%ct%x00%s%x00%B%x02", f"{old}..{new}", "--")  # fmt: skip
     found = dict[str, _Commit]()
     for part in asked.decode(errors="replace").split("\1")[1:]:
         head, _, its = part.partition("\2")
-        id_, parents, title, text = head.split("\0", 3)
-        found[id_] = _Commit(parents.split(), title, text, [*filter(None, its.splitlines())])  # fmt: skip
+        id_, parents, at, title, text = head.split("\0", 4)
+        found[id_] = _Commit(parents.split(), title, text, [*filter(None, its.splitlines())], int(at))  # fmt: skip
     for id_, one in found.items():
         if len(one.parents) > 2:
             its = calm_git.look(root, "diff-tree", "-r", "-m", "--name-only", "--no-commit-id", id_)  # fmt: skip
@@ -398,8 +398,8 @@ def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
 
 def titled(its: Mapping[str, _Commit]) -> str:
     """What the newest of these says it does. A merge only says what was joined, so it counts only if there is nothing else."""
-    titles = [x.title for x in its.values() if len(x.parents) < 2] or [x.title for x in its.values()]  # fmt: skip
-    return titles[-1] if titles else ""
+    some = [x for x in its.values() if len(x.parents) < 2] or [*its.values()]
+    return max(reversed(some), key=lambda x: x.at).title if some else ""
 
 
 def _aside(how: Plan, file: str) -> bool:
@@ -1002,7 +1002,7 @@ class Go:
 
         def older(name: str, at: str) -> bool:
             then = (at for x in reversed(before) for at in (x.places.get(name), x.was.get(name)) if at)  # fmt: skip
-            last = next((x for x in then if _commit(self.root, x)), at)
+            last = next(filter(None, (_commit(self.root, x) for x in then)), at)
             return last != at and _in(self.root, at, last)
 
         return {name: at for name, at in found.items() if name in one.was or not _in(self.root, at, one.new) or older(name, at)}  # fmt: skip
@@ -1287,24 +1287,24 @@ def look(state: Path, world: desk.World, now: float) -> None:
                     landing.due(config, root, now)
 
 
-_heard: Final = set[str]()
-
-
 def hears(state: Path, now: float) -> None:
     """Another machine has just brought something. A yes among it puts its piece on the main line right away, because a look takes a minute and
-    more, and begins only every other one. Each process asks once for each yes. What goes wrong here the next look does."""
+    more, and begins only every other one. Each yes is asked for once on this machine. What goes wrong here the next look does."""
     from harness_core import landing, neighbours_list, older, readings
 
-    with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
+    broken = (*neighbours.broken(), LookupError, TypeError)
+    config, roots = paths.resolve(), set[Path]()
+    with suppress(*broken):
         with neighbours.opened(state) as db:
             said = neighbours_list.parts(db, neighbours_list.THREADS) if db else []
         rows = (x for one in said for x in one.said.get("readings", {}).get("readings", ()))  # fmt: skip
         yes = {x["id"] for x in rows if x["state"] == readings.GO}
-        if yes <= _heard:
-            return
-        _heard.update(yes)
-        config = paths.resolve()
-        for root in {*older.repositories(state).values()}:
+        heard = files.ensure_private_dir(config.ensure_state_dir(config.state) / "live", base=config.state) / "heard.json"  # fmt: skip
+        if yes - {*cast(Row, files.read_state(heard, default={"yes": []}))["yes"]}:  # fmt: skip
+            files.atomic_write(heard, json.dumps({"yes": sorted(yes)}).encode())
+            roots = {*older.repositories(state).values()}
+    for root in roots:
+        with suppress(*broken):
             if (how := _goes_live(root)) and mine(config, how):
                 # harness: allow-loop-io the few projects that go live by themselves, once for each yes
                 landing.due(config, root, now)
@@ -1464,7 +1464,7 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
     since = next((one for one in reversed(all_) if one.new == old and one.seen_at), None)  # fmt: skip
     title = since.title if since else ""
     if not title and _commit(root, old):
-        title = calm_git.look(root, "log", "-1", "--format=%s", old).decode(errors="replace").strip()  # fmt: skip
+        title = calm_git.look(root, "log", "-1", "--no-merges", "--format=%s", old, missing=True).decode(errors="replace").strip()  # fmt: skip
     found = ready(config, root, how, old, now)
     found = found._replace(waits=(*landing.Lands(config, root).kept.get("waits", ()), *found.waits))  # fmt: skip
     going = next((one for one in reversed(all_) if one.state in OPEN), None)
