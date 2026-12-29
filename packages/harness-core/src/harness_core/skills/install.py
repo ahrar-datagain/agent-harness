@@ -1,11 +1,3 @@
-"""Links from a checkout: placed, replaced and retired under the destination's lock, and recovered after a stop.
-
-What comes from a release, and every copy, goes through `placing` instead, where
-what it replaces is kept. A link from a checkout is only its text, and one that
-is replaced goes. The steps the two share are here, and so is the end of a link
-whose skill no release has any more.
-"""
-
 import os
 import secrets
 import stat
@@ -29,12 +21,6 @@ def _sync(path: Path) -> None:
 
 
 def copy_tree(source: Path, destination: Path, *, writable: bool = False) -> None:
-    """Populate an exclusively created root. Only the owner may retire the root.
-
-    ``writable`` keeps everything open to its owner, whatever the source's
-    permissions are. A placed copy is its owner's to change, and a folder that
-    is not open can neither be exchanged nor removed again.
-    """
     for path in source.iterdir():
         target = destination / path.name
         info = path.lstat()
@@ -62,13 +48,10 @@ def _work(dest: Destination, pending: Pending) -> Path:
 
 
 def _quarantine(dest: Destination, plan: Pending) -> Path:
-    """Prove exclusive moves for abort and for retiring the previous entry."""
     work = _work(dest, plan)
     if not swap.supported(work, "link", None):
         raise HarnessError("skill_quarantine_unsupported")
-    root = files.ensure_private_dir(
-        (work if plan.cross else dest.private) / "quarantine"
-    )
+    root = files.ensure_private_dir((work if plan.cross else dest.private) / "quarantine")
     if root.stat().st_dev != work.stat().st_dev:
         raise HarnessError("skill_stage_unavailable")
     _sync(root.parent)
@@ -76,13 +59,9 @@ def _quarantine(dest: Destination, plan: Pending) -> Path:
 
 
 def workspace(dest: Destination, work: Path, discovery: set[Path]) -> Path:
-    """The private folder an exchange works in, on the placement's own volume and where no agent reads."""
     if work.is_relative_to(dest.private):
         return files.ensure_private_dir(work)
-    if any(
-        work.is_relative_to(folder) or folder.is_relative_to(work)
-        for folder in discovery
-    ):
+    if any(work.is_relative_to(folder) or folder.is_relative_to(work) for folder in discovery):
         raise HarnessError("skill_stage_exposed")
     if work.parent.stat().st_dev != dest.path.parent.stat().st_dev:
         raise HarnessError("skill_stage_unavailable")
@@ -100,7 +79,6 @@ def _prepare(
     previous: Receipt | None,
     discovery: set[Path],
 ) -> Receipt:
-    """The private name is written down before anything is made under it. Until then the identity counts only in that stage, never in the home."""
     dest.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with tree.directory(dest.path.parent):
         pass
@@ -119,9 +97,7 @@ def _prepare(
     stage = work / pending.stage
     if identify(stage) is not None:
         raise HarnessError("skill_stage_occupied")
-    provisional = Identity(
-        "link", os.geteuid(), work.stat().st_dev, 0, str(dest.source), None
-    )
+    provisional = Identity("link", os.geteuid(), work.stat().st_dev, 0, str(dest.source), None)
     dest.save(
         Receipt(
             dest.key,
@@ -153,9 +129,7 @@ def _prepare(
     return record
 
 
-def verify(
-    dest: Destination, path: Path, record: Receipt, manifest: Manifest, visit: Visit
-) -> None:
+def verify(dest: Destination, path: Path, record: Receipt, manifest: Manifest, visit: Visit) -> None:
     if identify(path) != record.identity:
         raise HarnessError("skill_identity_changed")
     if record.identity.mode == "link":
@@ -167,11 +141,7 @@ def verify(
         raise HarnessError(issue)
 
 
-def _discard(
-    dest: Destination, record: Receipt, plan: Pending, expected: Identity
-) -> None:
-    """Capture exclusively before cleanup. Never delete using the shared stage name.
-    The new name is written down before the move: a second try has to find what was captured."""
+def _discard(dest: Destination, record: Receipt, plan: Pending, expected: Identity) -> None:
     work = _work(dest, plan)
     stage = work / plan.stage
     root = _quarantine(dest, plan)
@@ -213,7 +183,6 @@ def _discard(
 
 
 def _parked(dest: Destination, plan: Pending) -> Path:
-    """Where the object is that a transaction holds in private, or would be."""
     work = _work(dest, plan)
     stage = work / plan.stage
     if plan.quarantine:
@@ -226,7 +195,6 @@ def _parked(dest: Destination, plan: Pending) -> Path:
 
 
 def _retain(dest: Destination, record: Receipt, plan: Pending) -> None:
-    """Discard the link that an exchange displaced. It is only its text."""
     held = _held(dest, plan)
     if held is not None:
         if held != plan.old:
@@ -251,13 +219,8 @@ def prior_receipt(record: Receipt, plan: Pending) -> Receipt | None:
 
 
 def abort(dest: Destination, record: Receipt) -> Receipt | None:
-    """Undo an unpublished intent under the destination lock. Never remove the occupant."""
     plan = record.pending
-    if (
-        plan is None
-        or identify(dest.path) == record.identity
-        or (plan.quarantine is not None and not plan.aborting)
-    ):
+    if plan is None or identify(dest.path) == record.identity or (plan.quarantine is not None and not plan.aborting):
         raise HarnessError("skill_pending_conflict")
     restore = prior_receipt(record, plan)
     _discard(dest, record, replace(plan, aborting=True), record.identity)
@@ -265,14 +228,7 @@ def abort(dest: Destination, record: Receipt) -> Receipt | None:
     return restore
 
 
-def _own_displaced(
-    dest: Destination, record: Receipt, plan: Pending, stage: Path
-) -> None:
-    """Refuse an exchange that displaced something else than was planned, and put that back.
-
-    A non-cooperating writer can replace the occupant just before exchange.
-    Check before cleaning up what was displaced, also during recovery.
-    """
+def _own_displaced(dest: Destination, record: Receipt, plan: Pending, stage: Path) -> None:
     held = identify(stage)
     if plan.old is None or plan.quarantine is not None or held in (None, plan.old):
         return
@@ -292,7 +248,6 @@ def install(
     verify_source: Callable[[], None],
     discovery: set[Path],
 ) -> None:
-    """Place a link into the checkout, in the place of the recorded link ``old`` or where nothing stands."""
     record = _prepare(dest, old, manifest.release_id, previous, discovery)
     plan = record.pending
     if plan is None:
@@ -318,10 +273,7 @@ def _held(dest: Destination, plan: Pending) -> Identity | None:
     return identify(_parked(dest, plan))
 
 
-def settle_link(
-    dest: Destination, record: Receipt, old: Identity | None, *, write: bool
-) -> Receipt | None:
-    """Finish a published link or undo its private stage before planning for today's tree."""
+def settle_link(dest: Destination, record: Receipt, old: Identity | None, *, write: bool) -> Receipt | None:
     plan = record.pending
     if not plan:
         return record
@@ -352,9 +304,7 @@ def settle_link(
         record = replace(record, identity=staged, pending=plan)
         if write:
             dest.save(record)
-    published = (staged is not None and staged == plan.old) or (
-        plan.quarantine is not None and not plan.aborting
-    )
+    published = (staged is not None and staged == plan.old) or (plan.quarantine is not None and not plan.aborting)
     if old == record.identity or published:
         if plan.aborting:
             raise HarnessError("skill_pending_conflict")
@@ -378,16 +328,11 @@ def settle_link(
     return abort(dest, record) if write else prior_receipt(record, plan)
 
 
-def retire(
-    dest: Destination, record: Receipt, old: Identity | None, discovery: set[Path]
-) -> None:
-    """Take a recorded link out of discovery before verifying and discarding it."""
+def retire(dest: Destination, record: Receipt, old: Identity | None, discovery: set[Path]) -> None:
     if old is not None:
         if old != record.identity or old.mode != "link":
             raise HarnessError("skill_path_occupied")
-        plan = Pending(
-            old, secrets.token_hex(16), cross_volume(dest), None, phase="retiring"
-        )
+        plan = Pending(old, secrets.token_hex(16), cross_volume(dest), None, phase="retiring")
         work = workspace(dest, _work(dest, plan), discovery)
         _quarantine(dest, plan)
         pending = replace(record, checkout=True, pending=plan)
@@ -406,10 +351,8 @@ def retire(
 
 
 def withdraw(dest: Destination, discovery: set[Path]) -> bool:
-    """Take away a link into one of our own releases whose skill the installed one no longer has. False if by now something else
-    stands there, or a copy: that stays."""
     with files.exclusive_lock(dest.private / "install.lock"):
-        record, old = dest.read({}), identify(dest.path)
+        record, old = dest.read(), identify(dest.path)
         if record and record.pending and record.pending.phase == "retiring":
             record = settle_link(dest, record, old, write=True)
         if record is None or old is None:

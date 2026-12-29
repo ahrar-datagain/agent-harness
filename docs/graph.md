@@ -39,7 +39,7 @@ From the wish to live, EX-12:
   27 Dec 16:05 IST  asked for: “the list should open at once”
   28 Dec 14:36 IST  live after 22.5 h: EX-12 Open the list at once (1a3fcfc55)
       it only waited 0.2 h for the release, 3.1 h for a reader
-  29 Dec 04:20 IST  live after 36.3 h: EX-12 Show the shop for each delivery (d0b11bce3)
+  29 Dec 04:20 IST  live after 36.3 h: EX-12 Show the date of each entry (d0b11bce3)
       it only waited 6.2 h for the release, the yes came 5.6 h after the hand-in, and when that reader began isn't recorded
 ```
 

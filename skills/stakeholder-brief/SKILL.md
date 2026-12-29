@@ -1,6 +1,6 @@
 ---
 name: "stakeholder-brief"
-description: "Use to turn technical findings into a document a client or colleague can use directly. Separate verified behavior, proposals and decisions. Draft only unless delivery is authorized."
+description: "Use to turn technical findings into a document the intended reader can use directly. Separate verified behavior, proposals and decisions. Draft only unless delivery is authorized."
 ---
 
 # Stakeholder brief
@@ -24,7 +24,7 @@ document. Default to a concise, forwardable draft in chat.
 - Use `centaur` or direct source checks for material claims. Use
   `release-status` for availability when relevant. Separate observed
   behavior from configuration options, future work and assumptions.
-  Never promise a date, price, integration or production result from a demo.
+  Never promise delivery terms, an integration or a production result from a demo.
 - Choose one representative, safe example that shows the distinction the
   reader needs to understand. Check numbers independently. Remove private
   identifiers, account details, unapproved links and internal discussion.
@@ -35,7 +35,7 @@ document. Default to a concise, forwardable draft in chat.
 Open with the answer or requested decision. Address every question in
 plain words. Explain what happens today, how the proposed change would
 work and what remains open. Use the [audience examples](references/examples.md)
-for client, executive and technical briefs. State the next action and who
+to match the reader's decision. State the next action and who
 owns it when known. Keep any notes for the requester outside the draft.
 
 Use an available document tool for the requested format. Inspect the result

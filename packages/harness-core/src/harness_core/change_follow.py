@@ -29,42 +29,24 @@ _PAGE = re.compile(r"changes-([a-z0-9_]+)-\d{4}-\d\d/[a-z0-9-]+-([0-9a-f]{7})\.h
 
 
 def _page(address: str, base: str) -> re.Match[str] | None:
-    return (
-        _PAGE.fullmatch(address, len(base))
-        if base and address.startswith(base)
-        else None
-    )
+    return _PAGE.fullmatch(address, len(base)) if base and address.startswith(base) else None
 
 
 def link(known: Row, tip: str, project: str = "") -> str:
     address = known.get("urls", {}).get(tip[: board.SHORT], "")
     match = _page(address, known.get("base", ""))
-    return (
-        address
-        if match
-        and match[2] == tip[:7]
-        and (not project or match[1] == project.lower())
-        else ""
-    )
+    return address if match and match[2] == tip[:7] and (not project or match[1] == project.lower()) else ""
 
 
 def comparisons(state: Path, world: desk.World, known: Row) -> dict[str, str]:
     if not known.get("urls"):
         return {}
     names = change_page.machine_names({name for name, _ in world.told.values()})
-    hidden = {
-        c[: board.SHORT]
-        for c, row in known.get("pages", {}).items()
-        if row.get("hide_text")
-    }
+    hidden = {c[: board.SHORT] for c, row in known.get("pages", {}).items() if row.get("hide_text")}
     return {
         tip: change_template.mask(names, {}, f"Before\n{row.before}\nNow\n{row.now}")
         for tip, (_, _, row) in change_page.by_commit(state, world).items()
-        if tip in known["urls"]
-        and tip not in hidden
-        and row.before
-        and row.now
-        and max(len(row.before.splitlines()), len(row.now.splitlines())) > 4
+        if tip in known["urls"] and tip not in hidden and row.before and row.now and max(len(row.before.splitlines()), len(row.now.splitlines())) > 4
     }
 
 
@@ -92,25 +74,15 @@ def _one(
         return {}, []
     pictures = change_pictures.pictures(
         root,
-        {
-            c: row
-            for c, row in chosen.items()
-            if not row["expired"] and not board.unnoticed(row["shown"].people)
-        },
+        {c: row for c, row in chosen.items() if not row["expired"] and not board.unnoticed(row["shown"].people)},
     )
-    missing = [
-        c
-        for c, row in chosen.items()
-        if row.get("missing") and not row["earlier"].get("url")
-    ]
+    missing = [c for c, row in chosen.items() if row.get("missing") and not row["earlier"].get("url")]
     for c in missing:
         del chosen[c]
     sites = change_page.make(project, chosen, names, pictures)
     published: Row = {}
     if len({c[:7] for c in chosen}) != len(chosen):
-        raise Stop(
-            "Two hand-ins share the start of their commit number. Check the page addresses."
-        )
+        raise Stop("Two hand-ins share the start of their commit number. Check the page addresses.")
     for site, group in sites.items():
         # harness: allow-loop-io one send per monthly site in the ticket writer's 60 days
         for address in change_page.publish(config.state / "changes", site, group, base):
@@ -124,9 +96,7 @@ def _one(
             shown=neighbours_list.digest(row["shown"]),
             title=row.get("title", ""),
             writer=row["writer"],
-            rows=row["earlier"].get("rows", False)
-            if row["expired"]
-            else bool(getattr(row["shown"], "rows", ())),
+            rows=row["earlier"].get("rows", False) if row["expired"] else bool(getattr(row["shown"], "rows", ())),
             words=row["words"],
             receipt=row.get("receipt", row["earlier"].get("receipt")),
             replaced=row.get("replaced"),
@@ -150,9 +120,7 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
         return
     names = leak.Denylist.load_optional(config.leak_denylist)
     if not names or not (names.literals() or names.regexes()):
-        raise Stop(
-            "This machine has no list of private names. No change page was sent."
-        )
+        raise Stop("This machine has no list of private names. No change page was sent.")
     base = change_page.workspace()
     kept = ticket_writer.kept(state, KEY, ticket_facts.RUNS)
     saved = kept.get(KEY, {})
@@ -170,9 +138,7 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
             active.add(tip[: board.SHORT])
             confirmed[repo][tip] = said
     stamps: Row = dict(saved.get("stamps", {}))
-    published: Row = {
-        c: r for c, r in saved.get("pages", {}).items() if r["at"] >= since
-    }
+    published: Row = {c: r for c, r in saved.get("pages", {}).items() if r["at"] >= since}
     policy = config.leak_denylist.stat().st_mtime_ns
     if saved.get("policy") != policy:
         published = {c: row | {"shown": ""} for c, row in published.items()}
@@ -200,11 +166,7 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
                 root,
                 project,
                 releases,
-                {
-                    c: row
-                    for c, row in published.items()
-                    if row.get("repo", repo) == repo
-                },
+                {c: row for c, row in published.items() if row.get("repo", repo) == repo},
                 since,
                 base,
                 confirmed[repo],
@@ -214,9 +176,7 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
             if missing:
                 raise Stop(f"Commit {missing[0][:12]} is missing from this checkout.")
         except (OSError, sqlite3.Error, *ticket_writer.BROKEN) as exc:
-            reason = (
-                " ".join(exc.lines) if isinstance(exc, Stop) else type(exc).__name__
-            )
+            reason = " ".join(exc.lines) if isinstance(exc, Stop) else type(exc).__name__
             who_hears.matter(
                 state,
                 "changes." + repo[:16],
@@ -249,9 +209,7 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
         tip = c[: board.SHORT]
         reason = row["omitted"]
         if "pictures" in reason:
-            reason = (
-                "Hand in changed words with the new pair to redraw the page. " + reason
-            )
+            reason = "Hand in changed words with the new pair to redraw the page. " + reason
         for to in (world.now(writer), who_hears.leads(world, writer)):
             if to:
                 lines[to]["PAGE " + tip] = (f"{reason} See change {tip}.", row["at"])
