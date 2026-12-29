@@ -67,7 +67,8 @@ class StepResult:
         *,
         stream_complete: bool = False,
     ) -> StepResult:
-        """Only positive events for this selection count, even on a failed run."""
+        """Only positive events for this selection count, even on a failed run. A mapped command ends with all of them already.
+        One that is missing, or a failed question for the version of Node, doesn't."""
         observed = executed or set()
         attempt: ExecutionAttempt = {
             "status": self.status,
@@ -84,8 +85,6 @@ class StepResult:
             "selected_count": len(tests),
             "attempts": [attempt],
         }
-        # A mapped command already ends with -- and the complete selection.
-        # A missing command or failed Node version probe has no such tail.
         if executed is None:
             evidence["selected"] = tests
         return replace(self, execution=evidence)
@@ -101,11 +100,12 @@ class StepResult:
         return replace(self, execution=execution)
 
     def to_dict(self) -> dict[str, Any]:
+        """What these read beside the files (imports, settings, plugins) isn't in a pair of source files, so nothing is
+        compared."""
         row = {**asdict(self), "ok": self.ok}
         if self.execution is None:
             row.pop("execution")
         if self.name in {"pyright", "eslint", "oxlint"}:
-            # Imports, project config and plugins are not captured by a pair of source files.
             row["comparison"] = "not compared"
         return row
 
@@ -122,6 +122,7 @@ class _Progress:
     workers: dict[str, float] = field(default_factory=dict[str, float])
 
     def consume(self, block: bytes) -> None:
+        """The oldest worker sets the limit: progress in another file can't keep one alive that hangs."""
         *frames, self.pending = (self.pending + block).split(b"\n")
         if len(self.pending) > 65536:
             raise ValueError("Invalid progress frame")
@@ -145,8 +146,6 @@ class _Progress:
             if phase == "worker_done":
                 self.workers.pop(path, None)
             elif phase == "worker" or path in self.workers:
-                # The oldest worker owns the deadline. Progress on another
-                # file cannot keep a stalled worker alive.
                 self.workers.pop(path, None)
                 self.workers[path] = time.monotonic()
             if self.workers:
@@ -187,11 +186,11 @@ def _defer_termination(progress: _Progress) -> Generator[None]:
 
 
 def _finish(child: subprocess.Popen[Any], progress: _Progress) -> None:
+    """Ending the leader and waiting for it is no waiting for a grandchild. Once it is gone the group is only looked at, and
+    never gets a signal again."""
     finish_group(child)
     if not progress.termination:
         return
-    # Killing the leader and waiting on it need not wait for a grandchild.
-    # After reaping the leader only observe the old group, never signal it again.
     deadline = time.monotonic() + 5
     while True:
         try:
@@ -204,7 +203,8 @@ def _finish(child: subprocess.Popen[Any], progress: _Progress) -> None:
 
 
 def run_tool(cmd: list[str], repo: Path, timeout: int) -> tuple[bool, str, str]:
-    """Keep the caller's signal pending until the tool and its children are gone."""
+    """Keep the caller's signal pending until the tool and its children are gone. It asks the same pipes again and again, with
+    one limit for all, and looks for signals in between."""
     progress = _Progress()
     with (
         _defer_termination(progress),
@@ -220,7 +220,6 @@ def run_tool(cmd: list[str], repo: Path, timeout: int) -> tuple[bool, str, str]:
         try:
             deadline = time.monotonic() + timeout
             while not progress.termination:
-                # Retry the same pipes, keeping one deadline and checking for signals.
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
@@ -242,7 +241,8 @@ def _monitor(
     progress: _Progress,
     output: bytearray,
 ) -> bool:
-    """Return whether the job timed out. Keep draining both pipes until exit."""
+    """Return whether the job timed out. Keep draining both pipes until exit. The leader keeps its number until its group is
+    cleared, even if a descendant keeps a pipe open after the tests have ended."""
     assert child.stdout is not None
     with selectors.DefaultSelector() as selector:
         selector.register(reader, selectors.EVENT_READ)
@@ -261,8 +261,6 @@ def _monitor(
                 progress.warned = True
             if quiet >= idle:
                 return True
-            # Hold the leader PID until group cleanup, even if a descendant
-            # keeps a pipe open after the test runner has exited.
             exited = (
                 os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
                 is not None
@@ -336,6 +334,7 @@ def run_pytest(
 def run_node(
     repo: Path, label: str, command: list[str], tests: list[str], idle: float
 ) -> StepResult:
+    """The program that was chosen is asked for its version, because projects beside each other can have different ones."""
     cmd = [
         *command,
         "--test-reporter=spec",
@@ -346,7 +345,6 @@ def run_node(
         *tests,
     ]
     env = project_env(repo)
-    # Check the selected executable, which can differ between sibling projects.
     probe = _run(
         "node-version", repo, label, [command[0], "--version"], [], idle, env.copy()
     )

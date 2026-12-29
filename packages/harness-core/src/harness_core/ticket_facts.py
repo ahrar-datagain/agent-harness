@@ -45,7 +45,10 @@ _LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch"
 
 
 def remembers(world: desk.World, of: Row) -> Row:
-    """Which thread worked on which ticket, and since when. `of` is what was known, and it is brought up to date."""
+    """Which thread worked on which ticket, and since when. `of` is what was known, and it is brought up to date. Whoever helps
+    or reads is no reason to say who builds it. One that is only called like a reader has handed in a commit, and no reader does
+    that. `EXPECTED DATES (ABC-7, second part) · …` is EXPECTED DATES, and one that is only called like its ticket has no name
+    of its own."""
     builds = {world.now(line.sender) for line in world.lines if line.tip}
     for machine, (shift, said) in world.tickets.items():
         for id_, one in said.get("threads", {}).items():
@@ -53,13 +56,10 @@ def remembers(world: desk.World, of: Row) -> Row:
             if one["helps"] or (
                 goes_on.reads(title) and world.now((machine, id_)) not in builds
             ):
-                # Whoever helps or reads is no reason to say who builds it. FRESH READER had handed in a commit, and no reader does that.
                 continue
             its: Row = of.setdefault(neighbours_list.join((machine, id_)), {"on": []})
             if not its["on"] or its["on"][-1][0] != one["ticket"]:
                 its["on"].append([one["ticket"], one["since"] + shift])
-            # `EXPECTED DATES (ABC-7, second part) · …` is EXPECTED DATES, and so is `EXPECTED DATES (ABC-7) · …`. One that is only called like
-            # its ticket has no name of its own.
             name = _BRACKET.sub("", desk.unit_of(title))
             its |= {
                 "name": "" if ticket_of.KEY.fullmatch(name) else name,
@@ -266,7 +266,9 @@ def _line(said: Row | None) -> desk.Line | None:
 
 def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) -> tuple[float, str]:  # fmt: skip
     """Since when a hand-in runs and as which version. `running` says so wherever that can be seen here. Where it can't, or was seen later
-    elsewhere, whoever has seen it has said it on the desk. What was known last only counts if nobody has said anything."""
+    elsewhere, whoever has seen it has said it on the desk. What was known last only counts if nobody has said anything. Until
+    27 December 2026 a mark had the time of the hand-in, whoever had seen it. The commit can stand in a second repository as
+    well, and run there."""
     last: Row = memory.get("handed") or {}
     before: tuple[float, str] = (*memory["live"],) if memory.get("live") and last.get("tip") == handed.tip else (0.0, "")  # fmt: skip
     mark = world.mark(handed.key)
@@ -278,12 +280,10 @@ def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) 
     for repo in repos if handed.tip else ():
         with suppress(HarnessError, OSError, ValueError):
             if not (one := runs.of(repo)) or (said and mark.seen != mark.over and mark.seen > running.looked(one)):  # fmt: skip
-                # Until 27 December 2026 a mark had the time of the hand-in, whoever had seen it.
                 continue
             seen = running.since(one, handed.tip, before)
             if seen and seen[0]:
                 return seen[0], seen[1][:9]
-            # It can stand in a second repository as well, and run there.
             no = no or bool(seen)
     return (0.0, "") if no else before
 

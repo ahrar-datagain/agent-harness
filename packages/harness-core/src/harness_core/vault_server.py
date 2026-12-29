@@ -97,7 +97,6 @@ _RULES: Final = {
 _NEAR_ONLY: Final = {"secret_id_bound_cidrs": ["127.0.0.1/32"], "token_bound_cidrs": ["127.0.0.1/32"]}  # fmt: skip
 """These two are of use on the machine of the server alone. One of them lies beside the key on another."""
 
-# The log has no whole path, because that goes along in each copy, and a server that can't write its log opens for nobody.
 _CONFIG: Final = """ui = true
 api_addr = "http://127.0.0.1:{port}"
 cluster_addr = "http://127.0.0.1:{cluster}"
@@ -144,6 +143,7 @@ initialize "first" {{
   }}
 }}
 """
+"""The log has no whole path, as that goes along in each copy. Without its log it opens for nobody."""
 _LISTENER: Final = """listener "tcp" {{
   address = "{0}:{1}"
   cluster_address = "127.0.0.1:{2}"
@@ -175,8 +175,6 @@ ReadWritePaths={at}/raft {at}/log
 MemorySwapMax=0
 """
 
-# It runs as root, or as whoever keeps the vault without. The key and the way in for later come on its input, if it is a vault
-# that comes back, and are made here otherwise. So they stand in no command and in no output.
 _SET_UP: Final = """set -eu; umask 077
 # The mark lies on the disk, so that the server gets its new settings also if this is cut off before it starts again.
 put() { cat >"$1.new"; chmod "$2" "$1.new"; if cmp -s "$1.new" "$1"; then rm "$1.new"; else : 2>/dev/null >"$AT/changed" || :; mv "$1.new" "$1"; fi; }
@@ -209,6 +207,7 @@ ls -t "$AT"/bao-* | tail -n +3 | while read -r one; do rm -- "$one"; done
 $ctl daemon-reload
 if [ -e "$AT/changed" ]; then $ctl restart harness-vault-server; rm "$AT/changed"; else $ctl start harness-vault-server; fi
 """
+"""As root, or as whoever keeps it without. Key and way in come on its input or are made here, unseen."""
 
 
 class Kept(NamedTuple):
@@ -292,10 +291,10 @@ class Way(NamedTuple):
 
 
 def call(address: str, method: str, path: str, data: object = None, token: str = "", seconds: float = 30) -> Any:  # fmt: skip
+    """A proxy that is set for the web has nothing to do with this."""
     body = data if isinstance(data, bytes) else None if data is None else json.dumps(data).encode()  # fmt: skip
     ask = urllib.request.Request(f"{address}/v1/{path}", body, {"X-Vault-Token": token}, method=method)  # fmt: skip
     try:
-        # A proxy that is set for the web has nothing to do with this.
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=seconds) as answer:  # fmt: skip
             raw = answer.read()
     except urllib.error.HTTPError as exc:
@@ -403,7 +402,13 @@ def may_go_on(ours: str, back: bool, copies: str, key: str, lying: Mapping[str, 
 
 def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, back: bool = False) -> Iterator[str]:  # fmt: skip
     """Set all of it up, and say each step. Again changes only what is not as it should be. With ``back`` it begins with the
-    newest copy instead of nothing. It looks at all machines before it changes anything on one (`may_go_on`)."""
+    newest copy instead of nothing. It looks at all machines before it changes anything on one (`may_go_on`). An older one, or
+    one that doesn't open any more, makes room for one that comes back. What it holds now is safe before anything changes, and
+    stays beside the copies of another version of the server. Its age is told only once it is open, or the present vault would
+    close for one that never opened. And before the first sign-in goes out, so that nobody asks this one while another still
+    answers. Then the place from before goes, because nobody would know of a second one with all values. So do the copies on the
+    machine that had them until now, or somebody takes one of them one day. `tend` can write its file meanwhile, so that is read
+    once more under the lock."""
     kept, known = _kept(conf), machines.load(conf)
     me = neighbours.name_here(conf.state) or "here"
     mine = conf.keys_dir / "vault-tend.json"
@@ -426,7 +431,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     ours = _key(kept) if (kept.at / "ready").exists() else b""
     begun, on = max((one.whose for one in lying.values() if one), default=(0, ""))
     here, since = f"http://127.0.0.1:{PORT}", kept.since
-    # An older one, or one that doesn't open any more, makes room for one that comes back.
     aside = bool(ours) and (begun > since or back and not _opens(kept, here))
     if aside and not back:
         raise no("server_older", machine=on)
@@ -439,7 +443,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         since = max(int(time.time()), begun + 1)
     if ours and before:
         try:
-            # What it holds now is safe before anything changes, and stays beside the copies of another version of the server.
             tend(conf, before="" if (kept.at / f"bao-{VERSION}").exists() else VERSION)
         except HarnessError as exc:
             if exc.code not in ("vault_server_silent", "vault_server_not_sure", "vault_server_machine_silent", "vault_server_refused"):  # fmt: skip
@@ -454,10 +457,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
             yield said
         token = _opened(kept, here)
     kept.do("sh", "-c", 'echo "$1" >"$0/ready.new"; mv "$0/ready.new" "$0/ready"', str(kept.at), str(since))  # fmt: skip
-    # Only now, or the present vault would close for one that never opened. And before the first sign-in goes out, so that nobody
-    # asks this one while another still answers after a start.
     _names(conf, (copies, key), since, vault_rules.here(conf))
-    # Nobody would know of a second place with all values.
     kept.do("rm", "-rf", *(f"{kept.at}/before{one}" for one in ("/key", "/admin", "")))
     ours = _key(kept)
     yield f"OpenBao {VERSION} runs and is open."
@@ -472,7 +472,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     yield from (f"{one} is no more in host.toml, so its sign-in is over." for one in sorted(over - {me, *known, *out}))  # fmt: skip
     files.ensure_private_dir(mine.parent)
     with _alone(conf):
-        # `tend` can have written there meanwhile.
         before = {} if back else cast(Row, files.read_state(mine, default={}))
         if not before or not _good(_way(json.dumps(before))):
             before |= _new_way(here, token, "_tend")._asdict()
@@ -485,7 +484,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         yield f"Its key is kept on {key} as well."
     for name, there in lying.items():
         if key and there and name != key and there.key == _hash(ours):
-            # harness: allow-loop-io only the one that had it before
             _on(conf, name if name in known else "", f"rm -f {_KEY}")
             yield f"{name} has its key no more."
     harness = user_timer.quoted(str(conf.home / ".local/bin/harness"))
@@ -515,7 +513,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
                 yield f"{name} has its sign-in."
                 continue
             way = _new_way(here, token, name)._replace(address=address)
-            # harness: allow-loop-io once for each machine
             _put(conf, name if name in known else "", _SIGN_IN, json.dumps(way._asdict()).encode())  # fmt: skip
             yield f"{name} has a new sign-in."
         except HarnessError as exc:
@@ -529,7 +526,6 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         else "THERE IS NO COPY on another machine: --copies NAME --key NAME."
     )
     if was != copies and lying.get(was):
-        # Else somebody takes the older ones one day.
         _on(conf, was, f"rm -f {_COPIED}/*.snap")
         yield f"{was} has its older copies no more."
     yield f"In the browser: http://{private or '127.0.0.1'}:{PORT}/ui"
@@ -542,7 +538,6 @@ def _names(
 ) -> None:
     """Say on these machines which vault is the present one (`_WHOSE`)."""
     for name in filter(None, where):
-        # harness: allow-loop-io two machines
         _on(conf, name, f"umask 077; mkdir -p \"$(dirname {_WHOSE})\"; echo '{since} {on}' >{_WHOSE}.new && mv {_WHOSE}.new {_WHOSE}")  # fmt: skip
 
 
@@ -571,7 +566,8 @@ cp -al before/raft before/log before/key before/admin .; cp -al before/ready .; 
 
 def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copies: str, names: Collection[str], aside: bool) -> Generator[str, None, str]:  # fmt: skip
     """The newest copy that can be opened with this key. One that is damaged or of another vault doesn't stop those before it. What
-    lies here goes ``aside`` for so long, and is back in its place if none can be opened."""
+    lies here goes ``aside`` for so long, and is back in its place if none can be opened. The timer stops first: it would see a
+    later vault in the middle of this, and stop the server."""
     timer = Kept(kept.at, False)
     here = f"http://127.0.0.1:{PORT}"
     try:
@@ -580,14 +576,12 @@ def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copie
     except ValueError, KeyError, TypeError:
         raise no("server_key_unreadable", machine=key) from None
     with suppress(HarnessError):
-        # It would see a later vault in the middle of this, and stop the server.
         timer.do("systemctl", "--user", "stop", TIMER.timer, TIMER.service)
     if aside:
         kept.do(*kept.ctl, "stop", UNIT)
         kept.do("sh", "-c", _ASIDE, str(kept.at))
     try:
         for name in sorted(names, reverse=True):
-            # harness: allow-loop-io fourteen copies at most, and mostly the first one is it
             copy = base64.b64decode(_on(conf, copies, f"openssl base64 <{_COPIED}/{name}"))  # fmt: skip
             _set_up(conf, kept, private, given)
             token = _opened(kept, here)
@@ -641,8 +635,9 @@ def _program(kept: Kept, folder: Path) -> Path:
 
 
 def _set_up(conf: paths.HarnessPaths, kept: Kept, private: str, given: str) -> str:
+    """Without a word on it, each address opens another port for more servers of the same vault. So they stay on this
+    machine."""
     at, root = str(kept.at), kept.root
-    # Without a word on it, each address opens another port for more servers of the same vault. So they stay on this machine.
     ways = [_LISTENER.format(one, PORT, PORT + n, _STRINGS) for n, one in enumerate(("127.0.0.1", private), 1) if one]  # fmt: skip
     unit = Path("/etc/systemd/system") if root else user_timer.folder()
     text = _UNIT.format(at=at, version=VERSION, user=_ALONE.format(at=at) if root else "")  # fmt: skip
@@ -734,7 +729,8 @@ def _out(here: str, token: str, name: str = "", *, out: bool = True) -> list[str
 
 
 def shut_out(conf: paths.HarnessPaths, name: str) -> None:
-    """At once, and for good: `up` gives it nothing before somebody lets it in. Also if it never had a sign-in."""
+    """At once, and for good: `up` gives it nothing before somebody lets it in. Also if it never had a sign-in. A copy goes out
+    at once, or a vault that comes back in these minutes would let it in again. If the other machine is silent, it is due."""
     said = cast(Row, files.read_state(conf.keys_dir / "vault-tend.json", default={}))
     if name in (said.get("copies"), said.get("key")):
         raise no("server_holds", machine=name)
@@ -745,7 +741,6 @@ def shut_out(conf: paths.HarnessPaths, name: str) -> None:
     _out(here, token, name)
     _over(here, token, [name])
     with suppress(HarnessError):
-        # Or a vault that comes back in these minutes would let it in again. If the other machine is silent, it is due.
         tend(conf, copy=True)
 
 
@@ -754,7 +749,6 @@ def _over(here: str, token: str, names: Collection[str]) -> None:
     The others sign in again by themselves."""
     for name in names:
         for path in (f"sys/policies/acl/{_rule(name)}", f"auth/approle/role/{name}"):
-            # harness: allow-loop-io two questions for each
             call(here, "DELETE", path, None, token)
     call(here, "POST", "sys/leases/revoke-prefix/auth/approle/login", {}, token)
 
@@ -768,7 +762,9 @@ def owner(conf: paths.HarnessPaths, name: str, password: str) -> None:
 
 def tend(conf: paths.HarnessPaths, *, copy: bool = False, before: str = "") -> None:
     """Note who has used what, and send a copy away if something has changed, and once a day. One from ``before`` another version
-    of the server stays beside the others of its day."""
+    of the server stays beside the others of its day. The log is cut before anything is written at home: if that disk is full,
+    the log alone would go on growing in the space of the vault. Another machine may have taken over while this one was away, so
+    after a start it has to be sure. One that runs goes on, also if it can't ask for a while."""
     mine = conf.keys_dir / "vault-tend.json"
     if not mine.exists():
         raise no("server_no_server")
@@ -777,7 +773,6 @@ def tend(conf: paths.HarnessPaths, *, copy: bool = False, before: str = "") -> N
     on = ""
     with _alone(conf):
         try:
-            # Before anything is written at home. If that disk is full, the log alone would go on growing in the space of the vault.
             if log.exists() and log.stat().st_size > LOG_MOST:
                 kept.do(*kept.ctl, "reload", UNIT)
             said = cast(Row, files.read_state(mine, default={}))
@@ -787,8 +782,6 @@ def tend(conf: paths.HarnessPaths, *, copy: bool = False, before: str = "") -> N
                 kept.do(*kept.ctl, "stop", UNIT)
                 raise no("server_older", machine=on)
             if not runs:
-                # Another machine may have taken over while this one was away, so it has to be sure. One that runs goes on, also if
-                # it can't ask for a while.
                 if not sure:
                     on = "?"
                     raise no("server_not_sure")
@@ -806,10 +799,10 @@ def _alone(conf: paths.HarnessPaths) -> AbstractContextManager[None]:
 
 
 def _present(conf: paths.HarnessPaths, said: Row, kept: Kept, tries: int) -> tuple[str, bool]:  # fmt: skip
-    """Where a later vault is, if there is one, and whether another machine says that this is the present one."""
+    """Where a later vault is, if there is one, and whether another machine says that this is the present one. After a start the
+    network can come late, and so can the space of the vault, without which nobody knows its age."""
     where = [one for one in (said["copies"], said["key"]) if one]
     for n in range(tries):
-        # After a start the network can come later than this, and so can the space of the vault, without which nobody knows its age.
         time.sleep(5 * bool(n))
         since = kept.since
         there = [one.whose for one in map(partial(_look, conf), where) if one]
@@ -832,13 +825,14 @@ def _answers(address: str) -> None:
 
 
 def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: str) -> None:  # fmt: skip
+    """Until a copy has arrived it is due, also if the other machine is silent for a while. Whatever is wrong with the list of
+    uses, the copy goes. The time of `mine` says until when all went well (`_heard`)."""
     said = cast(Row, files.read_state(mine, default={}))
     here, now, trouble = said["address"], time.time(), None
     token = sign_in(Way(here, said["role"], said["secret"]))
     lying: Row = call(here, "GET", "vault/data/log/uses", None, token)["data"]
     found, changed, until = _read(log, lying["data"]["at"])
     if changed and not said.get("due"):
-        # Until a copy has arrived it is due, also if the other machine is silent for a while.
         said["due"] = True
         files.atomic_write(mine, json.dumps(said).encode())
     if found or changed:
@@ -848,9 +842,9 @@ def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: s
         try:
             _write(here, token, "uses", lying["metadata"]["version"], {"uses": uses, "at": until})  # fmt: skip
         except HarnessError as exc:
-            trouble = exc  # Whatever is wrong with the list, the copy goes.
+            trouble = exc
     if not trouble:
-        os.utime(mine)  # So far it has worked now (`_heard`).
+        os.utime(mine)
     last: Row = call(here, "GET", "vault/data/log/copy", None, token)["data"]
     old = now - last["data"]["at"] > 86_400
     if said["copies"] and (copy or before or said.get("due") or old):
@@ -872,7 +866,8 @@ def _copy(conf: paths.HarnessPaths, mine: Path, said: Row, token: str, last: Row
 
 def _heard(conf: paths.HarnessPaths, mine: Path, on: str) -> None:
     """Whoever leads the harness hears of it without looking, also if the server is what fails. So it goes by this file alone:
-    when it was last looked after, and when the last copy arrived. ``on``: where a later vault is."""
+    when it was last looked after, and when the last copy arrived. ``on``: where a later vault is. If the agents here ask the
+    later one by now, there is nothing left to do, and the timer goes."""
     now, why = time.time(), ""
     said = cast(Row, files.read_state(mine, default={}))
     at = neighbours.name_here(conf.state) or os.uname().nodename
@@ -883,7 +878,6 @@ def _heard(conf: paths.HarnessPaths, mine: Path, on: str) -> None:
         with suppress(OSError):
             way = _way(vault_rules.sign_in_file(conf).read_text())
         if way and not way.address.startswith("http://127."):
-            # The agents here ask the other one by now, so there is nothing left to do.
             with suppress(HarnessError):
                 Kept(mine, False).do("systemctl", "--user", "disable", "--now", TIMER.timer)  # fmt: skip
         else:
@@ -903,15 +897,14 @@ def _write(address: str, token: str, name: str, version: int, data: Row) -> None
 
 def _read(log: Path, since: float) -> tuple[list[Row], bool, float]:
     """From what the server has written down since then: who has read which value, whether anything has changed, and until
-    when that was."""
+    when that was. Whoever isn't signed in makes lines too, of any form, so one that can't be read costs only itself. The last
+    one can be half there, and is whole the next time."""
     found, changed, until = list[Row](), False, since
     for file in (log.with_name("audit.log.1"), log):
         if not file.exists() or file.stat().st_mtime < since:
             continue
         with file.open(errors="replace") as lines:
             for line in lines:
-                # Whoever isn't signed in makes lines too, of any form. One that can't be read costs only itself. The last one
-                # can be half there, and is whole the next time.
                 with suppress(ValueError, KeyError, TypeError, AttributeError, IndexError):  # fmt: skip
                     row = json.loads(line)
                     if row["type"] != "response" or row.get("error"):

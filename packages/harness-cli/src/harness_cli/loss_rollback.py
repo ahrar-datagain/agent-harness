@@ -291,10 +291,10 @@ def _restored(site: Path, state: Path) -> None:
     files.update_state(path, advance, timeout_s=3)
 
 
-# These definitions are part of the approved command. Keep the verifier in
-# one place, even when none of this CLI is installed after a rollback.
 @cache
 def start() -> str:
+    """The check as text, for a time when none of this command is installed any more. What stands in these functions, comments
+    too, is part of a command that somebody has approved."""
     from inspect import getsource
     from textwrap import indent
 
@@ -351,6 +351,7 @@ def remember(
     gap = ""
 
     def keep(proofs: files.JSON) -> files.JSON:
+        """A retake leaves the copy of the same release there until the next exchange. Nobody can go back to it."""
         nonlocal gap
         active = _wheel(site)
         if active.revision != revision or not active.feature:
@@ -360,8 +361,7 @@ def remember(
         def certify(
             folder: Path, wheel: _Wheel, issuer: str, *, current: bool = False
         ) -> bool:
-            # Installed files can change while RECORD still matches. The
-            # frozen verifier already checks every file on a cache miss.
+            """The record can still fit when an installed file has changed. So a kept proof isn't enough."""
             if _certify(kept, folder, wheel, cached_only=True):
                 _verify(folder, wheel)
                 return True
@@ -388,8 +388,6 @@ def remember(
                 ):
                     raise ValueError("wrong_target")
                 if old == revision:
-                    # A retake leaves this shadow until the next swap. It
-                    # cannot be selected by back or supersede the active proof.
                     if wheel.artifact != active.artifact:
                         raise ValueError("wrong_target")
                     _verify(earlier, wheel)

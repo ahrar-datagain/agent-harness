@@ -104,7 +104,7 @@ def working_files(
 
 
 def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
-    # Pin both endpoints. Cherry matching skips merges, which need manual review.
+    """What only one side has. Merges are left out of the matching of patches, so somebody has to look at them."""
     span = f"{target}...{head}"
     history = local_git(repo, "rev-list", "--left-right", "--parents", span, "--")
     behind: dict[str, list[str]] = {}
@@ -113,8 +113,6 @@ def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
         commit, *parents = entry[1:].split()
         side = {"<": behind, ">": ahead}[entry[0]]
         side[oid(commit)] = parents
-    # Git goes by dates here. After a clock that was behind it names commits that both have,
-    # and would match a patch with one that was published and taken back.
     ask = partial(local_git, repo)
     both = overlooked(ask, behind, [head]) | overlooked(ask, ahead, [target])
     merges = [c for c, up in ahead.items() if len(up) > 1 and c not in both]
@@ -210,7 +208,6 @@ def inspect_checkout(
         gaps.append("hidden_index_paths")
     if operations:
         gaps.append("operation_in_progress")
-    # Git leaves these out of its list. What they have can be nowhere else.
     broken: dict[str, parity.Way] = {}
     parity.ref_inventory(repo.root, broken=broken, decides=True)
     if broken:

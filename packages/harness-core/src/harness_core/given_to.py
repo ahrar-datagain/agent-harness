@@ -32,8 +32,8 @@ class Given(NamedTuple):
     called: str
     at: float
     who: str
-    # BUSY, a real start time or zero if no turn has begun.
     began: float
+    """`BUSY`, or when a turn really began. Zero if none has begun."""
     title: str
     why: str = ""
     unsure: bool = False
@@ -75,12 +75,12 @@ def _others(world: desk.World, name: str, clock: Clock, but: Address | None = No
 
 
 def _address(world: desk.World, name: str) -> Address | None:
-    """Resolve moves before looking locally. T3 IDs can themselves contain percent escapes."""
+    """Resolve moves before looking locally. T3 IDs can themselves contain percent escapes. `rested` has the threads that T3
+    closed by itself, without their titles."""
     if hit := _LINK.search(name):
         raw = hit[2]
         who = hit[1], raw if ":" in raw else unquote(raw)
     else:
-        # The preceding list carries the IDs of automatic rests without their titles.
         who = next(
             (x for x in (*world.titles, *world.rested, *world.moves) if x[1] == name),
             None,
@@ -91,11 +91,11 @@ def _address(world: desk.World, name: str) -> Address | None:
 
 
 def find(world: desk.World, name: str, closed: Callable[[str], str], clock: Clock, *, now: float | None = None) -> tuple[Address, str]:  # fmt: skip
-    """The thread with this name, ID or link. `closed` says what one of this machine was called that is closed by now."""
+    """The thread with this name, ID or link. `closed` says what one of this machine was called that is closed by now. A name is
+    looked up in the same threads that T3 closed lately as in the shared list, also in new ones with that name."""
     if now is not None:
         target = _address(world, name)
         local = [name] if not target else [target[1]] if target[0] == world.here else []
-        # Name lookup needs the same set of recent automatic rests as the shared list, including new namesakes.
         if not who_hears.fresh(world, also=local, since=now - handed.KEPT_S):
             raise words.Refused(
                 f"Cannot check who can take it: {world.machines[world.here]}. Nothing was written."
@@ -115,9 +115,12 @@ def find(world: desk.World, name: str, closed: Callable[[str], str], clock: Cloc
 
 
 def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tuple[list[Given], list[tuple[int, float, float, float]]]:  # fmt: skip
+    """Where a thread is now is asked twice. A writer that came here may be at rest before the first list, and a fresh look can
+    show one more move. A thread of this machine can have begun and closed between two looks, so its turns are read by
+    themselves. One that was at work when the matter was given can have read it between two steps, and nobody can see that from
+    here. A beginning that was seen counts, even if T3 can't say who closed the thread. And the list can be older than the end
+    of that turn."""
     raw = db.execute(_READ).fetchall()
-    # A writer that arrived here may already be at rest before the first list. A local refresh
-    # can also reveal another move, so resolve the destination again afterwards.
     local: set[str] = set()
     for _, machine, thread, _, _, _, started, _ in raw:
         if started <= 0:
@@ -129,7 +132,6 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
     ):
         who_hears.fresh(world, also=local)
     rows = [Given(id_, threads.follow(world.moves, (machine, thread)), *rest) for id_, machine, thread, *rest in raw]  # fmt: skip
-    # A local child can have begun and closed between two looks.
     here = {one.to[1] for one in rows if one.to[0] == world.here and one.began <= 0}
     began: dict[Address, float] = {}
     if here:
@@ -144,19 +146,16 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
             world.states.get(one.to, world.rested.get(one.to)),
             world.machines.get(one.to[0], "its machine has not been heard from"),
         )
-        # At work after it was given. It can have read it between two steps, and nobody can see that from here.
         busy = one.began == BUSY
         since, why, unsure = 0.0, "", False
         if one.began > 0:
             since = one.began
-        # A direct observation of a start stands even if T3 cannot say who settled the thread.
         elif last and last >= one.at - _BEFORE_S and (not silent or one.to in began):
             since = last
         elif silent:
             why, unsure = _UNSEEN + silent, True
         elif busy and works(world, one.to):
             since, why = BUSY, f"is at work{f', in a turn since {clock(last)}' if last else ''}"  # fmt: skip
-        # The list may have been older than the end of that turn.
         elif busy and (state in (None, threads.WAITS) or state == "completed" and world.titles.get(one.to, ("", 0))[1] > one.at):  # fmt: skip
             since, why = BUSY, "was at work then"
         elif last is None and one.to[0] != world.here:
@@ -186,14 +185,14 @@ def said(one: Given, clock: Clock) -> str:
 
 
 def tell(state: Path, world: desk.World, its: Sequence[Given], now: float, clock: Clock) -> float:  # fmt: skip
-    """One line on the desk of whoever gave it, until they have begun. When somebody has to look again."""
+    """One line on the desk of whoever gave it, until they have begun. When somebody has to look again. A machine that is well
+    can leave out the beginning or the whole thread, and only a new list can say more. One that is silent or has trouble is
+    asked again."""
     from harness_core import stopped
 
     lines = defaultdict[Address, dict[str, tuple[str, float]]](dict)
     waits = [one for one in its if not one.began]
     again = [one.at + LATE_S for one in waits if one.at + LATE_S > now]
-    # A healthy machine may omit the start or the whole thread. Only a new list can tell us more.
-    # A machine we haven't heard from or one reporting trouble still needs a retry.
     if any(one.unsure and world.machines.get(one.to[0]) != "" for one in waits):
         again.append(now + stopped.EACH_S)
     due = [one for one in waits if one.at + LATE_S <= now]

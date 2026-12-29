@@ -95,29 +95,29 @@ def up(wait_s: float = 0, *, install: bool = False) -> bool:
 def apply() -> None:
     """Have it run, and wait until it answers. Where it does already nothing is touched, so nobody has to wait for it.
 
-    Only the installed harness does that: a checkout or a test would start the listener of this machine anew."""
+    Only the installed harness does that: a checkout or a test would start the listener of this machine anew. Written from
+    another terminal, only what is around it differs. If it answers, an old version isn't interrupted, and the handover is
+    waited for. An installation on trial has a home of its own, and the service manager reads only the real one, where this name
+    is the listener that everybody here asks right now. So it is refused. Over ssh a Mac may have no desktop to put it in, and
+    then it belongs to the user alone."""
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise HarnessError("listener_not_installed")
     file = _file()
     wanted = _agent() if sys.platform == "darwin" else unit().encode()
     there = file.read_bytes() if file.is_file() else b""
-    # Written from another terminal, only what is around it differs.
     same = there == wanted or sys.platform != "darwin" and user_timer.lasting({"": there.decode()}) == user_timer.lasting({"": wanted.decode()})  # fmt: skip
     if (
         same
         and (at := listener.address(paths.resolve().state))
         and listener.answers(at)
     ):
-        # Wait for the handover below without interrupting the old version.
         pass
     elif sys.platform == "darwin":
         if not os.path.samefile(paths.resolve().home, pwd.getpwuid(os.getuid()).pw_dir):
-            # On trial, as below. There launchd would put it in the place of the real one.
             raise HarnessError("no_scheduler")
         file.parent.mkdir(parents=True, exist_ok=True)
         if not same:
             atomic_write(file, wanted, mode=0o644)
-        # Over ssh there may be no desktop to put it in, and then it belongs to the user alone.
         for where in (f"gui/{os.getuid()}", f"user/{os.getuid()}"):
             _launchctl("bootout", f"{where}/{LABEL}")
             if _launchctl("bootstrap", where, str(file)):
@@ -130,8 +130,6 @@ def apply() -> None:
         if not same:
             atomic_write(file, wanted, mode=0o644)
         user_timer.systemctl("daemon-reload")
-        # An installation on trial has a home of its own, and systemd reads only the real one. There this name is the listener
-        # that everybody here asks right now.
         its = user_timer.systemctl(
             "show", UNIT, "-p", "FragmentPath", "--value"
         ).strip()
@@ -143,9 +141,6 @@ def apply() -> None:
         raise HarnessError("listener_silent")
 
 
-# ---- Short-lived checks. Never run a checker in the service that answers hooks.
-
-
 def check(
     repo: Path,
     cmd: list[str],
@@ -155,7 +150,9 @@ def check(
     weight: str = "idle",
     clears: int = 1,
 ) -> tuple[int, bytes]:
-    """Own unit, own budget and a private result. No manager means unavailable, even for the first check."""
+    """Own unit, own budget and a private result. No manager means unavailable, even for the first check. Never in the service
+    that answers hooks. Once it is stopped it has `clears` seconds to clear up after itself, and what runs elsewhere has to end
+    that too."""
     label = "harness-check-" + secrets.token_hex(12)
     unit = label + ".service"
     env = dict(os.environ)
@@ -181,7 +178,6 @@ def check(
         f"--property=MemoryMax={memory_mib}M",
         f"--property=RuntimeMaxSec={seconds}",
         "--property=TimeoutStartSec=5",
-        # So long it may clear up after itself when it is stopped. What runs elsewhere has to end that too.
         f"--property=TimeoutStopSec={clears}",
         "--",
         *cmd,

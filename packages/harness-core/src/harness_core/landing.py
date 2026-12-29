@@ -56,7 +56,7 @@ class Said(NamedTuple):
         world, reads = self.world, self.reads
         return (
             {x.id for x in world.asks if x.kind == desk.DONT and world.open(x)},
-            {(x.key, x.sender, x.tip, world.mark(x.key).over < x.at) for x in world.latest() if x.ready},
+            {(x.key, x.sender, x.tip, bool(world.dealt(x))) for x in world.latest() if x.ready},
             {(x.id, x.state) for x in reads.readings},
             {(x.who, x.unit, x.stops) for x in reads.stops},
             {(x.lead, x.unit, bool(x.target), x.joined) for x in reads.plans},
@@ -88,10 +88,8 @@ def said(state: Path, now: float) -> Said:
     words, unheard = who_read.heard(state, now)
     refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
     reads = readings.known(state, world, now, refused | {x.tip for x in world.lines if x.ready and x.tip})  # fmt: skip
-    there = {x.place for x in words}
-    verdicts = [who_read.verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX)]  # fmt: skip
     silent = {x.machine: (x.why, x.itself) for x in unheard} | {name: (why, True) for name, why in world.lost.items()}  # fmt: skip
-    return Said(world, reads, words + [x for x in verdicts if x.place not in there], silent)  # fmt: skip
+    return Said(world, reads, who_read.with_verdicts(words, reads), silent)
 
 
 def _some(names: Sequence[str]) -> str:
@@ -118,7 +116,7 @@ class Lands:
         """What is handed in, not dealt with, and not on the line yet, the oldest first. What lay there before this program began stays
         with its lead, until somebody hands it in once more."""
         world, since = its.world, self.kept.get("since", time.time())
-        lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and world.mark(x.key).over < x.at]  # fmt: skip
+        lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and not world.dealt(x)]  # fmt: skip
         lines.sort(key=lambda x: x.when)
         found = dict[str, list[desk.Line]]()
         for tip, one in zip(who_has.commits_of(self.root, [x.tip for x in lines]), lines, strict=True):  # fmt: skip
@@ -148,7 +146,6 @@ class Lands:
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
         """Each of these that has its yes or needs none, and why it can't go all the same."""
         found, answered = list[Piece](), its.reads.answered()
-        # harness: allow-loop-io the hand-ins that wait right now, a handful
         for one in some:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
@@ -163,14 +160,13 @@ class Lands:
                 unread = [x[:9] for x, its_ in answers.items() if its_.state == who_read.NOBODY and not nobody and not live.needs_nobody(self.how, new[x])]  # fmt: skip
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
                 kind = _ALONG if why else ""
-            found.append(one._replace(title=new[one.tip].title, why=why, kind=kind))
+            found.append(one._replace(title=live.titled(new), why=why, kind=kind))
         return found
 
     def all(self) -> None:
         """Put on the line what may go there, and then what got its yes meanwhile. Another one at work does it as well."""
         try:
             with files.exclusive_lock(self.folder / _LOCK, timeout_s=0):
-                # harness: allow-loop-io each round has fewer that wait, or something was said
                 while self.one():
                     pass
         except HarnessError as exc:
@@ -184,7 +180,6 @@ class Lands:
             return False
         its = said(self.state, time.time())
         handed, back = self.handed(its, line), cast(Row, self.kept.get("back", {}))
-        # harness: allow-loop-io what was handed in anew, or is on the line, has nothing in its way any more
         for tip in back.keys() - {x.tip for x in handed}:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
         self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back})
@@ -224,7 +219,6 @@ class Lands:
         """One state with all that join, what is in it, and what clashes with the line itself. What only clashes with another one that is
         in it waits until that one is on the line."""
         at, picked, clashes = line, list[Piece](), list[Piece]()
-        # harness: allow-loop-io each is laid upon the one before
         for one in pieces:
             if not (before := self._git("merge-base", at, one.tip)):
                 clashes.append(one._replace(kind=_CLASH, why="it has no commit in common with today's main line"))  # fmt: skip
@@ -292,13 +286,8 @@ class Lands:
         has changed and has to be looked at anew. Else why it stays. Where something has changed, or people never stop saying something,
         the look of the next minute begins once more in any case."""
         tips, state = {x.tip for x in picked}, self.state
-        # harness: allow-loop-io five times at most, and mostly once
         for _ in range(_TRIES):
-            readings.look_all(state, now := time.time())
-            try:
-                who_read.look(state, threads.machine(), now, at_once=True)
-            except (*neighbours.broken(), TypeError, LookupError) as exc:
-                who_read.fails(state, exc, now)
+            who_read.hears(state, now := time.time())
             its = said(state, now)
             if tips != {x.tip for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip in tips]) if not x.why}:  # fmt: skip
                 (self.folder / _LOOKED).unlink(missing_ok=True)

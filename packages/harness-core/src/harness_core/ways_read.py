@@ -113,6 +113,7 @@ def _text(data: bytes) -> str | None:
 
 
 def _of_text(text: str, name: str) -> Any:
+    """A page of HTML is often one line, so it is broken between its tags."""
     start = text.lstrip()[:1]
     if start in ("{", "["):
         try:
@@ -127,7 +128,6 @@ def _of_text(text: str, name: str) -> Any:
     if name.endswith((".csv", ".tsv")):
         return _table(text, "\t" if name.endswith(".tsv") else "")
     if start == "<":
-        # A page is often one line.
         text = re.sub(r">\s*<", ">\n<", text)
     return Lines(text.splitlines())
 
@@ -245,6 +245,8 @@ def _cell(cell: ElementTree.Element, shared: list[str]) -> str:
 
 
 def _pdf(data: bytes, plain: Plain) -> Any:
+    """Without the program that reads it: is what stands on the pages the same? The date and the number that each file gets
+    don't count."""
     program = shutil.which("pdftotext")
     if program:
         done = subprocess.run(
@@ -261,7 +263,6 @@ def _pdf(data: bytes, plain: Plain) -> Any:
                 f"page {i}": Lines(plain(page).rstrip().splitlines())
                 for i, page in enumerate(pages, 1)
             }
-    # Without that program: is what stands on the pages the same? The date and the number that each file gets are not in there.
     mark = hashlib.sha256()
     for part in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, re.DOTALL):
         try:

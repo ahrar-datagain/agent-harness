@@ -10,14 +10,11 @@ from typing import Any, Final, cast
 from harness_core import paths
 from harness_core.errors import HarnessError
 
-# Whoever adds a part to the file adds its name here. A name that is not known is most likely a misspelled one,
-# and passing over it would mean that its settings do not hold, without a word.
 PARTS: Final = (
     "helpers",
     "listener",
     "machine_table",
     "machines",
-    # Of an older version. Model versions are followed on every machine now, and a file that still has it stays valid.
     "model_versions",
     "moves",
     "places",
@@ -26,6 +23,7 @@ PARTS: Final = (
     "tools",
     "waiting",
 )
+"""Add a new part here: an unknown name is refused. `model_versions` is only in files from before."""
 
 
 ONLY_READERS_TO: Final = "only_readers_to"
@@ -111,7 +109,8 @@ def backing_volume(path: object) -> Path:
 
 
 def _cutoffs(room: object, custom: dict[str, Any]) -> dict[str, Any]:
-    """Partly, then full. CPU and waits rise, free GiB falls. Only a table reads these settings."""
+    """Partly, then full. CPU and waits rise, free GiB falls. Only a table reads these settings. The whole machine counts, and
+    not the cores that one pool of workers may use."""
     from harness_core import listener_cost
 
     try:
@@ -121,7 +120,6 @@ def _cutoffs(room: object, custom: dict[str, Any]) -> dict[str, Any]:
     raw["t3_main"][1] = listener_cost.T3_BUSY
     if not isinstance(room, dict):
         return {"cutoff_error": "invalid room settings"}
-    # Use the whole host, not the CPU subset of a particular worker pool.
     for field, setting in (
         ("cpu_pct", "keep_idle_cores"),
         ("memory_free_gb", "keep_free_memory_gb"),
@@ -155,6 +153,7 @@ def _cutoffs(room: object, custom: dict[str, Any]) -> dict[str, Any]:
 
 
 def _check(entry: object) -> bool:
+    """At most one look at everything: here, by the tools that the harness knows, or on another machine."""
     if not isinstance(entry, dict):
         return False
     row = cast(dict[str, Any], entry)
@@ -182,7 +181,6 @@ def _check(entry: object) -> bool:
         if name in row
     ):
         return False
-    # One whole look at most: here, by the tools the harness knows, or on another machine.
     whole = row.keys() & {"command", "tools", "line"}
     if len(whole) > 1 or not whole and "quick" not in row:
         return False
@@ -190,7 +188,8 @@ def _check(entry: object) -> bool:
 
 
 def read(path: Path) -> bytes | None:
-    """The file itself, and nothing that a link leads to."""
+    """The file itself, and nothing that a link leads to. What it is gets asked before it is wrapped: a folder can be opened,
+    and only that fails with it."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -198,7 +197,6 @@ def read(path: Path) -> bytes | None:
     except OSError:
         raise _invalid("not_a_plain_file") from None
     try:
-        # Asked before it is wrapped: a folder can be opened, and only that fails with it.
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise _invalid("not_a_plain_file")

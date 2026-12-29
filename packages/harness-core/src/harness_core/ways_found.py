@@ -179,7 +179,8 @@ def _tell(project: str, ways: Sequence[tuple[int, Way]], names: Mapping[str, str
 
 
 def _lies(ways: Sequence[Way], ids: Sequence[str]) -> dict[str, list[tuple[str, int]]]:  # fmt: skip
-    """On which way and at which of its steps each place lies, the one that it says most about first."""
+    """On which way and at which of its steps each place lies, the one that it says most about first. A step that isn't told
+    lies where its data does."""
     found: dict[str, dict[str, tuple[float, int]]] = defaultdict(dict)
     for way, name in zip(ways, ids, strict=True):
         at: dict[tuple[str, str], int] = {}
@@ -189,7 +190,6 @@ def _lies(ways: Sequence[Way], ids: Sequence[str]) -> dict[str, list[tuple[str, 
         chosen = {id(deed): n for n, deed in enumerate(way.deeds, 1)}
         mine = {id(deed) for deed in way.all_}
         for deed in (*way.all_, *(deed for deed in way.deeds if id(deed) not in mine)):
-            # A step that isn't told lies where its data does.
             n = chosen.get(id(deed)) or at.get((deed.what, deed.data)) or by.get(deed.data)  # fmt: skip
             if not n:
                 continue
@@ -207,12 +207,12 @@ def _lies(ways: Sequence[Way], ids: Sequence[str]) -> dict[str, list[tuple[str, 
 
 
 def _beside(all_: Sequence[Step], ways: Sequence[Way]) -> list[tuple[str, int]]:
-    """What people can do here that lies on none of the ways, such as settings: what it's about, and how many doors lead there."""
+    """What people can do here that lies on none of the ways, such as settings: what it's about, and how many doors lead there.
+    What a step changes says more about it than what it reads."""
     on = {door.key for way in ways for deed in (*way.all_, *way.deeds) for door in deed.doors}  # fmt: skip
     about: Counter[str] = Counter()
     for step in all_:
         if step.key not in on:
-            # What it changes says more about it than what it reads.
             some = [(w * (0.5 if what == READS else 1.0), one) for what in (*WRITES, READS) for one, w in step.does[what].items()]  # fmt: skip
             about[max(some)[1] if some else ""] += 1
     return sorted(about.items(), key=lambda row: (not row[0], -row[1], row[0]))
@@ -295,7 +295,9 @@ def _is_of(kept: Row, commits: Mapping[str, str]) -> bool:
 
 
 def keep(root: Path, wait_s: float = WAIT_S, *, pinned: tuple[where_shared.Program, Row] | None = None) -> Row:  # fmt: skip
-    """The ways as they are for the main line now. Whoever comes first makes them, once, and all others read those."""
+    """The ways as they are for the main line now. Whoever comes first makes them, once, and all others read those. They may
+    have been made offline with a different numbering of the parts. Questions about a file use the names in this checkout, even
+    if another machine named the repositories differently."""
     if pinned is None:
         here = where_shared.program(root)
         parts = where_picture.picture(root, here, wait_s)
@@ -327,11 +329,9 @@ def keep(root: Path, wait_s: float = WAIT_S, *, pinned: tuple[where_shared.Progr
     )
     if not _is_of(kept, parts["commits"]):
         raise where.NoAnswer("where_not_made", why="the ways belong to another picture")
-    # The ways may have been made offline with a different numbering of the parts.
     for step in kept["steps"]:
         step["part"] = of.get(step["at"].rpartition(":")[0])
     kept["project"] = parts["project"]
-    # Questions about a file use the names in this checkout, even if another machine named the repositories differently.
     several = len(where.repositories(root)) > 1
     kept["local"] = {
         f"{repo.name}/" if several else "": prefixes[first]
@@ -350,7 +350,8 @@ def data(root: Path) -> Row:
     """In the form that the page of Colophon reads."""
     kept = keep(root)
     return {
-        **{"format": 1, "commit": "+".join(commit[:9] for commit in kept["commits"].values()), "made": kept["made"]},
+        **({"busy": True} if kept.get("busy") else {}),
+        **{"format": 1, "commit": "+".join(commit[:9] for commit in kept["commits"].values()), "made": kept["made"], "named": kept["named"]},
         "ways": [{key: way[key] for key in ("id", "name", "says", "steps")} for way in kept["ways"]],
         **{"steps": [{key: step[key] for key in _SHOWN} for step in kept["steps"]], "links": kept["links"]},
     }  # fmt: skip
@@ -378,7 +379,7 @@ def told(root: Path) -> str:
         rest = sum(n for _, n in some[BESIDE:]) + sum(n for name, n in some[:BESIDE] if not name)  # fmt: skip
         said.append(f"Beside it, on none of these ways: {', '.join([*about, *([f'{rest} more'] if rest else [])])}.")  # fmt: skip
     if why := kept["named"].get("why_not"):
-        said.append(f"No model has named what is new ({why}), so its names come from the code. It's tried again with the next commit.")  # fmt: skip
+        said.append(f"The new names come from the code for now ({why}). The model will be asked again.")  # fmt: skip
     return "\n".join(said)
 
 

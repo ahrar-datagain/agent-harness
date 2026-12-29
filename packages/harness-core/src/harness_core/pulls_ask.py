@@ -37,11 +37,10 @@ GOES_ON_S: Final = 7 * DAY_S
 OFTEN_S: Final = 60
 PAGES: Final = 4
 LARGEST: Final = 32 << 20
-# A thread can have a sign-in of its own in its environment, and it is the one that has started this process. Without these
-# the checkout decides again. Nobody looks at what is in them.
 _ITS_OWN: Final = frozenset(
     "GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_CONFIG_DIR GH_HOST GH_REPO".split()
 )
+"""A thread's own sign-in, which nobody reads here. Without these the checkout decides again."""
 _CALM: Final = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
 _OPEN: Final = """query($after: String) { viewer { login
   pullRequests(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -57,12 +56,11 @@ _OPEN: Final = """query($after: String) { viewer { login
       statusCheckRollup { contexts(first: 100) {
         nodes { __typename ... on CheckRun { conclusion } ... on StatusContext { state } } } }
     } } } }"""
-# How a repository is called on GitHub, from the address of a remote. With several accounts the host can have an alias. A
-# GitHub of a company is another one, and nobody asks there.
 _REMOTE: Final = re.compile(
     r"(?:[a-z+]+://)?(?:[^@/]+@)?(?:[\w-]*github[\w-]*|(?:www\.|ssh\.)?github\.com(?:[-_][\w.-]*)?)(?::\d+/|[:/])/*([\w.-]+/[\w.-]+?)(?:\.git)?/?",
     re.IGNORECASE,
 )
+"""A repository's name in a remote. The host can have an alias. A company's GitHub is another one."""
 _RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
 _HOLD: Final = re.compile(r"\bon[ -]hold until\b[\s:*_`]*(\S*)", re.IGNORECASE)
 _LABELS: Final = frozenset(("on hold", "on-hold"))
@@ -81,7 +79,8 @@ class _Silent(Exception):
 
 
 def _gh(at: Path, query: str, *more: str) -> Row:
-    """One question, from inside a checkout. What `gh` says of a failure is shown to nobody: it can name an account."""
+    """One question, from inside a checkout. What `gh` says of a failure is shown to nobody: it can name an account. For a part
+    that it may not say, a repository for example, it fails and prints all the others."""
     env = {name: said for name, said in os.environ.items() if name not in _ITS_OWN}
     try:
         with subprocess.Popen(
@@ -112,7 +111,6 @@ def _gh(at: Path, query: str, *more: str) -> Row:
         if len(out) > LARGEST:
             raise ValueError
         said: Row = json.loads(out)["data"]
-        # For a part that it may not say, a repository for example, `gh` fails and prints all the others.
         if not said["viewer"]["login"]:
             raise ValueError
     except ValueError, KeyError, TypeError:
@@ -173,7 +171,8 @@ def _nodes(node: Row, kind: str) -> list[Row]:
 
 def _ours(node: Row, login: str) -> float:
     """When we did something about it last: a commit, a comment or a review. What others do, a label for example, does not
-    count, and GitHub's own time of the last change counts that as well."""
+    count, and GitHub's own time of the last change counts that as well. If ours may stand before the ones that were read,
+    nobody says more than what is certain."""
 
     def made(commit: Row) -> bool:
         """Whoever puts the commit of somebody else on the branch has done it as well. One without an account is by whoever
@@ -199,7 +198,6 @@ def _ours(node: Row, login: str) -> float:
     for kind, said in all_.items():
         mine = [when for when, ours in said if ours]
         if not mine and said and node[kind]["totalCount"] > len(said):
-            # Ours may stand before the ones that were read. Then nobody says more than what is certain.
             mine = [min(when for when, _ in said)]
         times += mine
     return max(times)
@@ -279,12 +277,15 @@ def ask(
     gits: Mapping[str, str], last: Row, now: float, off: Collection[str] = ()
 ) -> tuple[Row, bool]:
     """What is to be known of all of them. `gits` has the repositories of the projects here with what they are called in the
-    list, and `off` the folders of those that somebody has switched off. And whether GitHub is still working out something."""
+    list, and `off` the folders of those that somebody has switched off. And whether GitHub is still working out something.
+    Those without a name on GitHub are named too, so nobody has to wonder where they are. The account of one that is switched
+    off may be asked for another project, so its names are hidden. One that can't be read holds up none of the others: nothing
+    of it is known, so nothing of it is said. Each account is asked once, from the first checkout that it belongs to. Of a form
+    that nobody has thought of only the number is said."""
     ends = time.monotonic() + ALL_S
     known: dict[str, tuple[str, Path]] = {}
     places: list[tuple[str, Path, set[str]]] = []
     lacks: dict[str, str] = {}
-    # Those without a name on GitHub. So nobody has to wonder where they are.
     only_here: list[str] = []
     for git, id_ in sorted(gits.items()):
         at = Path(git).parent
@@ -300,10 +301,8 @@ def ask(
             known |= {name: (id_, at) for name in its - known.keys()}
         else:
             only_here.append(git)
-    # Their account may be asked for another project.
     hidden = set[str]()
     for folder in off:
-        # One that cannot be read holds up none of the others. Then nothing of it is known, so nothing of it is said.
         with suppress(HarnessError, OSError, ValueError):
             for at, _ in own_changes.around(Path(folder)):
                 with suppress(HarnessError):
@@ -336,7 +335,6 @@ def ask(
             login, now_ = who
             of[login].append((id_, at))
             known |= {name: (id_, at) for name in now_ - known.keys()}
-        # Each account once, from the first checkout that it belongs to.
         all_ = [pool.submit(tries, partial(_all, its[0][1])) for its in of.values()]
         for (login, its), one in zip(of.items(), all_, strict=True):
             if isinstance(what := one.result(), str):
@@ -367,7 +365,6 @@ def ask(
             if row:
                 found.append({**row, "id": id_})
         except KeyError, TypeError, ValueError, AttributeError:
-            # In a form that nobody has thought of. It is said that there is one.
             more += 1
     lacks = {id_: why for id_, why in lacks.items() if id_ not in asked}
     said: Row = {"of": found, "holds": holds, "covered": asked, "lacks": lacks}
@@ -376,7 +373,8 @@ def ask(
 
 
 def _goes_on(said: Row, last: Row, now: float, silent: bool) -> Row:
-    """What was known of those that cannot be asked for today goes on for a while, with the time at which it was seen."""
+    """What was known of those that cannot be asked for today goes on for a while, with the time at which it was seen. When each
+    was seen last says whether anybody has to know that it can't be seen today."""
     lacks: dict[str, str] = said["lacks"]
     new = {row["url"] for row in said["of"]}
     found = [
@@ -386,7 +384,6 @@ def _goes_on(said: Row, last: Row, now: float, silent: bool) -> Row:
         and row["url"] not in new
         and now - row["asked"] < GOES_ON_S
     ]
-    # When each was seen last says whether anybody has to know that it cannot be seen today.
     covered = {id_: at for id_, at in last.get("covered", {}).items() if id_ in lacks}
     holds = {
         id_: n
@@ -434,10 +431,10 @@ class Asker:
         now: float,
         second: bool,
     ) -> None:
+        """Nobody waits for this, so nobody would see an error. It is named like any other reason, and the rest goes on."""
         try:
             said, unknown = ask(gits, last, now, off)
         except Exception as exc:
-            # Nobody waits for this, so nobody would see it. It is named like any other reason, and the rest goes on.
             why = f"it went wrong ({type(exc).__name__})"
             lacks = {id_: why for id_ in gits.values() if id_}
             none: Row = {"of": [], "holds": {}, "covered": {}, "lacks": lacks}
@@ -447,7 +444,6 @@ class Asker:
         tried = last["tried"] if second else now
         with neighbours.writing(self.state) as db:
             keep(db, time.time(), pulls={**said, "tried": tried, "again": again})
-        # The next look says it to the others and to the threads here.
         neighbours.notes(self.state, str(Path.home()))
 
     def busy(self) -> bool:
@@ -459,9 +455,9 @@ class Asker:
 
 
 def due(last: Row, now: float) -> str:
-    """Whether somebody is to ask now: for the day, or `again` for what was not worked out."""
+    """Whether somebody is to ask now: for the day, or `again` for what was not worked out. A clock that was set back a little
+    is no new day."""
     tried = last.get("tried", 0.0)
-    # A clock that was set back a little is no new day.
     if abs(now - tried) >= DAY_S:
         return "day"
     return "again" if last.get("again") and now >= last["again"] else ""

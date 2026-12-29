@@ -50,7 +50,6 @@ def unfinished(state: Path, now: float) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for file in (state / "moves").glob("*.json"):
         with suppress(OSError, ValueError, KeyError, TypeError):
-            # harness: allow-loop-io one small file for each move
             one = json.loads(file.read_text())
             if one["move"] and one["thread"] and is_open(one, now):
                 found.append(one)
@@ -100,6 +99,7 @@ class Rest:
         self.pool.shutdown()
 
     def _goes(self, rest: Sequence[Mapping[str, Any]]) -> None:
+        """It is marked as tried only at the end: a machine that is away can take minutes to say nothing."""
         from harness_core import move, move_there
 
         with suppress(move_there.No, HarnessError, OSError, sqlite3.Error):
@@ -114,10 +114,8 @@ class Rest:
                 return
             try:
                 with suppress(move_there.No, HarnessError, OSError, sqlite3.Error):
-                    # harness: allow-loop-io each move is a step of its own, and there are few
                     move.bring_to_an_end(self.config, [one["thread"]])
             finally:
-                # Only now: a machine that is away can take minutes to say nothing.
                 tried.touch(mode=0o600)
 
     def _cards(self, waits: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -127,7 +125,6 @@ class Rest:
 
         found: list[str] = []
         for thread in (one["thread"] for one in waits):
-            # harness: allow-loop-io two short questions for each move that waits, of which there are few
             if move.decided(thread):
                 found.append(thread)
             elif self.said.get(thread) != (now := move.said_in(thread)):

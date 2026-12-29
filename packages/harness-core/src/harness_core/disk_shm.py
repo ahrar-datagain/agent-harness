@@ -44,7 +44,6 @@ def _births(folders: Mapping[str, Row], until: float) -> dict[str, float]:
         left = until - time.monotonic()
         if left <= 0:
             raise TimeoutError
-        # harness: allow-loop-io one stat per batch of top-level names, never per file
         done = subprocess.run(
             ["stat", "-c", "%d %i %.9W", "--", *group],
             capture_output=True,
@@ -63,14 +62,15 @@ def _births(folders: Mapping[str, Row], until: float) -> dict[str, float]:
 def _said(
     born: Mapping[str, float], until: float, trouble: list[str]
 ) -> list[tuple[str, str]]:
-    """Only a first-person claim within a day of creation. A brief or mere mention proves nothing."""
+    """Only a first-person claim within a day of creation. A brief or mere mention proves nothing. No settings mean that the
+    daily text is off, as in `history_night`. Its reader has checked for secrets and forgotten files already, and its flag means
+    that there may be gaps."""
     from harness_core import history_days, history_state, history_text
     from harness_core.history_known import Known, Redactor
 
     try:
         config = history_state.settings()
     except HarnessError as exc:
-        # As in history_night, no configuration means the daily text is off.
         if (
             exc.code == "history_zone_unset"
             and not paths.resolve().history_toml.exists()
@@ -84,6 +84,7 @@ def _said(
     }
 
     def read(state: history_state.State, known: Known) -> list[tuple[str, str]]:
+        """A day can be forgotten between the listing and this."""
         redact = Redactor(known)
         found: list[tuple[str, str]] = []
         for day in days:
@@ -99,7 +100,6 @@ def _said(
                         continue
                     doc = history_text.parse(data, day, config.zone)
                 except FileNotFoundError:
-                    # Forgotten between listing the day and reading it.
                     continue
                 except HarnessError, OSError, ValueError:
                     trouble.append("A daily text file could not be read")
@@ -119,13 +119,13 @@ def _said(
 
     answer = history_state.answer(config, read)
     if answer and answer[1]:
-        # The history reader already rechecked secrets and forgotten files. This flag means there may be gaps.
         trouble.append("Daily text is being updated")
     return answer[0] if answer else []
 
 
 def _created(command: str) -> Iterator[str]:
-    """Literal mkdir targets in command order. Never evaluate a shell or use its output."""
+    """Literal mkdir targets in command order. Never evaluate a shell or use its output. An operator ends a command, also one
+    that only sets a variable."""
     from harness_core.guard import shell
 
     if "mkdir" not in command or "/dev/shm/" not in command:
@@ -139,7 +139,6 @@ def _created(command: str) -> Iterator[str]:
     for words, op in commands:
         if words:
             yield from _targets(words, assigned)
-        # The operator terminates these words, even when the last command only assigns a variable.
         if op in ("(", "$("):
             stack.append(assigned.copy())
         elif op == ")" and stack:
@@ -267,7 +266,8 @@ def look(
     now: Callable[[], float],
     until: float,
 ) -> Row:
-    """The same allocated blocks, clock and checks for users as in the temporary folder. Nothing here can be removed."""
+    """The same allocated blocks, clock and checks for users as in the temporary folder. Nothing here can be removed. Who made a
+    folder is sought for 30 seconds at most, as in other reports from T3, because its store can be busy."""
     if not ROOT.is_dir() or ROOT.is_symlink():
         return {}
     trouble: list[str] = []
@@ -316,7 +316,6 @@ def look(
                 except OSError:
                     trouble.append("A folder changed or could not be read")
         eligible = {p: r for p, r in folders.items() if not r["why"] and r["path"] == p}
-        # As for other reports from T3, stop looking for evidence after 30 s on a busy store.
         _makers(eligible, min(until, time.monotonic() + 30), trouble)
         idle = {
             p: r for p, r in eligible.items() if result["at"] - r["newest"] >= disk.DAY
@@ -379,9 +378,10 @@ def notice(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     text = ""
 
     def take(old: Any) -> Row:
+        """All is read anew, because a reset or another delivery can have come before this one since the reading without a
+        lock."""
         nonlocal text
         rows: list[Row] = []
-        # A reset or another delivery may have won the race with the unlocked read.
         due = old.get("due", {})
         at = old.get("at", 0)
         if 0 <= now - at < disk.DAY:

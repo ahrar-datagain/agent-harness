@@ -30,12 +30,13 @@ from typing import Any, BinaryIO
 HOME = Path(os.path.expanduser("~"))
 ACCOUNT = Path(pwd.getpwuid(os.getuid()).pw_dir)
 NOWHERE = "0" * 40
-KEPT = 5  # Program folders of before. Each has 60 MB.
+KEPT = 5
+"""Program folders of before. Each has 60 MB."""
 DOCTOR_S = 120
 AGAIN_S = 150
 HOUR_S = 3600
 MOST_DB = 40_000_000
-# What only reads, and what agents, leads and people ask most. All of it on a copy of what this machine has stored.
+# What is asked most and only reads, all of it on a copy of what this machine has stored.
 QUESTIONS = (
     ("brief",),
     ("desk",),
@@ -82,16 +83,16 @@ def has(base: Path) -> str:
 
 
 def clean(home: Path = HOME) -> dict[str, str]:
-    """Without what says to which conversation this shell belongs, or a message could go out in its name."""
+    """Without what says to which conversation this shell belongs, or a message could go out in its name. The doctor and the
+    skills ask what this account runs by itself, so it keeps `XDG_RUNTIME_DIR`. A home for a trial must never change that. The
+    real ticket program has a sign-in, so a trial gets none."""
     ours = ("T3", "CLAUDE", "CODEX", "ANTIGRAVITY", "HARNESS", "XDG_", "VIRTUAL_ENV", "PYTHON")  # fmt: skip
     env = {k: v for k, v in os.environ.items() if not k.startswith(ours)}
     path = f"{home}/.local/bin:{HOME}/.local/bin:/opt/homebrew/bin:{os.environ.get('PATH', '/usr/bin:/bin')}"
     more = {"HOME": str(home), "PATH": path}
     if home == ACCOUNT:
-        # The doctor and the skills ask what this account runs by itself. A home for a trial must never change that.
         more["XDG_RUNTIME_DIR"] = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"  # fmt: skip
     else:
-        # The real ticket program has a sign-in.
         more |= {"HARNESS_COLOPHON_BIN": "/nonexistent/none", "PYTHONDONTWRITEBYTECODE": "1"}  # fmt: skip
     return env | more
 
@@ -112,10 +113,10 @@ def run(call: list[str], at: Path, home: Path = HOME, limit: float = ONE_S, text
 
 def pretend(home: Path, real: Path = HOME) -> Path:
     """A home for one of the two, with a copy of what this machine has stored, and a small project. It names no other machine and has
-    no sign-in, so nothing that is asked there reaches anybody."""
+    no sign-in, so nothing that is asked there reaches anybody. A folder with many stores has one for each project, and here is
+    only an invented one. Git's rules come along: with others, a clean checkout looks as if somebody had changed it."""
     its, there = state(home), state(real)
     its.mkdir(parents=True, mode=0o700)
-    # A folder with many has one for each project, and here is only an invented one.
     single = [one for at in there.iterdir() if at.is_dir() and at.name != "vault" and len(all_ := [*at.glob("*.sqlite3")]) < 5 for one in all_]  # fmt: skip
     for one in single:
         if one.stat().st_size > MOST_DB:
@@ -134,7 +135,6 @@ def pretend(home: Path, real: Path = HOME) -> Path:
         shutil.copy(t3 / "environment-id", at)
         for name in ("statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"):
             (at / name).symlink_to(t3 / name)
-    # With other rules for Git, a clean checkout looks as if somebody had changed it.
     for name in (".gitconfig", ".config/git"):
         if (real / name).exists():
             (home / name).parent.mkdir(parents=True, exist_ok=True)
@@ -169,7 +169,9 @@ def ask(python: str, home: Path, at: Path, asked: tuple[str, ...]) -> Said:
 
 
 def worse(name: str, old: Said, new: Said, must: bool = False) -> str:
-    """What is worse in the new answer, in a few words. Empty if nothing is. One that `must` work is no better for having failed before."""
+    """What is worse in the new answer, in a few words. Empty if nothing is. One that `must` work is no better for having failed
+    before. Only two that ended the same way are compared by time: one that has only said that it doesn't know the command was
+    quick."""
     last = next((x.strip()[:160] for x in reversed(new[1].splitlines()) if x.strip()), "it says nothing")  # fmt: skip
     if new[0] == 124 != old[0]:
         return f"`{name}` doesn't end, and took {old[2]:.0f} s before"
@@ -179,7 +181,6 @@ def worse(name: str, old: Said, new: Said, must: bool = False) -> str:
         return f"`{name}` breaks off: {last}"
     if len(old[1].split()) > 5 and not new[1].strip():
         return f"`{name}` says nothing any more"
-    # One that has only said that it doesn't know the command was quick.
     if new[0] == old[0] and new[2] > old[2] * SLOWER and new[2] > old[2] + SLOWER_S:
         return f"`{name}` takes {new[2]:.0f} s and took {old[2]:.0f} s before"
     return ""
@@ -187,7 +188,8 @@ def worse(name: str, old: Said, new: Said, must: bool = False) -> str:
 
 def compare(old: str, new: str, real: Path = HOME, questions: tuple[tuple[str, ...], ...] = QUESTIONS + WAY_BACK) -> list[str]:  # fmt: skip
     """What the new one can't do that the old one can. Both get a home of their own, and each question goes to both at once, so a busy
-    machine is the same for both. Only what is worse twice counts."""
+    machine is the same for both. Only what is worse twice counts. Each home is its own, because an answer can also write
+    something down. The second time they are asked one after the other."""
     base = real / ".cache"
     base.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -195,7 +197,6 @@ def compare(old: str, new: str, real: Path = HOME, questions: tuple[tuple[str, .
     ) as at:
         homes = [Path(at) / one for one in ("old", "new")]
         shop = pretend(homes[0], real).relative_to(homes[0])
-        # Each has its own, because an answer can also write something down.
         shutil.copytree(homes[0], homes[1], symlinks=True)
 
         real_one = checkout(real)
@@ -209,7 +210,6 @@ def compare(old: str, new: str, real: Path = HOME, questions: tuple[tuple[str, .
 
         with ThreadPoolExecutor(2) as some:
             found = [*some.map(both, questions)]
-        # One after the other, when nothing else is asked.
         return [again for asked, bad in zip(questions, found, strict=True) if bad and (again := both(asked))]  # fmt: skip
 
 
@@ -232,10 +232,11 @@ def doctor(
 
 
 def hooks(shop: Path, *, skipped: list[str] | None = None) -> list[str]:
-    """Whether every hook of ours answers as it is registered, for Claude and for Codex. The session is one that nobody has."""
+    """Whether every hook of ours answers as it is registered, for Claude and for Codex. The session is one that nobody has. A
+    setting that can't be checked isn't evidence against the version. Of it only the file, a known event and the field are
+    named."""
     from typing import cast
 
-    # A setting we couldn't check isn't evidence against the version. Name only the file, known event and field.
     missing: dict[str, int] = {}
 
     def unavailable(where: str, why: str) -> None:
@@ -264,10 +265,10 @@ def hooks(shop: Path, *, skipped: list[str] | None = None) -> list[str]:
                 yield entry
 
     def commands(file: Path):
+        """A missing settings file is ordinary. A dangling link or a folder in its place isn't."""
         name = str(file.relative_to(HOME))
         try:
             if not file.is_file():
-                # A missing settings file is ordinary. A dangling link or directory isn't.
                 try:
                     file.lstat()
                 except FileNotFoundError:
@@ -386,29 +387,28 @@ def write(what: dict[str, Any]) -> None:
 
 
 def looks(*, all_: bool) -> tuple[list[str], list[str]]:
-    """What is wrong now and wasn't before this version came, and what a person has to do."""
+    """What is wrong now and wasn't before this version came, and what a person has to do. If nobody has written down how it was
+    before, what is there now counts as known. What agents have done with it since can break what worked in the first minute,
+    and some things show only after a while in use. What a person has to approve in Codex this machine says itself, once an hour
+    until it is done. Twice is no help."""
     base = data()
     came: dict[str, Any] = note()
     program = str(folder(base / "runtime") / "bin/python")
     if came.get("commit") != (now := has(base / "runtime")):
-        # Nobody has written down how it was before, so what is there now counts as known.
         came = {"commit": now, "old": "", "at": time.time(), "doctor": doctor(program)}
         write(came)
     skipped: list[str] = []
     bad, open_ = hooks(HOME, skipped=skipped), list[str]()
     if all_:
         aside = base / f"runtime-before-{came['old'][:8]}"
-        # What agents have done with it since can break what worked in the first minute. The old one still lies there to compare.
         if came["old"] and has(aside) == came["old"] and time.time() - came["at"] > AGAIN_S:  # fmt: skip
             bad += compare(str(folder(aside) / "bin/python"), program)
         for key, one in doctor(program, skipped=skipped).items():
-            # What a person has to approve in Codex this machine says itself, once an hour until it is done. Twice is no help.
             approves = one["state"] == "you" and one["code"].startswith("hooks.") and ".codex" in one["code"]  # fmt: skip
             if key not in came.get("doctor", {}) and not approves:
                 text = f"{one['message']} {one.get('next', '')}".strip()
                 (open_ if one["state"] == "you" else bad).append(text)
         if (now_ := time.time()) - came["at"] > HOUR_S / 2.2:
-            # Some things show only after a while in use.
             bad += [*stopped(now_), *summed(came["at"], now_)]
         came["open"] = open_
         write(came)
@@ -418,7 +418,8 @@ def looks(*, all_: bool) -> tuple[list[str], list[str]]:
 
 def build(new: Path, python: str) -> Path:
     """The new program folder, out of a copy of the one that runs and the packages that came. What it needs from others stays as it is,
-    or comes by the checksums of the lock. The folder keeps its name, which hooks and approvals say."""
+    or comes by the checksums of the lock. The folder keeps its name, which hooks and approvals say. All of ours are called
+    0.0.0, so nothing may come out of a store of downloads."""
     mine = data() / "runtime"
     uv = shutil.which("uv", path=clean()["PATH"]) or "uv"
 
@@ -439,7 +440,6 @@ def build(new: Path, python: str) -> Path:
     into = ("--python", str(program / "bin/python"))
     does("pip", "install", "-q", "--no-deps", "--require-hashes", "--link-mode", "copy", *into, "-r", "needs.txt")  # fmt: skip
     wheels = sorted((new / "wheels").glob("*.whl"))
-    # All of them are called 0.0.0, so nothing may come out of a store of downloads.
     does("--no-cache", "pip", "install", "-q", "--offline", "--no-deps", "--reinstall", "--link-mode", "copy", *into, *map(str, wheels))  # fmt: skip
     [site] = program.glob("lib/python*/site-packages")
     ours = {one.name.partition("-")[0] for one in wheels}
@@ -472,13 +472,14 @@ def gone(at: Path) -> None:
 
 
 def skills(python: str) -> str:
+    """Empty if they are placed, also if something that belongs to somebody else was left as it is. The command ends with 3 then."""
     code, said, _ = run([python, "-I", "-m", "harness_cli", "skills", "install"], HOME, limit=UV_S)  # fmt: skip
-    # 3: something that belongs to somebody else was left as it is.
     return "" if code in (0, 3) else f"the skills could not be placed: {said.strip()[-160:]}"  # fmt: skip
 
 
 def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], list[str]]:  # fmt: skip
-    """The word for what has become of it, what is worse, and what a person still has to do."""
+    """The word for what has become of it, what is worse, and what a person still has to do. A machine that was busy just then
+    gets a second look."""
     base, new = data(), data() / ".new"
     base.mkdir(parents=True, exist_ok=True)
     was = has(base / "runtime")
@@ -528,7 +529,6 @@ def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], l
     bad, open_ = looks(all_=True)
     bad += [wrong] if wrong else []
     if bad and was:
-        # A machine that was busy just then gets a second look.
         time.sleep(5)
         again, open_ = looks(all_=True)
         again += [wrong] if wrong and (wrong := skills(here)) else []
@@ -591,7 +591,9 @@ def refused(commit: str, why: str) -> None:
 
 
 def main(words: list[str], package: BinaryIO) -> int:
-    # Whoever sent it can be gone. What has begun here comes to an end nevertheless.
+    """Whoever sent it can be gone. What has begun here comes to an end nevertheless.
+    Only one is at work here, so a folder that a look has left is from one that was ended in the middle.
+    A checkout lies in the same place of the home folder, or in the very same place."""
     for one in (signal.SIGHUP, signal.SIGPIPE):
         signal.signal(one, signal.SIG_IGN)
     what, *more = words
@@ -606,7 +608,6 @@ def main(words: list[str], package: BinaryIO) -> int:
     word, bad, open_ = "looked", list[str](), list[str]()
     with (base / ".taking").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        # Only one is at work here, so these are from one that was ended in the middle.
         for one in (HOME / ".cache").glob("harness-look-*"):
             gone(one)
         if what == "take":
@@ -614,7 +615,6 @@ def main(words: list[str], package: BinaryIO) -> int:
             if bad:
                 refused(more[0], bad[0])
             else:
-                # It lies in the same place of the home folder, or in the very same place.
                 for checkout in {HOME / one for one in more[2:]}:
                     forward(checkout, more[0])
         elif what == "look":

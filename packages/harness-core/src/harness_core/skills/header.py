@@ -7,7 +7,8 @@ if TYPE_CHECKING:
     from yaml.nodes import Node
 
     class _Reader(Protocol):
-        # The bundled PyYAML stub leaves compose input and result untyped.
+        """PyYAML's own stub leaves these types open."""
+
         def compose(self, stream: str, Loader: type[SafeLoader]) -> Node | None: ...
 
 
@@ -77,7 +78,7 @@ def _fields(root: Node | None, issues: list[TextIssue]) -> dict[str, Node]:
                 issues.append(TextIssue("skill_automatic_action", line, field))
             elif field in ("name", "description"):
                 fields.setdefault(field, value)
-        # Explicit keys win, followed by earlier mappings in a merge sequence.
+        # Its own keys win, then those of the earlier mapping: https://yaml.org/type/merge.html
         for child in merges:
             visit(child)
         visiting.remove(mapping)
@@ -88,8 +89,7 @@ def _fields(root: Node | None, issues: list[TextIssue]) -> dict[str, Node]:
 
 
 def _syntax(body: str, index: int) -> TextIssue:
-    # A continuation after an inline comment fails on the *next* line.
-    # Point back to the cut and never print the parser's source excerpt.
+    """Where the text breaks: after a comment, the line before. Never the parser's excerpt, because that quotes the text."""
     lines = body.splitlines()
     if (
         0 < index < len(lines)
@@ -157,13 +157,10 @@ def frontmatter(text: str, name: str) -> tuple[str, DescriptionSource, list[Text
             continue
         description = node.value
         stop = node.end_mark
-        # A folded scalar loses its line breaks. Keep only the node's span,
-        # excluding comments and neighbouring fields, for physical locations.
         value = description
         if stop.line > node.start_mark.line:
             raw = body[node.start_mark.index : stop.index]
-            # Only double-quoted YAML decodes escapes. The decoded text
-            # decides which Markdown delimiters the agent will actually see.
+            # Only this style decodes escapes: https://yaml.org/spec/1.2.2/#731-double-quoted-style
             if node.style != '"' or "\\" not in raw:
                 value = "\n".join(line.lstrip() for line in raw.splitlines())
         source = DescriptionSource(start, value)

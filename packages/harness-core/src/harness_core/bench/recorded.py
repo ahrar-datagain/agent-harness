@@ -164,6 +164,7 @@ class _Reader:
             self.shown.append(Shown(name, at, said, ended, whose))
 
     def claude(self, raw: bytes) -> None:
+        """Only `stop_reason` says that the turn was over with a message. In between it is `tool_use`."""
         if b'"type":"assistant"' not in raw or not (
             b'"type":"tool_use"' in raw or b'"type":"text"' in raw
         ):
@@ -177,7 +178,6 @@ class _Reader:
             return
         at, message = when(line["timestamp"]), line["message"]
         whose = str(table_of(line.get("forkedFrom")).get("sessionId") or "")
-        # Only this says that the turn was over with it. In between it is `tool_use`.
         ended = message.get("stop_reason") in ("end_turn", "stop_sequence")
         for part in items_of(message.get("content")):
             if part.get("type") == "tool_use":
@@ -238,13 +238,13 @@ class _Reader:
                 return
 
     def other(self, row: others.Row, ended: bool) -> None:
+        """Each provider writes the names of what it gives a tool in its own way."""
         name, kind, when_, about, _, _, folder = row
         text, tool, given, title, file, pattern = json.loads(about)
         at = when(when_)
         if kind == others.MESSAGE:
             self.message(name, at, str(text or "").strip(), ended, "")
             return
-        # Each provider writes the names of what it gives a tool in its own way.
         asked = {key.lower(): value for key, value in table_of(given).items()}
         match kind:
             case "command_execution":
@@ -279,9 +279,9 @@ def of_t3(thread: str, rows: Sequence[others.Row], since: float) -> Read:
 def _lines(
     stream: IO[bytes] | zstd.ZstdFile, task: Task
 ) -> Iterator[tuple[int, bytes]]:
-    """The lines that begin in this piece, each with where it ends."""
+    """The lines that begin in this piece, each with where it ends. The piece before this one reads the line that lies across
+    the border."""
     if task.begin:
-        # The piece before this one reads the line that lies across the border.
         stream.seek(task.begin - 1)
         stream.readline()
     at = stream.tell()

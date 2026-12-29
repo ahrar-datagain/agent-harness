@@ -94,7 +94,6 @@ def _line(repo: Path) -> tuple[str, list[_Move]]:
     named = [found for one in raw.decode(errors="replace").splitlines() if (found := _LINES.fullmatch(one))]  # fmt: skip
     if any(found[1] == "upstream" for found in named):
         return "", []
-    # harness: allow-loop-io the main lines of one repository, hardly ever more than three
     return max([("", list[_Move]()), *((found[0], _noted(repo, found[0])) for found in named)], key=lambda one: len(one[1]))  # fmt: skip
 
 
@@ -106,12 +105,12 @@ def moves(repo: Path) -> list[tuple[str, float]]:
 
 def _looks(repo: Path, ref: str) -> list[float]:
     """When this repository has asked the server for the line, whether it had moved or not. Git notes only what has moved. But a fetch of
-    everything that brought another branch would have brought this one as well."""
+    everything that brought another branch would have brought this one as well. Behind the name of the server it notes the
+    branches that were asked for. None: all of them."""
     server, _, name = ref.removeprefix("refs/remotes/").partition("/")
     found = list[float]()
     for one in _noted(repo, f"--glob=refs/remotes/{server}/*"):
         program, *words = one.how.rpartition(": ")[0].split() or [""]
-        # Behind the name of the server stand the branches that were asked for. None: all of them.
         asked = [word for word in words if not word.startswith("-")][1:]
         if program in ("fetch", "pull") and (not asked or any(re.split(r"[/:+]", word)[-1] in (name, "*") for word in asked)):  # fmt: skip
             found.append(one.at)
@@ -124,7 +123,8 @@ def _asked(repo: Path, first: str, last: str) -> list[str]:
 
 
 def changes(repo: Path, since: float) -> Found:
-    """What has gone out since then."""
+    """What has gone out since then. One that is no longer in the line was taken back or written anew. When one went out is
+    certain only if somebody had looked shortly before and it wasn't there yet, or if it was put on the line just then."""
     ref, all_ = _line(repo)
     known = [n for n, one in enumerate(all_) if one.at <= since - SOON_S]
     seen = all_[known[-1] if known else 0 :]
@@ -133,7 +133,6 @@ def changes(repo: Path, since: float) -> Found:
     order = _asked(repo, seen[0].commit, seen[-1].commit)
     place, by, at = {one: n for n, one in enumerate(order)}, list[_Move](), 0
     for one in seen[1:]:
-        # One that is no longer in the line was taken back or written anew.
         if (end := place.get(one.commit, -1) + 1) > at:
             by += [one] * (end - at)
             at = end
@@ -141,7 +140,6 @@ def changes(repo: Path, since: float) -> Found:
     before = seen[0].commit
     for n in range(0, len(by), _AT_ONCE):
         last = order[min(n + _AT_ONCE, len(by)) - 1]
-        # harness: allow-loop-io 60 changes with one question, so that no answer gets too large
         raw = calm_git.look(
             repo,
             *("-c", "core.quotePath=false", "log", "--first-parent", "-m", "--reverse"),
@@ -156,7 +154,6 @@ def changes(repo: Path, since: float) -> Found:
     found, sure = list[Change](), dict[float, bool]()
     for out, some in groupby(range(len(by)), key=lambda n: by[n].at):
         first, *_ = its = [*some]
-        # None of them was there yet when somebody looked the last time, nor before the first of them was put on the line.
         n = bisect_left(looks, out - _SAME_S)
         early = max([walk.put[first], *looks[max(0, n - 1) : n]])
         near = max(NEAR_S, NEAR * median(waited[n] for n in its))
@@ -183,6 +180,7 @@ class _Walk:
         self.brought = Counter[str]()
 
     def read(self, text: list[str]) -> None:
+        """A file that is gone has only its old name."""
         rows, old, path, shift = iter(text), "", "", 0
         for row in rows:
             if row.startswith("\x01"):
@@ -200,7 +198,6 @@ class _Walk:
                 if old in self.owners:
                     self.owners[row[10:]] = self.owners.pop(old)
             elif row.startswith(("--- ", "+++ ")):
-                # A file that is gone has only its old name.
                 name = row[4:].rstrip("\t")
                 path = path if name == os.devnull else name[2:]
             elif found := _HUNK.match(row):

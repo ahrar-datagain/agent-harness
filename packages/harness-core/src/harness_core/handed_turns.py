@@ -45,9 +45,9 @@ HOW: Final = {
     SIGNED_OUT: "has STOPPED, because its account is signed out",
     ERROR: "has STOPPED with an error",
     BROKEN_OFF: "was stopped by hand",
-    # Only T3 has noted it.
     "": "rests",
 }
+"""Of an end without a word for it only T3 has noted something."""
 LOOKED_AT: Final = 2000
 GRACE_S: Final = 90
 """So long a message may be on its way that the thread has sent before."""
@@ -89,20 +89,20 @@ _CAME: Final = f"""
 
 
 def _words(text: object) -> str:
-    """Its last words, as far as they fit into a line. They go to other machines, so nothing goes that looks like a password."""
+    """Its last words, as far as they fit into a line. They go to other machines, so nothing goes that looks like a password. It
+    is cut before it is looked at, because an answer can be as long as a book. The marks of a page only take room in a line."""
     from harness_core import credential_text
 
     said = text if isinstance(text, str) else ""
-    # A line has room for no more, and an answer can be as long as a book.
     said = said[:LOOKED_AT]
     if credential_text.find(said):
         return ""
-    # Without the marks of a page, which only take room in a line.
     return threads.one_line(re.sub(r"[*#`|]+|\[([^\]]*)\]\([^)]*\)", r"\1", said), 240)
 
 
 def _end(event: str, said: Mapping[str, Any]) -> tuple[str, int, str]:
-    """How the turn ended, how much of it goes on in the background, and its last words. As each provider calls it."""
+    """How the turn ended, how much of it goes on in the background, and its last words. As each provider calls it. Antigravity
+    only says whether anything goes on."""
     if event == "StopFailure":
         return _ERRORS.get(str(said.get("error")), ERROR), 0, _words(said.get("last_assistant_message"))  # fmt: skip
     why = str(said.get("terminationReason") or "").upper()
@@ -112,7 +112,6 @@ def _end(event: str, said: Mapping[str, Any]) -> tuple[str, int, str]:
         return BROKEN_OFF, 0, ""
     behind: object = said.get("background_tasks")
     count = len(behind) if isinstance(behind, list) else 0  # pyright: ignore[reportUnknownArgumentType]
-    # Antigravity only says whether there is anything.
     count = count or int(said.get("fullyIdle") is False)
     return ENDED, count, _words(said.get("last_assistant_message") or said.get("finalModelOutput"))  # fmt: skip
 
@@ -173,10 +172,10 @@ def begins(state: Path, thread: str, now: float) -> None:
 
 
 def at_end(event: str, said: Mapping[str, Any], state: Path, thread: str, now: float) -> None:  # fmt: skip
-    """For the hook at the end of a turn. It says nothing and stops nothing. The other machines hear of it at once."""
+    """For the hook at the end of a turn. It says nothing and stops nothing. The other machines hear of it at once. The turn is
+    over, so it may take a moment longer than a hook between two steps."""
     how, behind, words = _end(event, said)
     run = _running(thread)
-    # The turn is over, so nobody waits for the next step. It may take a moment longer than a hook between two steps.
     with handed.writing(state, 2) as db:
         db.execute("DELETE FROM handed_ends WHERE ended < ?", (now - handed.KEPT_S,))
         db.execute(
@@ -252,9 +251,11 @@ def _evidence(
     *,
     running: bool = False,
 ) -> tuple[str, float, str, str]:
-    """Only a pair of hooks bound to this run can supply its words. Ambiguity can delay it, never clear a hold."""
+    """Only a pair of hooks bound to this run can supply its words. Ambiguity can delay it, never clear a hold. Until T3 records
+    an end, even a later hook that belongs to no run may be for this one. The first clean end stays, however often it is called.
+    A new one ends the wait for something in the background. If T3 says it failed after a clean end, that is real, but the hook
+    can't date it or give its words."""
     first = bisect_left(unknown, began, key=lambda hook: hook.ended)
-    # Until T3 records an end, even a later unbound hold may be for this run.
     last = (
         len(unknown)
         if running
@@ -271,7 +272,6 @@ def _evidence(
             return how or hook.how, hook.ended, "", "provider"
     if matching[-1].behind:
         return how, ended, "", "background"
-    # The first clean end is stable across duplicate calls. A new completion releases an earlier background hold.
     clean = [hook for hook in matching if not hook.behind]
     end = clean[0]
     if any(hook.how != end.how or hook.said != end.said for hook in clean):
@@ -279,8 +279,6 @@ def _evidence(
     if end.how == ERROR and how != ERROR and not running:
         return ERROR, end.ended, end.said, "unproved"
     if how == ERROR and end.how == ENDED:
-        # The failure is real, but the earlier clean hook cannot date it
-        # or supply its text. Its receipt may predate this correction.
         return ERROR, ended, "", ""
     return how or end.how, end.ended, end.said if not how or how == end.how else "", ""
 
@@ -474,8 +472,11 @@ def everywhere(
     rested: Mapping[str, threads.Thread] = MappingProxyType({}),
 ) -> list[Row]:
     """When the lead last wrote and how the turn ended, also if T3 has already settled a remote helper.
-    T3 tells of its own children itself."""
-    # Of a reader that the harness has begun its writer hears the verdict, and nothing twice.
+    T3 tells of its own children itself. Of a reader that the harness has begun its writer hears the verdict, and nothing
+    twice. Whoever is above writes as well if the lead can't. The list knows only a day of it, so the last time is kept here, to
+    the last bit, because it is part of the ID of a receipt. 0 is a message from before all of this. A message of the lead
+    begins a turn even if the hook at its beginning didn't come through, and without a hook at the end what T3 has noted since
+    then counts. Only the old view has one row for each helper, and old readers never see the history."""
     recent = {
         one.id: one
         for one in itertools.chain(found, rested.values())
@@ -505,19 +506,15 @@ def everywhere(
         if not (lead := who_hears.leads(world, (here, id_))):
             continue
         began, ended, how, behind, words, before = turns.get(id_, (0.0, 0.0, "", 0, "", 0.0))  # fmt: skip
-        # Whoever is above writes as well if the lead can't. The list knows only a day of it, so the last time is kept here. 0
-        # is a message from before all of this.
         up = who_hears.of(world, (here, id_), waited=who_hears.HOUR_S)
         chain = (lead, up.whom, *(who for who, _ in up.passed))
         at = max(before, *(wrote.get((id_, who), 0.0) for who in chain if who))
         works = one.state in (*desk.WORKS, "queued")
-        # A message of the lead begins a turn as well, also if the hook at its beginning did not come through.
         began = max(began, at)
         stale = one.last > ended + (LATER_S if works else 2 * LATER_S)
         if at != before:
             news.append((id_, at))
         if ended <= began or stale:
-            # No hook has said how the last turn ended, or nobody has trusted them. What T3 has noted since then counts.
             over = not works and one.last > began
             ended = one.last if over else 0.0
             how, behind, words = ERROR if over and one.state == "failed" else "", 0, ""
@@ -531,17 +528,14 @@ def everywhere(
         )
     if news:
         with handed.writing(state) as db:
-            # Bind the original floats directly. Even the last bit of the message time is part of the receipt ID.
             size = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 2
             for group in itertools.batched(news, size):
                 values = ",".join(["(?, 0, 0, '', 0, '', ?)"] * len(group))
-                # harness: allow-loop-io one insert per batch of bound message times
                 db.execute(
                     f"""INSERT INTO handed_turns(thread, began, ended, how, behind, said, wrote) VALUES {values}
                         ON CONFLICT(thread) DO UPDATE SET wrote = max(handed_turns.wrote, excluded.wrote)""",
                     tuple(itertools.chain.from_iterable(group)),
                 )
-    # Only the old view has one row per helper. Old readers never see the newly recovered history.
     current = sorted(out, key=lambda row: -max(row["wrote"], row["ended"]))[
         : handed.MOST
     ]
@@ -629,12 +623,12 @@ def _current(found: World, turn: Turn) -> bool:
 
 
 def proven(found: World, turn: Turn) -> bool:
-    """A historical observation stays readable. Only fresh, consistent evidence permits delivery."""
+    """A historical observation stays readable. Only fresh, consistent evidence permits delivery. Without `launch` it is as the
+    previous version saw it, which had no proof of a run for helpers that were settled by themselves."""
     if turn.held or not turn.complete or not _current(found, turn):
         return False
     board, who = found.board, turn.who
     if not turn.launch:
-        # The previous reader had no run evidence for automatically settled helpers.
         return board.states.get(who) in (
             "completed",
             "failed",
@@ -774,7 +768,7 @@ def _inspection(found: World, turn: Turn) -> bool:
 
 
 def inspection_key(turn: Turn) -> str:
-    # If the hold clears, this key must not hide the now-proved end.
+    """If the hold goes, this key must not hide the end that is proved then."""
     return f"notice:check:{turn.how}:{turn.id}"
 
 
@@ -873,11 +867,11 @@ def candidates(
 
 
 def _leads(found: World, turn: Turn) -> set[Address]:
-    """The current and proven former recipients for this thread."""
+    """The current and proven former recipients for this thread. Those are whoever hears it now, those that it has passed
+    because they can't, and in whose place each of them leads. Whoever had handed over before the lead wrote to it last has
+    nothing to do with what came of that."""
     if not (hears := found.hears(turn)):
         return set()
-    # Whoever hears it now, those that it has passed because they can't, and in whose place each of them leads. Whoever had
-    # handed over before the lead wrote to it last has nothing to do with what came of that.
     board, lead = found.board, {who for who in (hears.whom, *(who for who, _ in hears.passed)) if who}  # fmt: skip
     lead |= {old for who in lead for old in who_hears.before(board, who) if who_hears.whose(board, old, turn.wrote) == who}  # fmt: skip
     if turn.launch:
@@ -1047,10 +1041,10 @@ def stands(turn: Turn, found: World, now: float) -> str:
 
 
 def line(turn: Turn, found: World, now: float) -> str:
+    """If its lead can't hear it, it has gone to whoever is above, and the line says so."""
     (machine, thread), name = _where(turn, found)
     words = f' Its last words: "{turn.said}"' if turn.said else ""
     way = f' Read it: `t3_thread_read(threadId="{thread}", environmentId="{machine}")`.' if not turn.said else ""  # fmt: skip
-    # Whoever leads it can't hear it, so it has gone to whoever is above.
     passed = to.passed if (to := found.hears(turn)) else []
     why = f" You read this because its lead {_PASSED[passed[0][1]]}." if passed else ""
     return f"{name} {_how(turn, found)}, {since(now - turn.ended)} ago, without a word to you.{why}{words}{way}"

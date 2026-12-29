@@ -624,7 +624,6 @@ def _alone(config: paths.HarnessPaths, record: Mapping[str, Any]) -> Generator[N
     with ExitStack() as held:
         try:
             for one in things:
-                # harness: allow-loop-io the thread and its folder, always in this order
                 lock = files.exclusive_lock(_lock(config, one, "lock"), timeout_s=0.5)
                 held.enter_context(lock)
         except HarnessError as error:
@@ -1575,7 +1574,6 @@ def tell_leads(
                 # Somebody else can have told it since. T3 knows by now where its lead is.
                 one["untold"] = record_of(config, one["move"]).get("untold", "")
                 if one["untold"]:
-                    # harness: allow-loop-io a lead can have moved since, and each helper names its own
                     lead = where_is(one["lead"])
                     key = (lead["environment"], lead["thread"], lead["why"])
                     groups.setdefault(key, []).append(one)
@@ -1586,7 +1584,6 @@ def tell_leads(
             for one in helpers:
                 one["untold"] = why
                 with suppress(*_FAILS):
-                    # harness: allow-loop-io one small record per helper that has just moved
                     _write_down(config, one, "untold")
 
 
@@ -1821,7 +1818,6 @@ def bring_to_an_end(
 
 
 def _further(config: paths.HarnessPaths, record: Record) -> Record:
-    # harness: allow-loop-io one small file for each move that is not over
     if record["stage"] == "asked" and not files.lock_is_held(
         _hands(config, record["move"])
     ):

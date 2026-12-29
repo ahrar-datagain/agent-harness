@@ -19,6 +19,7 @@ STEPS = {
     "machine": ("machines", "disk", "move", "gc", "copies status", "history status", "compact status", "listener texts", "live"),  # fmt: skip
     "people": ("rules", "roster", "vault list", "creds list", "memory status", "skills list", "ways", "ways last", "hooks status", "doctor"),  # fmt: skip
 }  # fmt: skip
+"""Each of these is one person's hour. They don't need one another."""
 
 PAGE = """from fastapi import FastAPI
 
@@ -69,7 +70,6 @@ def reconcile() -> None:
 
 reconcile()
 
-# Each of these is one person's hour. They don't need one another.
 with ThreadPoolExecutor() as beside:
     list(beside.map(go, STEPS))
 

@@ -170,7 +170,6 @@ class Recorder:
             for page in context.pages:
                 self.watch(page)
             context.on("page", self.watch)
-        # Keep the display's timestamps. Never pad a slow source with copied frames.
         cmd = [
             "ffmpeg",
             "-hide_banner",

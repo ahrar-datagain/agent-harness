@@ -34,19 +34,15 @@ LEFT_S: Final = 86_400
 """After so long a folder that was served belongs to a process that was ended."""
 _TRANSFER: Final = {
     "core.logAllRefUpdates": "false",
-    # A commit that is lost here can still stand in the graph. Then Git refuses to bring it back.
     "core.commitGraph": "false",
     "fetch.writeCommitGraph": "false",
-    # With it Git would take away the very names that it was to bring, because no server has them.
     "fetch.prune": "false",
     "fetch.pruneTags": "false",
-    # Nobody else is asked for a part of it.
     "transfer.bundleURI": "false",
     "advice.fetchShowForcedUpdates": "false",
     "protocol.version": "0",
     "protocol.fd.allow": "always",
     "fetch.unpackLimit": str(FEW),
-    # What has a name here has to be there after the machine has lost its power, too.
     "core.fsync": "committed",
     "core.fsyncMethod": "batch",
 }
@@ -55,9 +51,9 @@ _OFFLINE: Final = {
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_NO_LAZY_FETCH": "1",
     "GIT_NO_REPLACE_OBJECTS": "1",
-    # Its reasons are looked for by their first word.
     "LC_ALL": "C",
 }
+"""In English, because Git's reasons are looked for by their first word."""
 _FETCH: Final = (
     *("--quiet", "--no-tags", "--no-prune", "--no-write-fetch-head", "--stdin"),
     *("--no-auto-maintenance", "--no-recurse-submodules", "--no-show-forced-updates"),
@@ -160,10 +156,13 @@ def fetch(
     """Take in what the other end offers on this line: each of these names with its commit, whatever it had before. With
     `anew` all of it comes, also what Git believes to have here.
 
-    Raises `Later` if one of them didn't come. Then some others can be there."""
+    Raises `Later` if one of them didn't come. Then some others can be there. The graph of commits is off: one that is lost here
+    can still stand in it, and then Git refuses to bring it back. `fetch.prune` is off, or Git would take away the very names
+    that it was to bring, because no server has them. `transfer.bundleURI` is off, so nobody else is asked for a part. And
+    `core.fsync` is on, because what has a name here has to be there after a loss of power too. Two files and no pipes: Git can
+    end while its helper still has the other end of a pipe, and nobody would see that."""
     source, sink = os.dup(source), os.dup(sink)
     asked = "".join(f"+{oid}:{name}\n" for name, oid in names.items())
-    # Two files and no pipes. Git can end while its helper still has the other end of a pipe, and nobody would see that.
     with TemporaryFile() as given, TemporaryFile() as said:
         given.write(os.fsencode(asked))
         given.seek(0)

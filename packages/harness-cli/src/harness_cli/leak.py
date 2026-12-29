@@ -226,12 +226,13 @@ def _status(repo: Repository) -> int:
 
 
 def _decision(repo: Repository, identifiers: Sequence[str], *, approve: bool) -> int:
+    """Never repeats a word that is no ID, because anything can have been pasted. The person is asked without the lock, so under
+    it every finding is compared once more before one changes."""
     state = hooks.load(repo)
     selected: dict[str, hooks.Approval] = {}
     for position, identifier in enumerate(identifiers, 1):
         item = state.approvals.get(identifier) if state else None
         if not item or item.approved == approve:
-            # Never echo arbitrary pasted text as an identifier.
             label = (
                 identifier
                 if re.fullmatch("[0-9a-f]{16}", identifier)
@@ -261,7 +262,6 @@ def _decision(repo: Repository, identifiers: Sequence[str], *, approve: bool) ->
         if answer != "yes":
             print("No approval was recorded.")
             return 3
-    # Ask outside the lock. Revalidate the entire batch before changing one ID.
     with files.exclusive_lock(hooks.private(repo) / "lock"):
         latest = hooks.load(repo)
         if (
@@ -313,9 +313,8 @@ def _remember(check: Review, findings: list[Match]) -> dict[str, str]:
         return {}
 
 
-# Bound the default output to 20 groups even for thousands of repeated log
-# lines. Scan every byte regardless. A manual scan can display all groups.
 _REPORT_LIMIT = 20
+"""So many groups are shown unless all are asked for. Every byte is read all the same."""
 
 
 def _file_count(n: int) -> str:
@@ -514,6 +513,7 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
 
 
 def run(argv: Sequence[str]) -> int:
+    """If our folder is gone or is a link, `unprotect` has nothing to lock, and neither makes it anew nor follows it."""
     internal = bool(argv and argv[0] == "_hook")
     try:
         args = None if internal else parse(argv)
@@ -528,8 +528,6 @@ def run(argv: Sequence[str]) -> int:
             return _status(repo)
         if args.action == "unprotect":
             if hooks.included(repo):
-                # A dangling include has no private state to lock. Do not
-                # recreate the missing folder or follow a replacement link.
                 folder = hooks.private(repo)
                 with (
                     files.exclusive_lock(folder / "lock")

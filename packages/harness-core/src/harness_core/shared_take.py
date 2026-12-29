@@ -39,7 +39,9 @@ def take(config: paths.HarnessPaths, then: Callable[[paths.HarnessPaths], None])
     """`harness commits take`, started over ssh. It answers on the same line, also if it refuses.
 
     What is to come `then`, after a visit that was let in, begins before the last word. After that the other end closes the
-    line, and this process can be ended with it."""
+    line, and this process can be ended with it. Git at the other end can still listen, if nothing was fetched or if it was
+    broken off. The first four signs say that there is nothing more. Where it waits for something else, it ends with the next
+    four."""
     os.nice(10)
     done: Row
     try:
@@ -55,8 +57,6 @@ def take(config: paths.HarnessPaths, then: Callable[[paths.HarnessPaths], None])
     if "no" not in done:
         then(config)
     with suppress(BrokenPipeError):
-        # Git at the other end can still listen: if nothing was fetched, or if it was broken off. The first four signs say
-        # that there is nothing more. Where it waits for something else, it ends with the next four.
         os.write(1, b"0000\n\n\n\n\n")
         shared.say(1, done)
     return 0
@@ -70,11 +70,11 @@ def lock_of(config: paths.HarnessPaths, main: Path) -> Path:
 
 
 def _visit(config: paths.HarnessPaths) -> Row:
+    """What the other machine has but can't read just now is not gone."""
     asked = shared.hear(0)
     who = shared.caller(config, asked)
     main = shared.find(config, cast(Row, asked.get("repo") or {}))
     wants = _names(who, asked.get("names"))
-    # The other machine has these too, but can't read them now. They are not gone.
     damaged = _names(who, asked.get("damaged"), damaged=True)
     if shutil.disk_usage(main).free < FREE:
         raise No(f"its disk has less than {FREE >> 30} GB free")
@@ -138,8 +138,8 @@ class _Has(NamedTuple):
     """What lies here of one machine."""
 
     now: dict[Name, str]
-    # What a name had before.
     before: dict[Name, str]
+    """What a name had before."""
     damaged: set[str]
 
 
@@ -157,7 +157,6 @@ def lies(config: paths.HarnessPaths) -> dict[str, dict[str, Row]]:
     `since` which the first of it is over."""
     found: dict[str, dict[str, Row]] = {}
     for main in shared.repositories(config).values():
-        # harness: allow-loop-io one question for each repository
         raw = parity.read(
             main, "for-each-ref", "--format=%(refname)", f"{shared.AREA}/"
         )
@@ -187,16 +186,16 @@ def _take(
     damaged: Collection[Name],
     doubt: object,
 ) -> Row:
+    """A name that is damaged here is left as it is, because a person has to see it. If something is to be fetched, Git refuses
+    all of it until then. If the other machine can't read all of its names, none counts as deleted. What is published needs no
+    new name here, and one that is there already stays until it is cleaned up. Open work is taken again every few minutes, so of
+    that only the last state is kept, once it is over."""
     last, line = has(main, who), shared.published(main)
-    # A name that is damaged here is left as it is. A person has to see it. If something is to be fetched, Git refuses all of
-    # it until then.
     wants = {name: oid for name, oid in wants.items() if str(name) not in last.damaged}
     moved = [name for name, oid in wants.items() if last.now.get(name, oid) != oid]
     gone = [name for name in last.now if name not in wants and name not in damaged]
     if doubt:
-        # The other machine can't read all of its names. So none that it doesn't say is known to be deleted.
         gone = []
-    # What is published needs no new name here. One that is there already stays until it is cleaned up.
     new = {oid for name, oid in wants.items() if name not in last.now}
     there = {*own_changes.here(main, new)}
     done = there - outside(main, there, line)
@@ -211,7 +210,6 @@ def _take(
     now, orders = time.time(), list[str]()
     for name in (*moved, *gone):
         oid = last.now[name]
-        # Open work is taken again every few minutes. Of that only the last state is kept, once it is over.
         stays = name.kind == HEADS or name in gone
         if stays and oid in alone and (name, oid) not in kept:
             orders.append(f"update {name.was(oid, now)} {oid}")

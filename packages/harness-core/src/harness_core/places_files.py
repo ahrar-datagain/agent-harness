@@ -43,10 +43,10 @@ _SETTINGS: Final = {
 }
 AREAS: Final = ("/dev/shm/", "/tmp/", "/var/tmp/")
 """Beside the home folder these are the places where work lies that is in no repository."""
-# Whoever reads a sentence knows where a path ends. Here it ends before what closes a sentence, a quote or a bracket.
 _PATH: Final = re.compile(
     r"(?<![\w:/.@$-])(~?/[^\s`'\"<>|;,()\[\]]+|[\w.-]+/[^\s`'\"<>|;,()\[\]]+)"
 )
+"""It ends before what closes a sentence, a quote or a bracket."""
 _END: Final = ".:!?*"
 _ENV: Final = re.compile(r"/\.env(\.[^/]*)?(/|$)")
 _HOME: Final = re.compile(r"\$(HOME\b|\{HOME\})(?=/)")
@@ -119,8 +119,8 @@ class Rules(NamedTuple):
 
 
 class File(NamedTuple):
-    # From the home folder with `~/`, or absolute.
     name: str
+    """From the home folder with `~/`, or absolute."""
     data: bytes
     info: os.stat_result
     mark: str
@@ -280,14 +280,14 @@ def _changed(
 
 def _is_shut(at: str, shut: Shut, *, directory: bool = False) -> bool:
     """Whether it never leaves this machine, by its own path or by where a link leads. A folder is known by its number on the
-    disk, so another way to write it is the same one."""
+    disk, so another way to write it is the same one. A folder that is shut can still have parts that may go, if it has
+    patterns."""
     for way in {at, os.path.realpath(at)}:
         if _ENV.search(way):
             return True
         for up in (Path(way), *Path(way).parents) if shut else ():
             with suppress(OSError):
                 open_ = shut.get(_number(up))
-                # A closed directory can still contain allowed children when it has patterns.
                 if (
                     open_ is not None
                     and not (directory and open_)
@@ -416,7 +416,8 @@ def named(
     auto: bool = False,
     look: Look | None = None,
 ) -> Parcel:
-    """One shared count and deadline. Admit each folder only after its last file has been checked."""
+    """One shared count and deadline. Admit each folder only after its last file has been checked. A link never makes a loose
+    file of one that Git has. A link that Git has counts by its own path as well, because it can lead out of the repository."""
     look = look or Look()
     trees = {repo: repo.resolve() for repo in repos}
     root = folder.resolve()
@@ -448,8 +449,6 @@ def named(
             continue
         real = os.path.realpath(at)
         resolved = Path(real)
-        # A link to a tracked file must never turn it into a loose file. Keep lexical
-        # membership as well for tracked links whose targets lie outside the repo.
         hit = next(
             (repo for repo, base in trees.items() if resolved.is_relative_to(base)),
             None,
@@ -586,7 +585,8 @@ def setting(name: str) -> bool:
 
 
 def there(text: str, parcel: Parcel, home: str) -> str:
-    """The text with the paths as they are on a machine with this home folder."""
+    """The text with the paths as they are on a machine with this home folder. The longest path comes first, and each only where
+    it ends, because one can begin another."""
     turned = {
         word: home + name[1:]
         for word, name in parcel.paths.items()
@@ -596,6 +596,5 @@ def there(text: str, parcel: Parcel, home: str) -> str:
     }
     if not turned:
         return text
-    # The longest first, and each only where it ends: one path can begin another one.
     some = "|".join(re.escape(word) for word in sorted(turned, key=len, reverse=True))
     return re.sub(rf"(?<![\w/.~-])({some})(?![\w/-])", lambda hit: turned[hit[1]], text)

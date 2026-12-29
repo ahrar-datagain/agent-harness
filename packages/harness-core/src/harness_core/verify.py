@@ -67,8 +67,8 @@ _group_by_repo = group_by_repo
 
 
 def _find_tool(repo: Path, name: str) -> list[str] | None:
-    """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH."""
-    # Pyright takes the first Python on the path, and calls all wrong that isn't installed there.
+    """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH. Pyright takes the first Python on the path, and
+    calls all wrong that isn't installed there, so it is told which one."""
     pythons = (repo / one / "bin" / py for one in (".venv", "venv") for py in ("python", "python3"))  # fmt: skip
     python = next(filter(Path.is_file, pythons), None) if name == "pyright" else None
     its = ["--pythonpath", str(python)] if python else []

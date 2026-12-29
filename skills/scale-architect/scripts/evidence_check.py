@@ -33,7 +33,7 @@ REV = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 
 
 def verify_sources(folder: Path, pins: set[str]) -> None:
-    # One streaming read per distinct artifact. Never treat file names in the evidence as paths.
+    """Read each file once. Names of files that stand in the evidence are never taken as paths."""
     directory = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         for pin in sorted(pins):

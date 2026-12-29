@@ -22,8 +22,8 @@ NOT_NEEDED: Final = "not_needed"
 OTHER_TESTS: Final = "other_tests"
 # It has told all that it ran, but not yet that it has cleared up.
 NOT_CLEARED: Final = "clean_up_not_heard"
-# After its line broke, the other end ends its run by itself. So long until nobody can be at work there any more.
 _ALONE_S: Final = trip.SILENCE_S + 15.0
+"""After its line broke, the other end ends its run by itself. Then nobody can be at work there."""
 # For the word that its folder was removed. The verdict stands by then.
 _LEAVE_S: Final = 10.0
 
@@ -62,10 +62,12 @@ def travel(
     trips = {name: _Trip(Stop(), parts.Share(queue, name)) for name in machines}
 
     def over(one: _Trip) -> None:
+        """If it still waits, or looks for the tests, there is nothing left for it to do."""
         if not one.share.planned:
-            one.stop.set()  # It still waits, or looks for the tests, and there is nothing left to do.
+            one.stop.set()
 
     def run(name: str, one: _Trip) -> None:
+        """Its end is noted before its parts go back: with the last of them the set is over, and then somebody reads it."""
         try:
             ended = go(
                 machines[name],
@@ -79,9 +81,8 @@ def travel(
         until = time.monotonic() + _ALONE_S * (not ended.outcome.ended)
         while queue.open(name) and time.monotonic() < until and not stop.wait(0.1):
             if all(other is one or other.ended for other in trips.values()):
-                break  # Nobody is left who could take them.
+                break
         why = ended.outcome.reason
-        # Before the parts go back: with the last one the set is over, and then somebody reads this.
         one.ended = ended
         queue.gone(name, Outcome("cancelled") if stop.is_set() else Outcome("lost", reason=why))  # fmt: skip
 
@@ -104,7 +105,8 @@ def travel(
 def _together(
     trips: Mapping[str, _Trip], queue: parts.Queue, stop: Stop, ran_s: float
 ) -> Spread:
-    """One end for all, by the rule of a set on one machine."""
+    """One end for all, by the rule of a set on one machine. What is known comes from whoever had a part, or at least looked for
+    the tests if there was none."""
     with queue.lock:
         shown, given = queue.shown, dict(queue.given)
         ran = {name: sorted(n for n, to in given.items() if to == name) for name in trips}  # fmt: skip
@@ -117,7 +119,6 @@ def _together(
             if number not in given and number not in shown.ends:
                 shown.give_up(number, lost.get(number) or _untried(ends, stop))
         shown.rows[:0] = [["found", name] for name in sorted(queue.missed)]
-        # Whoever had a part, or at least looked for the tests if there was none.
         had = [name for name in trips if ran[name] or broke[name]] or [*queue.plans]
         known = [one.ended for name in had if (one := trips[name]).ended]
         changed = {row for one in known for row in one.changed} | shown.changed
@@ -137,12 +138,12 @@ def _together(
 
 
 def _nobody(trips: Mapping[str, _Trip], ends: Mapping[str, Outcome]) -> Arrival:
-    """No machine came as far as to look for the tests. One that takes no part anyway says the least about why."""
+    """No machine came as far as to look for the tests. One that takes no part anyway says the least about why. No tests were
+    counted, so nothing has passed, whatever a command has returned."""
     ended = [one.ended for one in trips.values() if one.ended]
     told = [one for one in ended if one.outcome.reason != trip.NOT_SHARED] or ended
     first = told[0] if told else Arrival(next(iter(ends.values())))
     if first.outcome.outcome == "finished":
-        # No tests were counted, so nothing has passed, whatever a command has returned.
         wrong = replace(first.outcome, outcome="incomplete", reason="not_all_found")
         return replace(first, outcome=wrong)
     return first

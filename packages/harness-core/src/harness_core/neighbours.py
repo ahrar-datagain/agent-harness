@@ -348,12 +348,12 @@ def read_at(state: Path, thread: str) -> float:
 
 
 def news(state: Path, me: Collection[str], now: float) -> str:
-    """What this thread has not been told yet. It is told once, whichever hook asks first."""
+    """What this thread has not been told yet. It is told once, whichever hook asks first. A crowd isn't told any more, but may
+    still lie there from before. Where an answer is expected comes first, and the rest is only named once. When the pull
+    requests were read counts for the next day, and the next comparison may be long after that, so it is noted here."""
     said = [one for thread in me for one in take(state, thread)]
-    # A crowd is no longer told, but may still lie there from before.
     peers = _by_peer(one for one in said if one["peer"])
 
-    # Where an answer is expected comes first. The rest is only named once.
     def rank(of: list[Row]) -> tuple[bool, ...]:
         number = any(map(numbered, of))
         clash = any(thing.get("lines") == CLASH for thing in of)
@@ -369,7 +369,6 @@ def news(state: Path, me: Collection[str], now: float) -> str:
         from harness_core import pulls
 
         out += pulls.told(forgotten, now)
-        # When it was read counts for the next day, and the next comparison may be long after it.
         for thread in me:
             _read(state, thread).touch(0o600)
     return "\n".join(out)
@@ -419,9 +418,9 @@ def begin() -> None:
 def wants(state: Path, folder: str, now: float) -> bool:
     """Note that something may have changed in a folder, and say whether a look is to be started for it.
 
-    One look takes all folders that were noted meanwhile. So of many threads that ask at one moment one starts it."""
+    One look takes all folders that were noted meanwhile. So of many threads that ask at one moment one starts it. The note
+    comes first, so that whoever ends at this moment either has it or isn't taken for alive."""
     notes(state, folder)
-    # Only now, so that whoever ends at this moment either has the note or is not taken for alive.
     return starts(state, now)
 
 
@@ -492,10 +491,10 @@ def noted(state: Path) -> list[Path]:
 
 
 def asked(state: Path) -> list[str]:
-    """The folders that were noted since the last look."""
+    """The folders that were noted since the last look. Each note is gone before it is read, so whoever notes the folder from
+    then on leaves a new one, and nothing falls in between."""
     found: list[str] = []
     for note in noted(state):
-        # First gone and then read again by whoever notes it from here on, so nothing falls in between.
         mine = f"{note}.{os.getpid()}"
         os.rename(note, mine)
         with open(mine) as file:
@@ -510,13 +509,14 @@ def _handed(state: Path) -> Path:
 
 
 def hands_over(state: Path, now: float) -> bool:
-    """Leave the comparing to the process that looks here, if there is one: it has read nearly all of it already."""
+    """Leave the comparing to the process that looks here, if there is one: it has read nearly all of it already. The word for
+    it is left before the mark is looked at: whoever ends takes away their mark first, and then looks whether the word is
+    there."""
     mark = _alive(state)
     try:
         if not 0 <= now - mark.stat().st_mtime < ALIVE_S:
             return False
         _handed(state).touch(0o600)
-        # Whoever ends takes away its mark first, and then looks whether this is there.
         return mark.exists()
     except FileNotFoundError:
         return False
@@ -546,10 +546,10 @@ def switched_on() -> bool:
     )
 
 
-# What a tool is called that can change a file. All others only read, so nobody has to look after them.
 _CHANGES: Final = frozenset(
     "Bash Edit MultiEdit Write NotebookEdit apply_patch shell exec_command run_command write_file edit_file".split()
 )
+"""Tools that can change a file. All others only read, so nobody has to look after them."""
 
 
 def _call(payload: Mapping[str, Any]) -> Row:
@@ -559,9 +559,9 @@ def _call(payload: Mapping[str, Any]) -> Row:
 
 
 def _edited(payload: Mapping[str, Any], folder: str) -> Path:
-    """The folder of the file that was edited, where the hook knows it. A shell command can have changed any."""
+    """The folder of the file that was edited, where the hook knows it. A shell command can have changed any. Only a patch has
+    to be read, and most hooks have no time to load what can do that."""
     if payload.get("tool_name") == "apply_patch":
-        # Only a patch has to be read, and most hooks have no time to load what can do that.
         from harness_core import radar
 
         found = radar.edited_paths(dict(payload))
@@ -576,7 +576,8 @@ def _edited(payload: Mapping[str, Any], folder: str) -> Path:
 def at_event(payload: Mapping[str, Any], state: Path, tells: bool = True) -> str:
     """For a hook of a T3 thread. Whatever goes wrong or takes long here, the turn goes on without this text.
 
-    Without `tells` nobody would read what is said now, so it waits for the next hook."""
+    Without `tells` nobody would read what is said now, so it waits for the next hook. A helper inside the turn has no address
+    of its own, and its thread would never read what it was told."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
     folders: object = payload.get("workspacePaths")
     folder = payload.get("cwd") or (
@@ -585,13 +586,12 @@ def at_event(payload: Mapping[str, Any], state: Path, tells: bool = True) -> str
     if not me or not isinstance(folder, str) or not folder or not switched_on():
         return ""
     tool = payload.get("tool_name") or _call(payload).get("name")
-    # A helper inside the turn has no address of its own, and its thread would never read what it was told.
     root = payload.get("rootConversationId")
     helper = payload.get("agent_id") or (root and root != payload.get("conversationId"))
 
     def said() -> str:
+        """First the note. If it can't be written, what lies ready stays there."""
         now = time.time()
-        # First the note. If it cannot be written, what lies ready stays there.
         if not tool or tool in _CHANGES:
             if wants(state, str(_edited(payload, folder).resolve()), now):
                 begin()

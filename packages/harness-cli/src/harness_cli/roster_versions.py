@@ -254,11 +254,11 @@ def _show_versions(result: dict[str, Any]) -> None:
 
 
 def _show_line(row: dict[str, Any]) -> None:
+    """Who made a choice is whoever ran the command, as it was recorded then. That is no proof."""
     parts = [f"{row['instance']}/{row['line']}"]
     parts.append(f"{row['in_use'] or 'none'} in use: {_ANSWERS[row['why']]}")
     if choice := row["choice"]:
         day = datetime.fromtimestamp(choice["at"], UTC).date().isoformat()
-        # Who ran the command, as it was recorded then. That is no proof.
         parts.append(
             f"{choice['word']} {choice['model']} {day} by the {choice['by']}, from {choice['thread'] or 'no thread'}: {choice['why']}"
         )

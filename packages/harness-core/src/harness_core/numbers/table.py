@@ -43,6 +43,10 @@ GOES: Final = 60
 """After so many days on which nobody has acted on a number, it goes."""
 
 
+_TEN_STEPS: Final = 1
+"""An agent reads about so many million tokens in ten steps."""
+
+
 class Kind(NamedTuple):
     title: str
     of: str
@@ -65,10 +69,10 @@ class Kind(NamedTuple):
         return round(sum(sum(one) if self.keys == ("hours",) else one[1] for one in cases))  # fmt: skip
 
     def value(self, cases: Sequence[Case]) -> float | None:
+        """None at all for a change that is there: somebody else has made it, and so there is no number."""
         if self.keys == ("hours",):
             return _middle(cases)
         above, whole = (sum(one[n] for one in cases) for n in (0, 1))
-        # None at all for a change that is there: somebody else has made it.
         return (
             above * self.times / whole if whole and (above or not self.least) else None
         )
@@ -107,8 +111,7 @@ KINDS: Final[dict[str, Kind]] = {
         "Everybody in the project together read and wrote {now} million tokens for each change that went out.",
         ("tokens", "changes"),
         times=1e-6,
-        # Ten steps of an agent read about as much.
-        least=1,
+        least=_TEN_STEPS,
     ),
     "hours": Kind(
         "Hours from made to on the main line",
@@ -119,7 +122,6 @@ KINDS: Final[dict[str, Kind]] = {
     "repaired": Kind(
         "Mended within two days, of 100 changes",
         "changes",
-        # A model read 106 of them without knowing which: 47 were real repairs.
         "Of 100 changes that went out, {now} were mended by a small later one within two days. About half of these had a real fault, the others got a finishing touch.",
         ("repaired", "judged"),
         times=100,
@@ -127,6 +129,7 @@ KINDS: Final[dict[str, Kind]] = {
         share=True,
     ),
 }
+"""repaired: a model read 106 of them without knowing which, and 47 were real repairs."""
 _NO_NUMBER: Final = "Nothing to count in this week."
 _NO_HOURS: Final[list[int]] = [0] * (len(days.HOURS) + 1)
 _EMPTY: Final[Row] = {**dict.fromkeys(("answers", "objections", "unsorted", "tokens", "changes", "counted", "judged", "repaired"), 0), "hours": _NO_HOURS}  # fmt: skip
@@ -155,9 +158,9 @@ class Project:
     """The machine, the day, and what stands for that day."""
 
     def cases(self, key: str, end: str, many: int) -> list[tuple[str, Case]]:
-        """Of so many days up to this one, those on which there was anything."""
+        """Of so many days up to this one, those on which there was anything. Before its first tokens nobody knows what a
+        project has cost."""
         kind = KINDS[key]
-        # Before its first tokens nobody knows what a project has cost.
         first = min((day for day, row in self.days.items() if row["tokens"]), default="9")  # fmt: skip
         since = later(end, 1 - many)
         missing = self.blank.get(key, set[str]())
@@ -259,7 +262,9 @@ def together(said: Said) -> list[Project]:
 
 
 def _worked(project: Project, parts: Sequence[_Part], said: Said, untold: Mapping[str, set[str]]) -> None:  # fmt: skip
-    """Answers and tokens, added up over the machines that count."""
+    """Answers and tokens, added up over the machines that count. Whoever hasn't told anything of these two weeks has no part in
+    them. The tokens of one with a large part count as far as they go, and after that nobody knows the sum: without it that
+    would look small."""
     since = later(project.until, 1 - 2 * WEEK - KINDS["repaired"].lag)
     used = Counter[str]()
     for id_, _, one in parts:
@@ -267,11 +272,9 @@ def _worked(project: Project, parts: Sequence[_Part], said: Said, untold: Mappin
     for id_, own, one in parts:
         name, late = said[id_].name, untold[id_]
         if _stopped(late):
-            # Whoever hasn't told anything of these two weeks has no part in them anyway.
             if any(day >= since for day in one["days"]):
                 project.stopped[name] = said[id_].said["until"]
             if used[id_] >= MUCH * used.total() > 0:
-                # Without it the sum would look small. So it counts as far as it goes, and after that nobody knows it.
                 project.blank.setdefault("tokens", set()).update(late)
                 for day, row in one["days"].items():
                     _add(project, day, {"tokens": row[3]})
@@ -286,11 +289,11 @@ def _worked(project: Project, parts: Sequence[_Part], said: Said, untold: Mappin
 
 
 def _out(project: Project, repo: str, said: Said, untold: Mapping[str, set[str]], newest: str) -> None:  # fmt: skip
-    """What went out of one repository. The days that nobody has told yet count for nobody. If they are too many, the repository has no part in it."""
+    """What went out of one repository. The days that nobody has told yet count for nobody. If they are too many, the repository
+    has no part in it. As long as one of those who have it still counts, the others can sleep."""
     parts, last = _went_out(said, repo, newest)
     if not parts:
         return
-    # As long as one of those who have it still counts, the others can sleep.
     late = {day for id_ in said if repo in said[id_].said["repos"] for day in untold[id_] if day > last}  # fmt: skip
     if _stopped(late):
         for id_, _ in parts:

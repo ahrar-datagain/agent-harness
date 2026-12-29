@@ -33,8 +33,8 @@ class Change(NamedTuple):
     before: Status
     final: Status
     action: str = "none"
-    # Every folder that was taken out of the place and is kept.
     backups: tuple[Path, ...] = ()
+    """Each folder that was taken out of the place and is kept."""
 
 
 def _locations(
@@ -51,7 +51,7 @@ def _locations(
             with tree.directory(releases, owned=True):
                 pass
         except FileNotFoundError:
-            pass  # The manifest loader will report an unavailable installation.
+            pass
         except OSError, HarnessError:
             raise HarnessError("skill_locations_invalid") from None
     return separate(homes, (releases or root, state), agents)
@@ -148,6 +148,7 @@ def _checkout_link(
     verify: Callable[[], None],
     write: bool,
 ) -> Change:
+    """A link that works is enough for use, and only one with its own receipt is ever changed. A skill that this checkout doesn't have can be of another branch, so its link goes only if nothing is there."""
     retired = dest.path.name not in spec.skills
     recovering = bool(record and record.pending)
     if record and record.identity.mode != "link":
@@ -156,8 +157,6 @@ def _checkout_link(
         if write:
             verify()
         record = install.settle_link(dest, record, old, write=write)
-    # A working link is sufficient for use. A matching receipt is required
-    # for any change, including later moves and retirement.
     if old and (not record or record.identity != old):
         if not retired and not record and old.target == str(dest.source):
             good = Status("ok")
@@ -167,8 +166,6 @@ def _checkout_link(
         if record and record.identity.target != str(dest.source):
             if not record.checkout or not record.identity.target:
                 raise HarnessError("skill_path_occupied")
-            # A different branch can have skills this checkout never shipped.
-            # Only definite absence permits us to retire its recorded link.
             try:
                 Path(record.identity.target).stat()
             except FileNotFoundError:
@@ -421,6 +418,7 @@ def check(
     that a repair may write in, and None means all. Discovery inputs belong to this
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
     Repair always verifies the entire source with fresh hashes.
+    In a checkout every file is asked again, because a person may edit it meanwhile.
     """
     if checkout and (
         releases_root is not None
@@ -437,7 +435,6 @@ def check(
     modes = _locations(root, homes, state, releases, agents)
     try:
         spec = manifest.load(root, pin)
-        # A person edits a checkout also while a run goes on. There every file is asked again.
         seal = manifest.Seal(root) if repair and not checkout else None
     except OSError, HarnessError:
         return Report(None, (), 0, "unverifiable")
@@ -497,7 +494,6 @@ def check(
                     seal,
                 )
             change = changes[dest.path]
-            # A successful retirement confirms absence, not readiness.
             observed = (
                 Status("missing")
                 if change.action == "removed"
