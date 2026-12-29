@@ -1,8 +1,13 @@
-"""A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph."""
+"""A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph.
+At the end two parts of a ticket are live, and the graph says when. The look that otherwise runs once a minute finds the repository first."""
 
+import json
 import re
+import subprocess
 
-from invented import SHOP, git, harness, shop, t3
+from invented import HOME, SHOP, git, harness, shop, t3
+
+from harness_core import neighbours_look, paths
 
 shop()
 t3(
@@ -52,3 +57,24 @@ harness("9-orders", "desk", "say", "The order list shows the shop for each deliv
 harness("9-orders", "desk", me=dispatch)
 harness("9-return", "desk", "say", "Deliveries are ready. I am back on shop orders.", "--to", lead, me=helper)  # fmt: skip
 harness("9-return", "desk", me=lead)
+
+
+def out(*words: str) -> str:
+    return subprocess.check_output(["git", *words], cwd=SHOP, text=True).strip()
+
+
+# Two parts of a ticket went out, and a third commit only names it as something to rest on.
+place = HOME / ".local/state/agent-harness/live" / out("rev-list", "--max-parents=0", "HEAD")[:16]  # fmt: skip
+place.mkdir(parents=True, mode=0o700)
+runs: list[dict[str, object]] = []
+old = out("rev-parse", "HEAD")
+for n, title in enumerate(("SHOP-7 Open the list at once", "SHOP-7 Show the shop for each delivery", "Round the prices")):  # fmt: skip
+    (SHOP / f"src/part{n}.py").write_text(f"PART = {n}\n")
+    git("add", "--", f"src/part{n}.py")
+    git("commit", "-qm", f"{title}\n\nOnly-with: SHOP-7")
+    runs.append({"id": f"{n}", "old": old, "new": (old := out("rev-parse", "HEAD")), "at": 1.8e9 + n * 9000, "state": "live", "seen_at": 1.8e9 + n * 9000})  # fmt: skip
+(place / "runs.json").write_text(json.dumps({"runs": runs}))
+(place / "runs.json").chmod(0o600)
+neighbours_look.look(paths.resolve(), asked=())
+harness("9-wish", "desk", "graph", "SHOP-7", me=lead)
+harness("9-wish", "desk", "graph", "SHOP-7", "--json", me=lead)

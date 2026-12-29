@@ -7,6 +7,7 @@ went live today below. A lead who has just begun reads it instead of ten other l
 ```sh
 harness desk graph                 # the project of this folder, at most 60 lines, the rest by number
 harness desk graph PIECE           # one piece by its name, ticket or thread
+harness desk graph EX-12           # a ticket: its open pieces, and how long it took from the wish to each part that is live
 harness desk graph --waits         # what stands still, by cause and time, and who can do something about it now
 harness desk graph PROJECT --all   # another one, by its name in T3, and every piece
 harness desk graph --json          # the same as data, `work` and `live`
@@ -27,6 +28,40 @@ what comes next and who does that, what really holds the piece back and who can 
 whose tickets wait for it. Who changes the same files stands apart, because that holds nobody back.
 
 A piece of another project is found too. If several fit, they are named. If it isn't open any more, it says since when it is live.
+
+## A ticket: from the wish to live
+
+`harness desk graph EX-12` also says when somebody asked for it, each part that went live with the hours since then, and how long that part only
+waited. With `--json` the same stands under `wish_to_live`.
+
+```text
+From the wish to live, EX-12:
+  27 Dec 16:05 IST  asked for: “the list should open at once”
+  28 Dec 14:36 IST  live after 22.5 h: EX-12 Open the list at once (1a3fcfc55)
+      it only waited 0.2 h for the release, 3.1 h for a reader
+  29 Dec 04:20 IST  live after 36.3 h: EX-12 Show the shop for each delivery (d0b11bce3)
+      it only waited 6.2 h for the release, the yes came 5.6 h after the hand-in, and when that reader began isn't recorded
+```
+
+- **Asked for** is the first time in the ticket's text of the form `The owner's words, 27 Dec 16:05: "…"`, in the owner's own time zone. Without such
+  a line it is when the ticket was opened, and the answer says that.
+- **A part** is a version that was seen running, with a commit whose title names the ticket. If the title names none, a line that has nothing but
+  the ticket in it counts too. A ticket that is only mentioned, as in `Only-with:`, doesn't. A commit that names no ticket isn't found.
+- **The yes** is that of [any reader](readings.md#who-has-read-which-commit), as the release asks for it: for each commit the first one after which nobody
+  said no, and for the part the one that came last. What somebody has put together anew is found by half of its lines, as in the graph.
+- **For a reader** it waited from the hand-in until the reader with that yes began. Both are only recorded for readers that a hand-in brings by itself.
+  Whoever was asked by hand has a yes, and nobody noted when they began.
+- **For the release** it waited from the yes until it was live, or from the last commit after the yes: work that went on is no waiting.
+- **Nobody read it** is only said of the last two days, and only if every machine that has readers was heard since then. Else it is not known. If the last word before it
+  went live was a no, it says that.
+
+Nothing is estimated: what no record says is `null` in the data. **Ask on the machine that brings the versions out,** because only that one has seen
+them run. It keeps the last 400, and the answer says since when.
+
+A program asks for one ticket or for many with `wish_to_live.of(state, world, keys)`, and without `keys` for all that went live. The records and Git
+are asked equally often for one and for a hundred. Colophon is asked twice for each two hundred tickets and once more for each that has the owner's words in it, because
+its lists come without the text. Each ticket has its `wish` (`at`, `from`, `words`) and its `parts`: `live`, `after_h`, `commits` and how many of them had a yes
+(`read`), `reader` (`yes`, `no`, `nobody` or `unknown`), the times `handed`, `began`, `yes` and `ready`, and the hours `reader_h` and `release_h`.
 
 ## What stands still
 
@@ -134,4 +169,4 @@ have, because it can't see whether those have landed.
 What Git was asked about two commits is kept in `graph/` in the state folder of the harness. It is only there so that the same lines aren't
 compared every minute, and can be deleted at any time.
 
-`packages/harness-core/src/harness_core/work_graph.py` works it out, `project_views.py` sends it, and `harness_cli/graph.py` is the command.
+`packages/harness-core/src/harness_core/work_graph.py` works it out, `project_views.py` sends it, `wish_to_live.py` adds up a ticket, and `harness_cli/graph.py` is the command.
