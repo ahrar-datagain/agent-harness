@@ -1,5 +1,3 @@
-"""Display a local T3 model inventory or a single delegate_task target."""
-
 import argparse
 import json
 from collections.abc import Sequence
@@ -183,7 +181,7 @@ def run(argv: Sequence[str]) -> int:
         return roster_versions.run(argv)
     parser = argparse.ArgumentParser(
         prog="harness roster",
-        description=__doc__,
+        description="Display a local T3 model inventory or a single delegate_task target.",
         allow_abbrev=False,
         epilog=f"Run records: {', '.join(roster_runs.ACTIONS)}. Versions in use: versions, upgrade, use, back, pin, release, allow, noted (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )

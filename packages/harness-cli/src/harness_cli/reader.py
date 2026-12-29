@@ -1,6 +1,3 @@
-"""harness reader: how many ends of turns were read in the person's place on this machine, what that cost, what the agents did with the
-points it raised, and how often a person objects since it is on in every thread."""
-
 import argparse
 import json
 import time
@@ -80,7 +77,7 @@ def _show(rows: list[dict[str, Any]], days: int, last: int, brought: str) -> Non
 
 
 def run(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="harness reader", description=__doc__, allow_abbrev=False)  # fmt: skip
+    parser = argparse.ArgumentParser(prog="harness reader", description="harness reader: how many ends of turns were read in the person's place on this machine, what that cost, what the agents did with the\npoints it raised, and how often a person objects since it is on in every thread.", allow_abbrev=False)  # fmt: skip
     parser.add_argument("--days", type=int, default=30, help="how far back, 30 if left out")  # fmt: skip
     parser.add_argument("--last", type=int, default=10, help="so many points in full, 10 if left out")  # fmt: skip
     parser.add_argument("--json", action="store_true", help="the numbers and every row")

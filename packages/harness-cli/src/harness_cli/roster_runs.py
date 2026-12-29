@@ -1,5 +1,3 @@
-"""Read the runs of T3 in, or check them against a T3 database that was replaced."""
-
 import argparse
 import json
 from collections.abc import Sequence
@@ -23,7 +21,11 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _parse(argv: Sequence[str]) -> argparse.Namespace:
-    parser = _Parser(prog="harness roster", description=__doc__, allow_abbrev=False)
+    parser = _Parser(
+        prog="harness roster",
+        description="Read the runs of T3 in, or check them against a T3 database that was replaced.",
+        allow_abbrev=False,
+    )
     actions = parser.add_subparsers(dest="action", required=True)
     for name in ACTIONS:
         sub = actions.add_parser(name, allow_abbrev=False)

@@ -1,5 +1,3 @@
-"""`harness numbers`: whether each project gets better, in four numbers, and which version of the harness made one worse."""
-
 import argparse
 import json
 import os
@@ -22,7 +20,7 @@ _EXAMPLES = """\
 def run(argv: Sequence[str]) -> int:
     from harness_core.numbers import table
 
-    parser = argparse.ArgumentParser(prog="harness numbers", description=__doc__, epilog=_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
+    parser = argparse.ArgumentParser(prog="harness numbers", description="`harness numbers`: whether each project gets better, in four numbers, and which version of the harness made one worse.", epilog=_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     parser.add_argument("--project", default="", help="only the projects whose name has this in it")  # fmt: skip
     parser.add_argument("--json", action="store_true")
     commands = parser.add_subparsers(dest="what", metavar="COMMAND")

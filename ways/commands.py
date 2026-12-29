@@ -1,5 +1,3 @@
-"""Each command of the harness is used once, from beginning to end, in an invented project. Whoever adds a command adds it here."""
-
 import json
 import shutil
 import sqlite3
@@ -11,6 +9,8 @@ from unittest.mock import patch
 from invented import HOME, SHOP, git, harness, shop, t3
 
 from harness_core import own_changes
+
+ABOUT = "Each command of the harness is used once, from beginning to end, in an invented project."
 
 STEPS = {
     "work": ("brief", "radar", "radar claim src/prices.py", "radar who src/prices.py", "work status", "radar threads"),  # fmt: skip
