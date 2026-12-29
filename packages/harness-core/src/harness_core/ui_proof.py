@@ -88,8 +88,6 @@ _VIEWPORT_RE: Final = re.compile(r"^(\d{3,4})x(\d{3,4})$")
 _BLOCKED_METADATA_HOSTS: Final[frozenset[str]] = frozenset(
     {"metadata.google.internal", "metadata.goog", "169.254.169.254"}
 )
-# What the program did with these until December 2026 is gone. A project may still have them: they are accepted as they are, nothing
-# reads them, and `harness doctor` says so (`UiPolicy.unread`).
 _UNREAD: Final = (
     "require_evaluator",
     "version_url",
@@ -1285,7 +1283,6 @@ def evaluate_visual_gate(
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     eff_require_review = policy.require_visual_review
-    # Requiring visual review ALWAYS implies requiring visual proof (never fail open!).
     eff_require_visual = bool(
         require_visual or policy.require_visual_proof or eff_require_review
     )
@@ -1355,7 +1352,6 @@ def evaluate_visual_gate(
     route_specs_cfg = policy.route_specs_map()
     req_spec_routes = [r for r in default_routes if r in route_specs_cfg]
     pages = cast(list[dict[str, Any]], impact["affected_routes"])
-    # What is not committed yet is part of the tree only where it is named.
     attach_cmd = attach_command(pages, req_viewports, changed_files) if pages else ""
     review_cmd = shlex.join(
         [
@@ -1386,8 +1382,6 @@ def evaluate_visual_gate(
     elif default_routes:
         reasons = ["Could not resolve git tree SHA to match a visual proof receipt."]
     elif needs_dynamic_proof:
-        # Dynamic-only UI changes MUST NOT fail open when visual proof is required:
-        # require fresh, valid concrete-route capture(s) matching the changed dynamic template(s)!
         if tree_sha:
             valid_receipt, dyn_reasons = receipts.lookup_fresh_visual_receipt(
                 config,

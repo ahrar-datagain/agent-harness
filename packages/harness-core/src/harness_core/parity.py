@@ -1084,14 +1084,12 @@ def _scan(
     advisory: bool,
     comparison: TopicComparison,
 ) -> Row:
-    # Settings name a repository by its folder, and everything else by its key.
     folder, name = repo.name, radar.repo_key(repo, ws)
     prefix = "" if repo == ws else folder + "/"
     result: Row = {
         "repo": name,
         "path": str(repo),
         "line": None,
-        # As long as nothing says it, also where the scan ends before that.
         "line_source": "unknown",
         "line_oid": None,
         "head_oid": None,
@@ -1103,16 +1101,12 @@ def _scan(
         "age_incomplete": False,
         "local_branches_absent_remote": None,
         "remote_freshness": "unverified",
-        # The caller's own checkout of it. None where the caller's folder has none.
         "here": {"branch": None, "behind": None},
         "dirty": [],
         "branches": [],
         "worktrees": [],
-        # How each branch comes back that Git cannot read, by its name.
         "damaged": {},
-        # Where there can be more than anybody sees, and it matters here.
         "doubt": "",
-        # What Git says and we do not know. It closes nothing.
         "remarks": [],
         "issues": [],
     }
@@ -1143,7 +1137,6 @@ def _scan(
     status = cmd + "status --short --untracked-files=all"
     try:
         checked_checkout(repo, main=repo)
-        # A hook only shows, and has no time.
         state = read_refs(repo, decides=not advisory)
         inventory, refs, upstreams, trees, broken, result["remarks"] = state
         root = trees[0]
@@ -1256,7 +1249,6 @@ def _scan(
                 try:
                     matches = patch_matches(repo, base, {heads[b] for b in topics})
                 except (HarnessError, OSError, ValueError) as exc:
-                    # An advisory comparison failure cannot erase physical evidence.
                     if isinstance(exc, UnsafeCheckout):
                         raise
                     unknown = topics
@@ -1300,7 +1292,6 @@ def _scan(
                     live[c.checkout].add(c.thread_id)
         occupied: dict[str, Row] = {}
         ages: list[int] = []
-        # What the caller's folder has checked out, which is the root's only in the root.
         own = next((t for t in trees if Path(t["worktree"]) == here), None)
         here_behind = None
         if own and base and own.get("HEAD", "").strip("0"):
@@ -1332,7 +1323,6 @@ def _scan(
                     )
                     missing = True
             checkout = str(path if not prefix else path.parent)
-            # A hook looks at one checkout, the one it runs in.
             if advisory and path != here:
                 continue
             entries = dirty_entries(path, directories=advisory) if not missing else []
@@ -1378,7 +1368,6 @@ def _scan(
                     ),
                     "unknown",
                 )
-                # Each checkout is an issue of its own: the command shows the files only there.
                 issue(
                     "unowned_dirty",
                     shlex.join(
@@ -1475,7 +1464,6 @@ def _scan(
     except UnsafeCheckout as exc:
         result["issues"].append(exc.issue())
     except (HarnessError, OSError, ValueError, KeyError) as exc:
-        # What is in here by now is no answer about this repository.
         result["unread"] = True
         issue(
             "scan_failed",
@@ -1503,7 +1491,6 @@ def leftovers_snapshot(
     """
     if topics not in ("not_requested", "requested"):
         raise HarnessError("parity_invalid_topic_comparison")
-    # Hooks never walk topic history, even if a caller requests comparisons.
     comparison = "not_requested" if advisory else topics
     try:
         asked, broken = usable(workspace)
@@ -1532,7 +1519,6 @@ def leftovers_snapshot(
     issues = [_issue(repo, exc) for repo, exc in broken.items()]
     try:
         settings: Row = policy(ws)
-        # A member's inherited policy may configure other members too, and submodules.
         source = workspace_policy.discover_policy(ws)
         names = {r.name for r in radar.discover_repos(source.parent if source else ws)}
         for key in settings["repos"]:

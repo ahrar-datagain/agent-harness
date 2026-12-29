@@ -78,7 +78,6 @@ def saved_project(
     says so."""
     try:
         if strict:
-            # In a folder that nobody may open, no store looks like none.
             with suppress(FileNotFoundError):
                 db_path(config, workspace).stat()
         with open_db(config, workspace) as db:

@@ -543,25 +543,20 @@ def resolve_workspace(start: Path | None = None) -> Path:
     of a project would see none of its claims and locks. What everybody has, such as the home folder, is the
     workspace of nothing that lies in it, whatever mark it has."""
     base = _folder_of(start)
-    # The walk upwards and the look at the parent can visit the same siblings. A later
-    # hook must see a checkout added, removed or moved since this call.
     owner = cache(repo_owner)
     children = cache(_few_repos)
     nearest: Path | None = None
     marks: list[Path] = []
     for folder in (base, *base.parents):
         if folder != base and _everybody_has(folder):
-            # Whoever keeps the settings of their home in Git has all their projects in that repository.
             break
         if (folder / ".git").exists():
             nearest = folder
             break
         if _says_so(folder) and not _is_container_excluded(folder):
             marks.append(folder)
-    # Inside of a repository a `t3.json` marks only a folder that has repositories of its own.
     marked = next((one for one in marks if nearest is None or children(one)), None)
     if marked is not None:
-        # On the way there can be repositories that belong together. They have a workspace of their own, and so has what lies beside them.
         way = (base, *base.parents)
         inner = way[: way.index(marked)]
         return next((one for one in inner if _is_a_group(one, owner, children)), marked)
@@ -1297,7 +1292,6 @@ def _unread_around(
         ("claims", "radar", "claims"),
         ("locks", "locks", "resource_locks"),
     ):
-        # Locks are read there only by a workspace that they can be about.
         if not there.shared and kind != "radar":
             continue
         if (path := there.store(config, kind)).is_file():
@@ -1637,8 +1631,6 @@ def snapshot(
         topics="requested" if compare_topics else "not_requested",
         shown=True,
     )
-    # What is said about this checkout is read from its own files, branch and history. The
-    # inventory has every checkout of the workspace.
     mine: list[tuple[str, dict[str, Any]]] = []
     elsewhere: list[dict[str, Any]] = []
     repos: list[RepoStatus] = []
@@ -1788,7 +1780,6 @@ def snapshot(
             for r in repos
         ],
         "leftovers": inventory,
-        # Also of one that could not be read: a missing commit can be the reason.
         "lost_commits": git_packs.said([Path(r["path"]) for r in inventory["repos"]]),
         "clash_memories": clash_left.memories(
             [Path(r["path"]) for r in inventory["repos"]]
@@ -2070,17 +2061,13 @@ def build_brief(
         if not advisory:
             reminders.extend(_policy_warning(policy_error["message"]).splitlines())
         issues = [i for i in issues if not parity.is_config_error(i["code"])]
-    # Files left in another checkout are for whoever works there. `harness radar` has them.
     issues = [i for i in issues if parity.about_here(data["leftovers"], i)]
-    # Every other command of Git fails here until then.
     reminders += parity.own_damage(data["leftovers"])
 
     from harness_core import disk, disk_said, history_night, host, rules_lead
 
     if not advisory and (wrong := host.trouble(config)):
         reminders.append(wrong)
-    # A full disk stops every agent on the machine. It comes first, and takes the place of nothing else in the brief. One that will be
-    # full in some hours stops nobody yet.
     data["disk"] = disk_said.told(config, now)
     if advisory and disk.ASKS not in data["disk"]:
         data["disk"] = ""
@@ -2090,7 +2077,6 @@ def build_brief(
         with suppress(OSError, HarnessError, ValueError, sqlite3.Error):
             leads = rules_lead.leads(config.state, self_thread, time.time())
     if leads and data.get("checkout", "root") == "root":
-        # Of other machines only whoever leads hears, in one line.
         at = time.time() if now is None else now
         others = neighbours.full(data["everywhere"], at)
         if others[1:]:
@@ -2101,10 +2087,8 @@ def build_brief(
 
     if not advisory:
         reminders += data["clash_memories"]
-    # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
     if leads and data.get("checkout", "root") == "root":
-        # The lead works there. Whoever has a worktree is told of its own. What nobody reads lies on a desk (`waiting.unread`).
         if not advisory:
             news += waiting.brief(data["everywhere"].get("queues", []), time.time())
         news += pulls.brief(
@@ -2178,8 +2162,6 @@ def build_brief(
             "missing here. `harness brief` looks again."
         )
     lines.extend(reminders)
-    # At a start nobody did anything about these, the peers, the board, the work in hand or a machine that wasn't reached: it was the
-    # same with and without them (docs/listener.md). Whoever asks gets them.
     if told := [parity.short(i) for i in issues if i["code"] != parity.NONE_HERE]:
         if not advisory:
             more = f", and {len(told) - 5} more" if len(told) > 5 else ""
@@ -3095,8 +3077,6 @@ def context(
                 )
                 return ""
             return watchdog_text
-    # Explicit edits already resolved their own workspace before the watchdog.
-    # The shell fallback returns only paths relative to ws.
     _, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
     if collisions:
         from harness_core import neighbours
@@ -3259,7 +3239,6 @@ def hook() -> None:
         RecursionError,
         OverflowError,
     ):
-        # Never break or block an agent turn if radar state is unreadable.
         message = ""
     if message or acp:
         inbox.emit(inbox.context(event, acp, message))

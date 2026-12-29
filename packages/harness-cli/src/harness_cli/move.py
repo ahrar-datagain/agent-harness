@@ -345,7 +345,6 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
             said.append(
                 f"{one['other']} file(s) of {one['from']} are different there. Yours lie in {one['beside']}"
             )
-    # Also what an older version has noted.
     return [printable(one) for one in said]
 
 

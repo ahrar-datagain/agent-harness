@@ -326,7 +326,6 @@ def cleanup_worktrees_and_branches(
     try:
         ws = radar.canonical_workspace(parity.checked_workspace(workspace))
         if apply:
-            # A caller may hold an old snapshot. Check the original spelling again.
             for repo in snap["repos"]:
                 _recheck_registrations(ws, repo)
     except parity.UnsafeCheckout as exc:
@@ -356,7 +355,6 @@ def cleanup_worktrees_and_branches(
         )
         if not apply:
             continue
-        # A fresh lease read is required before applying a previously displayed plan.
         claims, _ = radar.active_claims(cfg, ws)
         unknown = any(not c.checkout for c in claims)
         claimed = {c.checkout for c in claims}
@@ -443,14 +441,11 @@ def cleanup_worktrees_and_branches(
                                     {**wt, "skip_reason": "unverified_registration"}
                                 )
                                 continue
-                        # Git can remove several members from one task. Do not
-                        # discover its identity or its mirrors after that change.
                         task_plan = None
                         if (
                             root != ws
                             and path.name == root.name
                             and (boundary := parity.task_folder(path.parent, cfg))
-                            # A prunable member can still be the last record of a task.
                             and (not missing or os.path.lexists(path.parent))
                         ):
                             task_plan = folders.get(path.parent)
@@ -641,7 +636,6 @@ def run_gc(
                         else "lock removal failed"
                     )
 
-    # Directory size and age alone never establish ownership of shared scratch.
     prefix = f"harness-{radar.workspace_id(ws)}-"
     shm_items = _cut_off_walks(config, now=ts, remove=apply and scratch)
     cleaned += [f"removed cut-off walk {w['path']}" for w in shm_items if w["removed"]]
@@ -732,14 +726,13 @@ def run_gc(
         pruned_tel = telemetry.prune(config, now=int(ts))
         if pruned_tel:
             cleaned.append(f"pruned {pruned_tel} aged telemetry event(s)")
-    # Clear stale scratch cache after cleanup so next brief reflects fresh state.
     if apply and cleaned:
         cache_file = config.state / "radar" / "scratch-cache.json"
         try:
             if cache_file.is_file():
                 files.atomic_write(cache_file, b"{}\n")
         except OSError:
-            pass  # best-effort cache invalidation after gc
+            pass
 
     inventory = snap["leftovers"]
     if apply and wt_branch_report:

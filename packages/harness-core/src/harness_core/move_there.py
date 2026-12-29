@@ -924,7 +924,6 @@ def arrive(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, Any]:
     """The code and the notes get their place, the branches their commit, and the old paths lead here."""
     global _called
-    # Here, without a line, nobody has told us our name.
     _called = _called or note.get("to", "")
     move: str = note["move"]
     with _alone(move):

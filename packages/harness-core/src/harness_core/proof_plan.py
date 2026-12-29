@@ -559,7 +559,6 @@ def explain(
         if plan.get("scope") == "plain":
             told = f"No Git tree covers {names}. Verify these paths in a Git checkout."
             if plan.get("settings_issue"):
-                # The repositories checked with them have settings of their own to answer for.
                 told += " " + explain(LOCAL, row, targets=targets)
             return told
         if plan.get("scope") == "unbound":

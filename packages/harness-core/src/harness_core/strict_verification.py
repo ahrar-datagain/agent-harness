@@ -359,7 +359,6 @@ class StrictCheck:
         self._assess(observed, gaps)
         self.satisfied = valid and not self.failures
         if self.satisfied and gaps is None:
-            # A cache hit can establish coverage without proving the checked inputs.
             self.check_inputs(receipt.get("proof_plan") or {})
         if self.satisfied and self.required:
             self.note = (
@@ -382,16 +381,12 @@ class StrictCheck:
         proof = proof_plan.describe(reason, {"proof_plan": plan})
         names = cast(list[str], proof["paths"])
         if unread:
-            # A repository that has gone away since the start is the reason, not what was beside it.
             names = [n for n in self._without_git() if n not in self.beside] or names
             message = (
                 "Git could not read the tree, so nothing shows that the tests read what is"
                 " being checked."
             )
-            # An old Git is a case of its own. That a part of the history is missing stays
-            # beside it, because nothing shows which of the two it is.
             reason = "git_too_old" if git_version.older() else reason
-            # The folder around a repository holds its files too, so the innermost one counts.
             repos = sorted(self.grouped, key=lambda r: len(r.parts), reverse=True)
             at = [self.ws / name for name in names[:1]]
             near = [r for r in repos if at and at[0].is_relative_to(r)]

@@ -822,7 +822,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         try:
             said = part(ask) if _fits(name, ask) else ""
         except Exception as exc:
-            # One that fails takes nothing from the others.
             print(f"{name} not said ({type(exc).__name__}).", file=sys.stderr)
         if part is _checks:
             if said:
@@ -834,7 +833,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
         if more.get("go_on"):
-            # The turn has not ended.
             break
     if tried := head.get("looks"):
         from harness_core import improve

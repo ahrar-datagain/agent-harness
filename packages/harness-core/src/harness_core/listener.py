@@ -253,7 +253,6 @@ class Front:
         self, config: paths.HarnessPaths, nurse: socket.socket, inherited: set[int]
     ) -> None:
         self.config, self.nurse = config, nurse
-        # The one that was busy last comes first again: what it has just read is still good, and the others sleep.
         self.idle = asyncio.LifoQueue[Worker]()
         self.waiting = self.there = self.busy = self.reading = 0
         self.jobs = set[asyncio.Task[None]]()
@@ -337,7 +336,6 @@ class Front:
                         if self.idle.qsize() < WORKERS:
                             self.idle.put_nowait(worker)
                             return
-                        # It was one more for a busy moment. Without its line it ends.
                         self.there -= 1
                         worker.writes.close()
                         return
@@ -415,7 +413,6 @@ class Front:
             n=len(body),
             since=since,
             goes_on=who in self.told.of,
-            # A part that asks for more time does so a moment before nobody waits for it any more.
             deadline=began + (0.8 * DECIDES_S if limit.holds else limit.soon),
             reads=self.reading < READ_AT_ONCE,
         )
@@ -456,7 +453,6 @@ class Front:
         elapsed = (time.monotonic() - began) * 1000
         if not asked.held:
             hour["waited"] += elapsed
-        # What a model takes to read an end is no time of ours, and would hide what our own checks take.
         kind = f"{event} read" if asked.held else event
         waits = hour.setdefault("waits", {}).setdefault(kind, [0, 0.0])
         waits[0] += 1
@@ -470,14 +466,12 @@ class Front:
     def reply(self, asked: Asked, checked: str = "") -> bytes:
         """The one way out for everything that a hook says, on every provider."""
         texts, rest = asked.texts, asked.more
-        # At the end of a turn whatever is said makes Claude go on. So only what is meant to do that is.
         if not rest.pop("go_on", False) and not asked.limit.says:
             texts, rest = [], {}
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
             texts = [(part, text) for _, part, text in late] + texts
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
-            # Gemini takes no text there. Its next step does.
             self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
             texts = []
         if checked:
@@ -486,7 +480,6 @@ class Front:
             if asked.who[0] and asked.gone():
                 if not asked.limit.says:
                     return b""
-                # Nobody reads this answer. So nothing of it counts as told, and it comes with the next step.
                 now = time.time()
                 unread = [(now, *one) for one in texts if one[0] != said_once.CLOCK]
                 self.late[asked.who] = unread + self.late[asked.who]
@@ -500,9 +493,7 @@ class Front:
             texts = self.said.lets(asked.who, asked.thread, told, now)
             self.told.left_out(asked.who, told, texts)
         if asked.provider == "antigravity":
-            # What was checked stands in a step of its own.
             apart = [[text for part, text in texts if (part == "checks") is own] for own in (False, True)]  # fmt: skip
-            # Before a call there is nothing to say, but it may go out otherwise than it came.
             out: Row = {one: rest[one] for one in ("decision", "overwrite") if one in rest}  # fmt: skip
             for said in filter(None, map("\n\n".join, apart)):
                 out.setdefault("injectSteps", []).extend(inbox.context(asked.event, True, said)["injectSteps"])  # fmt: skip
@@ -642,7 +633,6 @@ class Front:
         self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
-        # After an update nobody has asked yet, and all of them are still there.
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)
 

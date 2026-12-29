@@ -592,8 +592,6 @@ def collect(
         workspace = radar.workspace_id(root)
         rows = [_row(item, workspace, checked, seen) for item in all_items]
         by_item = {id(item): row for item, row in zip(all_items, rows, strict=True)}
-        # Resolve repository names once per workspace. Relative file keys
-        # identify the same scope after a move without publishing any paths.
         by_member = {
             receipts.canonical_repo_key(repo, root): key for key, repo in repos.items()
         }

@@ -320,7 +320,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             files.share_sqlite(conn)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_DDL)
-            # Serialize column checks with the ALTERs on concurrent first use.
             conn.execute("BEGIN IMMEDIATE")
             disp_cols = {
                 str(r["name"])
@@ -354,7 +353,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     "ALTER TABLE walkthrough_receipts ADD COLUMN evaluator_identity_source TEXT NOT NULL DEFAULT ''"
                 )
             if "version_url" not in wt_cols:
-                # Empty in a row that an older build made: it did not say where it read.
                 conn.execute(
                     "ALTER TABLE walkthrough_receipts ADD COLUMN version_url TEXT"
                 )
@@ -372,8 +370,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             if "proof_plan_json" not in verification_cols:
                 conn.execute("ALTER TABLE receipts ADD COLUMN proof_plan_json TEXT")
             if "trees_json" not in verification_cols:
-                # The tree of each repository, for a run of several. `tree_sha` is then
-                # one name for all of them, which is all an older build writes.
                 conn.execute("ALTER TABLE receipts ADD COLUMN trees_json TEXT")
             for table, columns in (
                 ("receipts", verification_cols),
@@ -388,8 +384,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN author_ids_json TEXT NOT NULL DEFAULT '[]'"
                     )
-            # What the host's own record showed of a capture's model when its verdict was
-            # given, and when that was. An older build leaves both empty.
             for table, columns in (
                 ("visual_receipts", vis_cols),
                 ("walkthrough_receipts", wt_cols),
@@ -407,7 +401,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     conn.execute(
                         f"ALTER TABLE review_dispatches ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
                     )
-            # Additive migrations for pre-V3.3 visual_receipts / review_receipts schemas.
             for col_name, col_ddl in (
                 ("state", "TEXT NOT NULL DEFAULT 'captured'"),
                 ("manifest_sha", "TEXT NOT NULL DEFAULT ''"),
@@ -431,9 +424,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 ("reviewer_run_id", "TEXT NOT NULL DEFAULT ''"),
                 ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
                 ("authenticated", "INTEGER NOT NULL DEFAULT 0"),
-                # The paths a review was given. Empty for a row that does not say.
                 ("targets_json", "TEXT"),
-                # 1 where `review_trees` has the row's repositories one by one.
                 ("by_repository", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if col_name not in rev_cols:
@@ -441,7 +432,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     conn.execute(
                         f"ALTER TABLE review_receipts ADD COLUMN {col_name} {col_ddl}"
                     )
-            # The rows that are read by their joined name, without a step over the others.
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS review_verdicts_joined ON review_receipts("
                 "repo, tree_sha, verdict, cross_provider) WHERE by_repository=0"
@@ -1288,7 +1278,6 @@ def lookup_fresh_receipt(
         except sqlite3.Error:
             return None
         rec = _row_to_receipt(row)
-    # Do not keep a SQLite snapshot open while resolving the current tools and files.
     refused = receipt_refusal(
         workspace,
         rec,
@@ -2100,7 +2089,6 @@ def _verdict_error(
     issuer = str(dispatch.get("issuer_thread") or "").strip()
     issuer_ids = _actor_aliases(dispatch.get("issuer_ids_json"))
     if not issuer or issuer not in issuer_ids:
-        # Issued by a build that did not record who issued it.
         return "review_dispatch_outdated"
     if reviewer_thread not in reviewer_ids:
         return "review_dispatch_mismatch"
@@ -2247,8 +2235,6 @@ def create_review_dispatch(
 
     actor = work.identified(actor)
     target_families = resolve_model_families(clean_target, model=target_model)
-    # The caller is the author and declares its own host. Its family is what its
-    # decision found for this run: a flag, the environment or the host's record.
     conflict = _lineage_conflict(
         resolve_model_families(clean_author, model=author_model), target_families
     )
@@ -2267,8 +2253,6 @@ def create_review_dispatch(
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         if kind == "visual":
-            # The issuer may use another co-present ID. Keep the receipt's
-            # original author for exact matching after the issuer exits.
             visual = conn.execute(
                 """SELECT author_thread, author_provider, author_ids_json, state, ok, review_verdict
                    FROM visual_receipts WHERE visual_id=?""",
@@ -2285,7 +2269,6 @@ def create_review_dispatch(
                 raise HarnessError("review_dispatch_mismatch")
             author_thread = visual["author_thread"]
             issuer_ids = issuer_ids | _actor_aliases(visual["author_ids_json"])
-        # Bound cleanup even if a workspace has accumulated a long dispatch history.
         conn.execute(
             """DELETE FROM review_dispatches WHERE rowid IN (
                  SELECT rowid FROM review_dispatches WHERE created_at < ?
@@ -3449,7 +3432,6 @@ def covers_files(files: Sequence[str]) -> Callable[[Iterable[str]], bool]:
     nothing, and nothing covers an empty list of files. The work is the paths plus
     the files times their depth, not their product.
     """
-    # Each file with every folder above it, in the workspace's own form for a path.
     chains = [
         ["/".join(parts[:depth]) for depth in range(len(parts), 0, -1)]
         for parts in (file.split("/") for file in files)
@@ -3571,7 +3553,6 @@ def lookup_fresh_visual_receipt(
             f"({rec['reviewer_provider'] or 'unknown'}): {rec['review_summary'] or 'VISUAL_CHANGES_REQUESTED'}."
         )
     else:
-        # Re-capturing the exact same `(repo, tree_sha)` MUST NOT erase an earlier `fail` verdict.
         standing = standing_rejection(
             config,
             workspace,
@@ -3598,7 +3579,6 @@ def lookup_fresh_visual_receipt(
     if not artifacts_ok:
         reasons.extend(art_errors)
 
-    # Check every required bare default route (and required viewport / per-viewport configured spec matrix).
     def _capture_url_destination_valid(cap: Mapping[str, Any]) -> bool:
         if (
             not cap.get("ok")
@@ -3626,8 +3606,6 @@ def lookup_fresh_visual_receipt(
                     and "#" not in req_u
                     and ";" not in req_u
                 )
-        # For browser captures and legacy/untyped receipts, BOTH requested_url and final_url
-        # MUST be valid HTTP(S) URLs with symmetric origin/default-port/path validation and zero ?, #, ; delimiters!
         if not req_u.startswith(("http://", "https://")) or not fin_u.startswith(
             ("http://", "https://")
         ):

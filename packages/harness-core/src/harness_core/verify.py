@@ -211,7 +211,6 @@ def _run_step(
             passed, stdout, stderr = not rows, "\n".join(rows), ""
         dt = round((time.monotonic() - t0) * 1000.0, 1)
         combined = (stdout + "\n" + stderr).strip()
-        # Keep failure output concise and actionable.
         if len(combined) > 3000:
             combined = combined[:2900] + "\n... (truncated)"
         return StepResult(

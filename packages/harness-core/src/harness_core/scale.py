@@ -274,8 +274,6 @@ def context(
         elif queued:
             new.update(_claim(slot, fresh))
         elif fresh:
-            # Pending topics suppress repeats until acknowledge transfers them to .seen.
-            # Prompts take this same slot lock, so the history read cannot race a claim.
             new.update(
                 fresh - _seen(files.read_state(slot.with_suffix(".seen"), default=[]))
             )
@@ -392,18 +390,13 @@ def hook() -> None:
         print("Scale Architect could not read this event or session.", file=sys.stderr)
         message = ""
     if isinstance(data, dict):
-        # This process runs at every turn anyway, so it brings the migrations along.
-        # It brings what is to be said about other threads as well, also after an edit.
-        # And it says that there may be a new commit, which then goes to the one place by itself.
         from harness_core import migration_view, neighbours, shared_wake
 
         payload, state = cast(dict[str, Any], data), Path(sys.argv[3]).parent
         shared_wake.at_event(state)
         said = _beside("Migrations", lambda: migration_view.at_event(event, payload, state))  # fmt: skip
-        # After an edit Antigravity can take no text.
         tells = not acp or event != "PostToolUse"
         others = _beside("Other threads", lambda: neighbours.at_event(payload, state, tells))  # fmt: skip
-        # Claude has a hook of its own for this after every step. Codex has this one after an edit.
         waits = ""
         if os.environ.get("T3CODE_THREAD_ID") and (
             event in ("UserPromptSubmit", "PreInvocation")

@@ -724,9 +724,7 @@ def _scan(
             "what was said before this thread was forked stays here, as T3 takes only what is its own"
         )
     record["lead"] = lead = lead_of(thread, config.state)
-    # Whoever waits for a person's click can get new work until then.
     record["settled"] = not card and now["settled"]
-    # Whoever waits for a person's click goes on answering after this look.
     record["last"] = "" if card else last_answer(thread)
     record["withdrawn"] = [] if card else taken_back(thread, record["last"])
     record["home"] = os.path.realpath(config.home)
@@ -754,7 +752,6 @@ def _scan(
 
     def rest(row: dict[str, Any]) -> list[str]:
         row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
-        # The last part of an address is its own number, or only which one it was of several that were started at once.
         last = thread.rsplit(":", 1)[-1]
         own = (row["branch"], thread, last if len(last) > 3 else "")
         return [*move_code.stays(row, own), *_open_secrets(row)]
@@ -846,7 +843,6 @@ def _scan(
         for path, title in now["below"].items()
         if Path(path).is_dir()
     ]
-    # What is only said, and leads to no file any more.
     for key in ("left", "unseen", "stashes", "used"):
         record[key] = [printable(one) for one in record[key]]
     for row in rows:

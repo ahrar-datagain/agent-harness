@@ -34,8 +34,6 @@ _SITE_ROW_RE: Final = re.compile(
     r"(?P<visibility>public|unlisted|password|restricted|private)\s+"
     r"(?P<url>https?://\S+)\s*$"
 )
-# What a create can carry besides its summary and description. These are input checks, not capacity limits:
-# one argument to the ticket CLI stays far below Linux's 131,072-byte cap for a single argument.
 MAX_CREATE_FIELDS: Final = 50
 MAX_FIELD_VALUE_BYTES: Final = 8192
 MAX_LABELS: Final = 50

@@ -220,7 +220,6 @@ def _commits(state: Path, numbers: Sequence[str], here: Path) -> Iterator[Line]:
 
 
 def _items(items: Collection[str], here: Path) -> Iterator[Line]:
-    # It takes long to load, and nearly no number is one.
     from harness_core import paths, work
 
     with work.open_db(paths.resolve(), radar.resolve_workspace(here)) as db:  # fmt: skip

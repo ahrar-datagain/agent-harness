@@ -336,10 +336,8 @@ def main() -> None:
                 base, policy, provider, event, cast(Object, payload), profile
             )
         if reply and event != "PreToolUse" and "library" in policy:
-            # Only the approved adapter can load telemetry after reader execution.
             sys.path.append(policy["library"])
     except OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError:
-        # The launcher already scoped this invocation to the reviewed workspace.
         reply = (
             deny(acp, STALE) if event == "PreToolUse" else context(event, acp, STALE)
         )

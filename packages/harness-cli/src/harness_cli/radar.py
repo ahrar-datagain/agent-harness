@@ -307,7 +307,6 @@ def run_radar(argv: Sequence[str]) -> int:
             agent=opts.agent,
             dry_run=getattr(opts, "dry_run", False),
         )
-        # What waits in T3's queue comes and goes with it, in entries of its own.
         first = review_hooks.manage("radar", hook_entry, hook_opts, config)
         second = review_hooks.manage("waiting", waiting_entry, hook_opts, config)
         return max(first, second)
@@ -356,7 +355,6 @@ def run_radar(argv: Sequence[str]) -> int:
             try:
                 pulls.leave(config.state, opts.urls, ends, now)
             except ValueError:
-                # Nobody writes over what somebody has decided, also if it is damaged.
                 cli.error(
                     f"{pulls.left_file(config.state)} is damaged. Repair it, or remove it if nothing in it matters."
                 )
@@ -490,7 +488,6 @@ def run_radar(argv: Sequence[str]) -> int:
         )
         return 1 if missing or open_ else 0
 
-    # who <path...> lookup mode
     who_paths = names_typed(ws, getattr(opts, "paths", None), ws_arg)
     if action == "who" and who_paths:
         claims, _ = radar.active_claims(config, ws)
@@ -504,7 +501,6 @@ def run_radar(argv: Sequence[str]) -> int:
         results: list[dict[str, Any]] = []
         for raw in who_paths:
             norm = radar.normalize_claim_path(ws, raw) or raw
-            # Whoever has claimed a folder has claimed what is in it.
             around = (norm, *map(str, PurePosixPath(norm).parents))
             holders = [one for at in around for one in by_path.get(at, [])]
             changing = neighbours_list.holding(everywhere, ws, norm)
@@ -555,7 +551,6 @@ def run_radar(argv: Sequence[str]) -> int:
                     )
         return 0
 
-    # status / who (no paths)
     snap = radar.snapshot(config, ws, self_thread=actor.thread_id, compare_topics=check)
     if as_json:
         if not check:

@@ -55,7 +55,6 @@ def interval_summary(histogram: Counter[Fraction], max_gap_ms: float) -> dict[st
 def decode(video: Path, meta: dict[str, Any]) -> Iterator[tuple[int, Fraction, Any]]:
     import av  # pyright: ignore[reportMissingImports]
 
-    # Limit supported formats to local self-contained recordings. No network playlists.
     with av.open(
         str(video.resolve()),
         options={
@@ -132,7 +131,6 @@ def scan(
     pulses: list[int] = []
     red = False
 
-    # Reuse frame-watch's 12-level movement threshold by default, at native resolution.
     def changed(a: Any, b: Any) -> Any:
         limit = (delta - 1,) * 3
         return cv2.bitwise_not(cv2.inRange(cv2.absdiff(a, b), (0, 0, 0), limit))
@@ -145,7 +143,6 @@ def scan(
         for i, t, image in decode(video, meta):
             total += 1
             if calibration:
-                # Require at least half the 180 x 80 calibration patch after encoding.
                 hit = (
                     cv2.countNonZero(cv2.inRange(image, (0, 0, 180), (70, 70, 255)))
                     >= 7200
@@ -247,7 +244,6 @@ def scan(
         issues.append("too_short")
     if meta["over_gap_limit"]:
         issues.append("timestamp_gaps")
-    # Allow one frame of start/end quantization. Check individual stalls separately.
     if last * fps > total:
         issues.append("below_target_rate")
     if total > 1 and longest_repeat == total - 1:

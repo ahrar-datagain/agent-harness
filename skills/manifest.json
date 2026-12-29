@@ -349,14 +349,14 @@
         "sha256": "700107cfb7a1a88eea7715dd71331c21f3aad1610d7cd089ec4fce3ccabc3f15"
       },
       {
-        "bytes": 13741,
+        "bytes": 13393,
         "path": "scripts/frame_scan.py",
-        "sha256": "c102e6a59a3233f4f8586531efe3d3cb37c631457a4fd9e41bc691883291b2ed"
+        "sha256": "7a85c6acb9ad11e35bd6738d5be4facbedb31902a43bafdeca290d140cfd1b17"
       },
       {
-        "bytes": 15896,
+        "bytes": 15814,
         "path": "scripts/record.py",
-        "sha256": "d32b6996bd5263d564bf5628894284c28e7f88ea3ca263a76765d82c64e79ede"
+        "sha256": "d7b0cd4375112058bb8f86a035f9b311e3dbd4379bb305f45904c24e6cc44c5f"
       }
     ]
   }

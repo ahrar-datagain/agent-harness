@@ -195,8 +195,6 @@ def import_gaps(
         except HarnessError, OSError:
             incomplete.append(key)
 
-    # Each file contributes once per imported module. Keep only the first
-    # few names per source, even if a large suite imports the same module.
     counts: Counter[str] = Counter()
     samples: dict[str, list[str]] = defaultdict(list)
     distinct: set[str] = set()
@@ -212,7 +210,6 @@ def import_gaps(
                 extract=parse_imports,
             )
         except HarnessError, OSError, ValueError, TypeError:
-            # Cache access is advisory. Retain the answer from the live files.
             facts = {
                 (key, test): parse_imports(test, text) for key, test, text in entries
             }

@@ -220,7 +220,6 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
         since = orders[0][0] if orders else thread.last or now
         ticket = said["title"] or said["record"] or said["order"] or said["branch"]
         if new:
-            # The title may still be that of the first piece, and the record too, unless it was written since.
             since, ticket = new[-1]
             ticket = ticket or (said["record"] if record[1] > since else "")
         if said["commit"] and commit[1] >= since:
@@ -229,13 +228,11 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
         ticket, since = last.get("ticket", ""), last.get("since", now)
         spoke = [(when, name) for when, name in new]
         for place, when in (("branch", now), ("title", now), ("record", now), ("commit", commit[1] or now)):  # fmt: skip
-            # That one no longer names a ticket ends nothing: a branch goes, and the work goes on.
             if said[place] and said[place] != last.get(place, ""):
                 spoke.append((when, said[place]))
         if spoke:
             since_, ticket_ = max(spoke, key=lambda one: one[0])
             if ticket_ != ticket:
-                # What had no ticket until its commit named one has belonged to that from the beginning.
                 since = since if not ticket and ticket_ == said["commit"] else since_
                 ticket = ticket_
     if new:
@@ -302,7 +299,6 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
     try:
         orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})  # fmt: skip
     except HarnessError, sqlite3.Error, OSError:
-        # T3 is just being replaced. What was known stays, and the next look reads on from there.
         orders, until = {}, {}
     said: Row = {}
     for one in open_:
@@ -314,7 +310,6 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
         row["until"] = until.get(one.id) or last.get("until", "")
         row["parent"], row["at"] = one.parent, now
         kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}  # fmt: skip
-        # A record of the piece before says nothing about this one.
         fits = row["ticket"] and row["record"] in ("", row["ticket"]) and record[1] >= row["since"]  # fmt: skip
         said[one.id] = {"steps": steps(record[0]) if fits else []}
     for id_ in said:
@@ -323,7 +318,6 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
     if json.dumps(kept, sort_keys=True) != before:
         old = [name for name, one in kept.items() if name not in said and now - one.get("at", now) > _KEPT_S]  # fmt: skip
         with migration_view.writing(state, store(state)) as db:
-            # What isn't about a thread is written by others, perhaps just now.
             neighbours_list.keep_all(db, now, {name: one for name, one in kept.items() if name[0] != "\t"})  # fmt: skip
             db.executemany("DELETE FROM kept WHERE name = ?", [(name,) for name in old])
     return {id_: one for id_, one in said.items() if one["ticket"]}

@@ -53,7 +53,6 @@ TABLES = frozenset(
         "ways",
     }
 )
-# Of commands and a reminder that are gone. A project that still has one must not lose all its other settings, and doctor names it.
 _UNREAD = {"land": "", "candidate": "", "handoff": "", "parity": "enforce"}
 # In doubt these have an answer of their own. Private names are checked (`allow_private_names`), and the notes are given to
 # nobody (`memory.stores`).
@@ -572,7 +571,6 @@ def validate(workspace: Path) -> str:
             raise result.with_traceback(None) from None
         return result
     if owner in scope.validating:
-        # A domain validator may ask for its own section of this snapshot.
         return ""
     scope.validating.add(owner)
     try:
@@ -604,7 +602,6 @@ def _validate_document(workspace: Path, loc: Location) -> str:
             raise invalid(_FILENAME, name, "expected_table")
         if not known:
             unknown.append(quote(name))
-    # Providers and ticket keys are also available through historical sidecars.
     from harness_core import colophon_tickets, consult, ui_proof
 
     consult.load_policy(workspace)

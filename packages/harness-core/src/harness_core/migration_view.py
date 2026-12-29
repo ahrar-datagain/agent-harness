@@ -557,7 +557,6 @@ def four(m: Row, me: Collection[str]) -> Row:
     plain = [say(w, place) for w in warnings if not w["red"]]
     hint = "inherited" in m
     alerts = [_action(w, place) if hint else say(w, place) for w in red]
-    # The same two branches can change their migration without changing the words of the warning.
     marks = [
         _mark(
             [
@@ -570,7 +569,6 @@ def four(m: Row, me: Collection[str]) -> Row:
         )
         for w, text in zip(red, alerts, strict=True)
     ]
-    # In the order of time, so what comes after one's own is news.
     left = [s for s in m["reserved"] if not s["now"]]
     last = max((n for n, s in enumerate(left) if s["given_by"] in me), default=None)
     plain += [

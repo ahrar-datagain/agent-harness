@@ -364,7 +364,6 @@ def worker() -> None:
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
 
-    # Only the launcher holds the write end. EOF also covers abrupt parent death.
     def watch_parent() -> None:
         os.read(0, 1)
         os.kill(os.getpid(), signal.SIGTERM)
