@@ -113,7 +113,7 @@ it back, and nothing else does. What is handed in under that name later lies on 
 
 | What | It goes |
 | --- | --- |
-| A report | Once you were shown it. An agent that rests on it is still named below |
+| A report | Once you were shown it |
 | What is ready | Once it is on the main line, once you have taken it, or once you have stopped the piece by name |
 | A question, a "stuck", a "don't" | Once you answer it, it is taken back, or the piece is on the main line. A "don't" about the hand-in itself stays |
 | What a program has said | Once its question has another answer: a reader has begun, the thread goes on, a newer version is live, every machine has switched its account |
@@ -263,7 +263,16 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 | The last turn ended with an error | It still stands there after 5 minutes. Many go on by themselves | The reason that T3 has noted, and the address |
 | The account has no room left | Only if the thread doesn't [go on by itself](#an-empty-account) soon | Why it waits, and when it goes on at the latest. No address, because a message only fails too |
 | It has gone on by itself after that | At the next step, once. It wakes nobody | When it stopped, and with which provider it has gone on since when |
-| It rests, and its last line is a report and not `--ready` | After 30 minutes, once for each line. Not if it has asked something that is open, and not if somebody stopped it by hand | The line, and the address |
+| It rests, it owes you an answer, and nothing will wake it | After 10 minutes, or as soon as the last thing that was out is gone. Once for each time that you wrote to it, however often it rests after that | When you wrote, its last words, and the address |
+
+**It owes you an answer** if you have written to it and it has said nothing to you since: no report, no question, no hand-in and no message. If T3
+itself has told you of its end, as of each child and of the first turn of a thread that you launched, that is an answer too.
+**Something will wake it** as long as one of these is out: a reader at its piece, a command that it has [handed out](handed-out.md), something in the
+background, a message in its queue, or a helper of its own that works, waits for something itself or is about to be reported to it.
+Who was stopped by hand or put away until a certain time owes nothing.
+
+In the three days before 29 Dec 2026 leads had 307 messages about ends of turns, and after 166 of 233 of them nothing followed. By this rule it
+is 45.
 
 Each is said once, and stays in `harness desk` until the thread goes on, is settled, has nothing left to do, or you answer it to put it
 away. Whoever has handed in has nothing left to do, unless the reader has found a fault or they have begun something else since. What you
@@ -271,8 +280,7 @@ have read and is open all the same is named once in an hour, at the beginning of
 
 **If you rest,** your machine groups unread hand-ins and urgent matters into one message through `t3 thread send`.
 It allows a minute for a hand-in to reach you or for its reader to start, and ten minutes for a question to reach you.
-While the reader or writer has the next move, the verdict can wait. A report waits while its writer works.
-If the writer stops on a report for 30 minutes, your machine wakes you once for that line.
+While the reader or writer has the next move, the verdict can wait. A report waits for your next turn.
 T3 is asked right before sending whether you still rest. A hand-in more than a day old stays
 on the desk without waking anyone.
 
@@ -424,7 +432,7 @@ Nobody switches an account or a sign-in.
 | The lead or the agent has moved to another machine | The desk follows, with all that was said before |
 | Another thread leads from now on | `harness desk take-over` brings all of it, also what comes later |
 | A message waits in the lead's queue | The lead works all the same. Nobody is told that it rests |
-| The lead is on another machine, and what is known of it is old | Only the lead's own machine can wake them for a hand-in or a writer who stopped on a report |
+| The lead is on another machine, and what is known of it is old | Only the lead's own machine can wake them for a hand-in or a thread that stands still |
 | No connection between two machines | The line comes with the next exchange. What can't wait went out as a message |
 | A wrong label | A quiet line shows its text at the next break. So something urgent in it is seen, only later |
 | An agent without the command, or whose hooks nobody has trusted | It writes messages as always |
@@ -540,7 +548,7 @@ helper leaves the result to its lead and reads it once at its own next step if i
 | F4 | the same, and for an hour nobody knows how L is | yes, from the machine where X is now |
 | F5 | somebody reads it at the next step, or later | no |
 | F6 | an account is full | no. Whoever looks after the accounts says it |
-| F7 | rests, a report, ready, a command has ended | never. That a thread is done can be seen in T3 |
+| F7 | stands still, a report, ready, a command has ended | never. That a thread is done can be seen in T3 |
 | F9 | anything older than a day | no. It is on the desk |
 
 ### Once for each person

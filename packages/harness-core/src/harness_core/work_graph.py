@@ -899,7 +899,9 @@ class Look:
         return self._asked(one, self.asks.get(who.address, ()))
 
     def _asked(self, one: Unit, asks: Iterable[desk.Ask], only: str = "") -> Unit:
-        """What its thread has asked, or why it has stopped, goes before all else."""
+        """What its thread has asked, or why it has stopped, goes before all else. It lies with whoever hears of its sender now: whoever was
+        asked can have handed over since. What begins with `readings.STOOD` is said by the harness and not by its thread: it still has no
+        reader after an hour, or its readers get no further."""
         if one.who.requested and one.state in (BUILDING, REPAIR) and not one.closed:
             if self.now - one.who.requested >= _START_S:
                 one.why = one.who.now
@@ -916,14 +918,13 @@ class Look:
                 and self.how(one.who.address) in desk.WORKS | threads.REQUESTED
             ):
                 continue
-            if ask.kind == desk.RESTS and one.rests and one.held:
+            if ask.kind == desk.RESTS and ask.text and one.rests and one.held:
                 one.why = (
                     f"it rests, and said last: {threads.one_line(ask.text, _LETTERS)}"
                 )
                 one.held = one.held._replace(says=f"it said last: {threads.one_line(ask.text, _LETTERS)}")  # fmt: skip
             if ask.kind == desk.RESTS or only and ask.unit != only:
                 continue
-            # With whom it lies now. Whoever was asked can have handed over since.
             whom = self._hears(one, ask.lead)
             to, text = self.called(whom), threads.one_line(ask.text, _LETTERS)
             one.rests = False
@@ -943,7 +944,6 @@ class Look:
                 does = "can give it another provider before it goes on by itself" if itself else "gives it another provider, or waits until there is room"  # fmt: skip
                 self._hold(one, ACCOUNT, ask.when, whom, does, text)
             elif ask.text.startswith(readings.STOOD):
-                # The harness says this and not its thread: it still has no reader after an hour, or its readers get no further.
                 nobody = ask.text.startswith(readings.STOOD[2])
                 if nobody and one.state != WAITS:
                     continue
