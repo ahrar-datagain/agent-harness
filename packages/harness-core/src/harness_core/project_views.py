@@ -142,7 +142,10 @@ def look(state: Path, world: desk.World, now: float) -> None:
     failed: Row = cast(Row, files.read_state(_folder(state) / "sent.json", default={})).get("failed") or {}
     if now < failed.get("again", 0):
         return
-    signs = _signs(world)
+    from harness_core import change_follow
+
+    links = ticket_writer.kept(state, change_follow.KEY).get(change_follow.KEY, {}).get("urls", {})
+    signs = _digest([_signs(world), links])
     if before.get("signs") == signs and now - before.get("at", 0) < SLOW_S and not failed:
         return
     if not (failed or ticket_writer.writes(state, world)):
@@ -377,7 +380,7 @@ class _Run:
             raise HarnessError("colophon_not_installed")
         if not shutil.which(program):
             raise HarnessError("colophon_exec_failed")
-        key_of, its = _keys(state, _homes(state))
+        key_of, its = project_keys(state, _homes(state))
         keys: set[str] = set()
         for drawn in projects(state):
             key = key_of(drawn.repos)
@@ -393,7 +396,7 @@ class _Run:
                 self.failed[one.name] = one, _why(exc)
 
 
-def _keys(state: Path, homes: Mapping[str, Path]) -> tuple[Callable[[Collection[str]], str], Mapping[str, set[str]]]:
+def project_keys(state: Path, homes: Mapping[str, Path]) -> tuple[Callable[[Collection[str]], str], Mapping[str, set[str]]]:
     from harness_core import ticket_starts, ticket_writer
 
     named = {repo: key for repo, root in homes.items() if (key := older.project(root))}
@@ -510,7 +513,7 @@ def _lacks(state: Path, now: float, before: Row) -> Row:
     if not ticket_writer.writes(state, world):
         return {}
     homes = _homes(state)
-    key_of, its = _keys(state, homes)
+    key_of, its = project_keys(state, homes)
     drawn: dict[str, Project] = {}
     for one in projects(state):
         drawn.setdefault(key_of(one.repos), one)

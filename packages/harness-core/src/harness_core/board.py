@@ -187,6 +187,8 @@ def _examples(rows: Any) -> Examples:
 
 def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Shown]:
     parts = {**world.boards, world.here: (0.0, _said(state))}
+    handed = [(row["at"] + shift, machine, row) for machine, (shift, said) in parts.items() for row in said.get("handed", ())]
+    handed.sort(key=lambda item: item[0], reverse=True)
     return {
         ((machine, row["thread"]), row["unit"], row["tip"]): Shown(
             row.get("people", ""),
@@ -194,8 +196,7 @@ def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Show
             row.get("now", ""),
             rows=_examples(row.get("rows")),
         )
-        for machine, (_, said) in parts.items()
-        for row in said.get("handed", ())
+        for _, machine, row in handed
     }
 
 
