@@ -347,8 +347,7 @@ def uncertain(world: World, mine: Address, to: Address | None) -> bool:
 
 
 def names(world: World, mine: Address, to: Address) -> bool:
-    """Whether a report can name a lead. Check the original recipient's project before following the desk. Two that the same one has begun answer
-    each other, and that names nobody, unless the other one leads somebody else already."""
+    """Whether a report can name a lead. Check the original recipient's project before following the desk."""
     known, writer, recipient = _known(world), _now(world, mine), _now(world, to)
     if writer in known.whole or recipient == NOBODY or recipient[0] == desk.PART:
         return False
@@ -359,18 +358,26 @@ def names(world: World, mine: Address, to: Address) -> bool:
         or holder in known.unclear.get(recipient, ())
     ):
         return False
-    starter = whose(world, known.began.get(recipient, NOBODY))
-    if starter == holder:
+    if whose(world, known.began.get(recipient, NOBODY)) == holder:
         return False
-    if starter != NOBODY and starter == whose(world, known.began.get(writer, NOBODY)):
-        theirs = (x for x, lead in known.leads.items() if whose(world, lead) == target)
-        if all(x == writer for x in theirs):
-            return False
     if above(world, mine, recipient) or (
         target != recipient and above(world, mine, target)
     ):
         return False
     return _matches(world, mine, to) is True
+
+
+def answers(world: World, mine: Address, to: Address) -> bool:
+    """Whether a report to somebody is only an answer between two writers, and names no lead: the same one has begun both, and neither leads
+    a writer. A reader that somebody has is no writer below them."""
+    from harness_core.leading import reads
+
+    known = _known(world)
+    starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
+    if starter == NOBODY or not same(world, starter, other):
+        return False
+    lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}  # fmt: skip
+    return lead.isdisjoint((whose(world, mine), whose(world, to)))
 
 
 def default_lead(world: World, mine: Address, last: Address | None, began: Address | None) -> Address | None:  # fmt: skip
