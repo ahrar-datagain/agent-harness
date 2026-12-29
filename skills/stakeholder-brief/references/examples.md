@@ -3,24 +3,21 @@
 Use the sections that help this reader. Keep evidence and redactions in the
 private working notes unless a citation belongs in the document.
 
-## Client deciding a workflow
+## Reader choosing how to group files
 
 **What works today**
 
-The sample files were stored separately. Two bills shared a department but
-went to different recipients. The sample demonstrates individual filing.
-It leaves the grouping rule open.
+The sample files were stored separately. Two files had the same label.
+The sample demonstrates individual filing. It leaves the grouping rule open.
 
 **Proposed setup**
 
-We can evaluate the department and recipient together before grouping
-files. For example, two bills for the same department would remain separate
-if their recipients differ. This is a proposed rule for your review.
+We could group files with the same label in one folder.
+This is a proposed rule for your review.
 
 **Decision needed**
 
-Should different recipients always receive separate files, even when the
-department matches?
+Should files with the same label share a folder?
 
 ## Executive deciding whether to proceed
 

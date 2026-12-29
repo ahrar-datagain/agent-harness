@@ -60,11 +60,7 @@ def decide(
         if not (opened <= answered <= now and answered - opened <= WINDOW):
             return host, "use_host"
         return saved, "use_extension"
-    if (
-        route != "pending"
-        or not saved["card"]
-        or set(saved) - {"route", "card", "reserved", "opened"}
-    ):
+    if route != "pending" or not saved["card"] or set(saved) - {"route", "card", "reserved", "opened"}:
         raise ValueError("invalid state")
     reserved = timestamp(saved["reserved"])
     opened = timestamp(saved.get("opened", saved["reserved"]))
@@ -128,12 +124,7 @@ def choose(
             except FileNotFoundError:
                 pass
             else:
-                if (
-                    not stat.S_ISREG(meta.st_mode)
-                    or meta.st_uid != os.geteuid()
-                    or meta.st_mode & 0o077
-                    or meta.st_nlink != 1
-                ):
+                if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o077 or meta.st_nlink != 1:
                     return fallback
                 raw = path.read_bytes()
                 old = json.loads(raw)
@@ -141,9 +132,7 @@ def choose(
                 if not written_here:
                     return fallback
                 old = cast(dict[str, Any], old)
-                if old != {"route": "host"} and not re.fullmatch(
-                    "[0-9a-f]{24}", old["card"]
-                ):
+                if old != {"route": "host"} and not re.fullmatch("[0-9a-f]{24}", old["card"]):
                     return fallback
             saved, step = decide(old, action, now, card, timestamp(at) if at else None)
             if saved != old and saved["route"] != "unset":
@@ -183,15 +172,9 @@ def choose(
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(
-        description="Hold a session's recording route across turns. No browser or network calls."
-    )
-    cli.add_argument(
-        "action", choices=("status", "begin", "shown", "yes", "host", "resume")
-    )
+    cli = argparse.ArgumentParser(description="Hold a session's recording route across turns. No browser or network calls.")
+    cli.add_argument("action", choices=("status", "begin", "shown", "yes", "host", "resume"))
     cli.add_argument("--card", help="token for the pending question")
-    cli.add_argument(
-        "--at", help="verified UTC or offset time of the card or human reply"
-    )
+    cli.add_argument("--at", help="verified UTC or offset time of the card or human reply")
     params = cli.parse_args()
     print(json.dumps(choose(params.action, params.card, params.at)))

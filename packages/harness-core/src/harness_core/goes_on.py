@@ -1,12 +1,3 @@
-"""A thread that has stopped because its account is empty goes on, with whichever provider has room for it.
-
-`stopped` sees who has stopped and calls this on the thread's own machine. Each stop is decided for itself, and goes on once:
-with its own provider if that has room again, or else with another one that may take it. If none has room it waits, and T3
-starts it again when the account has room (`autoResumeLimitedThreads`). Whoever waits for it hears that once, on their desk.
-
-T3 is asked right before whether that stop is still the last thing that has happened. Two that look at the same moment are
-kept apart by the store. Nothing here touches an account or a sign-in: it only names another provider and sends a message."""
-
 import hashlib
 import json
 import platform
@@ -44,47 +35,28 @@ if TYPE_CHECKING:
     from harness_core.catalog import Catalog
 
 WAIT_S: Final = 120
-"""So long after a stop somebody else may come first: a lead, a new sign-in, or T3 with a new number of what is used."""
 NEAR_S: Final = 1200
-"""A thread whose account has room again so soon is left to T3."""
 T3_S: Final = 600
-"""So long after that moment T3 may take to start it."""
 SOON_S: Final = 3600
-"""Whoever waits for a thread hears at once that it waits for longer than this."""
 LATE_S: Final = 1200
-"""If a stop has not been settled after so long, its lead hears of it as of any other."""
 EACH_S: Final = 300
-"""So often it is looked again whether there is room for one that waits."""
 RETRY_S: Final = 180
-"""So long T3 may take until a message shows. If the thread still stands there then, it is sent once more."""
 MINUTE_S: Final = 60
 BEGINS_S: Final = 60
-"""So long a message that has just come may still begin a turn by itself."""
 MOST: Final = 5
-"""So many begin on one machine in the same minute, so that forty at once empty neither the next account nor the machine."""
 AGAIN_S: Final = 3600
-"""So often at most a thread goes on with the same provider."""
 TIMES: Final = 3
-"""If it has stopped again so often without a turn that ended well, its lead decides."""
 ROOM: Final = 80
-"""A provider has room if less than this is used, in percent, in every window that counts for the model."""
 FEW: Final = 60
 LETTERS: Final = 200_000
-"""Only a thread with fewer messages and letters goes to Gemini. Long work goes badly there."""
 KEPT_S: Final = 14 * 86_400
 SAID_S: Final = 86_400
-"""So long it can be read that a thread has gone on."""
 LONG_S: Final = 20
-"""If T3 is slow, no more are started in one go after so long. The others come at the next look."""
 ANSWER_S: Final = 30
 ENDS_S: Final = 600
-"""So long after it has stopped a thread may finish what it has begun last in the background, before another provider ends it."""
 STOPS_S: Final = 10
-"""So long T3 may take after a Stop until it lets a thread change its provider. It took a second."""
 
-SOON, WAITS, ALONE, SENT, OVER = "soon", "waits", "alone", "sent", "over"  # fmt: skip
-"""It will be settled soon. It waits for its account. Nobody but a person or T3 lets it go on. It has been started. It has gone on
-in another way."""
+SOON, WAITS, ALONE, SENT, OVER = "soon", "waits", "alone", "sent", "over"
 NAMES: Final = {"claudeAgent": "Claude", "codex": "Codex", "antigravity": "Gemini"}
 GEMINI: Final = "antigravity"
 OPEN: Final = (SOON, WAITS, ALONE)
@@ -98,10 +70,6 @@ CREATE TABLE IF NOT EXISTS desk_limits(
   secret TEXT, busy REAL NOT NULL DEFAULT 0, pressed REAL NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 """
-"""One row for each turn that an empty account has ended. `until` is until when nobody need hear of it, `goes` with which provider
-the thread was started again, and `at` when that was tried last. Behind `why` stand the ways of a reader, each after a tab. `secret` is by which rule it was looked at, whether it is short, and what its conversation holds.
-`busy` is when T3 has refused another provider because something still ran in the background, and `pressed` when Stop was pressed for
-that, until the messages that it holds back are let go."""
 
 _PROJECTS: Final = "projection_projects"
 _THREADS: Final = "orchestration_v2_projection_threads"
@@ -111,18 +79,14 @@ _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _SESSIONS: Final = "orchestration_v2_projection_provider_threads"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _THREADS: dict.fromkeys(
-        ("thread_id", "project_id", "title", "payload_json"), "TEXT"
-    ),
+    _THREADS: dict.fromkeys(("thread_id", "project_id", "title", "payload_json"), "TEXT"),
     _PROJECTS: dict.fromkeys(("project_id", "workspace_root"), "TEXT"),
     _RUNS: {
         **dict.fromkeys(("run_id", "thread_id", "status", "requested_at"), "TEXT"),
         **{"completed_at": "TEXT", "payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _ITEMS: {
-        **dict.fromkeys(
-            ("turn_item_id", "run_id", "thread_id", "type", "status"), "TEXT"
-        ),
+        **dict.fromkeys(("turn_item_id", "run_id", "thread_id", "type", "status"), "TEXT"),
         **{"payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _REQUESTS: dict.fromkeys(("thread_id", "status"), "TEXT"),
@@ -154,17 +118,14 @@ def _json(row: str, *names: str) -> str:
 _FILTERS: Final = ", ".join(f"'{code}'" for code in t3_runs.CONTENT_FILTER_CODES)
 _BY_T3: Final = "limit-resume:"
 _OURS: Final = "From the harness, not from your user. You stopped at "
-_DID: Final = ", ".join(f"'{one}'" for one in t3_runs.WORK if one not in ("assistant_message", "compaction"))  # fmt: skip
-"""A sign that a model has read what began the turn. An empty account comes as an answer too."""
+_DID: Final = ", ".join(f"'{one}'" for one in t3_runs.WORK if one not in ("assistant_message", "compaction"))
 
 
 def did_work(run_id: str) -> str:
-    """An indexed check for the first sign of work, even in a turn that failed."""
     return f"EXISTS (SELECT 1 FROM {_ITEMS} w INDEXED BY {_ITEMS}_run_ordinal_idx WHERE w.run_id = {run_id} AND w.type IN ({_DID}))"
 
 
 def _works(run: str) -> str:
-    """Also one that has ended well and only said something."""
     return f"({run}.status = 'completed' OR {did_work(f'{run}.run_id')})"
 
 
@@ -182,12 +143,10 @@ _UNREAD: Final = f"""
                     WHERE e.run_id = x.run_id AND e.type = 'error' AND {_json("e", "failure.class")} = 'usage_limit')
        AND NOT {_works("x")}
 """
-"""Messages that nobody has read: their own turn ended at the limit, and none since then ended well."""
 _LAST: Final = f"""
     SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
      WHERE y.thread_id = t.thread_id AND {_works("y")} ORDER BY y.ordinal DESC LIMIT 1
 """
-"""The last turn in which a model has done something."""
 _BEHIND: Final = f"""
     json_array(
       (SELECT y.run_id FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx WHERE y.thread_id = t.thread_id AND y.ordinal = ({_LAST})),
@@ -201,7 +160,6 @@ _BEHIND: Final = f"""
       json((SELECT json_group_array(json({_json("p", "pendingBackgroundTasks")})) FROM {_SESSIONS} p INDEXED BY {_SESSIONS}_thread_idx
         WHERE p.thread_id = t.thread_id)))
 """
-"""When the first turn from there on ended at the limit, and what T3 still knows in the background."""
 _STOPS: Final = f"""
     SELECT t.thread_id, t.title,
            {_json("t", "providerInstanceId", "modelSelection", "archivedAt", "deletedAt", "settledOverride", "snoozedUntil", "handoff.state", "limitRecovery.runId", "limitRecovery.autoResume", "limitRecovery.snooze")},
@@ -225,7 +183,6 @@ _STOPS: Final = f"""
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE x.thread_id = t.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
 """
-"""The last turn that has begun, and what came after. A message in the queue lets no thread go on."""
 _LIES: Final = f"""
     SELECT k.value, r.requested_at, {TYPED}, {_json("m", "text")}
       FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
@@ -236,15 +193,13 @@ _LIES: Final = f"""
             WHERE y.thread_id = k.value AND {_works("y")} ORDER BY y.ordinal DESC LIMIT 1), -1)
      ORDER BY r.requested_at, r.ordinal
 """
-"""What nobody has read of a thread that stands still, and whether its user has typed it."""
 _ORDER: Final = f"""
     SELECT {_json("m", "text")} FROM {_RUNS} r CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
      WHERE r.run_id = ?
        AND NOT EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal)
        AND (SELECT count(*) FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'user_message') < 2
 """
-"""The message of a turn, if nothing at all came after it, not even something that was taken back."""
-_AS_IT_IS: Final = ", ".join((_json("t", "modelSelection"), "t.thread_id", _json("m", "text"), _json("r", "modelSelection")))  # fmt: skip
+_AS_IT_IS: Final = ", ".join((_json("t", "modelSelection"), "t.thread_id", _json("m", "text"), _json("r", "modelSelection")))
 _STILL: Final = f"""
     SELECT {_AS_IT_IS} FROM {_RUNS} r CROSS JOIN {_THREADS} t ON t.thread_id = r.thread_id
       CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
@@ -263,7 +218,6 @@ _LEFT: Final = f"""
                AND {_json("x", "providerInstanceId")} = {_json("t", "modelSelection.instanceId")}))
      ORDER BY r.requested_at, r.ordinal
 """
-"""What waits for a provider that its thread has left, and with what the thread works now."""
 _EMPTY: Final = f"""
     SELECT {_json("r", "providerInstanceId")} by, max(r.completed_at)
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_usage_limit_idx CROSS JOIN {_RUNS} r ON r.run_id = i.run_id
@@ -271,8 +225,6 @@ _EMPTY: Final = f"""
        AND CASE WHEN json_valid(i.payload_json) THEN json_extract(i.payload_json, '$.failure.class') = 'usage_limit' ELSE 0 END
      GROUP BY by
 """
-"""When an account of each provider was empty last, whichever thread has found that."""
-# How a thread has gone on that nobody here has started: the first turn after the stop.
 _AFTER: Final = f"""
     SELECT k.value, {_json("x", "userMessageId", "startedAt")}
       FROM json_each(?) k CROSS JOIN {_RUNS} r ON r.run_id = k.value
@@ -280,7 +232,6 @@ _AFTER: Final = f"""
            SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE y.thread_id = r.thread_id AND y.ordinal > r.ordinal AND {threads.began("y")} ORDER BY y.ordinal LIMIT 1)
 """
-# After changing provider, check only this run and any newer turns, right before sending.
 _STILL_LAST: Final = f"""
     SELECT 1 FROM {_RUNS} r WHERE r.run_id = ? AND (r.status = 'failed' OR ?) AND NOT EXISTS (
         SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -296,7 +247,6 @@ _HELD: Final = f"""
                     WHERE x.thread_id = r.thread_id AND x.status = 'queued' AND {_json("x", "queueHeld")} = 1)
       FROM json_each(?) k CROSS JOIN {_RUNS} r ON r.run_id = k.value
 """
-"""Whose thread goes on again, and whose messages a Stop holds back. One can be older than the turn."""
 
 
 _ROOTS: Final = f"""
@@ -306,63 +256,40 @@ _ROOTS: Final = f"""
 
 
 class Way(NamedTuple):
-    """With what a thread goes on. `options` are T3's, each as it stands behind `--option`."""
-
     instance: str
     model: str
     options: tuple[str, ...] = ()
 
 
 class Stop(NamedTuple):
-    """The last turn of a thread, which an empty account has ended. All times are by the clock here."""
-
     thread: str
     run: str
     title: str
     by: str
-    """Whose account was empty."""
     now: Way
-    """What the thread is set to now."""
     effort: str
     at: float
-    """The end of the newest failed turn, which is the one to check again and to start."""
     resets: float
     alone: str = ""
-    """Why nobody lets it go on: it is somebody else's."""
     stays: str = ""
-    """Why it stays with its own provider."""
     well: float = 0
-    """When a turn of it ended well last."""
     filtered: tuple[str, ...] = ()
-    """The providers whose own filter has stopped it before. It goes to none of them."""
     came: int = 0
-    """So many messages nobody has read since then."""
     since: float = 0
-    """When the first of them came."""
     busy: bool = False
-    """T3 doesn't let it change its provider without a Stop."""
     behind: Literal["", "old", "fresh"] = ""
-    """What T3 names in the background. `fresh` was begun in the last turn that did something."""
     stood: float = 0
-    """Since when the thread stands still."""
     word: str = ""
-    """With which provider its lead has said that it goes on."""
     worded: float = 0
-    """When its lead said so."""
     begins: float = 0
-    """When a message came that may still begin a turn by itself. Until then nobody does anything."""
     kept: tuple[str, ...] = ()
-    """What this machine keeps for readers, if it is none. It goes to none of them by itself."""
 
     @property
     def first(self) -> float:
-        """When it stopped doing work. Another failed delivery changes the run but starts no new wait."""
         return self.stood or self.at
 
 
 class Step(NamedTuple):
-    """What to do about a stop. `until` is until when nobody need hear of it."""
-
     how: str
     until: float = 0
     why: str = ""
@@ -401,41 +328,34 @@ _HOLDS: Final = "no other provider gets its conversation, because that holds som
 
 
 def reads(title: str) -> bool:
-    """Whether a thread with this title only reads what others have written."""
     if re.match(r"^reading [0-9a-f]{8} · ", title):
         return True
     return bool(_READS.search(title) and not _WRITES.search(title))
 
 
 SECTION: Final = "moves"
-"""The table of a project's settings with the threads that never move: `stay = ["THREAD", …]`."""
 _NAMED: Final = "its project has said that this thread never moves, because of what its history holds"
-_UNREAD_RULE: Final = "the settings of its project can't be read, and they can say that it never moves"  # fmt: skip
+_UNREAD_RULE: Final = "the settings of its project can't be read, and they can say that it never moves"
 
 
 def validate(raw: Mapping[str, Any]) -> tuple[str, ...]:
-    """The ``[moves]`` table. One that is written wrong is refused: that thread would move, and nobody would notice."""
     ids: object = raw.get("stay", [])
     names = cast(list[object], ids) if isinstance(ids, list) else [None]
-    if raw.keys() - {"stay"} or not all(isinstance(x, str) and neighbours.ADDRESS.fullmatch(x) for x in names):  # fmt: skip
-        raise workspace_policy.invalid(".harness.toml", f"{SECTION}.stay", "expected_a_list_of_thread_ids")  # fmt: skip
+    if raw.keys() - {"stay"} or not all(isinstance(x, str) and neighbours.ADDRESS.fullmatch(x) for x in names):
+        raise workspace_policy.invalid(".harness.toml", f"{SECTION}.stay", "expected_a_list_of_thread_ids")
     return tuple(map(str, names))
 
 
 def never(thread: str, root: str) -> str:
-    """Why this thread goes to no other provider and to no other machine, as the main folder of its project says. Empty if it may.
-    What has gone somewhere can't be taken back from there, so it stays as well if that can't be read.
-    Whatever is in doubt there counts as not read."""
     try:
         with workspace_policy.reader_scope():
-            said_ = validate(workspace_policy.load_section(Path(root), SECTION)) if root else ()  # fmt: skip
+            said_ = validate(workspace_policy.load_section(Path(root), SECTION)) if root else ()
     except OSError, ValueError, HarnessError:
         return _UNREAD_RULE
     return _NAMED if thread in said_ else ""
 
 
 def reserved_for_readers() -> tuple[str, ...]:
-    """Whose accounts this machine keeps for readers. If its settings can't be read, nothing in them holds, and `harness doctor` says so."""
     try:
         said_ = host.settings(paths.resolve()).get(SECTION, {})
     except HarnessError:
@@ -448,7 +368,7 @@ def _never(names: Collection[str]) -> dict[str, str]:
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         roots = dict(db.execute(_ROOTS, (json.dumps([*names]),)).fetchall())
     with workspace_policy.command_scope():
-        return {id_: why for id_, root in roots.items() if (why := never(id_, str(root or "")))}  # fmt: skip
+        return {id_: why for id_, root in roots.items() if (why := never(id_, str(root or "")))}
 
 
 def stays(title: str) -> str:
@@ -458,19 +378,16 @@ def stays(title: str) -> str:
 
 
 def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]:
-    """These threads of this machine, as far as an empty account has ended their last turn and nothing has happened since.
-    `ours` are the turns after which the harness itself has pressed Stop.
-    T3 lets each of them go on by itself. Where that is off for this very turn, somebody has pressed Stop."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = db.execute(_STOPS, (json.dumps([*names]),)).fetchall()
     found: dict[str, Stop] = {}
-    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:  # fmt: skip
-        on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10  # fmt: skip
+    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:
+        on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10
         class_, again = json.loads(failure or "[null, null]")
         if status != "failed" and run not in ours or class_ != "usage_limit":
             continue
         now = _way(model, str(on))
-        by_hand = run not in ours and (held or (of == run and resumes == 0 and not rests))  # fmt: skip
+        by_hand = run not in ours and (held or (of == run and resumes == 0 and not rests))
         alone = next(
             (
                 why
@@ -498,8 +415,6 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
 
 
 def _behind(said_: str) -> dict[str, Any]:
-    """What T3 knows of the background of a thread, as `Stop` has it.
-    What is only planned for later has no turn, and T3 refuses nothing for that."""
     last, stood, items, sessions = json.loads(said_)
     begun = {*items}
     for tasks in sessions:
@@ -511,7 +426,6 @@ def _behind(said_: str) -> dict[str, Any]:
 
 
 def _way(said_: object, instance: str) -> Way:
-    """T3's own form of what a thread runs with. Its options are a list, and were a table before."""
     model = cast(dict[str, Any], said_) if isinstance(said_, dict) else {}
     options: object = model.get("options")
     if isinstance(options, dict):
@@ -519,25 +433,21 @@ def _way(said_: object, instance: str) -> Way:
     else:
         rows = cast(list[dict[str, Any]], options if isinstance(options, list) else [])
         pairs = [(str(one["id"]), one["value"]) for one in rows]
-    return Way(instance, str(model.get("model") or ""), tuple(f"{name}={value}" for name, value in pairs))  # fmt: skip
+    return Way(instance, str(model.get("model") or ""), tuple(f"{name}={value}" for name, value in pairs))
 
 
 def _effort(way: Way) -> str:
-    return next((x.partition("=")[2] for x in way.options if x.partition("=")[0] in EFFORTS), "")  # fmt: skip
+    return next((x.partition("=")[2] for x in way.options if x.partition("=")[0] in EFFORTS), "")
 
 
 _BUDGET: Final = 72_000
-"""T3 hands on 64,000 bytes at most. A little more is looked at, because its own count can't be repeated to the byte."""
 _HEAD: Final = 420
-"""What it writes in front of each of them, in bytes."""
 _OUTPUT: Final = 2000
 _COMMANDS: Final = 60
 _TALKS: Final = "user_message", "assistant_message", "proposed_plan", "error"
 
 
 def _talk(kinds: Collection[str], order: Literal["", "DESC"]) -> str:
-    """The conversation in its order, the oldest or the newest first. In the words of T3's index for it, or that would not be used.
-    So whoever stops after a few rows has read no more than those."""
     return f"""
     SELECT i.turn_item_id, i.type, coalesce({_json("i", "text")}, {_json("i", "markdown")}, {_json("i", "failure.message")}, ''),
            coalesce({_json("i", "startedAt")}, {_json("i", "updatedAt")}, '')
@@ -553,27 +463,16 @@ _DONE: Final = f"""
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_ordinal_idx
      WHERE i.thread_id = ? AND i.type = 'command_execution' ORDER BY i.ordinal DESC LIMIT {_COMMANDS}
 """
-_HASH: Final = re.compile(
-    r"(?:(?:mcp|thread):(?:[a-z-]+:)?)?(?:[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
-)
-"""Also with what stands before it in the address of a thread."""
+_HASH: Final = re.compile(r"(?:(?:mcp|thread):(?:[a-z-]+:)?)?(?:[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
-# "report.py:520-560" behind such a word is a place in a file.
 _PLACE: Final = re.compile(r"[\w./-]+\.[A-Za-z]{1,5}:\d+(?:[-–:,]\d+)*")
-# A guess takes the stars of a word in bold for the signs of a password. They close behind it.
 _BOLD: Final = re.compile(r"(\*+|_+)[A-Za-z]+(?:-[A-Za-z]+)*")
-_IS: Final = re.compile(
-    r"(?i)\b(?:pass\w+|pwd)\b(?:(?!\b(?:is|was|are)\b)[^\"'`“”‘’*_:=\n]){1,60} ?\b(?:is|was|are) \Z"
-)
-""""The password is read before …" says something about it. "The password is sunshine" names one."""
+_IS: Final = re.compile(r"(?i)\b(?:pass\w+|pwd)\b(?:(?!\b(?:is|was|are)\b)[^\"'`“”‘’*_:=\n]){1,60} ?\b(?:is|was|are) \Z")
 _GOES: Final = re.compile(r" (?!and\b)[a-z]")
-"""What is taken for a secret because of the words beside it. A key or a token is one wherever it stands."""
 
 
 class Part(NamedTuple):
-    """Something that would go to another provider with a conversation, and when it was said or done."""
-
     kind: str
     text: str
     at: str
@@ -589,22 +488,17 @@ _WHERE: Final = {
 
 
 def handed_on(*all_: Iterable[tuple[str, Part]]) -> list[Part]:
-    """What T3 hands to another provider, each with the ID of its item: first the last word of each side and the first one, then the
-    last command, and then as much of the conversation as fits, the newest first. Commands take what is left. It is read only until
-    nothing fits any more: all of a long one takes ten seconds on a slow disk. Two that say the same count twice, as they do in T3."""
     left, got = _BUDGET, dict[str, Part]()
     for id_, one in chain(*all_):
         if left <= _HEAD:
             break
-        size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD  # fmt: skip
+        size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD
         if id_ not in got and size <= left:
             got[id_], left = one, left - size
     return [*got.values()]
 
 
 def _machine(value: str) -> bool:
-    """Whether this is what one of our machines is called, also without the beginning: "checks-4" of "acme-checks-4". Beside it can
-    be what makes it bold or ends the sentence. Digits alone are no name, or the end of "office-4829" would let a PIN through."""
     value = value.strip("*_.,:;()")
     if not any(map(str.isalpha, value)):
         return False
@@ -612,12 +506,11 @@ def _machine(value: str) -> bool:
         machines: object = host.settings(paths.resolve()).get("machines", {})
     except HarnessError:
         machines = {}
-    names = [platform.node(), *(cast(dict[str, object], machines) if isinstance(machines, dict) else ())]  # fmt: skip
+    names = [platform.node(), *(cast(dict[str, object], machines) if isinstance(machines, dict) else ())]
     return any(f"-{name}".endswith(f"-{value}") for name in names)
 
 
 def _says(text: str, one: credential_text.Found, before: str) -> bool:
-    """Whether this place is one word of an ordinary sentence that has such a word in it."""
     word = text[one.start : one.end]
     if one.kind == "password":
         plain = word.isalpha() and word.islower()
@@ -628,22 +521,12 @@ def _says(text: str, one: credential_text.Found, before: str) -> bool:
 
 
 def secret(text: str) -> str:
-    """What in this text could open something. Not a hash, an ID or the name of one of our machines beside such a word, not a word
-    that only says something about it, and not the sign-in of a database that a script makes on this machine for itself."""
     for one in credential_text.find(text):
-        value, before = text[one.start : one.end].strip("\"'` "), text[max(0, one.start - 80) : one.start]  # fmt: skip
+        value, before = text[one.start : one.end].strip("\"'` "), text[max(0, one.start - 80) : one.start]
         if (
             one.sure
-            and not (
-                one.kind.startswith("possible")
-                and (
-                    _HASH.fullmatch(value) or _PLACE.fullmatch(value) or _machine(value)
-                )
-            )
-            and not (
-                one.kind.startswith(_GUESSED)
-                and _HERE.search(before + text[one.start : one.end + 80])
-            )  # fmt: skip
+            and not (one.kind.startswith("possible") and (_HASH.fullmatch(value) or _PLACE.fullmatch(value) or _machine(value)))
+            and not (one.kind.startswith(_GUESSED) and _HERE.search(before + text[one.start : one.end + 80]))
             and not _says(text, one, before)
         ):
             return one.kind
@@ -651,8 +534,6 @@ def secret(text: str) -> str:
 
 
 def conversation(thread: str) -> tuple[bool, str]:
-    """Whether a thread is short, and what secret would go to another provider with it, and where that stands. Without what waits
-    for it, because that changes while it stands still (`waits_with`)."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
 
         def talk(order: Literal["", "DESC"], *kinds: str) -> Iterator[tuple[str, Part]]:
@@ -664,12 +545,11 @@ def conversation(thread: str) -> tuple[bool, str]:
         short = len(said) < FEW and sum(map(len, said)) < LETTERS
         ends = (*(talk("DESC", one) for one in sides), talk("", sides[0]))
         firm = [one for each in ends for one in islice(each, 1)]
-        done = ((id_, Part("command_execution", f"{a or ''}\n{b or ''}", at)) for id_, a, b, at in db.execute(_DONE, (thread,)))  # fmt: skip
-        return short, _found(handed_on(firm, islice(done, 1), talk("DESC", *_TALKS), done))  # fmt: skip
+        done = ((id_, Part("command_execution", f"{a or ''}\n{b or ''}", at)) for id_, a, b, at in db.execute(_DONE, (thread,)))
+        return short, _found(handed_on(firm, islice(done, 1), talk("DESC", *_TALKS), done))
 
 
 def waits_with(thread: str) -> str:
-    """What secret stands in what nobody has read of a thread that stands still. It would go along to another provider."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = db.execute(_LIES, (json.dumps([thread]),)).fetchall()
     return _found(Part("queued", text or "", at) for _, at, _, text in rows)
@@ -679,13 +559,12 @@ def _found(parts: Iterable[Part]) -> str:
     for one in parts:
         if kind := secret(one.text):
             at, where = _seconds(one.at), _WHERE.get(one.kind, "in an error of")
-            when = time.strftime("%d %b %H:%M %Z", time.localtime(at)) if at else "an unknown time"  # fmt: skip
+            when = time.strftime("%d %b %H:%M %Z", time.localtime(at)) if at else "an unknown time"
             return f"{kind}, {where} {when}"
     return ""
 
 
 def typed(names: Collection[str]) -> dict[str, float]:
-    """Since when words of its user lie at a thread that stands still, and nobody has read them. The oldest of them counts."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = db.execute(_LIES, (json.dumps([*names]),)).fetchall()
     return {thread: _seconds(at) for thread, at, typed_, _ in reversed(rows) if typed_}
@@ -693,27 +572,20 @@ def typed(names: Collection[str]) -> dict[str, float]:
 
 @dataclass
 class Room:
-    """What T3 on this machine knows of each provider now. While nobody uses it, it reads what is used only if somebody asks for
-    that (`limits_read`)."""
-
     catalog: Catalog
     lines: list[str]
-    """INSTANCE/LINE, in the order in which the roster names them for a writer."""
     empty: dict[str, float] = field(default_factory=dict[str, float])
-    """When an account of each was empty last. What was read before that says nothing."""
 
     def has(self, way: Way) -> bool:
         from harness_core import roster_advice
 
         since = self.empty.get(way.instance, 0.0)
-        return way.instance in self.catalog.ready() and roster_advice.has_room(self.catalog, way.instance, way.model, ROOM, since)  # fmt: skip
+        return way.instance in self.catalog.ready() and roster_advice.has_room(self.catalog, way.instance, way.model, ROOM, since)
 
     def others(self, stop: Stop) -> list[Way]:
         return self.beside(stop.now.instance, stop.effort)
 
     def beside(self, own: str, effort: str) -> list[Way]:
-        """The other providers in the order of the roster, each with the model of its line. The effort stays, or the nearest that
-        this model has takes its place."""
         from harness_core.catalog import nearest
 
         found: dict[str, Way] = {}
@@ -723,7 +595,7 @@ class Room:
                 continue
             said = self.catalog.resolve(instance, line, effort or None)
             if said.get("code") == "effort_unsupported":
-                said = self.catalog.resolve(instance, line, nearest(effort, said["efforts"]))  # fmt: skip
+                said = self.catalog.resolve(instance, line, nearest(effort, said["efforts"]))
             if said["ok"]:
                 its = said["target"]
                 options = tuple(f"{k}={v}" for k, v in its.get("options", {}).items())
@@ -750,27 +622,23 @@ def step(
     others: Callable[[Stop], Sequence[Way]],
     looks: Callable[[Stop], tuple[bool, str]],
 ) -> Step:
-    """What becomes of a stop now. `before` is with which providers this thread was started again after other stops, and when.
-    It changes nothing and asks nobody but those three, so what has happened can be put through it as well.
-    It may be set to another provider already, by hand or because only its start has failed. Then that is the first of its ways
-    and keeps to the same rules. What was tried before its lead has said something counts no more."""
     if stop.alone:
         return Step(ALONE)
     moved = stop.now.instance != stop.by
     ways = [*([stop.now] if moved else []), *others(stop)]
-    own = next((way for way in ways if way.instance == stop.by), None) if moved else stop.now  # fmt: skip
+    own = next((way for way in ways if way.instance == stop.by), None) if moved else stop.now
     if stop.stays == _NAMED and not (own and has(own)):
         return Step(WAITS, 0, _as_said(stop, _NAMED))
     if now < stop.first + WAIT_S:
         return Step(SOON, stop.first + LATE_S)
     if stop.resets and -T3_S < stop.resets - now < NEAR_S:
         return Step(SOON, stop.resets + T3_S + EACH_S)
-    waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.first > SOON_S else stop.resets + T3_S + EACH_S)  # fmt: skip
+    waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.first > SOON_S else stop.resets + T3_S + EACH_S)
     if sum(at > max(stop.well, stop.worded) for _, at in before) >= TIMES:
-        return waits._replace(until=0, why=_as_said(stop, "it has stopped again after each of three starts, so you decide how it goes on"))  # fmt: skip
-    lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}  # fmt: skip
-    free = [way for way in ways if way.instance not in {stop.by, *lately, *stop.filtered} and has(way)]  # fmt: skip
-    back = Step(SENT, stop.first + LATE_S, way=own) if own and own.instance not in lately and has(own) else None  # fmt: skip
+        return waits._replace(until=0, why=_as_said(stop, "it has stopped again after each of three starts, so you decide how it goes on"))
+    lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}
+    free = [way for way in ways if way.instance not in {stop.by, *lately, *stop.filtered} and has(way)]
+    back = Step(SENT, stop.first + LATE_S, way=own) if own and own.instance not in lately and has(own) else None
     if back and not moved:
         return back
     what = _elsewhere(stop, now, free, lately, waits, looks)
@@ -778,7 +646,6 @@ def step(
 
 
 def _as_said(stop: Stop, why: str, cannot: str = "") -> str:
-    """Its lead hears as well why it doesn't go on as they have said."""
     if not stop.word:
         return why
     said_ = f"{SAID}{NAMES.get(stop.word, stop.word)}, "
@@ -800,7 +667,13 @@ def _elsewhere(
 
     wanted = [way for way in free if way.instance == stop.word and not never_]
     if stop.word and not wanted and not never_:
-        cannot = "whose filter has stopped it before" if stop.word in stop.filtered else "with which it has stopped again" if stop.word in lately else "which has no room now"  # fmt: skip
+        cannot = (
+            "whose filter has stopped it before"
+            if stop.word in stop.filtered
+            else "with which it has stopped again"
+            if stop.word in lately
+            else "which has no room now"
+        )
     elif wanted and stop.word == GEMINI and not looks(stop)[0]:
         wanted, cannot = [], "for which its conversation is too long"
         free = [way for way in free if way.instance != GEMINI]
@@ -810,17 +683,15 @@ def _elsewhere(
         free.sort(key=lambda way: way.instance != stop.word)
     if stop.stays:
         return stays(stop.stays)
-    kept = [
-        way for way in free if way.instance in stop.kept and way.instance != stop.word
-    ]
+    kept = [way for way in free if way.instance in stop.kept and way.instance != stop.word]
     free = [way for way in free if way not in kept]
     if free and stop.busy:
         if 0 < stop.resets - now <= SOON_S:
-            return stays("something of it still runs in the background, which another provider would end")  # fmt: skip
+            return stays("something of it still runs in the background, which another provider would end")
         if _finishes(stop, now):
             return Step(SOON, stop.first + LATE_S)
     if not free and not kept:
-        out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.by)  # fmt: skip
+        out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.by)
         its = f" (the filter of {out} has stopped it before)" if out else ""
         return stays(f"no other provider has room that may take it{its}")
     short, holds = looks(stop)
@@ -828,13 +699,12 @@ def _elsewhere(
         return stays(_HOLDS.format(holds))
     if way := next((way for way in free if short or way.instance != GEMINI), None):
         return Step(SENT, stop.first + LATE_S, way=way)
-    if may := [NAMES.get(way.instance, way.instance) for way in kept if short or way.instance != GEMINI]:  # fmt: skip
+    if may := [NAMES.get(way.instance, way.instance) for way in kept if short or way.instance != GEMINI]:
         return stays(KEPT.format(" and ".join(may)))
     return stays("only Gemini has room, and its conversation is too long for that")
 
 
 def _finishes(stop: Stop, now: float) -> bool:
-    """Whether it may still finish what it has begun last in the background."""
     return stop.behind == "fresh" and now < stop.stood + ENDS_S
 
 
@@ -847,18 +717,13 @@ def _rows(state: Path) -> list[sqlite3.Row]:
         return db.execute("SELECT * FROM desk_limits").fetchall()
 
 
-def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[Stop, Step]], now: float) -> bool:  # fmt: skip
-    """Write down what is new. True if whoever waits for one of them is to hear something else than before.
-    What was started stays so until T3 shows it."""
+def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[Stop, Step]], now: float) -> bool:
 
     new = [
         (stop, step_, why)
         for stop, step_ in found
         for old, why in [(kept.get(stop.run), step_.why)]
-        if old is None
-        or old["how"] != SENT
-        and (old["how"], old["until"], old["why"], old["stopped"])
-        != (step_.how, step_.until, why, stop.first)  # fmt: skip
+        if old is None or old["how"] != SENT and (old["how"], old["until"], old["why"], old["stopped"]) != (step_.how, step_.until, why, stop.first)
     ]
     if new:
         with desk.writing(state, also=_DDL) as db:
@@ -877,16 +742,15 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
                         why,
                     )
                     for s, x, why in new
-                ],  # fmt: skip
+                ],
             )
-            db.execute("DELETE FROM desk_limits WHERE stopped < ?1 AND at < ?1 AND how IN ('sent', 'over')", (now - KEPT_S,))  # fmt: skip
+            db.execute("DELETE FROM desk_limits WHERE stopped < ?1 AND at < ?1 AND how IN ('sent', 'over')", (now - KEPT_S,))
     return bool(new)
 
 
 def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
-    """Take this start for this process: once for each stop, and no more than `MOST` in a minute."""
     with desk.writing(state, also=_DDL) as db:
-        begun = db.execute("SELECT count(*) FROM desk_limits WHERE at > ? AND at <= ?", (now - MINUTE_S, now)).fetchone()[0]  # fmt: skip
+        begun = db.execute("SELECT count(*) FROM desk_limits WHERE at > ? AND at <= ?", (now - MINUTE_S, now)).fetchone()[0]
         if begun >= MOST:
             return False
         took = db.execute(
@@ -897,19 +761,16 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
 
 
 SAID: Final = "its lead has said "
-KEPT: Final = "only {} would have room, and this machine keeps that account for readers, so nobody else goes there by itself"  # fmt: skip
-_WAS_KEPT: Final = re.compile(
-    re.escape(KEPT).replace(r"\{\}", "([A-Z][a-z]+)(?: and .+)?")
-)
+KEPT: Final = "only {} would have room, and this machine keeps that account for readers, so nobody else goes there by itself"
+_WAS_KEPT: Final = re.compile(re.escape(KEPT).replace(r"\{\}", "([A-Z][a-z]+)(?: and .+)?"))
 
 
 def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
-    """`ended` is whether something of it that ran in the background was ended for that, and `waited` why it stood still until now."""
     whose = NAMES.get(stop.by, stop.by)
     with_ = "It has room again, so you go on with it."
     if way.instance != stop.by:
         its = NAMES.get(way.instance, way.instance)
-        with_ = f"Until then you worked with {whose}, and from now on you work with {its} ({way.model}), whatever your title says."  # fmt: skip
+        with_ = f"Until then you worked with {whose}, and from now on you work with {its} ({way.model}), whatever your title says."
     said_ = "Go on exactly where you stopped."
     if stop.came:
         one = "One message has" if stop.came == 1 else f"{stop.came} messages have"
@@ -925,7 +786,7 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
     )
     if waited:
         behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word == way.instance else ''}"
-    return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} {said_} {behind}"  # fmt: skip
+    return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} {said_} {behind}"
 
 
 def _starts(
@@ -936,22 +797,17 @@ def _starts(
     ours: Collection[str] = (),
     waited: str = "",
 ) -> bool:
-    """Let it go on, if T3 still says the same of it. If T3 doesn't answer, a later look finds it standing there and tries again.
-    `ours` are the runs after which Stop was pressed here, and by nobody else.
-    Each step can take seconds, and a lead may write to it in between, so T3 is asked again after each. What waits for the old
-    provider goes along right after the change: its turn can end before the others are started, and then T3 begins with that.
-    A message of which nobody knows whether it arrived counts as sent. If it hasn't, it is tried again."""
     from harness_core import move_t3
 
     if not _claims(state, stop, way, now):
         return False
     last = stops([stop.thread], ours).get(stop.thread)
-    if last is None or (last.run, last.alone, last.now, last.begins) != (stop.run, "", stop.now, 0):  # fmt: skip
+    if last is None or (last.run, last.alone, last.now, last.begins) != (stop.run, "", stop.now, 0):
         _undone(state, stop, 0.0)
         return False
     try:
         ended = way != stop.now and _changes(state, stop, way)
-        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.run != stop.run or after.begins):  # fmt: skip
+        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.run != stop.run or after.begins):
             _undone(state, stop, 0.0)
             return False
         if way.instance != stop.by:
@@ -961,16 +817,12 @@ def _starts(
         if way != stop.now or way.instance != stop.by:
             since = datetime.fromtimestamp(time.time() - BEGINS_S, UTC).isoformat()
             try:
-                with t3_runs.table_reader(
-                    _COLUMNS, _INDEXES, functions=_FUNCTIONS
-                ) as db:
-                    if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():  # fmt: skip
+                with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+                    if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():
                         raise _Later
             except (OSError, sqlite3.Error, HarnessError) as exc:
-                raise _Later(
-                    f"the last check could not read T3 ({type(exc).__name__})"
-                ) from exc
-        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
+                raise _Later(f"the last check could not read T3 ({type(exc).__name__})") from exc
+        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)
     except _Later as later:
         _undone(state, stop, 0.0, str(later))
         return False
@@ -981,31 +833,22 @@ def _starts(
 
 
 class _Later(Exception):
-    """It can't have another provider now, and it is worth waiting."""
+    pass
 
 
 def _holds_none(state: Path, stop: Stop, way: Way) -> None:
-    """Right before anything goes to another provider than the one that has stopped it. Until then somebody can write to it, and a
-    command can bring its output, at the latest when T3 ends it. T3 puts that into an item that is there already. So all of it is
-    searched anew, which takes a second at most."""
     if way.instance != stop.by and _searches(state, stop)[1]:
         raise _Later
 
 
 def _changes(state: Path, stop: Stop, way: Way) -> bool:
-    """Give it the other provider. True if something was ended for that.
-
-    T3 refuses as long as it knows of a command in the background, also of one that is long gone. Then Stop is pressed, or the
-    thread would stand still for as long as T3 thinks so. If its own account has room again soon, it rather waits, and some
-    minutes also for what it has begun last.
-    That is noted before Stop is pressed, or the next look would take it for the Stop of a person."""
     from harness_core import move_t3
 
     options = [part for one in way.options for part in ("--option", one)]
 
     def change() -> None:
         _holds_none(state, stop, way)
-        move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)  # fmt: skip
+        move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)
 
     try:
         change()
@@ -1028,34 +871,27 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
         time.sleep(1)
 
 
-def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float) -> None:  # fmt: skip
+def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float) -> None:
     with desk.writing(state, also=_DDL) as db:
         db.execute(f"UPDATE desk_limits SET {what} = ? WHERE run = ?", (at, stop.run))
 
 
 def _along(state: Path) -> set[str]:
-    """What still waits for the provider that a thread has left because its account was empty goes along to the one it works with
-    now, or T3 would take the thread back with it (`waiting.KEEPS`). It does not matter who let the thread go on. What looks like a
-    secret stays with the old provider. Returns the threads for which that has failed now.
-    Only for threads that go on or are being started: with any other one a person may have set the provider. If T3 refuses, each
-    thread still reads at its next step what waits for it. What its user has typed since the change stays: it may be meant for
-    the old one."""
     from harness_core import move_t3
 
-    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER) or row["how"] == SOON and row["goes"]}  # fmt: skip
+    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER) or row["how"] == SOON and row["goes"]}
     if not left:
         return set()
 
     def lie() -> dict[str, tuple[str, ...]]:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-            rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()  # fmt: skip
+            rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()
         return {run: tuple(its) for run, *its in rows}
 
     found = lie()
-    waits = [move_t3.Queued(thread, run, text, json.loads(model)) for run, (model, thread, text, _) in found.items() if text and not secret(text)]  # fmt: skip
+    waits = [move_t3.Queued(thread, run, text, json.loads(model)) for run, (model, thread, text, _) in found.items() if text and not secret(text)]
 
     def same(one: move_t3.Queued) -> bool:
-        """Opened anew each time: a reader sees T3 as it was when it was opened."""
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
             return db.execute(_STILL, (one.run,)).fetchone() == found[one.run]
 
@@ -1068,15 +904,13 @@ def _along(state: Path) -> set[str]:
 
 
 def _lets_go(state: Path, but: Collection[str]) -> None:
-    """T3 holds back the messages that waited for a thread when Stop was pressed. Once it goes on they follow, or nobody would
-    ever read them. Not of these: a message of theirs would still take them back to the provider that they have left."""
     from harness_core import move_t3
 
-    pressed = {row["run"]: row for row in _rows(state) if row["pressed"] and row["thread"] not in but}  # fmt: skip
+    pressed = {row["run"]: row for row in _rows(state) if row["pressed"] and row["thread"] not in but}
     if not pressed:
         return
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]  # fmt: skip
+        rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]
     done: list[tuple[str]] = []
     for run, held in rows:
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
@@ -1089,19 +923,16 @@ def _lets_go(state: Path, but: Collection[str]) -> None:
 
 
 def _undone(state: Path, stop: Stop, at: float, why: str = "") -> None:
-    """Nobody is to read that it has gone on. `at` is when it was tried. If it wasn't, nothing that waits for it goes along either."""
     with desk.writing(state, also=_DDL) as db:
-        db.execute("UPDATE desk_limits SET how = 'soon', at = ?1, goes = CASE WHEN ?1 > 0 THEN goes ELSE '' END, why = ?2 WHERE run = ?3", (at, why, stop.run))  # fmt: skip
+        db.execute("UPDATE desk_limits SET how = 'soon', at = ?1, goes = CASE WHEN ?1 > 0 THEN goes ELSE '' END, why = ?2 WHERE run = ?3", (at, why, stop.run))
 
 
-def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str]) -> bool:  # fmt: skip
-    """Those that stand still no longer. If T3 has started one, whoever waits for it hears that, unless they knew the time.
-    T3 may have taken our message although its command failed, and then it was started."""
-    gone = {row["run"]: row for row in kept if row["how"] in OPEN and row["run"] not in stand}  # fmt: skip
+def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str]) -> bool:
+    gone = {row["run"]: row for row in kept if row["how"] in OPEN and row["run"] not in stand}
     if not gone:
         return False
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        after = {run: json.loads(said or "[null, null]") for run, said in db.execute(_AFTER, (json.dumps([*gone]),))}  # fmt: skip
+        after = {run: json.loads(said or "[null, null]") for run, said in db.execute(_AFTER, (json.dumps([*gone]),))}
     rows: list[tuple[str, str, float, str]] = []
     for run, row in gone.items():
         message, began = after.get(run, (None, None))
@@ -1113,20 +944,17 @@ def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str])
         else:
             rows.append((OVER, "", 0.0, run))
     with desk.writing(state, also=_DDL) as db:
-        db.executemany("UPDATE desk_limits SET how = ?, goes = ?, at = ? WHERE run = ? AND how <> 'sent'", rows)  # fmt: skip
+        db.executemany("UPDATE desk_limits SET how = ?, goes = ?, at = ? WHERE run = ? AND how <> 'sent'", rows)
     return True
 
 
 def look(state: Path, world: World, now: float) -> float:
-    """Decide about every stop of this machine, and start what can go on. Returns when to look again, and 0 if there is nothing.
-    What waits goes along before T3 lets go of a queue, or that would begin with the old provider. If T3 refuses to let go, it looks
-    again."""
-    names = {ask.sender[1] for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}  # fmt: skip
+    names = {ask.sender[1] for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}
     kept = _rows(state)
     names |= {row["thread"] for row in kept if row["how"] in OPEN}
     ours = {row["run"] for row in kept if row["pressed"] > now - SAID_S}
     began = time.monotonic()
-    found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED} if names else {}  # fmt: skip
+    found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED} if names else {}
     news = _settles(state, kept, {stop.run for stop in found.values()})
     left = _along(state)
     if ours:
@@ -1136,13 +964,16 @@ def look(state: Path, world: World, now: float) -> float:
     of = {row["run"]: row for row in kept}
     readers = _readers(state, world, now) if found else set[str]()
     named = _never(found) if found else {}
-    words_ = {ask.sender[1]: desk.word(world, ask, found[ask.sender[1]].stood) for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here and ask.sender[1] in found}  # fmt: skip
+    words_ = {
+        ask.sender[1]: desk.word(world, ask, found[ask.sender[1]].stood)
+        for ask in world.asks
+        if ask.kind == desk.LIMIT and ask.sender[0] == world.here and ask.sender[1] in found
+    }
     leading = {world.now(lead) for lead in world.led.values()}
     only_readers = reserved_for_readers() if found else ()
 
     def turn(stop: Stop) -> tuple[int, float]:
-        """Whoever leads others goes on first, and then what a release waits for."""
-        first = 0 if (world.here, stop.thread) in leading else 1 if "release" in stop.title.lower() else 2  # fmt: skip
+        first = 0 if (world.here, stop.thread) in leading else 1 if "release" in stop.title.lower() else 2
         return first, stop.first
 
     has: Room | None = None
@@ -1160,9 +991,9 @@ def look(state: Path, world: World, now: float) -> float:
         old = of.get(stop.run)
         busy = bool(old and old["busy"] and stop.behind)
         word, worded = words_.get(stop.thread, ("", 0.0))
-        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=word, worded=worded, kept=() if reads(stop.title) else only_readers)  # fmt: skip
-        before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
-        what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))  # fmt: skip
+        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=word, worded=worded, kept=() if reads(stop.title) else only_readers)
+        before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]
+        what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))
         if what.way and old and (kept_ := _WAS_KEPT.search(old["why"])):
             what = what._replace(why=kept_[0])
         todo.append((stop, what))
@@ -1180,19 +1011,16 @@ def look(state: Path, world: World, now: float) -> float:
         due += [now + EACH_S] if left or ours else []
         return min(due) if due else 0.0
     due += [stop.first + WAIT_S for stop, _ in todo if stop.first + WAIT_S > now]
-    due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []  # fmt: skip
+    due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []
     return min((*due, now + EACH_S))
 
 
 @cache
 def _rule() -> str:
-    """By which rule somebody was looked at: that of the text, and what this file lets through."""
-    return hashlib.sha256(Path(__file__).read_bytes() + credential_text.VERSION.encode()).hexdigest()[:12]  # fmt: skip
+    return hashlib.sha256(Path(__file__).read_bytes() + credential_text.VERSION.encode()).hexdigest()[:12]
 
 
 def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]:
-    """What its conversation holds. That takes a moment, and doesn't change as long as it stands still. What waits for it does.
-    Another rule can find something else, so it looks again after a change of that."""
     rule = _rule()
     if row and (row["secret"] or "").startswith(f"{rule} "):
         _, short, holds = row["secret"].split(" ", 2)
@@ -1201,30 +1029,24 @@ def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]
 
 
 def _searches(state: Path, stop: Stop) -> tuple[bool, str]:
-    """The same anew, for whoever asks next as well."""
     rule = _rule()
     is_short, holds = conversation(stop.thread)
     with desk.writing(state, also=_DDL) as db:
-        db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))  # fmt: skip
+        db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))
     return is_short, holds or waits_with(stop.thread)
 
 
 def _readers(state: Path, world: World, now: float) -> set[str]:
-    """Readers that the harness has started. `readings` starts another one if the account of one is empty."""
     from harness_core import readings
 
     its = readings.known(state, world, now)
-    return {id_ for machine, id_ in (world.now(one.reader) for one in its.readings) if machine == world.here}  # fmt: skip
+    return {id_ for machine, id_ in (world.now(one.reader) for one in its.readings) if machine == world.here}
 
 
 def closes(state: Path, world: World, now: float) -> None:
-    """Close each reader here whose piece has gone to another one because its account was empty. T3 would wake it once there is
-    room, and it would read what somebody else has read long ago. Only if nothing else has ever come to it after that order and it
-    hasn't been at work again (`_ORDER`). It stays there to be read, and a message brings it back.
-    Stop comes first, or T3 may let it go on all the same."""
     from harness_core import move_t3, readings
 
-    orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}  # fmt: skip
+    orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}
     if not orders:
         return
     for stop in stops(orders).values():
@@ -1236,27 +1058,21 @@ def closes(state: Path, world: World, now: float) -> None:
 
 
 def _order(stop: Stop) -> str:
-    """What has begun the turn that has stopped, if that is the last thing that came to this thread. Empty if it isn't."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         row = db.execute(_ORDER, (stop.run,)).fetchone()
     return str(row[0] or "") if row else ""
 
 
 class Said(NamedTuple):
-    """What a look says of a stop to the other machines."""
-
     until: float
     why: str
     goes: bool
     answers: str = ""
-    """What stands against a word of its lead. Each reason is news."""
 
 
 def said(state: Path) -> dict[str, Said]:
     return {
-        row["run"]: Said(
-            row["until"], why, row["how"] != ALONE, why if why.startswith(SAID) else ""
-        )
+        row["run"]: Said(row["until"], why, row["how"] != ALONE, why if why.startswith(SAID) else "")
         for row in _rows(state)
         if row["how"] != OVER
         for why in [row["why"].partition("\t")[0]]
@@ -1264,35 +1080,27 @@ def said(state: Path) -> dict[str, Said]:
 
 
 def all_the_same(text: str, *ids: str) -> str:
-    """How a lead lets these go on with the provider that is kept for readers. Empty if none is."""
     kept = _WAS_KEPT.search(text)
-    return f" If it is to go there all the same: `harness desk let-go-on {' '.join(ids)} --with {kept[1].lower()}`." if kept else ""  # fmt: skip
+    return f" If it is to go there all the same: `harness desk let-go-on {' '.join(ids)} --with {kept[1].lower()}`." if kept else ""
 
 
 def older(*threads: Address) -> str:
-    """How to let these go on by hand, because their machine has a harness that doesn't know the word of a lead."""
-    which = " and ".join(f'threadId="{id_}", environmentId="{machine}"' for machine, id_ in threads)  # fmt: skip
+    which = " and ".join(f'threadId="{id_}", environmentId="{machine}"' for machine, id_ in threads)
     whose = "its machine has" if len(threads) == 1 else "their machine has"
-    return f"{whose} an older harness, so do it yourself with `t3_thread_configure` (another provider) and then `t3_thread_send`, for {which}"  # fmt: skip
+    return f"{whose} an older harness, so do it yourself with `t3_thread_configure` (another provider) and then `t3_thread_send`, for {which}"
 
 
 def gone_on(state: Path, now: float) -> list[tuple[str, float, str, float]]:
-    """Each thread that has gone on in the last day: when it stopped, with what it has gone on, and since when."""
-    rows = [row for row in _rows(state) if row["how"] == SENT and row["at"] > now - SAID_S]  # fmt: skip
+    rows = [row for row in _rows(state) if row["how"] == SENT and row["at"] > now - SAID_S]
     last = {row["thread"]: row for row in sorted(rows, key=lambda row: row["at"])}
-    return [
-        (id_, row["stopped"], NAMES.get(row["goes"], str(row["goes"])), row["at"])
-        for id_, row in last.items()
-    ]
+    return [(id_, row["stopped"], NAMES.get(row["goes"], str(row["goes"])), row["at"]) for id_, row in last.items()]
 
 
 def resumes() -> bool | None:
-    """Whether T3 lets a thread go on by itself once its account has room again. None without T3, or if it can't be read."""
     with suppress(OSError, ValueError, AttributeError):
         said_ = json.loads((paths.t3_home() / "userdata/settings.json").read_text())
         return said_.get("autoResumeLimitedThreads") is True
     return None
 
 
-ODD: Final = (OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, HarnessError)  # fmt: skip
-"""What a look can fail by. Then its leads hear of a stop as of any other."""
+ODD: Final = (OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, HarnessError)

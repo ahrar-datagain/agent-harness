@@ -1,18 +1,3 @@
-"""The leak engine (G.1-G.4): the check every exit runs before text leaves a dev's machine.
-
-Build a `Ruleset` (`Ruleset.local` with the plaintext deny-list, or `Ruleset.ci` with the sealed one), then call a
-scanner. A hit is ``{path, line, col, pattern_id}``; it never carries the matched text, and a deny-list hit is never
-named, anywhere.
-
-    rs = Ruleset.local(Denylist.load(denylist_path), allow_binary=AllowBinary.load(repo / "leak-allow-binary"))
-    result = scan_text(rs, message, path="commit-msg")
-    for hit in result.hits:
-        print(hit.render(), "-", hit.fix())
-
-Profiles: `STRICT` (every class; the default) and `PRODUCT` (a dev's product repositories), or any subset of
-`ALL_CLASSES`. Every path is a parameter; `harness_core.paths` gives the defaults.
-"""
-
 from .allow import AllowBinary
 from .archive import ArchiveLimits
 from .builtins import (

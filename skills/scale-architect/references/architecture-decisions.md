@@ -7,27 +7,26 @@ Mark each boundary with its key, owner, consistency requirement, maximum
 acceptable age, retry owner, repair mechanism and retention. Find every
 producer of the same fact. Reuse shared logic before adding a new path.
 
-Example. A supervisor changes a classification used by several lists.
+Example. An authorized user edits a record that appears in several lists.
 Validate scope and commit one versioned change. Return that version. A
 consumer can coalesce affected keys and recompute from current truth. The
 next reader checks its source position against the saved change. A lagging
 reader needs a bounded primary read or a visible pending state. Never show
 the old value as a successful save. Reconcile scoped counts with the same
-visibility rules used for the list. Verify rebinding to a different tenant
-removes the old result too.
+visibility rules used for the list. When a record moves between access
+scopes, verify that it disappears from the old scope too.
 
 ## Decide what can change on one build
 
-- Business behavior belongs in the existing authorized editor. Trace
+- For configurable behavior, use the existing authorized controls. Trace
   validation, database persistence, precedence, inheritance, audit, reload
   and reversal. Pin a version for in-flight work. Try two valid choices
-  and one prohibited change. Keep money, authorization and isolation in
-  code. Use Centaur's configurability checks where installed.
+  and one prohibited change. Enforce calculation accuracy, authorization
+  and isolation in code. Use Centaur's configurability checks where installed.
 - Operations can tune validated batch sizes, pool limits, concurrency,
   retention and resource allocations. Give each a unit, authority, scope,
   safe range, effective time, restart behavior and rollback. Prove the
-  running process honored the value. Do not expose engine internals as
-  customer settings.
+  running process honored the value. Keep engine internals out of user settings.
 - Identify structural limits such as ordering by a single hot key, a data
   model that embeds history, or a full scan on every read. Adding replicas
   can multiply the problem. State which limit requires redesign.

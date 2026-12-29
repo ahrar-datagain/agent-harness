@@ -51,8 +51,8 @@ Write the intended outcome in the terms of the person who needs it. Compare the 
 
 Answer these questions in the existing plan or impact note when behavior can vary.
 
-- What would another customer need today? What might the same customer change next month? Give two concrete, legitimate choices and name what must stay fixed.
-- Can an authorized person make both choices in an existing screen or workflow? Find the editor, validation, stored definition and every consumer. Reuse the same path for a different customer.
+- What can vary by scope or over time? Give two concrete, legitimate choices and name what must stay fixed.
+- Can an authorized person make both choices in an existing screen or workflow? Find the editor, validation, stored definition and every consumer. Reuse the same path across scopes.
 - Who may view, change, approve or publish the choice? Which scope owns it? What wins when defaults and overrides overlap? What happens when a value is absent, invalid or removed?
 - When does a change take effect? Which version applies to queued work, retries and historical results? How can the owner see who changed it and reverse it where appropriate?
 - Would the next supported variation need a developer? If so, locate the missing capability and extend the shared implementation. Avoid a new switch for a detail no business user needs to decide.
@@ -64,7 +64,7 @@ Find the one place the rule is defined. Reuse it for variants and remove redunda
 | Signal | Decisive check | If the premise fails |
 |---|---|---|
 | “It already takes the lock.” | Find the acquisition on this path and verify its lifetime covers the read and write. Exercise two concurrent actors. | Withhold approval, correct the shared decision, then test the corrected ordering. |
-| “The customer can configure it.” | Follow one UI change through validation and the database to the actual operation, including any background job. | If only a developer can set it, or a consumer uses a constant, correct that path before claiming configurability. |
+| “The user can configure it.” | Follow one UI change through validation and the database to the actual operation, including any background job. | If only a developer can set it, or a consumer uses a constant, correct that path before claiming configurability. |
 | “The cost should stay flat.” | Hold the requested result constant and vary unrelated data, input shape and cold starts. | Find the producer of the extra work. Measure again after removing it. |
 | “This is unsupported.” | Compare the running process, installed version, mode and actual request with the current contract. | Separate a stale process, configuration error or transient failure from a capability gap. |
 | “This simpler version is enough.” | Compare the proposal against each promised outcome, including the hardest case. | Restore omitted behavior or obtain an explicit scope decision before proceeding. |

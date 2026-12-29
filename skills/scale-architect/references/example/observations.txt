@@ -1,7 +1,7 @@
 Synthetic test log. Queue reader, primary, revision 1111111111111111111111111111111111111111.
 Checked 1 and 1000 items with shared cache cold. Matched 1000 warm.
 Added unrelated history for a fixed 1000. Largest case used 2500 items
-with one busy tenant among 15 concurrent workers. Independent row totals
+with 15 concurrent workers and most requests in one scope. Independent row totals
 and visibility matched. Replay after role change did not expose old rows.
 Checked disjoint scopes, local invalidation, one refill, denied access
 and cache failure. Captured compiled plan pages and full request counts.
