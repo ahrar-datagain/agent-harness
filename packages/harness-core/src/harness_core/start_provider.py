@@ -17,11 +17,14 @@ class Preference(NamedTuple):
     until: datetime | None = None
     project: str = ""
     required: bool = False
+    all_projects: bool = False
 
     def covers(self, roots: Collection[str]) -> bool:
-        return bool(roots) and self.repos.issuperset(roots)
+        return self.all_projects or (bool(roots) and self.repos.issuperset(roots))
 
     def at(self, folder: Path) -> str:
+        if self.all_projects:
+            return self.provider
         from harness_core import own_changes
 
         if self.repos:
@@ -45,19 +48,18 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         if isinstance(projects, dict) and ("provider" in projects or "until" in projects):
             return Preference(warning="Ignoring invalid starts.toml. Put provider and until above [repos].")
         provider, until = data.pop("provider"), data.pop("until")
+        if provider not in limits_read.PROVIDERS or not isinstance(until, datetime) or until.utcoffset() is None:
+            raise ValueError
+        if data.get("all_projects") is True and len(data) == 1:
+            if now >= until.timestamp():
+                return Preference()
+            return Preference(provider=provider, until=until, project="all projects", required=True, all_projects=True)
         single = "repo" in data and "repos" not in data
         if single:
             root = data.pop("repo")
             data["repos"] = {root if isinstance(root, str) else "": data.pop("project", "")}
         projects = data.pop("repos")
-        if (
-            data
-            or not isinstance(projects, dict)
-            or not projects
-            or provider not in limits_read.PROVIDERS
-            or not isinstance(until, datetime)
-            or until.utcoffset() is None
-        ):
+        if data or not isinstance(projects, dict) or not projects:
             raise ValueError
         names: list[str] = []
         for number, (repo, label) in enumerate(cast(Row, projects).items(), 1):
@@ -79,12 +81,14 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         RecursionError,
     ):
         return Preference(
-            warning="Ignoring invalid starts.toml. Set provider and until with a UTC offset. Use either [repos] or a single repo with an optional project name."
+            warning="Ignoring invalid starts.toml. Set provider and until with a UTC offset. Use all_projects = true, [repos] or a single repo with an optional project name."
         )
 
 
-def for_call(wish: Preference, call: Row, inherited: str = "") -> Preference:
-    if not wish.provider:
+def for_call(wish: Preference, call: Row, inherited: str = "", *, pinned: bool = False) -> Preference:
+    if pinned:
+        return Preference()
+    if not wish.provider or wish.all_projects:
         return wish
     from harness_core import goes_on
 
