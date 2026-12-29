@@ -15,7 +15,8 @@ VERSION = "v1"
 TOOLS = {"claude": "Bash", "codex": "Bash", "antigravity": "run_command"}
 UNAVAILABLE = "Uncommitted work could not be checked. Inspect the checkout and staged changes before proceeding."
 TIMED_OUT = "The check for uncommitted work timed out. Inspect the checkout and staged changes before proceeding."
-BUDGET = 3.0  # Leave room to report failure before the provider's five seconds.
+BUDGET = 3.0
+"""Leaves time to report a failure before the provider's five seconds are over."""
 
 
 class _Deadline(Exception):
@@ -27,11 +28,12 @@ def _late(_number: int, _frame: FrameType | None) -> None:
 
 
 def _warn(acp: bool, text: str) -> inbox.Object:
-    # Antigravity accepts a reason here. injectSteps is for later events.
+    """Antigravity takes a reason here. Its `injectSteps` is for later events."""
     return {"reason": text} if acp else inbox.context(EVENT, False, text)
 
 
 def answer(provider: str, event: dict[str, Any], until: float) -> inbox.Object:
+    """A command that was approved can still start the release before this one. That one may refuse nothing any more."""
     acp = provider == "antigravity"
     if event.get("hookEventName" if acp else "hook_event_name") != EVENT:
         return {}
@@ -68,8 +70,6 @@ def answer(provider: str, event: dict[str, Any], until: float) -> inbox.Object:
 
     try:
         config = paths.resolve()
-        # An approved command can still point at the previous release. A
-        # retired installation has no authority to issue a refusal.
         module = Path(__file__).resolve()
         if module.is_relative_to(
             config.data / "runtime"
@@ -86,7 +86,8 @@ def answer(provider: str, event: dict[str, Any], until: float) -> inbox.Object:
 
 
 def hook() -> None:
-    """One fresh process per event, independent of the listener and its queue."""
+    """One fresh process per event, independent of the listener and its queue. Whatever breaks here is only said to be
+    unchecked. What an error says about commands and files never goes to the model."""
     provider = sys.argv[-1]
     acp = provider == "antigravity"
     signal.signal(signal.SIGALRM, _late)
@@ -99,8 +100,6 @@ def hook() -> None:
     except _Deadline:
         reply = _warn(acp, TIMED_OUT)
     except Exception:
-        # A broken dependency, a timeout and bad input are coverage gaps. No
-        # diagnostics containing commands or file data go back to the model.
         reply = _warn(acp, UNAVAILABLE)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)

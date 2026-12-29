@@ -17,8 +17,8 @@ from harness_core.results import timed, took
 # A test that nobody has run for so long is most likely gone, or has another name.
 KEPT: Final = timedelta(days=30)
 
-# By the day on which each was last measured. A test stands under one day only.
 type _Days = dict[date, dict[str, float]]
+"""By the day on which each was last measured. A test stands under one day only."""
 
 
 def _file(config: paths.HarnessPaths, repo: Path) -> Path:

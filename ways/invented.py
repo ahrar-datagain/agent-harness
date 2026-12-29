@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parent.parent
 SHOP = HOME / "Documents/shop"
 NOW = "2026-12-25T01:00:00.000Z"
 ENV = os.environ | {
-    # The real ticket program has a sign-in on some machines.
     "HARNESS_COLOPHON_BIN": "/bin/false",
     "PYTHONDONTWRITEBYTECODE": "1",
     **{
@@ -23,6 +22,7 @@ ENV = os.environ | {
         for what, said in (("NAME", "a"), ("EMAIL", "a@example.org"))
     },  # fmt: skip
 }
+"""The real ticket program has a sign-in on some machines, so none is used here."""
 
 
 def git(*words: str, at: Path = SHOP) -> None:

@@ -71,7 +71,6 @@ def _opened(conf: paths.HarnessPaths, box: str) -> dict[str, Row]:
         id_, mark, body = str(row["id"]), row["data"][:32], row["data"][32:]
         seal, sign = (hmac.digest(master.read_bytes(), f"{one} {id_}".encode(), "sha256") for one in ("seal", "mark"))  # fmt: skip
         if hmac.compare_digest(hmac.digest(sign, body, "sha256"), mark):
-            # harness: allow-loop-io once in the life of a machine, and each value has a key of its own
             values[id_] = json.loads(_plain(body, seal))
     return values
 
@@ -116,7 +115,6 @@ def bring(conf: paths.HarnessPaths) -> Over:
             n += 1
             left = [one.values for one in old if one.about["id"] not in out]
             if left and not _is_there(v, name, left):
-                # harness: allow-loop-io each entry is written and compared by itself
                 name = vault_list.changed(v, lambda old=old: _entry(v, old))
                 over.brought.append(entry["name"])
                 _came(conf, good[-1]["id"], name)
@@ -145,7 +143,6 @@ def _is_there(v: Server, name: str, all_: list[Row]) -> bool:
         return False
     left = [{*one.values()} for one in all_]
     for n in range(held.version, 0, -1):
-        # harness: allow-loop-io the server keeps twenty, and mostly the first one is it
         there_ = {*v.get(held.name, why=_LOOK, version=n).values.values()}
         left = [one for one in left if not one <= there_]
         if not left or not there_:
@@ -182,7 +179,7 @@ def _came(conf: paths.HarnessPaths, id_: str, name: str) -> None:
 
 def _entry(v: Server, old: list[Held]) -> str:
     """Under its name, or with a number behind it if that is somebody else's. The older value goes first. Then each is read
-    again and compared."""
+    again and compared. Another machine can bring its own at the same moment and take the name first. Then it is a clash."""
     ours = {one.about["id"] for one in old}
     all_ = v.all()
     taken = {one.name for one in all_ if not (one.about and one.about["id"] in ours)}
@@ -190,7 +187,6 @@ def _entry(v: Server, old: list[Held]) -> str:
     for one in old:
         now = v.get(name, why=_LOOK)
         if now.version and now.about.get("id") not in ours:
-            # Another machine brings its own at the same moment, and has taken this name since we looked.
             raise Clash
         if now.about.get("id") != one.about["id"]:
             v.put(one._replace(name=name, version=now.version))
@@ -243,19 +239,18 @@ def delete(conf: paths.HarnessPaths) -> tuple[Over, bool]:
 
 def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
     """Nobody can write there while it is looked at once more, and then every table goes in the same moment. So whoever comes with
-    the older hook after that hears that nothing was kept, and never writes into a file that is just being deleted."""
+    the older hook after that hears that nothing was kept, and never writes into a file that is just being deleted. Not as one
+    script, because that would end the transaction first, and the lock with it."""
     with ExitStack() as open_:
         boxes: list[tuple[sqlite3.Connection, Collection[str]]] = []
         for box in (*_BOXES, "here"):
             tables = _OURS_HERE if box == "here" else ()
             if (file := _folder(conf) / f"{box}.sqlite3").exists():
-                # harness: allow-loop-io four files, once in the life of a machine
                 db = open_.enter_context(closing(files.open_sqlite(file, write=True, timeout=20, isolation_level=None)))  # fmt: skip
                 boxes.append((db, [one for one in _locked(db) if one in tables or not tables]))  # fmt: skip
         if _what_lies(conf) != before:
             return False
         for db, tables in boxes:
-            # Not as one script, because that would end the transaction first, and the lock with it.
             for one in (*(f"DROP TABLE {name}" for name in tables), "COMMIT"):
                 # harness: allow-loop-io the same four files, and a few tables in each
                 db.execute(one)

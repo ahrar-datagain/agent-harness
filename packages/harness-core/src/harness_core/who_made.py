@@ -37,11 +37,11 @@ _RUNS: Final = f"""
  CROSS JOIN {_R} r INDEXED BY {_R}_thread_ordinal_idx ON r.thread_id = t.thread_id
  WHERE coalesce(r.completed_at, '9') >= ?1"""
 _STEPS: Final = f"FROM {_I} INDEXED BY {_I}_run_ordinal_idx WHERE run_id = ?1"
-# Git answers "[branch 0123abcd] subject". With -q it says nothing, but then the subject stands in the command.
 _MADE: Final = f"""
  SELECT updated_at, thread_id {_STEPS} AND ordinal BETWEEN ?2 AND ?3 AND type = 'command_execution' AND updated_at BETWEEN ?4 AND ?5
    AND instr(payload_json, ?6) AND (instr(payload_json, '] ' || ?6) OR instr(payload_json, 'commit -'))
  ORDER BY updated_at LIMIT 1"""
+"""Git says "[branch 0123abcd] subject", or nothing with -q. Then the subject stands in the command."""
 _ROUND: Final = 40
 """The steps of a run have numbers in the order of their time. The most that one was off by was 6."""
 
@@ -81,7 +81,6 @@ def changes(
             t3_runs.table_reader(columns, _INDEXES, functions=functions) as db,
             t3_runs.deadline(db, until),
         ):
-            # harness: allow-loop-io one indexed read per batch of runs, no lookup per folder
             yield from db.execute(_CHANGES, (json.dumps(group), prefix))
 
 
@@ -117,7 +116,8 @@ def _ran(db: sqlite3.Connection, runs: Sequence[tuple[str, str, str]], subject: 
 
 def threads_of(repo: Path, commits: Collection[str], seconds: float) -> dict[str, str]:
     """The thread of this machine for each of these commits of the repository, or "" if none here made it. What doesn't fit into
-    the time is left out. Whoever asks comes again, and by then what was read is in memory."""
+    the time is left out. Whoever asks comes again, and by then what was read is in memory. Nine of ten steps end within the
+    first seconds that are looked at, and a longer time costs that much more."""
     if not commits:
         return {}
     raw = own_changes.ask(repo, "log", "--no-walk=unsorted", "--format=%H%x00%at%x00%s", *commits)  # fmt: skip
@@ -127,7 +127,6 @@ def threads_of(repo: Path, commits: Collection[str], seconds: float) -> dict[str
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("instr", "coalesce", "min", "max")) as db, t3_runs.deadline(db, until):  # fmt: skip
             runs = db.execute(_RUNS, (utc(min(at for _, at, _ in rows) - 5),)).fetchall()  # fmt: skip
             for sha, at, subject in rows:
-                # Nine of ten steps end within these seconds, and a longer time costs that much more.
                 found[sha] = _ran(db, runs, subject, utc(at - 5), utc(at + 10)) or _ran(db, runs, subject, utc(at + 10), utc(at + 180))  # fmt: skip
     except TimeoutError:
         pass

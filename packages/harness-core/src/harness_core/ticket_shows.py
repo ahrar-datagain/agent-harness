@@ -64,9 +64,9 @@ _YOU: Final = re.compile(r"\b(?:you|your|yours|you're)\b", re.I)
 
 def plain(text: str, hide: Collection[str] = (), of: Collection[str] = (), most: int = _WORDS) -> str:  # fmt: skip
     """The sentences of a text that somebody understands who has never seen our tools. `hide` are names that mean nothing to them,
-    such as those of our machines and of other pieces. `of` are the names of this very piece, with which a text often begins."""
+    such as those of our machines and of other pieces. `of` are the names of this very piece, with which a text often begins.
+    What only the brackets say can go, and the sentence stays."""
     text = " ".join(text.split())
-    # What only the brackets say can go, and the sentence stays.
     text = _ASIDE.sub(lambda one: "" if _inner(one[0], hide) else one[0], text)
     kept: list[str] = []
     for one in _ENDS.split(text):
@@ -107,14 +107,16 @@ class Who(NamedTuple):
     since: float
     state: str
     last: float
-    # When somebody has stopped it, or 0. Who that was, at the beginning of a sentence, and what they have written.
     stopped: float = 0
+    """When somebody has stopped it, or 0."""
     by: str = ""
+    """Who that was, at the beginning of a sentence."""
     why: str = ""
-    # Whether it rests because the agents of its project were all stopped.
+    """What they have written."""
     along: bool = False
-    # When it wakes, if somebody has put it to sleep.
+    """Whether it rests because the agents of its project were all stopped."""
     until: float = 0
+    """When it wakes, if somebody has put it to sleep."""
 
 
 class Said(NamedTuple):
@@ -234,11 +236,12 @@ def _wrote(text: str) -> str:
 
 
 def stands(facts: Facts, now: float) -> _Still | None:
-    """Why nobody works on it although nobody has said that it is finished, and since when. None as long as somebody does."""
+    """Why nobody works on it although nobody has said that it is finished, and since when. None as long as somebody does.
+    Whoever has stopped it after its own request has the last word. What its lead has said stands below, and says more than how
+    the last turn ended."""
     why: list[_Still] = []
     for one in facts.who:
         stop = next((ask for ask in facts.asks if ask.sender == one.address and ask.kind in desk.OUTSIDE), None)  # fmt: skip
-        # Whoever has stopped it after that has the last word.
         stop = stop if stop and stop.at > one.stopped else None
         last, when, name = one.last, clock(one.last), one.name or "its agent"
         who = one.name or "Its agent"
@@ -257,7 +260,6 @@ def stands(facts: Facts, now: float) -> _Still | None:
             reason = plain(one.why, facts.hide, (facts.key, one.name))
             why.append(_Still(one.stopped, one.stopped, f"{one.by} stopped {name} on {clock(one.stopped)}.{_wrote(reason)}", "Stopped since"))  # fmt: skip
         elif facts.lead:
-            # What its lead has said stands below, and says more than how the last turn ended.
             why.append(_Still(last, last, "", "Rests since"))
         elif one.state == ELSEWHERE:
             why.append(_Still(last, last, f"{who} went on to other work on {when}, and nobody has said that this is finished."))  # fmt: skip
@@ -405,15 +407,15 @@ _FOUND: Final = re.compile(r"^(?P<weight>[A-Z]+)\s+(?P<where>\S+)\s*(?:·\s*)?(?
 
 
 def _points(facts: Facts) -> list[Point]:
+    """A step that only its agent understands is counted all the same, and stands in no list for a person. What the next verdict
+    doesn't name again is repaired."""
     found: list[Point] = []
     of = {facts.key, *(one.name for one in facts.who)}
     for text, done in facts.steps:
-        # A step that only its agent understands is counted above, and stands in no list for a person.
         if title := plain(text, facts.hide, of, _TITLE):
             found.append(Point(f"step:{text}", title.removesuffix("."), done))
     read = [one for one in facts.read if one.state in (readings.FIX, readings.GO)]
     for number, one in enumerate(read):
-        # What the next verdict doesn't name again is repaired.
         found += [_found(one, text, number < len(read) - 1) for text in one.found if one.state == readings.FIX]  # fmt: skip
     return found
 

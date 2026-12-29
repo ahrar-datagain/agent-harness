@@ -1022,7 +1022,7 @@ class Checks:
         work.more = ""
         work.tries = 0
         work.files.update(versions)
-        self.cancel(work, edits=True)
+        self.cancel(work, edits=not force)
         now = time.monotonic()
         if not force:
             work.edited = now

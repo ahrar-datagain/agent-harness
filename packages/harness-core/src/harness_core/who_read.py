@@ -133,7 +133,8 @@ def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, rea
 
 
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
-    """What this machine tells the others, in two parts: what was said today, and all before. Nothing if they have it already."""
+    """What this machine tells the others, in two parts: what was said today, and all before. Nothing if they have it already.
+    One that nobody could take in must not hold up all that this machine says, so it is only counted."""
     with migration_view.opened(store(state)) as db:
         if db is None:
             return {}
@@ -145,7 +146,6 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
     said: dict[bool, list[Any]] = {True: [], False: []}
     for w in rows:
         w = w if older_read.safe(w.unit) else w._replace(unit="")
-        # One that nobody could take in must not hold up all that this machine says.
         with suppress(ValueError, TypeError):
             said[w.at >= midnight].append(neighbours_list.said_of(w.row()))
     if lost := len(rows) - len(said[True]) - len(said[False]):
@@ -250,7 +250,8 @@ class _About(NamedTuple):
 
 
 def asked(repo: Path, names: Sequence[str]) -> tuple[list[str], list[str]]:
-    """The commits that are meant, the oldest first, and what lies below all of them."""
+    """The commits that are meant, the oldest first, and what lies below all of them. One range can begin where another one
+    ends, so of several beginnings the one below all of them counts."""
     ranges = [name.split("..", 1) for name in names if ".." in name]
     ends = who_has.commits_of(repo, [x for both in ranges for x in both])
     single = who_has.commits_of(repo, [name for name in names if ".." not in name])
@@ -264,7 +265,6 @@ def asked(repo: Path, names: Sequence[str]) -> tuple[list[str], list[str]]:
         up = parity.read(repo, "rev-list", "--parents", "-1", base) if base else b""
         lows += up.decode().split()[1:]
     if len({*lows}) > 1:
-        # One range can begin where another one ends.
         lows = parity.read(repo, "merge-base", "--octopus", *lows, missing=True).decode().split()  # fmt: skip
     return [*(found | dict.fromkeys(single))], lows
 
@@ -312,6 +312,24 @@ def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None
             db.executemany("INSERT OR REPLACE INTO read_ids VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
 
+def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str, Collection[str]]) -> set[tuple[str, str]]:  # fmt: skip
+    """Those of these pairs whose first commit lies below one of the ends of the second. Git is asked once for all of them, for what has
+    come since the oldest."""
+    if not deep:
+        return set()
+    lows = sorted({low for low, _ in deep})
+    base = parity.read(repo, "merge-base", "--octopus", *lows, missing=True).decode().split()  # fmt: skip
+    before = parity.read(repo, "rev-parse", f"{base[0]}^@").decode().split() if base else []  # fmt: skip
+    since = parity.outside(repo, {end for _, tip in deep for end in ends_at[tip]}, before)  # fmt: skip
+    bit = {low: 1 << n for n, low in enumerate(lows)}
+    below = dict[str, int]()
+    for x in reversed(since):
+        below[x] = bit.get(x, 0)
+        for parent in since[x]:
+            below[x] |= below.get(parent, 0)
+    return {(low, tip) for low, tip in deep if any(below.get(end, 0) & bit[low] for end in ends_at[tip])}  # fmt: skip
+
+
 def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
     """Who has read each of these commits, or who had by the time that `until` names for it: a repair counts if it was there by then as well.
     A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the answer only a reader that the harness
@@ -340,9 +358,17 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
             under[x] |= under.get(parent, 0)
             ends_at[x] |= ends_at.get(parent, {parent})
 
+    deep = set[tuple[str, str]]()
+    for low, dots, tip in (one.partition("..") for w in words if w.yes for one in w.ids):  # fmt: skip
+        if dots and tip in above and low in have and low not in above and low not in ends_at[tip]:  # fmt: skip
+            deep.add((low, tip))
+    for low, tip in _deeper(repo, deep, ends_at):
+        ends_at[tip].add(low)
+
     def named(w: Word) -> tuple[int, int]:
         """What a word names, and the end of each range that a yes can't count for. Two forms of a piece, `OLD..NEW`, aren't one below
-        the other: between them lies what others have made meanwhile. And what was merged into a range has its own reader."""
+        the other: between them lies what others have made meanwhile. And what was merged into a range has its own reader. If a part of a piece
+        is `below` already, its range begins deeper there."""
         its = unclear = 0
         for one in w.ids:
             low, dots, high = one.partition("..")

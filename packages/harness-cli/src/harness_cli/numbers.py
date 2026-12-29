@@ -61,6 +61,7 @@ def _table(config: paths.HarnessPaths, project: str, as_json: bool) -> int:
 
 
 def _count(config: paths.HarnessPaths, gives_way: bool) -> int:
+    """It fails if it has counted nothing: whoever watches the timers hears of that (`late`)."""
     from harness_core import room
     from harness_core.numbers import night
 
@@ -71,7 +72,6 @@ def _count(config: paths.HarnessPaths, gives_way: bool) -> int:
     print("\n".join(said))
     for one in trouble:
         print(screen.line(one), file=sys.stderr)
-    # Whoever watches the timers hears of a run that has counted nothing (`late`).
     return 0 if good else 1
 
 
@@ -81,7 +81,6 @@ def _why(config: paths.HarnessPaths) -> int:
     found = alarm.rings(table.everywhere(config, time.time()))
     if not found:
         print("Nothing was worse than before on its two newest days, or somebody has done something about it since.")  # fmt: skip
-    # harness: allow-loop-io one question to Git for each number that got worse
     print("\n\n".join(alarm.why(config, one) for one in found))
     return 0
 

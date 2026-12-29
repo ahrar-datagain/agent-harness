@@ -43,14 +43,14 @@ def line(one: Open) -> str:
 def at_file(state: Path, folder: Path, used: str, changed: str) -> str:
     """The known faults in the files that this step has changed, and for one that it has only opened, that there are grave ones. Of the letters
     that conversations would have read in three days 98 % were about files that they never changed. `used` and `changed` are what the
-    tools were given. Nothing in most steps, after a look for a few hundred names in a short text."""
+    tools were given. Nothing in most steps, after a look for a few hundred names in a short text. Two projects can have a file
+    of one name, so only those count that this folder works in."""
     with suppress(OSError, ValueError):
         data = files.read_bytes(_file(state))
         there: Mapping[str, Mapping[str, Sequence[Sequence[Any]]]] = json.loads(data or b"{}")  # fmt: skip
         hits = {repo: [path for path in its if path in used] for repo, its in there.items()}  # fmt: skip
         if not any(hits.values()):
             return ""
-        # Two projects can have a file of one name.
         mine = desk.works_in(folder)
         out: list[str] = []
         for repo in mine & hits.keys():

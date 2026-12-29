@@ -38,16 +38,19 @@ from harness_core.line_versions import (
 )
 from harness_core.version_evidence import Evidence, Of, Proof, Target
 
-WEEK: Final = 7 * 86400  # how long something is told, and how long a note quiets it
+WEEK: Final = 7 * 86400
+"""How long something is told, and how long a note quiets it."""
 # Another session is writing, or this one may not. What is due stays due.
 _NOT_NOW: Final = ("line_versions_readonly", "line_versions_busy")
 
 
 class Plan(NamedTuple):
-    lines: set[Key]  # those that somebody asks for
-    hours: float  # how long a version is on trial at least
-    # The lines that new writing can go to by itself, each with the effort that it asks for.
+    lines: set[Key]
+    """Those that somebody asks for."""
+    hours: float
+    """How long a version is on trial at least."""
     writing: Mapping[Key, str] = {}
+    """The lines that new writing can go to by itself, each with the effort that it asks for."""
 
 
 def _plan(snapshot: Catalog) -> Plan:
@@ -73,7 +76,8 @@ class Change(NamedTuple):
 
     key: Key
     model: str
-    what: str  # listed, passed or failed, or that one of these counts no longer
+    what: str
+    """listed, passed or failed, or that one of these counts no longer."""
     why: str = ""
 
 
@@ -84,10 +88,12 @@ class Look:
     snapshot: Catalog
     record: Record
     plan: Plan
-    then: Record  # the record with what was found
-    changes: list[Change] = field(default_factory=list[Change])  # written by this look
-    # Why nothing is judged now. A person's word still counts.
+    then: Record
+    """The record with what was found."""
+    changes: list[Change] = field(default_factory=list[Change])
+    """Written by this look."""
     stopped: dict[str, Any] | None = None
+    """Why nothing is judged now. A person's word still counts."""
     evidence: dict[Of, Evidence] = field(default_factory=dict[Of, Evidence])
 
     @property
@@ -121,6 +127,7 @@ class Look:
 
 
 def changes(was: Record, then: Record) -> list[Change]:
+    """The same finding that rests on other runs now is none."""
     found: list[Change] = []
     for key, line in sorted(then.lines.items()):
         for model, v in sorted(line.versions.items()):
@@ -131,7 +138,6 @@ def changes(was: Record, then: Record) -> list[Change]:
                 ("passed", before and before.passed, v.passed),
                 ("failed", before and before.failed, v.failed),
             ):
-                # The same one that rests on other runs now is no finding.
                 if new and new[:2] != (old or ())[:2]:
                     found.append(Change(key, model, what, new.why))
                 elif old and not new:
@@ -176,11 +182,15 @@ def _judged(
 
     A version passes by its own trial, or because it was at work here before the record of its
     line began. That is asked once, by the first look that finds a version in use, of what is
-    not newer than that one. A person's choice narrows nothing, if anything else is left."""
+    not newer than that one. A person's choice narrows nothing, if anything else is left. Once that was found, another run from
+    before that time can take the place of one that fell. A person who chose a version knew of a failure exactly if the runs up
+    to their word fail by themselves. What takes a run from after it is news to them. New ones get a place that stays: first
+    what is older than the one in use, then what nobody has tried anywhere. Of each what T3 calls old comes last, and the newest
+    first."""
     now, names = line_versions.now().timestamp(), line.names(listed)
     versions = dict(line.versions)
     given = line.unchosen.answer(listed).model or line.answer(listed).model
-    there = listed is not None and given is not None  # else it is no look at the line
+    there = listed is not None and given is not None
     first = there and not any(v.place for v in versions.values())
 
     def found_out(was: Fact | None, why: str, runs: tuple[Proof, ...]) -> Fact:
@@ -195,7 +205,6 @@ def _judged(
         if not passed and not missing(v, runs, hours):
             shown = (runs.finished or "", "finished"), (runs.clean or "", "clean")
             passed = found_out(was.passed, "trial", shown)
-        # Once found, another run from before that time can take the place of one that fell.
         old = was.passed.at if was.passed and was.passed.why == "worked_here" else 0
         old = old or (now if first and not is_newer(m, given or m) else 0)
         if not passed and runs.worked and runs.worked[1] <= old:
@@ -203,8 +212,6 @@ def _judged(
             passed = found_out(was.passed, "worked_here", shown)
         chosen = line.chosen(m, now)
         if runs.bad:
-            # A person who chose it knew of a failure exactly if the runs up to their word
-            # fail by themselves. What takes a run from after it is news to them.
             news = runs.since or not (failed or runs.knew)
             if not failed:
                 failed = found_out(was.failed, *(runs.since or runs.bad))
@@ -213,9 +220,6 @@ def _judged(
             if news and failed.at <= chosen:
                 failed = Fact(now, *(runs.since or runs.bad))
         versions[m] = replace(v, passed=passed, failed=failed)
-    # The places of those that are new here, settled for good: first what is older than the
-    # one in use, then what nobody has tried anywhere. Of each what T3 calls old comes last,
-    # and the newest first.
     best = newest_of(m for m, v in versions.items() if v.passed)
     best = best or (None if first else given)
     new = newest_first(m for m, v in versions.items() if there and not v.place)
@@ -235,13 +239,13 @@ def _judge(
     db: sqlite3.Connection,
     hours: float,
 ) -> tuple[Record, dict[Of, Evidence]]:
-    """These lines as they should be, from one reading of our runs."""
+    """These lines as they should be, from one reading of our runs. A first sight that lies in the future is one of now. Nothing
+    else is ever moved."""
     now = line_versions.now().timestamp()
     lists = {key: snapshot.listed(*key) for key in keys}
     before: dict[Key, Line] = {}
     for key, listed in lists.items():
         line = record.line(key)
-        # A first sight that lies in the future is one of now. Nothing else is ever moved.
         new = dict.fromkeys(line.names(listed), Version(begun=now))
         known = {
             m: replace(v, begun=min(v.begun, now)) for m, v in line.versions.items()
@@ -275,13 +279,15 @@ def _judge(
 def _look(
     record: Record, snapshot: Catalog, plan: Plan, failed: str | None, wait: float
 ) -> Look:
+    """Our runs are asked for the versions of the record too, also if T3 lists them no more or its list can't be read.
+    If that breaks off, what was found is half of it, so nothing of it is due. Nobody knows then which lines have runs of ours,
+    so all of them are spoken of."""
     look = Look(snapshot, record, plan, record)
     if record.broken:
         look.stopped = {"code": "record"}
         return look
     try:
         with selection.store(wait=wait) as db:
-            # Also those of the record that T3 lists no more, or whose list cannot be read.
             known = [(*key, m) for key, x in record.lines.items() for m in x.versions]
             asked = version_evidence.asked(db, [*snapshot.models(), *known])
             plan.lines.update(asked)
@@ -297,8 +303,6 @@ def _look(
                 _add_for_texts(look, db)
     except (HarnessError, sqlite3.Error) as exc:
         code = getattr(exc, "code", "selection_unreadable")
-        # What was found until then is half of it, so nothing of that is due. And nobody knows
-        # which lines have runs of ours, so all of them are spoken of.
         plan.lines.update(record.lines)
         look = Look(snapshot, record, plan, record)
         codes = {"selection_missing": "no_sync", "selection_locked": "busy"}
@@ -367,9 +371,11 @@ class Said(NamedTuple):
     key: Key
     model: str
     already: bool
-    found: list[Change]  # by the look before it
+    found: list[Change]
+    """By the look before it."""
     line: Line
-    trouble: str  # why nobody could ask our runs, or that they may be old
+    trouble: str
+    """Why nobody could ask our runs, or that they may be old."""
 
 
 def _new_failures(record: Record, key: Key, judged: Record) -> Record:
@@ -423,6 +429,7 @@ def say(snapshot: Catalog, word: str, target: str, *, by: str, reason: str) -> S
             return record, known.at if known else 0, none
 
     def change(record: Record) -> Record:
+        """One that can't be sent back is so already, unless it had failed and this very look has just taken that back."""
         nonlocal said
         key, model = line_versions.meant(record, fresh, word, target)
         found, last, trouble = looked(record, key, model)
@@ -430,7 +437,6 @@ def say(snapshot: Catalog, word: str, target: str, *, by: str, reason: str) -> S
         already = line.so_already(word, model, by, line_versions.now().timestamp())
         code = None if already else line.refusal(listed, word, model, by)
         if code == "not_sent_back":
-            # Unless it had failed, and this very look has just taken that back.
             already = not record.line(key).refusal(listed, word, model, by)
         if code and not already:
             raise HarnessError(f"line_versions_{code}")
@@ -598,7 +604,8 @@ class Lasting(NamedTuple):
     text: str
     ways: list[tuple[str, str]]
     since: float
-    mark: str  # empty if nobody can take it away
+    mark: str
+    """Empty if nobody can take it away."""
 
     def quiet(self, noted: float) -> bool:
         """Whether somebody has taken it away. That holds for a week, and for nothing newer."""
@@ -613,7 +620,8 @@ def mark(key: Key, model: str, what: str, since: float) -> str:
 
 
 def lasting(key: Key, line: Line, look: Look) -> Lasting | None:
-    """The version that answers failed, or the one that a person chose is not listed."""
+    """The version that answers failed, or the one that a person chose is not listed. What had failed when a person chose it is
+    no alarm: they knew."""
     listed, choice = look.snapshot.listed(*key), line.choice
     names, (model, why) = line.names(listed), line.answer(listed)
     release = ("To let the rule decide again", look.command(key, "release", ""))
@@ -623,7 +631,6 @@ def lasting(key: Key, line: Line, look: Look) -> Lasting | None:
         return Lasting(key, key[1], text, ways, 0, "")
     now = line_versions.now().timestamp()
     failed = line.versions.get(model or "", Version()).failed
-    # What had failed when a person chose it is no alarm. They knew.
     if model and failed and not line.knew(model, now):
         chose = f"the {choice.by} chose it" if choice and why == "chosen" else ""
         other = "every other version that T3 lists failed too or was left"

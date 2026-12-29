@@ -18,20 +18,20 @@ _NIGHTLY: Final = Timer("numbers", "# Written by the harness. A change here is o
 
 
 def units() -> dict[str, str]:
-    """The timer and its service. They call the installed program, so an update needs no new files."""
+    """The timer and its service. They call the installed program, so an update needs no new files. A day is one of UTC on all
+    machines. The second time sees what the others have counted, and what had no room before."""
     harness = paths.resolve().home / ".local/bin/harness"
     service = (
         f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: count what each project got from the day\nAfter=harness-history.service\n"
         "# A held machine ends the run with 75: again after 20 minutes, three times.\n"
         "StartLimitIntervalSec=2h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
         f"ExecStart={quoted(str(harness))} numbers count --gives-way\n{environment()}"
-        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
+        # Only the schedulers bfq and mq-deadline support it, a disk with [none] doesn't: https://docs.kernel.org/block/ioprio.html
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\nTimeoutStartSec=2h\n"
         "Restart=on-failure\nRestartSec=20min\nRestartPreventExitStatus=1 2\n"
     )
     timer = (
         f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: count what each project got from the day, every night\n\n"
-        # A day is one of UTC on all machines. The second time sees what the others have counted, and what had no room before.
         "[Timer]\nOnCalendar=*-*-* 00:20:00 UTC\nOnCalendar=*-*-* 03:20:00 UTC\nPersistent=true\n\n"
         "[Install]\nWantedBy=timers.target\n"
     )

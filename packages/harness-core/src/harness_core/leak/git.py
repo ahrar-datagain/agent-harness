@@ -81,7 +81,8 @@ class _CatFile:
         self._out = self._proc.stdout
 
     def request(self, oid: str) -> tuple[str, int] | None:
-        """Ask for an object: (type, size), or None when the repository does not have it."""
+        """Ask for an object: (type, size), or None when the repository does not have it. One that is missing comes back as it
+        was asked for, and a path can have spaces, so the end of the line says it."""
         try:
             self._in.write(os.fsencode(oid) + b"\n")
             self._in.flush()
@@ -90,7 +91,6 @@ class _CatFile:
             raise LeakError(
                 "leak_git_failed", rule="G.2", detail={"reason": "pipe"}
             ) from None
-        # What was asked for comes back, and a path can have spaces.
         if header.endswith(b" missing\n"):
             return None
         parts = header.split()
@@ -226,9 +226,7 @@ def _metadata(
         elif tag and key == b"tag":
             sc.field(sink, "name", decode(value), substring=True)
         elif key not in _SKIP_HEADERS:
-            sc.field(
-                sink, "header", decode(value), substring=True
-            )  # mergetag and any other header
+            sc.field(sink, "header", decode(value), substring=True)
     if message:
         sc.field(sink, "message", decode(message), substring=True)
 
@@ -269,8 +267,7 @@ def scan_git(
     product = evidence is not None and rs.classes == PRODUCT
 
     def cache_key(ref: BlobRef) -> str:
-        # The same bytes saved as a different kind of file need a fresh
-        # signature check. Ordinary text still shares one entry per blob.
+        """By the content alone, but for a kind that isn't text by the ending too: its first bytes are checked against that."""
         if product and media.binary_path(ref.path):
             return ref.sha + ":" + media.suffix(ref.path)
         return ref.sha

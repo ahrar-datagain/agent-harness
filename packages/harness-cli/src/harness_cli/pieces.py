@@ -41,6 +41,7 @@ def run(opts: argparse.Namespace, ws: Path, project: str, rules: leak.Ruleset | 
 
 
 def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
+    """Where the harness itself broke, only the place is said. What the error says can have a name in it."""
     code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     if isinstance(exc, pieces.No):
         why = exc.said
@@ -49,7 +50,6 @@ def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
     elif isinstance(exc, (HarnessError, OSError, UnicodeError)):
         why = f"It didn't work: {render(exc)}"
     else:
-        # Only the place, for what the mistake says itself can have a name in it.
         at = [one for one in traceback.extract_tb(exc.__traceback__) if "harness_" in one.filename]  # fmt: skip
         where = f" in {Path(at[-1].filename).name}:{at[-1].lineno}" if at else ""
         why = f"The harness itself broke{where} ({code}). That is no answer of Colophon. Tell whoever leads the harness."  # fmt: skip
@@ -97,7 +97,6 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
     from_ = [row["key"] for row in rows]
     keys = [*dict.fromkeys([*from_, *targets])]
     there = {row["key"]: row for row in _asked(f"key in ({', '.join(keys)})")}
-    # harness: allow-loop-io one question for each project, and mostly it is one
     above = {name: pieces.subjects(name) for name in {row["project"] for row in there.values()}}  # fmt: skip
     wrong = {key: ["it isn't there"] for key in keys if key not in there}
     wrong |= {key: ["it is a subject"] for key, row in there.items() if row["type"] in above[row["project"]]}  # fmt: skip
@@ -105,7 +104,6 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
     wrong |= {key: ["it is named with --to as well"] for key in {*from_} & {*targets}}
     below = {row["parent"] for row in _asked(f"parent in ({', '.join(from_)})")} if rows else set[str]()  # fmt: skip
     for row in rows:
-        # harness: allow-loop-io one read for a ticket with a list
         if row["key"] not in wrong and (has := [*pieces.more(row), *(["tickets below it"] if row["key"] in below else [])]):  # fmt: skip
             wrong[row["key"]] = ["it holds more than its text: " + ", ".join(has)]
     if wrong:
@@ -113,6 +111,7 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
 
 
 def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | None) -> Said:  # fmt: skip
+    """After a break some tickets are closed already. The others keep their number."""
     tickets = [*dict.fromkeys(map(ticket_key, opts.tickets))]
     screen = rules or leak.Ruleset.local()
 
@@ -125,7 +124,6 @@ def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | N
     left = [f"Left out: {threads.one_line(one, 90)}" for one in around]
     if wrong:
         raise pieces.No("piece_unclear", "\n".join([*(f'Line {at}: "{threads.one_line(shown(one), 60)}" {why}.' for at, one, why in wrong), pieces.FORM]))  # fmt: skip
-    # harness: allow-loop-io one read for each ticket that somebody has named
     rows = [colophon_tickets.call(["issue", "view", key, "--json"]) for key in tickets]
     texts = [*map(pieces.told, rows)] or texts
     if not any(texts):
@@ -133,7 +131,6 @@ def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | N
     colophon_tickets.ensure_no_leaks([(f"finding-{n}", text) for n, text in enumerate(texts, 1)], rules)  # fmt: skip
     to = _targets(opts.to, len(texts))
     project = project_for(ws, given, [*tickets, *to.values()])
-    # After a break some are closed already. The others keep their number.
     gone = {n for n, row in enumerate(rows) if row["status_category"] == "done"}
     if not to:
         if rows:

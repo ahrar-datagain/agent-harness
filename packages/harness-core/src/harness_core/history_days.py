@@ -84,7 +84,7 @@ class Days:
 
     @contextmanager
     def alone(self) -> Generator[None]:
-        # A look at whether a run is at work holds the lock for an instant.
+        """For two seconds it waits, because a look at whether a run is at work holds the lock for an instant."""
         with exclusive_lock(self.root / LOCK, timeout_s=2):
             self._alone = True
             try:
@@ -134,7 +134,8 @@ class Days:
         by: Callable[[Doc], Doc],
     ) -> dict[date, Path]:
         """Add what a source says now and ``files``, those it has, lack. ``by`` takes the secrets out of them first.
-        Returns the files it has then. If one of them is damaged, none is changed."""
+        Returns the files it has then. If one of them is damaged, none is changed.
+        The text knows whole seconds, and within one the order stays as it was."""
         docs = {day: self.read(path) for day, path in files.items()}
         before = {day: render(doc) for day, doc in docs.items()}
         docs = {day: by(doc) for day, doc in docs.items()}
@@ -144,7 +145,6 @@ class Days:
         for day, doc in sorted(docs.items()):
             about = {"note": _NOTE, **said.about, **unread}
             about |= {"day": f"{day} {self.zone.key}"}
-            # In the order of time. The text knows whole seconds: within one, what stood there stays first.
             entries = sorted(doc.entries, key=lambda e: int(e.at.timestamp()))
             old = {"read": doc.about.get("read", "")}
             if render(Doc(said.title, about | old, entries)) == before.get(day):

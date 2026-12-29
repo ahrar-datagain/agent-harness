@@ -33,8 +33,8 @@ CREATE TABLE IF NOT EXISTS spent(thread TEXT, seconds REAL, at REAL) STRICT;
 CREATE INDEX IF NOT EXISTS by_time ON spent(at);
 CREATE TABLE IF NOT EXISTS advised(thread TEXT PRIMARY KEY, at REAL) STRICT;
 """
-# Worker-local directory of Claude's own session records. Only the kernel can confirm a PID is still the same process.
 _known: dict[tuple[Path, str], tuple[int, int]] = {}
+"""From Claude's own records, for this worker. Only the kernel says if a PID is still the same process."""
 _scanned: dict[Path, tuple[int, int]] = {}
 
 
@@ -96,7 +96,8 @@ def record(
     light: bool,
     now: float,
 ) -> float:
-    """One baseline per process, even across simultaneous hooks and a change of release. Only a step can earn advice."""
+    """One baseline per process, even across simultaneous hooks and a change of release. Only a step can earn advice. A single
+    command can run longer than the time that is reported on."""
     pid, started = process
     file = listener_cost.folder(state) / "commands.sqlite3"
     with migration_view.writing(state, file, 0, also=_DDL) as db:
@@ -105,7 +106,6 @@ def record(
             _known.clear()
             _scanned.clear()
             return 0
-        # A single command can run longer than the reporting interval.
         db.execute("DELETE FROM sampled WHERE at <= ?", (now - 24 * HOUR,))
         db.execute("DELETE FROM spent WHERE at <= ?", (now - HOUR,))
         db.execute("DELETE FROM advised WHERE at <= ?", (now - HOUR,))
@@ -137,6 +137,7 @@ def record(
 def at_event(
     state: Path, payload: Mapping[str, Any], event: str, settings: Mapping[str, Any]
 ) -> str:
+    """If the store is busy, nothing is lost: the counters of the kernel only grow."""
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     session = payload.get("session_id")
     if (
@@ -160,7 +161,6 @@ def at_event(
             time.time(),
         )
     except sqlite3.OperationalError as exc:
-        # Leave the baseline intact. The kernel counters are cumulative.
         if getattr(exc, "sqlite_errorcode", 0) & 255 in (
             sqlite3.SQLITE_BUSY,
             sqlite3.SQLITE_LOCKED,

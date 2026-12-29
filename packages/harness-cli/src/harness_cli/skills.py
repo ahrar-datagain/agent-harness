@@ -818,8 +818,6 @@ def link_refusal(
             records or (paths.SKILL_RELEASE_RECORDS if release else "skills"),
             receipt_key,
         )
-        # Without its record nothing proves a placement is the harness's own, so
-        # on a machine with a release doctor names what is left to do.
         again = (
             "run harness doctor for the next step."
             if release
@@ -1033,13 +1031,11 @@ def _unfinished(
     parent = begun.path.parent if begun.path else None
     home = next((home for home in homes if home.skills_dir.resolve() == parent), None)
     if parent is None:
-        # Nothing had stood there, or the list would say it.
         stood = f"{display(begun.skill)} in a folder that no agent here reads, such as one given with --home"
     elif home:
         stood = _standing(home.skills_dir, begun.skill, display)
     else:
         stood = _standing(parent, begun.skill, display, begun.file)
-    # A folder outside the home is left for the reader to fill in.
     ways = _ways(
         home or skills.Home("agent", parent or Path("/")), display, begun.skill
     )
@@ -1180,8 +1176,8 @@ class Refusal:
     what: str
     fix: str
     code: str
-    # A repair settles it, so it is a reason to start one.
     repair: bool = False
+    """A repair settles it, so it is a reason to start one."""
 
 
 RETIRED = Refusal(
@@ -1193,8 +1189,8 @@ RETIRED = Refusal(
 
 @dataclass(frozen=True)
 class ReleaseRows:
-    # The release the rows were judged by. Without a usable bundle there are none.
     found: bundle.Reference
+    """The release by which the rows were judged. Without a usable bundle there are none."""
     names: tuple[str, ...]
     rows: list[skills.Row]
     notes: dict[tuple[int, int], Refusal]
@@ -1210,11 +1206,11 @@ def _ways(
     The folder is shown from ``$HOME``, in double quotes, so a shell reads it.
     One that is elsewhere, holds a sign a shell would read as its own or a
     word ``display`` does not show is left for the reader to fill in.
+    It stands there letter for letter, because ``display`` would encode its odd signs.
     """
     name = re.sub(r"[^a-z0-9._-]+", "-", home.provider.lower()).strip("-._")
     folder = home.skills_dir.absolute()
     top = paths.resolve().home
-    # Letter for letter: a path shown the usual way has its odd signs encoded.
     inner = str(folder.relative_to(top)) if folder.is_relative_to(top) else ""
     where = (
         f'--home "{name}=$HOME/{inner}"'
@@ -1338,14 +1334,12 @@ def _unproven(row: placements.Placement) -> str:
     return f"{what} stands there that no record proves is the harness's own.{compared}"
 
 
-# Nothing the harness can do where this agent's folder is. A record belongs to one
-# place and to the objects in it, so what is moved to another volume by hand is
-# nobody's there. A new folder needs no old record.
 _OTHER_VOLUME = (
     "the agent's whole skills folder aside. Make an empty one on another volume, such as that of your "
     "home folder, and link to it from the old place. Copy only your own skills into it, then run harness "
     "doctor --fix. It places the installed release's skills there."
 )
+"""A record belongs to one place and its objects. What is moved to another volume by hand is nobody's."""
 _ELSEWHERE = (
     "left alone. This volume cannot exchange folders and links safely.",
     f"Put {_OTHER_VOLUME}",
@@ -1444,7 +1438,6 @@ def _unsettled(
                 repair=True,
             )
         if seen is not None and interrupted:
-            # The installation is ended by now, and the other record says whose this is.
             ended = replace(seen, release_record="none", release_receipt=None)
             if (note := _left_alone(ended, ways)) is not None:
                 return note
@@ -1483,6 +1476,7 @@ def release_homes(
     A repair comes in by the move's door and reads there which release is
     installed: ``found`` is what its caller saw before, and only a check that
     may not write goes by it. That takes no lock and never waits.
+    The folders are told apart before the lock, which is a file in one of them.
     """
     config = paths.resolve()
 
@@ -1491,7 +1485,6 @@ def release_homes(
 
     records = config.skill_release_records_dir
     agents = agent_folders(config.home) if repair else {}
-    # Before the lock, which is a file in one of these folders already.
     presence.separate((), (store.releases, config.skills_dir, records), agents)
     with move.door(records, installed, write=repair) as current:
         if repair:
@@ -1544,16 +1537,20 @@ def _release_rows(
         held = row.release_receipt
         if row.skill not in position:
             begun = held is not None and held.pending is not None and held.pending.phase == "retiring"  # fmt: skip
+            stopped = repair and row.kind == "missing" and held is not None and held.identity.mode == "copy"  # fmt: skip
             if (
                 row.kind != "missing"
                 and row.release_record in placements.EQUAL
                 or begun
+                or stopped
             ):
                 place = inside[row.home] / row.skill
                 link = ownership.Destination(place, records, root / "skills" / row.skill, store.releases, "link")  # fmt: skip
                 goes, why = row.kind == "release_link" or begun, ""
                 try:
-                    if row.kind == "copy" and not repair:
+                    if stopped:
+                        goes = placing.forget_moved(link)
+                    elif row.kind == "copy" and not repair:
                         goes = placing.is_ours(link)
                     elif row.kind == "copy":
                         goes = placing.put_aside(link, SYSTEM, {*inside, *agents})
@@ -1562,8 +1559,8 @@ def _release_rows(
                 except (OSError, HarnessError) as exc:
                     goes, why = False, getattr(exc, "code", "skill_io_error")
                 if goes:
-                    removed.append((row.home, row.skill, row.kind == "copy"))
-                else:
+                    removed.append((row.home, row.skill, stopped or row.kind == "copy"))
+                elif why or not stopped:
                     retired.append((row.home, row.skill, why))
             continue
         listed[row.home, position[row.skill]] = row
@@ -1618,7 +1615,6 @@ def row_words(
     if row.state == "ok":
         return ("already installed" if row.action == "none" else "installed"), False
     if dry and row.reason == "skill_pending":
-        # A check that may not write cannot finish it. The next write does.
         return link_action("would_recover") or "", False
     if dry and row.state in (
         "missing",
@@ -1637,7 +1633,6 @@ def _left_open(
 ) -> list[Refusal]:
     """Interrupted installations in these homes of skills the release has no more. No row is about them."""
     records = ownership.records(paths.resolve().skill_release_records_dir)
-    # Hardly ever is there one, and what is kept is read only then.
     if not any(record.pending for record in records.values()):
         return []
     folders = {home.skills_dir.resolve() for home in homes}
@@ -1779,7 +1774,6 @@ def _author(args: argparse.Namespace) -> int:
     scanner = None
     try:
         if args.action == "install":
-            # The machine decides the source. No flag or setting can.
             found, store = bundle.source(paths.resolve())
             if found.state != "unmanaged":
                 return _install_release(args, found, store)
@@ -1800,7 +1794,6 @@ def _author(args: argparse.Namespace) -> int:
                 with manifest.updating(root):
                     changed = _update(root, harness_version, scanner)
             except HarnessError as exc:
-                # A missing entry can prevent a rebuild. Still check every readable skill.
                 failure = exc
                 changed = set()
         result = validation.review(
@@ -1957,7 +1950,6 @@ def _compared(row: placements.Placement) -> str:
     if row.match == "target_missing":
         if row.reason in ("skill_target_path", "skill_target_loop"):
             return f"cannot be followed: {why}{code}"
-        # The reason says what the text names, where one is known.
         return "its target is gone" + (f": {why}{code}" if why else code)
     return {
         "no_reference": "nothing to compare with",
@@ -1988,8 +1980,6 @@ def _recorded(row: placements.Placement, pin: str | None) -> str:
     return "; ".join(parts) or "no record"
 
 
-# Why no installed release could be named, one sentence for each reason the
-# installed-release check gives, saying what to look at.
 _NO_RELEASE = {
     "runtime_unreadable": (
         "There is no launcher ~/.local/bin/harness, or the runtime it leads to could not be read."
@@ -2012,6 +2002,7 @@ _NO_RELEASE = {
         "Look at its type and mode."
     ),
 }
+"""One sentence for each reason of the check of the installed release, with what to look at."""
 
 
 def _reference(found: bundle.Reference) -> list[str]:
@@ -2048,15 +2039,14 @@ def _reference(found: bundle.Reference) -> list[str]:
 class _Stage(NamedTuple):
     """Where a written path has led after some of its names."""
 
-    # The place reached: as the system finds it, and by letters where it finds nothing.
     at: str
-    # That place is in a folder the listing shows.
+    """The place reached: as the system finds it, and by letters where it finds nothing."""
     inside: bool
-    # The system found every name so far.
+    """That place is in a folder that the listing shows."""
     found: bool
-    # The place the system reaches is in a folder the listing shows. Where it
-    # reaches nothing: the last folder it did reach is.
+    """The system found every name so far."""
     reach: bool
+    """The same for the place that the system reaches. If it reaches nothing: for the last folder it did."""
 
 
 class _Shown:
@@ -2075,17 +2065,16 @@ class _Shown:
     def __init__(self, roots: Roots, display: Callable[[str], str]) -> None:
         self.roots = roots
         self.display = display
-        # What a path outside every folder the harness names is shown as.
         self.hidden = relativise("", roots)
-        # The folders a path is shown from, each by its letters and where it really is.
+        """What a path outside every named folder is shown as."""
         named = {
             os.path.normpath(root.path)
             for root in roots
             if relativise(root.path, (root,)) != self.hidden
         }
         self.named = tuple(folder.rstrip("/") + "/" for folder in named)
-        # Where a path has led after each name of it, by the names passed.
         self.stages: dict[str, _Stage] = {}
+        """Where a path has led after each of its names, by the names passed."""
 
     def _inside(self, place: str) -> bool:
         place = place.rstrip("/") + "/"
@@ -2104,13 +2093,10 @@ class _Shown:
         else:
             at = os.path.join(at, name)
             try:
-                # Asked also below a name the system does not find: a link
-                # there is one a reader of the text would follow.
                 if stat.S_ISLNK(os.lstat(at).st_mode):
                     try:
                         at = os.path.realpath(at, strict=True)
                     except OSError:
-                        # As far as the system reaches, and by letters from there.
                         at, found = os.path.realpath(at), False
             except OSError, ValueError:
                 found = False
@@ -2138,7 +2124,8 @@ class _Shown:
         return names, stages
 
     def _place(self, path: Path) -> str | None:
-        """A path as it is shown, or None where it is not."""
+        """A path as it is shown, or None where it is not.
+        Past a link, `..` goes up from where that led. The letters name another place then, so the real one is shown."""
         shown = relativise(path, self.roots)
         if shown == self.hidden or not path.is_absolute():
             return None
@@ -2147,27 +2134,21 @@ class _Shown:
         if not end.reach:
             return None
         if ".." in names and os.path.realpath(os.path.normpath(path)) != end.at:
-            # Past a link, ``..`` goes up from where the link led. The letters
-            # name another place then, so the one the system comes to is shown.
             shown = relativise(end.at, self.roots)
             return shown if end.inside and shown != self.hidden else None
-        # The names left when each ``..`` has taken back the name before it:
-        # the place a reader works out from the letters.
-        left: list[int] = []
+        by_letters: list[int] = []
         for index, name in enumerate(names):
             if name != "..":
-                left.append(index)
-            elif left:
-                left.pop()
-        own = self._own([names[index] for index in left])
+                by_letters.append(index)
+            elif by_letters:
+                by_letters.pop()
+        own = self._own([names[index] for index in by_letters])
         if own is None:
-            # By its letters it is in no named folder, so it is shown from
-            # where the system finds it. That has to be where this path leads.
             real = os.path.realpath(os.path.normpath(path))
             return shown if real == end.at else None
-        # A named folder's own name stands for the names that spell it. Each
-        # name after them was looked up in the place the path had led to.
-        return shown if all(stages[index].inside for index in left[own:]) else None
+        return (
+            shown if all(stages[index].inside for index in by_letters[own:]) else None
+        )
 
     def path(self, path: Path) -> str:
         """A place: where a link's text points, or where the system finds it leads."""
@@ -2193,14 +2174,12 @@ class _Shown:
             )
 
         if not text.startswith("/"):
-            # Shown as it is: every name of it, from the link's own folder on.
             own = sum(1 for part in text.split("/") if part not in ("", "."))
             return (
                 self.display(text)
                 if looked_up_inside(len(names) - own)
                 else self.hidden
             )
-        # The system reads any number of slashes at the start as one.
         parts = text.lstrip("/").split("/")
         odd = next(
             (at for at, part in enumerate(parts) if part in ("", ".", "..")),
@@ -2209,8 +2188,6 @@ class _Shown:
         head = relativise("/" + "/".join(parts[:odd]), self.roots)
         if head == self.hidden:
             return self.hidden
-        # Up to the first name that is not a plain one, the start is shown as
-        # a path is. From the named folder's own name on, each name is shown.
         spelt = self._own(parts[:odd])
         if not looked_up_inside(odd if spelt is None else spelt):
             return self.hidden
@@ -2219,6 +2196,7 @@ class _Shown:
 
 
 def _listing(args: argparse.Namespace) -> int:
+    """Never makes the key that names a path outside. That is made when it is first used."""
     config = paths.resolve()
     ruleset, _ = rules(args, quiet=True)
     scanner = Scanner(ruleset)
@@ -2242,7 +2220,6 @@ def _listing(args: argparse.Namespace) -> int:
             for item in issues
         ],
     }
-    # Each release leaves one of these for every link it replaces. Nobody needs a line for each.
     links = sum(_only_ours(entry, store.releases) for entry in aside.entries)
     of_ours = (
         f"{links} of them {'is a link that only names' if links == 1 else 'are links that only name'} "
@@ -2256,7 +2233,6 @@ def _listing(args: argparse.Namespace) -> int:
         for row in rows:
             if row["only_names_release"]:
                 continue
-            # What was only prepared never stood there.
             place = "It was meant for" if row["why"] == "prepared" else "Its place was"
             print(
                 f"{row['provider']} / {row['skill']}  {row['kind']}, {_REPLACED[str(row['why'])]}, {row['at']}. "
@@ -2287,7 +2263,6 @@ def _listing(args: argparse.Namespace) -> int:
         store=store,
         reference=found,
     )
-    # The key that names an outside path is created on first use. Never create it here.
     shown = _Shown(config.roots(), scanner.display)
     show, written = shown.path, shown.text
 
@@ -2342,7 +2317,6 @@ def _listing(args: argparse.Namespace) -> int:
                 if led != named:
                     where += " = " + led
                 if row.text is not None and row.match != "match":
-                    # On a row that needs a look, the text exactly as the link holds it.
                     literal = written(row.text, row.target)
                     if literal != named:
                         where += f"  (link text: {literal})"
@@ -2396,8 +2370,6 @@ def _move(args: argparse.Namespace) -> int:
         print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
         return 3
     if not (args.dry_run or args.home or args.all):
-        # A forgotten option must not change every agent's folder in one run.
-        # Refused here, before anything is listed, locked or made.
         print(
             "A move that writes must be told where. Pass --home PROVIDER=DIR for one agent's "
             "skills folder, or --all for every discovered folder. Nothing was changed. "
@@ -2408,7 +2380,6 @@ def _move(args: argparse.Namespace) -> int:
     if args.take and not (
         args.home and len(args.home) == 1 and args.skill and len(set(args.skill)) == 1
     ):
-        # Nobody gives up what stands in several places with one word.
         print(
             "Taking what no record names needs one --home PROVIDER=DIR and one --skill NAME. "
             "Nothing was changed. [skill_take_unchosen]",
@@ -2416,8 +2387,6 @@ def _move(args: argparse.Namespace) -> int:
         )
         return 3
     try:
-        # Without --home: every discovered folder, for --all and for a preview. A
-        # folder named by hand gets the kind its agent needs.
         homes = chosen(args.home, config.home)
     except InvalidAgentHome as exc:
         print(exc.hint, file=sys.stderr)
@@ -2430,7 +2399,6 @@ def _move(args: argparse.Namespace) -> int:
     state, records = config.skills_dir, config.skill_release_records_dir
     try:
         if args.skill:
-            # A name that matches nothing is said so before anything is locked or made.
             known = {
                 row.skill
                 for row in placements.inventory(
@@ -2468,7 +2436,6 @@ def _move(args: argparse.Namespace) -> int:
         return 1
     labels = [scanner.display(home.provider) for home in homes]
     shown = _Shown(config.roots(), scanner.display)
-    # An agent that has no skills folder yet has nothing to move. A folder named by hand that is not there is a mistake.
     unread = [
         (home, reason)
         for home, reason in outcome.unread
@@ -2608,8 +2575,6 @@ def run(argv: Sequence[str]) -> int:
         return _author(args)
     repair = args.action == "repair" or args.repair
     if repair and bundle.source(paths.resolve())[0].state != "unmanaged":
-        # Whatever folders the options name. It knows neither moves nor their lock,
-        # and it tells whose a link is by where that leads.
         print(message(validation.Problem("", "skill_repair_managed")), file=sys.stderr)
         return 3
     try:

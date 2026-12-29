@@ -186,6 +186,7 @@ class _Policy:
 
 
 def _load(today: date, config: Path) -> _Policy:
+    """The other module comes in only here: it takes as long as everything else at the start of a session together."""
     result = _Policy()
     try:
         result.apply(
@@ -201,7 +202,6 @@ def _load(today: date, config: Path) -> _Policy:
         except FileNotFoundError:
             return result
         _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid())
-        # Takes as long to import as everything else at a session start together.
         from harness_core.skills import tree
 
         result.apply(
@@ -465,6 +465,7 @@ class Advice:
         }
 
     def inventory(self) -> Report:
+        """What is said of a model that goes stays visible after its line is gone."""
         roster = self.catalog.roster()
         by_provider: dict[str, list[Report]] = {}
         for fact in self.policy.facts.values():
@@ -472,7 +473,6 @@ class Advice:
         for provider in roster["providers"]:
             instance = provider["providerInstanceId"]
             provider.update(self._instance(instance))
-            # Keep retirement notices visible after their lines disappear.
             provider["facts"] = by_provider.get(instance, [])
             for line in provider["lines"]:
                 if line.get("target"):
@@ -506,7 +506,6 @@ class Advice:
         try:
             last_sync = selection.last_sync()
         except HarnessError:
-            # The same store has just failed to open, and the warning says so.
             last_sync = None
         if last_sync:
             hours, minutes = divmod(last_sync["age_seconds"] // 60, 60)

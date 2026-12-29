@@ -45,7 +45,6 @@ FEW: Final = 100
 MANY: Final = 2_000
 """Of more new files than this in one checkout only the folders are said."""
 
-# What Git can take apart. For the others it takes a line that begins with a letter, which is right for TypeScript.
 _DRIVERS: Final = {
     **dict.fromkeys(("py", "pyi"), "python"),
     **dict.fromkeys(("css", "scss", "less"), "css"),
@@ -54,6 +53,7 @@ _DRIVERS: Final = {
     **{"kt": "kotlin", "rb": "ruby", "sh": "bash", "php": "php", "cs": "csharp"},
     **dict.fromkeys(("ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"), ""),
 }
+"""Drivers of Git. With none it takes a line that begins with a letter, which is right for TypeScript."""
 _NAMED: Final = re.compile(
     r"\b(?:def|class|function\*?|const|let|var|interface|type|enum|func|fn|struct|trait|module|namespace)"
     r"\s+([A-Za-z_$][\w$]*)"
@@ -105,13 +105,13 @@ def key_of(author: str, when: str, subject: str) -> str:
 
 
 def place_in(path: str, said: str) -> str:
-    """The name of the place in the head of a hunk. Nothing where it is no place of its own."""
+    """The name of the place in the head of a hunk. Nothing where it is no place of its own. It is written as other machines get
+    it, or the same place would have two names."""
     said = said.strip()
     if path.rpartition(".")[2].lower() not in _DRIVERS or _HEAD.match(said):
         return ""
     if named := _NAMED.search(said):
         return named[1]
-    # Written as other machines get it, or the same place has two names.
     return threads.one_line(" ".join(said.lstrip("#").split())[:60])
 
 
@@ -132,7 +132,7 @@ def path_in(line: str) -> str:
 
 def _hunks(text: str) -> Places:
     """The places of each file in a patch without context. Lines of the content begin with a sign, so none is taken for
-    a head."""
+    a head. What was changed at the top of a file as well says nothing more than the functions do, so it is left out then."""
     found: dict[str, dict[str, Any]] = {}
     lines: dict[str, list[str]] = defaultdict(list)
     at: dict[str, Any] = {}
@@ -150,7 +150,6 @@ def _hunks(text: str) -> Places:
                 lines[path].append(f"{start}:{start + max(1, int(hunk[2] or 1)) - 1}")
             mark = at.setdefault(place, hashlib.blake2b(digest_size=6))
     return {
-        # A change at the top of a file as well says nothing more than the functions do.
         path: {
             name: one.hexdigest()
             + ("," + ",".join(lines[path]) if not name and lines[path] else "")
@@ -186,8 +185,8 @@ _PATCH: Final = (
     *("-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"),
     *("--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules"),
 )
-# Of a larger file only is said that it was changed. A pattern for what is code would make Git five times slower.
 _LARGE: Final = ("-c", "core.bigFileThreshold=2m")
+"""Larger files are only called changed. A pattern for what is code makes Git five times slower."""
 
 
 def sign(path: Path, now: int) -> tuple[int, ...] | None:
@@ -243,7 +242,10 @@ def loose(
 ) -> dict[str, tuple[float, dict[str, str]]]:
     """What is in no commit yet: when each file was changed, and its places, each with the mark of its content.
 
-    `store` is where Git keeps what belongs to all checkouts of the repository."""
+    `store` is where Git keeps what belongs to all checkouts of the repository. If a `.gitattributes` is open, nothing that is
+    known holds, because its rules can lie in any folder. Those that were committed go with the commit. Before the first commit
+    there is nothing to compare with. Many new files are something that was unpacked, and no work on so many files. Of a file
+    that Git doesn't know yet only the time says whether it is still the same."""
     from harness_core import parity
 
     raw = ask(
@@ -265,21 +267,17 @@ def loose(
     at: Places = {}
     if tracked := {path: kind for path, kind in rows.items() if kind[0] != "?"}:
         if any(path.endswith(".gitattributes") for path in rows):
-            # Rules can lie in any folder. Those that were committed go with the commit.
             known = {}
-        # Before the first commit there is nothing to compare with.
         with suppress(HarnessError):
             at = _open(checkout, languages, store, known, head, tracked)
     new = [path for path, kind in rows.items() if kind[0] == "?"]
     if len(new) > MANY:
-        # Somebody has unpacked something. That is no work on so many files.
         for path in new:
             del rows[path]
         rows |= {path.partition("/")[0]: "?" for path in new}
     found: dict[str, tuple[float, dict[str, str]]] = {}
     for path in rows:
         when = _changed(checkout / path)
-        # Of a file that Git does not know yet only the time says whether it is still the same.
         found[path] = when, at.get(path) or {"": str(when)}
     return found
 
@@ -326,7 +324,9 @@ def commits(
 ) -> dict[str, Commit]:
     """What is on these branches and on no published line, each commit before its parents.
 
-    If somebody knows what it was `before` for other branches, with the same published lines, Git says only what is new."""
+    If somebody knows what it was `before` for other branches, with the same published lines, Git says only what is new. After a
+    clock that was behind Git names what is published or known all the same, so that is taken out. No new one is the parent of
+    one that was known, so each still stands before its parents."""
     from harness_core import parity
 
     if not tips:
@@ -336,14 +336,12 @@ def commits(
     new: dict[str, Commit] = {}
     if not {*tips} <= {*known, *before}:
         new = _read(repo, "--topo-order", data=lines([*sorted(tips), *without]))
-        # After a clock that was behind Git names what is published or known all the same.
         new = {oid: commit for oid, commit in new.items() if oid not in known}
         above = {oid: commit.parents for oid, commit in new.items()}
         for oid in parity.overlooked(repo, above, published):
             del new[oid]
     if not before:
         return new
-    # No new one is the parent of one that was known, so each is still before its parents.
     both, has, todo = {**new, **known}, set[str](), [*tips]
     while todo:
         if (oid := todo.pop()) in both and oid not in has:
@@ -435,6 +433,8 @@ def own(
 
     `logs` has the log of every branch, by the folder of the checkout or by the name of a branch that is in none.
     `old` are the commits in them that no branch has any more.
+    Whoever made one and has thrown it away since doesn't have it any more. Of two copies it is the one that came last. If one
+    is below the other, that one is named later.
     """
     bit = {checkout.folder: n for n, checkout in enumerate(checkouts)}
     first: dict[str, tuple[int, str]] = {}
@@ -449,21 +449,19 @@ def own(
     result: list[dict[str, Mine]] = [{} for _ in checkouts]
     for oid, commit in found.items():
         when, where = first.get(commit.key, (0, ""))
-        # Whoever made it and has thrown it away since does not have it any more.
         if where in bit and has.get(oid, 0) >> bit[where] & 1:
             mine = Mine(when, oid, logs[where].came.get(oid, when))
             its = result[bit[where]]
             last = its.get(commit.key)
-            # Of two copies it is the one that came last. If one is below the other, that one is named later.
             if last is None or mine.since > last.since:
                 its[commit.key] = mine
     return result
 
 
 def facts(repo: Path, wanted: Collection[str], languages: str) -> dict[str, Places]:
-    """What each of these commits changed. It never changes, so whoever asks keeps it."""
+    """What each of these commits changed. It never changes, so whoever asks keeps it. Without a commit Git would answer for the
+    one that is checked out, so then it isn't asked. A line of a file has a sign before it, so none begins like a commit."""
     if not wanted:
-        # Without a commit Git would answer for the one that is checked out.
         return {}
     asked = ("--stdin", "--no-walk=unsorted", "--no-show-signature", "--format=%x00%H")
     raw = ask(
@@ -477,7 +475,6 @@ def facts(repo: Path, wanted: Collection[str], languages: str) -> dict[str, Plac
         *_PATCH,
         data=lines(sorted(wanted)),
     )
-    # A line of a file has a sign before it, so none begins like a commit.
     parts = (part.partition("\n") for part in ("\n" + raw).split("\n\0")[1:])
     return {oid: _hunks(patch) for oid, _, patch in parts}
 
@@ -558,7 +555,10 @@ def published(
     """Where the published lines stand, and which of these this repository knows itself.
 
     A machine that is no copy of the server knows none. It takes what another one has told, and else its own main. One that
-    Git cannot read counts from where it stood last: nothing else takes its place, and what was published stays so."""
+    Git cannot read counts from where it stood last: nothing else takes its place, and what was published stays so. The `main`
+    and `master` of every server count, because a fork follows the line of somebody else. Without a line of a server its own
+    main takes the place, or nothing does, so that has to be sure. Git also speaks of other names that it has passed on its way
+    to these. Another machine may have fetched later: what it knows to be published is so here too, if the commits are here."""
     from harness_core import damaged_names, parity
 
     warned: list[str] = []
@@ -567,7 +567,6 @@ def published(
         "for-each-ref",
         "--format=%(objectname) %(refname)",
         *wanted,
-        # A fork follows the line of somebody else.
         "refs/remotes/*/main",
         "refs/remotes/*/master",
         "refs/heads/main",
@@ -578,9 +577,7 @@ def published(
         {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())},
         warned,
     )
-    # Without a line of a server its own main takes the place, or nothing does. So that has to be sure.
     served = any(name.startswith("refs/remotes/") for name in refs)
-    # Git also speaks of others that it has passed on its way to these.
     lines_ = re.compile(r"refs/(remotes/[^/]+|heads)/(main|master)")
     left = [
         ref
@@ -591,7 +588,6 @@ def published(
         there = here(repo, {*last.values()} - {""})
         refs |= {ref: oid for ref, oid in last.items() if oid in there}
     mine = [oid for name, oid in refs.items() if name.startswith("refs/remotes/")]
-    # Another machine may have fetched later. What it knows to be published is so here too, if the commits are here.
     both = {*mine, *here(repo, told)}
     lost = last.keys() - refs.keys()
     if any(not name.startswith("refs/heads/") for name in lost) or lost and not both:
@@ -599,12 +595,11 @@ def published(
     return sorted(both or set(refs.values())), sorted({*mine})
 
 
-# Where Git's log says that a branch, or a folder without one, was put on another commit. `onto` is where, if that is not simply
-# where it stands afterwards.
 _PUT: Final = re.compile(
     r"(?:rebase|pull)\b.*\(finish\): .* onto (?P<onto>[0-9a-f]{40,64})$"
     r"|(?:rebase|pull)\b.*\(start\): |reset: moving to |branch: (?:Created from|Reset to) |checkout: moving from "
 )
+"""A branch or folder was put on another commit. `onto` is which, if it stands elsewhere afterwards."""
 
 
 def _under(graph: Mapping[str, Commit], tip: str, seen: set[str]) -> set[str]:
@@ -624,7 +619,9 @@ def put_on(
     the log doesn't say it, also because something is missing in it. `graph` is what is open in all its states.
 
     Whoever tidies up puts it on a commit that it has had before: `rebase -i HEAD~2`, `reset HEAD~1`, or back to what was
-    there before that. This is no new beginning, or their own commits would be missing."""
+    there before that. This is no new beginning, or their own commits would be missing. What is published was somebody's
+    beginning, but never counts as one. A commit lies above what was there, so it changes nothing. If the branch went to below
+    its beginning, it begins there. If it went elsewhere and nothing says where to, that is None."""
     found: str | None = None
     had, last = set[str](), "0"
     for before, after, _, why in moves:
@@ -635,10 +632,8 @@ def put_on(
             found = ""
         elif (put := _PUT.match(why)) and (to := put["onto"] or after) not in had:
             found = to
-        # What is published was somebody's beginning, but never counts as one. A commit lies above what was there.
         elif found and found in graph and not why.startswith("commit: "):
             if found not in _under(graph, after, set()):
-                # It went to below its beginning, or elsewhere and nothing says where to.
                 to = put and (put["onto"] or after)
                 found = to if to in _under(graph, found, set()) else None
         _under(graph, after, had)
@@ -662,7 +657,8 @@ def since(repo: Path, branch: str, tip: str) -> Since | None:
 
     That is what isn't published. If it was put on something that isn't published either, it begins there, as long as nothing
     published has come in since: with that nobody could tell the two apart, and too much is better than too little. Without a
-    branch it is the folder. `began` answers another question: what has to be read before it goes out."""
+    branch it is the folder. `began` answers another question: what has to be read before it goes out. Nobody begins on a commit
+    that they have made themselves. Whatever the log looks like, none of those stays out."""
     from harness_core import parity
 
     lines_, _ = published(repo, lines_of(repo), ())
@@ -679,7 +675,6 @@ def since(repo: Path, branch: str, tip: str) -> Since | None:
         return raw.split()[0] if raw.split() else ""
 
     newest = lowest(tip) if lines_ else None
-    # Nobody begins on a commit that they have made themselves. Whatever the log looks like, none of those stays out.
     own_ = {after for _, after, _, why in moves if parity.makes(why)}
     mine = _under(graph, tip, set()) & graph.keys()
     if start == "" and newest is None:
@@ -696,7 +691,8 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
     itself, or 0: in a folder of several it can be anybody's. Who has made it, it doesn't say.
 
     What the branch has made itself is always in it. What it took over in between is too, because nobody can tell for sure
-    that somebody else has read it."""
+    that somebody else has read it. If it builds on what is published, or nobody knows what is its own, it is all that isn't
+    published."""
     from harness_core import parity
 
     lines_, _ = published(repo, lines_of(repo), ())
@@ -716,7 +712,6 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
             base = parent
         at = parent
     if not base or base not in open_:
-        # It builds on what is published, or nobody knows what is its own. Then it is all that is not published.
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
         base = raw.split()[0] if raw.split() else ""
     alone = f"refs/remotes/origin/{branch}" not in lines_of(repo)
@@ -736,20 +731,19 @@ def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -
         if not {start, end} <= there:
             found[end] = None
             continue
-        # harness: allow-loop-io the rounds of one piece, mostly three at most
         had = {one.key for one in commits(repo, [end], [start]).values()}
         found[end] = [oid for oid, one in reversed(mine.items()) if one.key not in had]
     return found
 
 
 def identity(repo: Path, commit: str = "HEAD") -> str:
-    """What a repository is called on every machine: its first commit. Empty as long as nobody has made one."""
+    """What a repository is called on every machine: its first commit. Empty as long as nobody has made one. One that lost its
+    branch has nothing to show either, but its log says that there was one, and that is an error."""
     from harness_core import parity
 
     try:
         raw = ask(repo, "rev-list", "--max-parents=0", "--first-parent", commit)
     except HarnessError:
-        # One that lost its branch has nothing to show either, but its log says that there was one.
         if (parity.store(repo) / "logs").exists() or ask(repo, "for-each-ref"):
             raise
         return ""

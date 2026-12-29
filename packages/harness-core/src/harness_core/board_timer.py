@@ -20,7 +20,7 @@ def units() -> dict[str, str]:
     service = (
         f"{_MARK}\n[Unit]\nDescription=Harness: bring the board up to date\n\n[Service]\nType=oneshot\n"
         f"ExecStart={harness} desk board publish --due\n{user_timer.environment()}"
-        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
+        # Only the schedulers bfq and mq-deadline support it, a disk with [none] doesn't: https://docs.kernel.org/block/ioprio.html
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=1G\nTimeoutStartSec=5min\n"
     )
     timer = (
@@ -55,11 +55,11 @@ def state() -> Literal["none", "old", "off", "on"]:
 
 
 def apply() -> None:
-    """Write the timer and switch it on. Again changes nothing but to bring it up to date."""
+    """Write the timer and switch it on. Again changes nothing but to bring it up to date. Without a manager for this user
+    nothing is written."""
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise No("board_not_installed", "Only the installed harness switches this on, because the timer calls that one.")  # fmt: skip
     before, folder = _there(), user_timer.folder()
-    # Without a manager for this user nothing is written.
     user_timer.systemctl("daemon-reload")
     folder.mkdir(parents=True, exist_ok=True)
     for name, text in units().items():

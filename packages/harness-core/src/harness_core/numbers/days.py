@@ -71,7 +71,10 @@ def own(state: Path) -> Row:
 
 @lru_cache(4)
 def _own(at: Path, _: int) -> Row:
-    return cast(Row, files.read_state(at, default={}))
+    """Until the first night an older harness has left `_turns` and `results` there. The others get neither of them, so with them
+    each look would take this for something new."""
+    row = cast(Row, files.read_state(at, default={}))
+    return {key: row[key] for key in row.keys() - {"_turns", "results"}}
 
 
 def part(row: Mapping[str, Any], *keys: str) -> Row:
@@ -307,7 +310,6 @@ class _Night:
             if not (days := sorted({*used_, *said[id_]})):
                 continue
             try:
-                # harness: allow-loop-io the projects of this machine in which somebody works
                 its, broken = _repositories(folder)
             except (HarnessError, OSError) as exc:
                 its, broken = dict[str, Path](), {Path(folder): exc}
@@ -329,7 +331,6 @@ class _Night:
         for name, repo in places.items():
             before = part(last, name)
             try:
-                # harness: allow-loop-io each repository once, and after the first night only its last days
                 days, examples = _went_out(repo, self.first if before else self.oldest, self.end)  # fmt: skip
             except (HarnessError, OSError) as exc:
                 self.trouble.append(f"{repo.name}: {_why(exc)}")

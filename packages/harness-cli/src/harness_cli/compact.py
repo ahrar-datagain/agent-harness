@@ -103,6 +103,9 @@ def windows(path: Path) -> list[tuple[str, int]]:
 def for_home(
     config: paths.HarnessPaths, path: Path, action: str, dry: bool, conf: dict[str, int]
 ) -> bool:
+    """What somebody else has changed in any group is refused before the first change. The state that all share is looked at
+    before the first event is edited, and is still the same when it goes. It goes only with an installation that this call has
+    really removed."""
     root = config.state / "compact"
     projects = Path(os.path.realpath(path.parent / "projects"))
     remove = action == "remove"
@@ -117,7 +120,6 @@ def for_home(
         spec = review_hooks.bind(entry(event, root, conf, projects), runtime)
         return settings.plan(path, root / event, remove=remove, registration=spec)
 
-    # Refuse a foreign edit in any group before making the first change.
     changes = {ev: plan(ev) for ev in order}
     order = recovery_order(path, changes)
     if not remove and any(c.disabled or c.status == "moved" for c in changes.values()):
@@ -137,8 +139,6 @@ def for_home(
                 spec = review_hooks.bind(entry(ev, root, conf, projects), runtime)
                 print(settings.compact({spec.container: {ev: [spec.entry]}}))
         return True
-    # Validate shared state before editing the first event, then check the
-    # same parent and children again before removing them.
     cleanup = None
     if remove and any(
         c.before != c.after or c.removal_applied for c in changes.values()
@@ -161,7 +161,6 @@ def for_home(
                 config.ensure_state_dir(change.state)
                 change.save()
     if remove:
-        # Shared state goes only with an installation this call actually removed.
         if cleanup is not None:
             parent, sessions, thresholds = cleanup
             with fs.SafeDir.open(root, root=config.state, expected=parent) as area:
@@ -203,6 +202,7 @@ def _said(root: Path, path: Path, action: str, conf: dict[str, int]) -> bool:
 
 
 def run(argv: Sequence[str]) -> int:
+    """The thresholds are saved only once the hooks that carry them are in place."""
     cli = argparse.ArgumentParser(prog="harness compact", description=__doc__)
     modes = cli.add_subparsers(dest="action", required=True)
     modes.add_parser("files", help="Show all files this thread edited, by checkout.")

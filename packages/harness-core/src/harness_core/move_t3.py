@@ -327,7 +327,6 @@ def clear(thread: str, move: str) -> None:
 def read_limits(instances: Iterable[str]) -> None:
     """Let T3 read again how much of these accounts is used. It is the order that its own window gives."""
     with _signed_in() as asked:
-        # harness: allow-loop-io three providers at most, over one line
         for one in instances:
             # If one can't be read now, the others can.
             with suppress(Changed, Lost):

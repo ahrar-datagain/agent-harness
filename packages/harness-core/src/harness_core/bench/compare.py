@@ -72,7 +72,8 @@ def _ratio(rows: Sequence[tuple[float, float]]) -> float | None:
 
 
 def _half(what: str, project: str, name: str, rows: Mapping[str, Sequence[tuple[float, float]]]) -> Half:  # fmt: skip
-    """``rows`` has for each thread or piece the sum of what is counted, and of how many."""
+    """``rows`` has for each thread or piece the sum of what is counted, and of how many. With fewer than `FEW` on a side there
+    is no interval: with three it was wrong in 19 of 100 cases."""
     sides = [[*map(_total, (rows[key] for key in rows if halves.with_it(name, key) is side))] for side in (True, False)]  # fmt: skip
     both = [(side, row) for side, some in zip((True, False), sides, strict=True) for row in some]  # fmt: skip
 
@@ -80,7 +81,6 @@ def _half(what: str, project: str, name: str, rows: Mapping[str, Sequence[tuple[
         with_, without = (_ratio([row for side, row in some if side is one]) for one in (True, False))  # fmt: skip
         return None if with_ is None or without is None else with_ - without
 
-    # Fewer than that aren't what an interval holds for: with three on a side it was wrong in 19 of 100 cases.
     between = sure.drawn(both, more) if min(map(len, sides)) >= FEW else None
     chance = sure.swapped(sides[1], sides[0], _ratio)
     verdict = OPEN if chance is None or abs(chance) > sure.CHANCE else MORE if chance > 0 else LESS  # fmt: skip

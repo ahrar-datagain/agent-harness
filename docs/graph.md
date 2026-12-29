@@ -138,8 +138,8 @@ The same graph goes to a page by itself, with the map of the program (`harness w
   takes a minute is asked less often. `work` has the numbers of the parts of the map that goes out with it, and its commit. If something
   lands while the map is asked for, the one before stays, and all of it is asked again with the next look.
 - **Whose work:** that of every repository of the project, also of one without code, such as its documentation. That one is in no map. Outside the
-  map only what somebody has named belongs to a project: in the settings of the repository or of the folder around it (`.harness.toml`), or once
-  with `harness work config --project`. That it lies beside one, or that a ticket of the project was once worked on there, isn't enough.
+  map only what somebody has named belongs to a project: with `project = "KEY"` under `[work]` in the settings of the repository or of the folder
+  around it (`.harness.toml`). That it lies beside one, or that a ticket of the project was once worked on there, isn't enough.
 - **Where to:** Colophon takes each body by itself (`colophon project view put KEY map|ways|work|live`), and the project's page there draws it.
   As long as the program `colophon` on that machine doesn't know that call, all projects stand on one page of the workspace that is signed
   in, `project-map`, and the machine that writes the tickets publishes it. It is private, always, and after each send it is opened once

@@ -30,23 +30,22 @@ class _News(NamedTuple):
 
 
 def _news(look: Look) -> Iterator[_News]:
+    """What was said by a clock that was ahead silences nothing. One that failed and is used all the same isn't here: that is
+    said for as long as it lasts. Of all that passed only the outcome counts, and beside what a person chose it waits."""
     today = line_versions.now().timestamp()
     for key, line in look.lines():
         listed = look.snapshot.listed(*key)
         now, why = line.answer(listed)
         words = [word.at for word in line.words]
-        # What was said by a clock that was ahead silences nothing.
         young = {
             m: (v, max(at for at in (today - WEEK, v.noted, *words) if at <= today))
             for m, v in line.versions.items()
             if m not in line.left
         }
         for m, (v, after) in young.items():
-            # One that failed and is used all the same is said for as long as that lasts.
             if v.failed and v.failed.at > after and m != now:
                 yield _News(key, line, m, v.failed, False)
         passed = {m: v.passed for m, (v, _) in young.items() if not v.failed}
-        # Of all that passed only the outcome counts. Beside what a person chose it waits.
         beside = why == "chosen" and line.choice and line.choice.word == "use"
         names = line.names(listed)
         new = (m for m, fact in passed.items() if fact and m in names)

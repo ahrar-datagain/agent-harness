@@ -31,6 +31,7 @@ class Snapshot:
         Sample a series of ctime transitions on same-size buffered writes. Use the
         smallest observed step to avoid counting preemption as a filesystem tick.
         Unknown or coarse clocks disable reuse. Return the observed step in ns.
+        A clock that stands still ends it after 200 ms. The margin was measured as five ticks of 2 ms.
         """
         dev = scratch.stat().st_dev
         self._margins.pop(dev, None)
@@ -39,7 +40,6 @@ class Snapshot:
             last = os.fstat(fd).st_ctime_ns
             steps: list[int] = []
             start = SYSTEM.monotonic_ns()
-            # Bound a probe on a frozen clock. Missing evidence only disables caching.
             while len(steps) < 8 and SYSTEM.monotonic_ns() - start < 200_000_000:
                 os.pwrite(fd, b"x", 0)
                 now = os.fstat(fd).st_ctime_ns
@@ -48,8 +48,6 @@ class Snapshot:
                 last = now
         if len(steps) < 8 or min(steps) > 10_000_000:
             return None
-        # The measured 2 ms coarse tick needs five ticks of separation. Scale
-        # that margin up on slower volumes and retain a 10 ms floor elsewhere.
         self._margins[dev] = max(10_000_000, 5 * min(steps))
         return min(steps)
 
@@ -104,7 +102,6 @@ class Visit:
         """
         try:
             limit = tree.allowance(row.path for row in expected) if bounded else None
-            # A caller that hands over no folder reaches both functions as it always did.
             actual = (
                 tree.inventory(path, checkout=self.checkout, limit=limit)
                 if at is None

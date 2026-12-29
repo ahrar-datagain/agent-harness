@@ -58,62 +58,62 @@ ANSWER_S: Final = 15
 
 
 class Hears(NamedTuple):
-    # Nobody, if it is the owner.
     whom: Address | None
+    """Nobody, if it is the owner."""
     how: str
-    # For whoever hears it, or for whoever wants to know why it isn't somebody else.
     why: str
-    # Who would have heard it before, and why they don't.
+    """For whoever hears it, or for whoever asks why it isn't somebody else."""
     passed: list[tuple[Address, str]]
-    # So long after the news the owner hears it at the earliest.
+    """Who would have heard it before, and why they don't."""
     after: float = 0
+    """So long after the news the owner hears it at the earliest."""
 
 
 @dataclass
 class _Known:
     """What every question needs, put together once. A person goes by the address that they have now."""
 
-    # Who leads in the place of whom, and since when.
     heirs: dict[Address, tuple[float, Address]] = field(
         default_factory=dict[Address, tuple[float, Address]]
     )
-    # Under which addresses somebody was there before.
+    """Who leads in the place of whom, and since when."""
     olds: dict[Address, list[Address]] = field(
         default_factory=lambda: defaultdict[Address, list[Address]](list)
     )
-    # By somebody's word: since when, who, and who had led it before.
+    """Under which addresses somebody was there before."""
     words: dict[Address, tuple[float, Address, list[Address]]] = field(
         default_factory=dict[Address, tuple[float, Address, list[Address]]]
     )
-    # Whoever gave a thread its work, and whoever leads it.
+    """By somebody's word: since when, who, and who had led it before."""
     began: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    """Whoever gave a thread its work, and whoever leads it."""
     whole: set[Address] = field(default_factory=set[Address])
-    # A report could be the only record of --to before assignments were stored separately.
     reports: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    # A fresh look can disprove the last report that redirected a line or question.
+    """From before assignments were kept by themselves: a report may be the only sign of one."""
     redirected: bool = False
+    """A new look can disprove the last report that led a line or a question elsewhere."""
     leads: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    # A reply from an inherited desk to the writer must not be mistaken for a new parent.
     inherited: set[tuple[Address, Address]] = field(
         default_factory=set[tuple[Address, Address]]
     )
+    """An answer from an inherited desk to the writer makes nobody a new lead."""
     unclear: dict[Address, set[Address]] = field(
         default_factory=lambda: defaultdict(set)
     )
-    # Reuse paths when one lead writes to many threads below it. Keep at most one answer per thread.
     below: tuple[Address, dict[Address, bool]] = field(
         default_factory=lambda: (NOBODY, {})
     )
-    # The hand and its verdict belong to the same piece, even when a reader works for several desks.
+    """Kept while one lead writes to many threads below it, with one answer for each thread."""
     hands: dict[tuple[Address, str, str], str] = field(
         default_factory=dict[tuple[Address, str, str], str]
     )
-    # Direct leads, earlier named leads and successors. Escalation can only reach one of these.
+    """By piece too, because a reader can work for several desks."""
     desks: set[Address] = field(default_factory=set[Address])
-    # When it was heard first that somebody is there. A list from before doesn't have them.
+    """Who leads now, led before or came after. What goes up can reach only one of these."""
     came: dict[Address, float] = field(default_factory=dict[Address, float])
-    # The newest state of a line or a question that somebody has read by name.
+    """When it was first heard that somebody is there. A list from before doesn't say it."""
     read: dict[str, float] = field(default_factory=dict[str, float])
+    """The newest state of a line or a question that somebody has read by name."""
 
 
 def _now(world: World, address: Address) -> Address:
@@ -122,6 +122,11 @@ def _now(world: World, address: Address) -> Address:
 
 
 def _known(world: World) -> _Known:
+    """Who leads whom, by the address that each has now: both sides may have moved, before or after something was said. Whoever
+    leads again is nobody's predecessor any more, and above whoever leads a whole project is only who gave them that. First
+    comes who began what, which still counts after a move and after a lead hands over, then who was named since. Reports come
+    last: a lead may have written to somebody who has just been given to them, and an old machine goes on reporting to the
+    former one. A former lead is never taken from the copy of a line that the new one has got."""
     if world.known is not None:
         return cast(_Known, world.known)
     found = _Known()
@@ -137,28 +142,22 @@ def _known(world: World) -> _Known:
             found.olds[now].append(old)
     for when, old, new in sorted(world.heirs):
         there(new, when)
-        # Both sides may have moved, before or after it was said.
         old, new = _now(world, old), _now(world, new)
         if old != new:
-            # Whoever leads again is nobody's predecessor any more.
             found.heirs.pop(new, None)
             found.heirs[old] = when, new
     whole = {
         _heir(found.heirs, old, None) for old in found.heirs if desk.is_project(old)
     }
-    # Whoever leads a whole project has nobody above them but who gave them that, and not whomever they write to.
     found.leads |= dict.fromkeys(whole, NOBODY)
     for old, lead in world.led.items():
         now = _now(world, old)
-        # After a move it may look as if a person had begun it.
         if found.leads.get(now, NOBODY) == NOBODY:
             found.leads[now] = lead
         there(lead, world.noted.get(old, 0))
-    # Original assignments are still useful after a move and after the lead hands over.
     found.began = {**found.leads}
     found.whole = whole
     world.known = found
-    # Know both sides before considering reports. A lead may have written to a newly assigned writer.
     for when, who, lead, before in sorted(world.words):
         now, lead = _now(world, who), _now(world, lead)
         if now in whole or now == whose(world, lead):
@@ -171,7 +170,6 @@ def _known(world: World) -> _Known:
             olds.append(before)
         found.words[now] = when, lead, olds
         there(lead, when)
-    # Every candidate needs the whole current chain, including assignments above its recipient.
     for writer, (_, lead, _) in found.words.items():
         found.leads[writer] = lead
     found.desks.update(whose(world, lead) for lead in found.leads.values())
@@ -192,7 +190,6 @@ def _known(world: World) -> _Known:
             reports.append((line.when, line.sender, to))
         elif line.route == desk.ONCE and _matches(world, line.sender, to) is None:
             found.unclear[_now(world, line.sender)].add(whose(world, to))
-    # Know about the original report before inspecting the successor's reply, in either arrival order.
     for _, sender, to in reports:
         writer, holder = _now(world, sender), whose(world, to)
         if writer in found.words or to == NOBODY or to[0] == desk.PART:
@@ -204,7 +201,6 @@ def _known(world: World) -> _Known:
             found.inherited.add((holder, writer))
     for when, sender, to in sorted(reports):
         now = _now(world, sender)
-        # An old machine can go on reporting to the former lead after the new assignment.
         if (now not in found.words or when <= found.words[now][0]) and names(
             world, sender, to
         ):
@@ -226,7 +222,6 @@ def _known(world: World) -> _Known:
             assigned(now, to)
         there(to, ask.when)
     for now, (_, lead, olds) in found.words.items():
-        # Never derive a former lead from a copy of the line already delivered to the new one.
         earlier = [found.began.get(now, NOBODY), found.reports.get(now, NOBODY)]
         olds[:] = reversed(dict.fromkeys(reversed([*earlier, *olds])))
         found.leads[now] = lead
@@ -255,10 +250,10 @@ def by_name(world: World, x: Address) -> Address | None:
 
 
 def _place(world: World, address: Address) -> tuple[str, Collection[str]]:
-    """Use the address at the time of the report. A move is the same actor. A desk successor is not."""
+    """Use the address at the time of the report. A move is the same actor. A desk successor is not. A title on one side of a
+    move doesn't overrule a repository that is known on the other."""
     current = _now(world, address)
     title = ""
-    # A title on one side of a move cannot overrule a repository known on the other.
     for who in (address, current, *_known(world).olds.get(current, ())):
         project, saved = world.origins.get(who, ("", ()))
         title = title or world.projects.get(who) or project
@@ -338,10 +333,10 @@ def over(world: World, lead: Address, who: Address) -> bool:
 
 
 def uncertain(world: World, mine: Address, to: Address | None) -> bool:
-    """What an older message cannot establish. A later reply must not reverse a possible relationship."""
+    """What an older message cannot establish. A later reply must not reverse a possible relationship. A single line can't unset
+    a lead who was named."""
     known = _known(world)
     if not to:
-        # Keep the guard against a reply reversing the relationship. A one-off cannot unset a named lead.
         writer = _now(world, mine)
         return writer not in known.words and bool(known.unclear.get(writer))
     return (
@@ -382,7 +377,8 @@ def default_lead(world: World, mine: Address, last: Address | None, began: Addre
 
 
 def brought(world: World, x: Address, lead: Address, when: float, asks: bool = False, *, route: str = "", unit: str = "", tip: str = "") -> Address:  # fmt: skip
-    """Deliver work by assignment, never by a report or refresh time. Only an old message needs inference."""
+    """Deliver work by assignment, never by a report or refresh time. Only an old message needs inference. An older `--to` may
+    be proven only by the next list of its machine, and a routine line from that gap is no newer decision."""
     known, writer = _known(world), _now(world, x)
     word = known.words.get(writer)
     if tip:
@@ -390,8 +386,6 @@ def brought(world: World, x: Address, lead: Address, when: float, asks: bool = F
     if route == desk.ONCE or lead[0] == desk.PART:
         return lead
     if not word:
-        # An older --to may only become provable when the original machine's next list arrives.
-        # A routine line written in the gap is not a newer decision.
         named = known.reports.get(writer)
         if named and route == desk.FOLLOW:
             return named
@@ -439,8 +433,9 @@ def whose(world: World, x: Address, at: float | None = None) -> Address:
 
 
 def _heir(heirs: Mapping[Address, tuple[float, Address]], now: Address, at: float | None) -> Address:  # fmt: skip
+    """Whoever has taken over, for what was said until then. A project had no lead of its own before somebody said it, so there
+    the time doesn't matter."""
     first, seen = now, {now}
-    # A project had no lead of its own before somebody said it.
     while (then := heirs.get(now)) and (at is None or now[0] == desk.PART or at <= then[0]):  # fmt: skip
         if then[1] in seen:
             return first
@@ -487,11 +482,13 @@ def not_known(world: World, x: Address) -> bool:
 
 
 def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str, str]:
-    """How somebody hears of something now, and why. If they don't at all, only the reason why not."""
+    """How somebody hears of something now, and why. If they don't at all, only the reason why not. Whoever settles a thread
+    takes it out, but T3 does that by itself as well, in the middle of the work. A child that has completed can go on with what
+    it began, and one that failed or was cancelled can't. A queue that is held after an error clears once the account is back,
+    so that is no stop by hand."""
     machine = who[0]
     if trouble := world.machines.get(machine, "it was never heard"):
         return UNKNOWN, f"Its machine can't say right now how it is: {trouble}"
-    # A person or an agent who settles a thread takes it out of both. T3 does that by itself as well, in the middle of the work.
     state = world.states.get(who, world.rested.get(who))
     if state is None:
         came = max(_known(world).came.get(who, 0), world.alive.get(who, 0))
@@ -501,8 +498,6 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
         return "", SETTLED
     if state in threads.BY_HAND:
         return "", CANCELLED
-    # A completed child can continue what it began. Its other final states
-    # include failures and cancellations. A person settling it removes it from the list.
     if who in world.done and not (returning and state in ("completed", threads.WAITS)):
         return "", DONE
     if who in world.moving:
@@ -512,7 +507,6 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
     if state in desk.WORKS:
         return STEP, "It works, and reads this between two steps"
     if who in world.queue_held:
-        # A held queue after an error can clear when the account is back. It is no manual stop.
         return LATER, _HELD
     if state == "queued":
         return STEP, "Its turn begins in a moment, and reads this"
@@ -552,11 +546,11 @@ def _unled(world: World, one: Address, me: Address | None = None, waited: float 
 
 
 def called(world: World, one: Address) -> str:
-    """What people call this project, or this part of the harness."""
+    """What people call this project, or this part of the harness. The same on every machine, though a project can have several
+    names in T3."""
     if one[1] in desk.PARTS:
         return f"our {one[1]}"
     names = Counter(world.projects[who] for who, its in world.repos.items() if one[1] in its and world.projects.get(who))  # fmt: skip
-    # The same on every machine, though one project can have several names in T3.
     return max(sorted(names), key=names.__getitem__, default="") or f"the project with the first commit {one[1][:8]}"  # fmt: skip
 
 
@@ -627,14 +621,13 @@ YOU_LEAD: Final = "you lead there"
 
 
 def _up(world: World, who: Address | None, me: Address | None, waited: float) -> Hears:  # fmt: skip
-    """The way up from here to the first one who can hear it."""
+    """The way up from here to the first one who can hear it. Above whoever leads all of it is only the owner."""
     seen, passed = set[Address](), list[tuple[Address, str]]()
     while who != NOBODY:
         if who is None:
             place = me or (passed[-1][0] if passed else None)
             one = belongs(world, world.repos.get(place, ()) if place else ())
             if me and whose(world, one) == me:
-                # Above whoever leads all of it is only the owner.
                 break
             found = _whole(world, one, me, waited)
             there = _unled(world, one, me, waited) or (YOU_LEAD if found.whom else "nobody has said who leads the harness")  # fmt: skip
@@ -653,14 +646,14 @@ def _up(world: World, who: Address | None, me: Address | None, waited: float) ->
 
 def hears(world: World, lead: Address, at: float | None = None, x: Address | None = None, waited: float = 0) -> Hears:  # fmt: skip
     """Who hears of something that belongs to this lead, and how. `x` is the thread that it is about, if there is one: nobody
-    hears news of themselves. `waited` is how long nobody has heard it yet."""
+    hears news of themselves. `waited` is how long nobody has heard it yet. The chain of the assignment comes first. After that
+    a former lead is better than leaving the work with nobody."""
     me = _now(world, x) if x else None
     if lead[0] == desk.PART:
         return _whole(world, lead, me, waited)
     who = whose(world, lead, at) if lead != NOBODY else NOBODY
     found = _up(world, who, me, waited)
     if not found.whom and me and (word := _known(world).words.get(me)) and who == whose(world, word[1]):  # fmt: skip
-        # Try the assignment's own chain first. A former lead is better than leaving the work with nobody.
         seen = {me, who, *(one for one, _ in found.passed)}
         for previous in reversed(word[2]):
             other = whose(world, previous)
@@ -707,14 +700,14 @@ def nobody_yet(world: World, one: Line | Ask) -> bool:
 
 def return_to(world: World, who: Address, waited: float = 0) -> Address:
     """An end belongs to its sender. Only a known lead can receive it in their place.
-    A stale list or an unreadable machine is no evidence that the sender is gone."""
+    A stale list or an unreadable machine is no evidence that the sender is gone. A settled helper may be gone from the list of
+    its project, so each one on the way is asked."""
     who = _now(world, who)
     how, _ = _stands(world, who, returning=True)
     if (not how or how == LATER) and leads(world, who):
         found = of(world, who, waited=waited)
         if found.whom:
             return found.whom
-        # A settled helper may have disappeared from its project's list.
         passed = [who, *(x for x, _ in found.passed)]
         for place in passed:
             if repos := world.repos.get(place):
@@ -759,10 +752,10 @@ def takes_work(world: World, x: Address) -> bool:
 
 def rings(world: World, found: Hears, kind: str, x: Address, age: float, waited: float | None = None) -> bool:  # fmt: skip
     """Whether this machine tells the owner on their phone now. `age` is how old the news is. `waited` is how long it has been
-    tried to wake somebody or to know how they are, if that began later."""
+    tried to wake somebody or to know how they are, if that began later. Only the machine of a lead knows that it can't be
+    woken. All else is said by the machine of the thread."""
     if kind not in RINGS or found.how in (STEP, LATER) or age >= OLD_S:
         return False
-    # Only the machine of a lead knows that it can't be woken. All else is said by the machine of the thread.
     by = found.whom if found.how == WAKE and found.whom else _now(world, x)
     if found.how == OWNER:
         due = age >= found.after
@@ -772,14 +765,14 @@ def rings(world: World, found: Hears, kind: str, x: Address, age: float, waited:
 
 
 def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
-    """Whether this person has read it, also before they moved."""
+    """Whether this person has read it, also before they moved. An older harness notes only that it was read, and that was by
+    whoever it was said to."""
     known, who = _known(world), _now(world, whom)
     if any(
         world.mark(desk.read_by(news, one)).seen >= news.at
         for one in (who, *known.olds.get(who, ()))
     ):
         return True
-    # A harness from before notes only that it was read. That was whoever it was said to.
     name = news.key if isinstance(news, Line) else news.id
     anybody = known.read.get(name, 0) < news.at <= world.mark(name).seen
     return anybody and same(world, news.original or news.lead, whom)
@@ -787,7 +780,10 @@ def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
 
 def fresh(world: World, *, also: Collection[str] = (), since: float | None = None) -> bool:  # fmt: skip
     """Ask T3 again before acting. Include named recipients that may already be at rest, even before their first list.
-    A lookup by title also needs those put to rest since the shared list's usual cutoff."""
+    A lookup by title also needs those put to rest since the shared list's usual cutoff. The queue is read before anything of
+    the old picture is replaced, because a failed read must leave no permission to wake. After a move the first look may find a
+    thread at rest already, also one that has come back. A thread can start in a known checkout before its own row is there.
+    Whoever has taken over still leads."""
     here, now = world.here, time.time()
     look = threads.look(now)
     if look is None or look.trouble or look.machine != here:
@@ -871,13 +867,12 @@ of somebody who leads."""
 def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *, at_step: bool = False) -> list[str]:  # fmt: skip
     """Those of these keys that this process is to tell somebody now. None, if another one is just doing it or it went wrong a
     moment ago. A step has its text ready. Count it as read in the same write, or a busy store between writes would
-    leave a claim for a question nobody heard."""
+    leave a claim for a question nobody heard. Whoever claimed it a moment ago may have read the clock after this one."""
     with desk.writing(state, desk.HOOK_S if at_step else 5) as db:
         ask = "SELECT what FROM desk_told WHERE thread = ?"
         told = {row[0] for row in db.execute(ask, (who,))}
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):
             return []
-        # Whoever has claimed it a moment ago may have read the clock after this one.
         mine = db.execute(
             """INSERT INTO desk_told VALUES(?1, ?2, ?3) ON CONFLICT(thread, what) DO UPDATE SET at = ?3
                WHERE abs(?3 - at) >= ?4""",

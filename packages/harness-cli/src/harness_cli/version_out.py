@@ -94,7 +94,7 @@ def ask(place: Place, words: Sequence[str], limit_s: float, package: bytes = b""
     if not place.reach:
         argv, first = call, b""
     elif place.shell:
-        # Bash takes no more of the pipe than this line.
+        # Bash takes no more of the pipe than this line: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html
         argv, first = [*place.reach, place.shell], f"{shlex.join(call)}; exit 127\n".encode()  # fmt: skip
     else:
         argv, first = [*place.reach, shlex.join(call)], b""
@@ -237,17 +237,17 @@ def _kept(file: Path) -> Row:
 
 
 def _released(root: Path, commit: str, live: str, accept: str) -> None:
-    """Whether anything that is to be published must not be. The private names and the whole history are only here."""
+    """Whether anything that is to be published must not be. The private names and the whole history are only here. Only what is
+    bound to these two commits can be accepted as it is. All else has to be mended. An older checker calls everything that it
+    didn't expect `unavailable`, also a step that took too long."""
     looks = [sys.executable, "-m", "harness_cli", "release", "check", "--source", "--base", live, "--candidate", commit, "--json"]  # fmt: skip
     done = subprocess.run([*looks, *(["--accept", accept] if accept else [])], cwd=root, env=_env(), capture_output=True, text=True, timeout=2 * STEP_S)  # fmt: skip
     said = cast(Row, json.loads(done.stdout or "{}"))
     if said.get("verdict") == "pass":
         return
     if holds := " ".join(said.get("holds", ())):
-        # Only what is bound to these two commits can be taken as it is. All else has to be mended.
         takes = f" For the lead, if it is right as it is: `harness release accept {commit[:12]} {its}`." if (its := said.get("digest")) and not said.get("accepted") else ""  # fmt: skip
         raise Stopped(f"The release check holds it.{takes} It says: {holds}")
-    # An older checker calls everything that it didn't expect `unavailable`, also a step that took too long.
     if (error := said.get("error", "it gives no answer")) in ("late", "unavailable") or not said:  # fmt: skip
         raise Nobody(f"the release check came to no end ({error})")
     raise Stopped(f"The release check says no: {error}. {said.get('diagnostic', '')}".strip())  # fmt: skip
@@ -255,7 +255,7 @@ def _released(root: Path, commit: str, live: str, accept: str) -> None:
 
 def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes:
     """The package, once everything that could be wrong with this commit has been looked at. All of it at once, and what needs a
-    processor on whichever machine has room."""
+    processor on whichever machine has room. What is red stays red, also if somebody else could say nothing."""
     check = version_check.Check(root, commit, at)
     with ThreadPoolExecutor(2) as beside:
         source, made = beside.submit(_released, root, commit, live, accept), beside.submit(_made, check)  # fmt: skip
@@ -264,7 +264,6 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
             print(f"No result ({said.why[0]}), so once more.", flush=True)
             said = check.verdict()
     print(f"{said.word} {commit[:12]}" + "".join(f"\n  {one}" for one in said.why), flush=True)  # fmt: skip
-    # What is red stays red, also if somebody else could say nothing.
     if said.word == version_check.RED:
         raise Stopped(f"{said.word}: {said.why[0]}")
     source.result()
@@ -301,29 +300,29 @@ def _calm() -> dict[str, str]:
 
 
 def _swept(root: Path, commit: str) -> None:
-    """The branches of the versions go, once their pull requests have noticed that `main` has them. Also one that was left behind."""
+    """The branches of the versions go, once their pull requests have noticed that `main` has them. Also one that was left
+    behind. Without its branch, one that is still open would count as given up. That one goes with the next version."""
     env, branch = _calm(), f"{BRANCHES}{commit[:12]}"
     asks = ["gh", "pr", "view", branch, "--json", "state", "--jq", ".state"]
     state = ""
     with suppress(Stopped, Nobody, HarnessError, OSError, subprocess.SubprocessError):  # fmt: skip
         for again in range(10):
             time.sleep(3 if again else 0)
-            # harness: allow-loop-io one question every three seconds until it has noticed
             state = subprocess.run(asks, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout.strip()  # fmt: skip
             if state != "OPEN":
                 break
         rows = [one.split("\t") for one in _does(["git", "ls-remote", "--heads", "origin", f"{BRANCHES}*"], root, env, 60).splitlines()]  # fmt: skip
         here = [one for one in who_has.commits_of(root, [id_ for id_, _ in rows]) if one]  # fmt: skip
         outside = calm_git.look(root, "rev-list", *here, "--not", "refs/remotes/origin/main").decode().split() if here else []  # fmt: skip
-        # Without its branch, one that is still open would count as given up. That one goes with the next version.
         if gone := [f":{name}" for id_, name in rows if id_ in {*here} - {*outside} and not (state == "OPEN" and name.endswith(branch))]:  # fmt: skip
             _does(["git", "push", "-q", "origin", *gone], root, env, 120)
 
 
 def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True) -> int:  # fmt: skip
     """Onto all machines, or onto one that was away while the others got what is live now. If it isn't sent, it is only checked and its
-    package lies here, so that sending it takes no longer than that."""
-    # From here on the files of this program are exchanged.
+    package lies here, so that sending it takes no longer than that. It loads all of itself first, because the files of this
+    program are exchanged on the way. If it is published already and only its package is gone, it is checked against what came
+    before it. What most can't take is wrong itself, not one of the machines."""
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
@@ -337,7 +336,6 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
         if place and (both != commit or not kept.is_file()):
             raise Stopped(f"{place} alone gets only what is live already, and its package is here no more.")  # fmt: skip
         if not kept.is_file():
-            # Published already, and only the package is gone: then it is checked against what came before it.
             files.atomic_write(kept, _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept))  # fmt: skip
         if sends and live != commit and not place:
             trouble = _published(root, live, commit)
@@ -373,7 +371,6 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     for old in sorted((x for x in store.iterdir() if x.is_dir()), key=lambda x: x.stat().st_mtime)[:-KEPT]:  # fmt: skip
         shutil.rmtree(old, ignore_errors=True)
     if len(refused) > len(has):
-        # What most can't take is wrong itself, not one of the machines.
         if has:
             back(config, "", was)
         print(f"Most machines can't take it: {said[refused[0]].bad[0]}")

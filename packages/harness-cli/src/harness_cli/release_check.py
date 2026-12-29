@@ -27,7 +27,7 @@ from harness_core.skills import bundle
 
 from . import private_list
 
-# In the installed wheels, away from every checkout: each package loads from there, and the command answers.
+# In the installed wheels, away from every checkout: each package loads, and the command answers.
 WORKER = """import contextlib,io,json,sys
 from importlib import import_module
 from pathlib import Path
@@ -115,7 +115,8 @@ def execute(
 def build(
     tree: Path, work: Path, *, offline: bool = True
 ) -> tuple[tuple[Path, ...], Path]:
-    """Build from the export and install alongside it, outside all source paths."""
+    """Build from the export and install alongside it, outside all source paths. The packages of others come by the lock. A
+    frozen sync doesn't store the index that the names would need to be resolved again."""
     wheel_dir, environment = work / "wheels", work / "environment"
     env = {
         k: os.environ[k]
@@ -149,8 +150,6 @@ def build(
     members = list((tree / "packages").glob("*/pyproject.toml"))
     if not wheels or len(wheels) != len(members):
         raise HarnessError("release_wheels_missing")
-    # A frozen sync caches locked artifacts without the registry index
-    # needed to resolve package names again. Reuse the lock in an empty env.
     execute(
         [
             *uv,
@@ -201,7 +200,7 @@ def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
             for p in (tree / "packages").glob("*/src/*")
             if (p / "__init__.py").is_file()
         )
-        # -I -S keeps user packages, editable installs and .pth files out.
+        # Keeps the user's packages, editable installs and .pth files out: https://docs.python.org/3/using/cmdline.html#cmdoption-S
         raw = execute(
             [sys.executable, "-ISB", "-c", WORKER, str(lib), *packages],
             home,
@@ -247,8 +246,9 @@ def changes(base: str, candidate: str, identities: tuple[NewIdentity, ...]) -> C
 def new_identities(
     repo: Repository, candidate: str, outgoing: Sequence[str]
 ) -> tuple[NewIdentity, ...]:
-    """Read both sides in one walk. The range check proved the base is an ancestor."""
-    # Raw headers keep the stored bytes. Pretty placeholders trim name whitespace.
+    """Read both sides in one walk. The range check proved the base is an ancestor. The headers come raw, because Git's
+    placeholders trim the blanks around a name. In a merge, an outgoing branch may come before the base, so what is public is
+    only known at the end."""
     raw = repo.run(
         "rev-list",
         "--header",
@@ -283,7 +283,6 @@ def new_identities(
             raise ValueError
     if pending:
         raise ValueError
-    # In a merge, an outgoing branch may precede the base in topological order.
     return tuple(
         NewIdentity(commit, role, digest(pair))
         for pair, (commit, role) in first.items()
@@ -294,7 +293,8 @@ def new_identities(
 def history(
     repo: Repository, base: str, candidate: str, rules: leak.Ruleset
 ) -> tuple[list[str], tuple[NewIdentity, ...]]:
-    """Strict range review without the daily hook's approvals, baseline or disk cache."""
+    """Strict range review without the daily hook's approvals, baseline or disk cache. The review of pairs stands in for the
+    private list only in these fields of a commit. A file can have the same path, and the built-in checks still apply."""
     selection = repo.commit_range(f"{base}..{candidate}")
     identities = new_identities(repo, candidate, selection.commits)
     review = Review(repo, rules, State(strict=True), {}, None)
@@ -310,8 +310,6 @@ def history(
         paths_only=selection.gitlinks,
         evidence=proof,
     )
-    # The pair review replaces private-list matching only for these commit
-    # fields. A blob can have the same path. Built-in checks still apply.
     fields = {
         proof.token("path", f"commit:{role}-{field}")
         for role in ("author", "committer")
@@ -502,6 +500,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
 
     @contextmanager
     def diagnostics(phase: str) -> Generator[None]:
+        """Of a program that failed: uv prints its error before hints, and Python puts the exception last."""
         try:
             yield
         except subprocess.CalledProcessError as exc:
@@ -515,7 +514,6 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
                     "Run uv sync --frozen with network access in a trusted checkout "
                     "of this version, then rerun the release check."
                 )
-            # uv prints its error before hints. Python puts the exception last.
             lines = raw.decode("utf-8", "replace").strip().splitlines()
             if lines:
                 line = next((s for s in lines if s.startswith("error: ")), lines[-1])
@@ -637,7 +635,6 @@ def run(argv: Sequence[str]) -> int:
         if "message" in report:
             print(report["message"])
         findings = report.get("findings", [])
-        # Keep a terminal page readable. The machine report retains every finding.
         preview = 20
         for line in findings[:preview]:
             print("Finding", line)

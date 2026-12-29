@@ -51,6 +51,7 @@ TABLES = frozenset(
         # How a project goes live, and what people do with it every day. Whoever uses one of them checks it.
         "live",
         "ways",
+        "travels",
     }
 )
 _UNREAD = {"land": "", "candidate": "", "handoff": "", "parity": "enforce"}

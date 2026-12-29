@@ -149,16 +149,15 @@ _AFFIX: Final = re.compile(r"[a-zA-Z_.-]*")
 _QUOTED: Final = (
     r"""'(?:[^'\\]|\\.)*+'|"(?:[^"\\]|\\.)*+"|\x60(?:[^\x60\\]|\\.)*+\x60"""
 )
-# A subscript or the first key argument selects a name. Consume its quotes
-# with the lookup so that the next argument is still checked as a value.
 _LOOKUP: Final = r"(?:\[|\b(?:getenv|get)\s*\(|\bindex\s+[\w.$-]+)\s*"
+"""What picks a value by its name. Its quotes go along, so that the next argument is still checked."""
 _LITERAL: Final = re.compile(
     rf"(?P<lookup>{_LOOKUP}(?:{_QUOTED}))|(?P<quoted>{_QUOTED})"
     r"|(?::?[-+=]|\|\||\?\?|\bor\b|\b(?:echo|default)\s++|(?P<call>\bcoalesce\([^(),]*,))"
-    # Let the next match handle a nested lookup or expression after a fallback.
     rf"""[ \t]*+(?!{_OPENER.pattern}|[\w.]*?{_LOOKUP}['"\x60])"""
     r"""(?P<bare>[^\s'"\x60}]+)"""
 )
+"""A lookup or an expression behind a fallback is left to the next match."""
 
 
 def _expression_end(text: str, start: int, limit: int) -> int:
@@ -327,8 +326,8 @@ _PASSWORD_END: Final = re.compile(r"[/\s@]")
 
 
 def _userinfo_end(text: str, start: int) -> int:
-    # Preserve the existing field widths, including any templates.
-    # A missing closing brace must not rescan all following addresses.
+    """As far as the fields may go, templates included. It stops at the next `://`, or a brace that is never closed would have
+    all later addresses read again."""
     boundary = text.find("://", start, start + 256 + 1 + 1024 + 1)
     stop = len(text) if boundary < 0 else boundary
     colon = _separator(text, start, min(stop, start + 257), _USER_END)
@@ -354,7 +353,7 @@ def _token_ok(_text: str, m: re.Match[str]) -> bool:
 
 
 def _api_key_ok(_text: str, m: re.Match[str]) -> bool:
-    # The generic key pattern also matches the longer service prefixes.
+    """The general pattern also matches the longer beginnings that services use."""
     payload = m.group()[3:]
     for marker in ("ant-api03-", "ant-", "proj-"):
         if payload.startswith(marker):
@@ -363,9 +362,8 @@ def _api_key_ok(_text: str, m: re.Match[str]) -> bool:
 
 
 def _aws_ok(_text: str, m: re.Match[str]) -> bool:
-    return _token_ok(_text, m) and not m.group().endswith(
-        "EXAMPLE"
-    )  # AWS's documentation keys end so
+    """The keys in the documentation of AWS end in EXAMPLE."""
+    return _token_ok(_text, m) and not m.group().endswith("EXAMPLE")
 
 
 def _brave_ok(_text: str, m: re.Match[str]) -> bool:
@@ -380,7 +378,7 @@ def _generic_ok(text: str, m: re.Match[str]) -> bool:
     value = m.group("quoted") or m.group("bare")
     after = text[m.end() : m.end() + 1]
     if not m.group("q") and (after in ("(", "[") or _ATTRIBUTE_PATH.fullmatch(value)):
-        return False  # a call, an index or an attribute path
+        return False
     return _generic_value(value)
 
 
@@ -439,7 +437,9 @@ def _basic_pair(value: str, header: bool) -> tuple[str, str] | None:
 
 
 def _find_auth(text: str) -> Iterator[Span]:
-    # Only advance past the scheme. An invalid value may itself start a new credential.
+    """Goes on right behind the scheme, because what is no value may itself begin a new one. A word after a bare scheme can be
+    ordinary text. For `Basic` the sign behind it is looked at too, because the match ends before the padding, and it has to
+    stand for `user:password`, unlike other text in base64."""
     for m in _AUTH_SCHEME.finditer(text):
         start = m.start()
         if start and _word_char(text[start - 1]):
@@ -449,8 +449,6 @@ def _find_auth(text: str) -> Iterator[Span]:
         if token is None:
             continue
         value = token.group()
-        # A word after a bare scheme can be ordinary prose. Basic stops
-        # before the padding, so check the following character too.
         header = m.group("header")
         if (
             not header
@@ -460,7 +458,6 @@ def _find_auth(text: str) -> Iterator[Span]:
         ):
             continue
         if basic:
-            # Basic encodes user:password, unlike ordinary base64 text.
             if _basic_pair(value, bool(header)) is None:
                 continue
         elif _placeholder(value) or _entropy(value) < 3.0:
@@ -493,7 +490,8 @@ def _find_prefixed(text: str) -> Iterator[Span]:
     ``_sess``, ``_verify``, ``_mcp``, ``_mcr``). Anchored on the literal kind; the prefix is
     read backwards. The tail must look random (mixed case with a digit, or 24 or more hex
     digits, which have a smaller alphabet and need a separate check), so a snake_case identifier is not a key.
-    Vendor rules with a known prefix come first and win at the same place."""
+    Vendor rules with a known prefix come first and win at the same place. A random tail can repeat signs too, so a long mixed
+    one counts, unless it is one shorter piece again and again. `unit_test_HttpClient2Retry` is a name and no key."""
     for m in _PREFIXED.finditer(text):
         i = m.start()
         prefix = _PREFIX_REVERSED.match(text[max(0, i - 8) : i][::-1])
@@ -509,9 +507,6 @@ def _find_prefixed(text: str) -> Iterator[Span]:
             yield (start, m.end(), "token.prefixed")
             continue
         if _entropy(tail) < 3.5:
-            # A random draw can repeat characters. Keep accepting longer
-            # mixed alphanumerics unless the entire tail repeats a shorter
-            # motif, which matches inside two copies with the ends removed.
             if not _LONG_ALNUM.fullmatch(tail) or tail in (tail + tail)[1:-1]:
                 continue
         mixed_case = (
@@ -520,7 +515,7 @@ def _find_prefixed(text: str) -> Iterator[Span]:
             and any(c.isupper() for c in tail)
         )
         if _CAMEL_WORDS.fullmatch(tail):
-            continue  # unit_test_HttpClient2Retry: an identifier, not a key
+            continue
         if mixed_case:
             yield (start, m.end(), "token.prefixed")
 
@@ -595,7 +590,7 @@ def _find_ipv4(text: str) -> Iterator[Span]:
         ):
             continue
         if _VERSION_BEFORE.search(text[max(0, start - 24) : start]):
-            continue  # "v10.1.2.3", "version 10.1.2.3": a version, never an address
+            continue
         octets = (int(text[start:i]), int(m.group(1)), int(m.group(2)), int(m.group(3)))
         cls = _ipv4_class(octets)
         if cls in (None, "green") or _network_literal(
@@ -620,9 +615,10 @@ _IPV6_CHARS: Final = frozenset("0123456789abcdefABCDEF:.")
 _IPV6_ZONE: Final = re.compile(r"%[0-9A-Za-z._~-]{1,32}")
 _IPV6_MAX: Final = 45
 _IPV6_CAUGHT: Final = (
-    ipaddress.IPv6Network("fc00::/7"),  # unique local, the tailnet range among them
-    ipaddress.IPv6Network("fe80::/10"),  # link-local
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
 )
+"""Unique local, with the range of the tailnet in it, and link-local."""
 _IPV4_PRIVATE_NETS: Final = tuple(
     ipaddress.IPv4Network(n)
     for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
@@ -642,7 +638,8 @@ def _find_ipv6(text: str) -> Iterator[Span]:
     """Private IPv6: unique local (fc00::/7) and link-local (fe80::/10) addresses, zone ids
     included, and IPv4-mapped forms of private IPv4. Anchored on a first group ``fc..``-``fe..``
     or on ``:ffff:``; the whole address around the anchor is read and parsed, compressed or
-    expanded. Documentation (2001:db8::/32) and loopback addresses never match."""
+    expanded. Documentation (2001:db8::/32) and loopback addresses never match. A label before the address can end in hex
+    letters, so what stands there is taken along only if it is a real group."""
     if ":" not in text:
         return
     covered = -1
@@ -656,8 +653,6 @@ def _find_ipv6(text: str) -> Iterator[Span]:
             and text[start - 1] in _IPV6_CHARS
         ):
             start -= 1
-        # A label can end in hex letters. Preserve an actual preceding
-        # address group, including documentation prefixes and mapped forms.
         if (
             not m[0].startswith(":")
             and start < m.start()
@@ -699,11 +694,9 @@ def _find_tailnet_host(text: str) -> Iterator[Span]:
             yield (i - r.end(), m.end(), "addr.tailnet_host")
 
 
-# --- home and runtime paths ------------------------------------------------------------
-# The roots are written with a one-character class so this file never holds them.
-
 _NAME: Final = r"(?P<name>[^/\s\"'`<>$:;,|(){}\[\]\\*?]{1,255})"
 _HOME_LINUX: Final = re.compile(r"/hom[e]/" + _NAME)
+"""The class with one sign, here and in the next one, keeps this file from being a finding itself."""
 _HOME_MAC: Final = re.compile(r"/(?i:User[s])/" + _NAME)
 _WINDOWS_HOME: Final = re.compile(r"Users\\{1,2}(?P<name>[^\\/\s\"'<>$%:;,|*?]{1,255})")
 _DRIVE_BEFORE: Final = re.compile(r"\\{1,2}:[A-Za-z](?![A-Za-z0-9_])")
@@ -741,11 +734,12 @@ def _path_start_ok(text: str, start: int) -> bool:
 
 def _home_checker(allowed: frozenset[str]) -> Callable[[str, re.Match[str]], bool]:
     def ok(text: str, m: re.Match[str]) -> bool:
+        """A number behind `/users/` is an address of a website."""
         if not _path_start_ok(text, m.start()):
             return False
         name = m.group("name").casefold()
         if name.isdecimal() and m.group().startswith("/" + "users/"):
-            return False  # Numeric web route.
+            return False
         if name in _HOME_ALLOWED or name in allowed:
             return False
         return not (name[0] == "%" or set(name) <= {"."})
@@ -781,7 +775,7 @@ _RESERVED_TLDS: Final = frozenset(("example", "invalid", "test", "localhost"))
 _IMAGE_TLDS: Final = frozenset(
     ("png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "avif", "bmp")
 )
-# One in two parts: a version that doesn't let it through yet would stop the push of the one that does.
+# In two parts: a version that doesn't allow it yet would stop the push of the one that does.
 NOREPLY_ROLE_ADDRESSES: Final = frozenset(
     ("noreply@anthropic.com", "noreply@" + "openai.com", "noreply@github.com")
 )
@@ -792,6 +786,7 @@ _NOREPLY_DOMAIN: Final = "users.noreply.github.com"
 
 
 def _email_allowed(local: str, domain: str, after: str) -> bool:
+    """`git@host:org/repo` is a remote over ssh."""
     d = domain.lower()
     if f"{local.lower()}@{d}" in NOREPLY_ROLE_ADDRESSES:
         return True
@@ -804,10 +799,12 @@ def _email_allowed(local: str, domain: str, after: str) -> bool:
     tld = d.rsplit(".", 1)[-1]
     if tld in _RESERVED_TLDS or tld in _IMAGE_TLDS:
         return True
-    return local == "git" and after == ":"  # an ssh remote, git@host:org/repo
+    return local == "git" and after == ":"
 
 
 def _find_email(text: str) -> Iterator[Span]:
+    """The variable and the host of a connection can look like an address. Only a whole reference in that place is let
+    through."""
     previous = 0
     reference_at = -1
     for at in _AT.finditer(text):
@@ -816,8 +813,6 @@ def _find_email(text: str) -> Iterator[Span]:
         dm = _DOMAIN.match(text, i + 1)
         if not lm or not dm:
             continue
-        # A connection's variable and its host can resemble an address.
-        # Only exempt a complete reference inside the userinfo field.
         sep = text.rfind("://", max(previous, i - MAX_BUILTIN_WIDTH), i)
         previous = i
         if sep >= 0:
@@ -840,9 +835,6 @@ _T3_LINK: Final = re.compile(r"t3-[a-z]{1,16}://v\d{1,4}/(?=[^\s<>\"'`])")
 _T3_TASK: Final = re.compile(r"(?:thread|node):delegated-task:")
 _T3_LAUNCH: Final = re.compile(r"mcp:launch:[0-9a-f]{8}")
 
-# The product profile admits ordinary configuration and code. Run these
-# exceptions only on a candidate of the indicated class. All other rules,
-# including the private list and vendor key formats, still see the text.
 _DEFAULT_PASSWORDS: Final = frozenset(("pw", "admin", "root", "postgres", "guest"))
 _DSN_HOST: Final = re.compile(
     r"\[([^\]\s]{1,63})\]|([A-Za-z0-9._-]{1,254})(?![A-Za-z0-9._-])"
@@ -895,7 +887,7 @@ def _password_label(value: str) -> bool:
 
 
 def _dsn_field(value: str) -> str:
-    # A variable starting with two hex digits is not percent-encoded.
+    """A variable that begins with two hex digits is not encoded."""
     return value if _REFERENCE.fullmatch(value) else unquote(value)
 
 
@@ -919,8 +911,8 @@ def _example_password(
 def _example_pair(
     user: str, password: str, *, local: bool = False, strict: bool = False
 ) -> bool:
-    # A service key may occupy either field, even with a dummy password
-    # or a local host. Basic hides these formats from the outer scan.
+    """A key of a service can stand in either field, also beside a made-up password or a local host. `Basic` hides it from the
+    scan."""
     for field in (user, password):
         if any(any(rule.find(field)) for rule in _KEY_RULES):
             return False
@@ -939,7 +931,9 @@ def _example_pair(
 def is_example(
     text: str, start: int, end: int, cls: str, logins: frozenset[str] | None
 ) -> bool:
-    """Decide exceptions after extracting the candidate. Only product has logins."""
+    """Decide exceptions after extracting the candidate. Only product has logins. Every other rule still sees the text, also the
+    private list and the keys of services. If one half of `Basic` is empty, the other alone may be such a key. A `_12` at the
+    end can't be told from a version with two digits, so one short number may stand in a label."""
     if cls == "token.dsn":
         user, _, password = _split_pair(text[start : end - 1].split("://", 1)[1])
         return _example_pair(
@@ -951,7 +945,6 @@ def is_example(
     auth = _AUTH_SCHEME.match(text, start, end) if cls == "token.generic" else None
     if auth is not None and auth["scheme"].lower() == "basic":
         pair = _basic_pair(text[auth.end() : end], bool(auth["header"]))
-        # An empty field may mean the other alone is a service key.
         if not pair or not all(pair):
             return False
         if logins is None and not _reference(pair[1]):
@@ -990,8 +983,6 @@ def is_example(
         return True
     if not (value.islower() or value.isupper() or value.istitle()):
         return False
-    # A trailing _12 is indistinguishable from a two-digit version.
-    # Admit one short version suffix or numeric word in a label.
     words, versions = _VERSION.subn("a", value)
     return versions <= 1 and _WORDS.fullmatch(words) is not None
 
@@ -1019,14 +1010,13 @@ def _rule(
 
 
 def _when_present(pattern: str, rule: ValueRule, flags: int = 0) -> ValueRule:
-    """Skip a segment only if a required part of every match is absent."""
+    """Skip a segment only if a required part of every match is absent. Plain ASCII is searched in small letters, which is fast.
+    Other text goes by the flags of the rule, and the full match always sees the original, because small letters can shift the
+    places."""
     candidate = re.compile(pattern, re.IGNORECASE | flags)
     ascii_candidate = re.compile(pattern)
 
     def find(text: str) -> Iterator[Span]:
-        # A plain ASCII prefix scan can use the regex engine's fast search.
-        # For Unicode use exactly the rule's case flags. Never translate
-        # offsets between strings. Full matching always sees the original.
         found = (
             ascii_candidate.search(text.lower())
             if text.isascii()
@@ -1038,11 +1028,10 @@ def _when_present(pattern: str, rule: ValueRule, flags: int = 0) -> ValueRule:
     return ValueRule(rule.classes, find, (*rule.regexes, candidate), rule.helpers)
 
 
-# Every key name in _GENERIC ends in one of these before its separator.
-# The separator matters for large JSON with names such as token_count.
 _ASSIGNMENT = (
     r"""(?:key(?:[_-]?id)?|token|secret|passw(?:ord|d)|pwd)["']?[ \t]{0,8}[:=]"""
 )
+"""Each name in `_GENERIC` ends so. The sign behind it counts: large JSON has names like `token_count`."""
 _SCHEME_WORD = r"b(?:asic|earer)[ \t]"
 
 

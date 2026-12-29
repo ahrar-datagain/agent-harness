@@ -75,15 +75,15 @@ class Match:
 
     hit: Hit
     source: str = field(repr=False)
-    # The file, and the place in there. That is another one only for what lies in an archive.
     file: str = field(repr=False)
+    """The file itself. Only for what lies in an archive is `path` another one."""
     path: str = field(repr=False)
     value: str = field(repr=False)
     commit: str = ""
-    # That commit is a merge that has kept what one of its sides had taken out.
     brought_back: bool = False
-    # The same commit found it in another file, where somebody can have approved it.
+    """That commit is a merge that has kept what one of its sides had taken out."""
     moved: bool = False
+    """The same commit found it in another file, where somebody can have approved it."""
 
 
 class Evidence:

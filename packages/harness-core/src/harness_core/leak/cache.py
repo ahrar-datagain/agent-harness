@@ -66,13 +66,12 @@ class ScanCache:
     @classmethod
     def open(cls, path: Path) -> Self:
         """Open (creating 0600 if absent) the cache at ``path``. A missing parent, a symlink or a corrupt file is
-        ``leak_cache_unavailable``: the caller may scan without the cache, loudly. The cache never invents a pass."""
+        ``leak_cache_unavailable``: the caller may scan without the cache, loudly. The cache never invents a pass. SQLite opens
+        by name. So the checked file stays open until then, and both are compared before the first question."""
         conn = None
         try:
             path = path.absolute()
             parent = _private_parent(path)
-            # SQLite opens by name. Keep the validated descriptor until
-            # after connect and check both identities before executing SQL.
             fd = files.open_private_append(path)
             try:
                 conn = sqlite3.connect(

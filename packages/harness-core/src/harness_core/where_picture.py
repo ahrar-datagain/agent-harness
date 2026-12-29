@@ -3,7 +3,7 @@ of them somebody works on now. Only the data. Somebody else draws it.
 
 The parts are found and named once, and from then on each new commit goes on from what is kept here (`where_parts`), so that whoever
 knows the picture by heart finds everything where it was. A small model gives a name and one sentence. It gets the names of files and
-the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until the next commit."""
+the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until an answer arrives."""
 
 import hashlib
 import os
@@ -71,7 +71,6 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
     links: where_parts.Links = {}
     named: list[tuple[str, dict[str, list[str]], dict[str, list[str]]]] = []
     for prefix, one in maps:
-        # harness: allow-loop-io the few repositories of one project
         for path, lines, said in one.db.execute("SELECT path, lines, says FROM files"):
             if not where.COPIED.search(path):
                 size[prefix + path], says[prefix + path] = lines, said
@@ -195,7 +194,6 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
     moved: dict[str, str] = {}
     for prefix, (repo, now) in repos.items():
         if (before := kept["commits"].get(prefix)) and before != now:
-            # harness: allow-loop-io the few repositories of one project
             moved |= _moved(repo, before, now, prefix)
 
     def renamed(some: Sequence[str]) -> list[str]:
@@ -213,6 +211,7 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
 
 
 def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: float, *, busy: bool = False) -> Row:  # fmt: skip
+    """A number is never given twice, also if its part is gone (`next`)."""
     size, says, links = _graph(maps)
     if not size:
         raise where.NoAnswer("where_no_code", others="")
@@ -260,7 +259,6 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
     uses = sorted(between.items(), key=lambda row: (-row[1], row[0]))
     return {
         **{"form": FORM, "rule": RULE, "project": project, "made": int(made), "commits": {prefix: commit for prefix, (_, commit) in repos.items()}},
-        # A number is never given twice, also if its part is gone.
         "next": max([kept.get("next", 0), *(n + 1 for n in found)]),
         **{"files": len(size), "lines": sum(size.values()), "alone": len(size) - len(of)},
         **{"parts": parts, "named": named},
@@ -280,6 +278,25 @@ def picture(
         with where.of_the_line(
             root, wait_s, idle, pinned=here.ordered(prefixes)
         ) as maps:
+            if (
+                where_shared.unfinished(before)
+                and here.matches(before)
+                and before["form"] == FORM
+                and before["rule"] == RULE
+            ):
+                if busy:
+                    return before
+                says = {
+                    prefix + path: said
+                    for prefix, one in zip(prefixes.values(), maps, strict=True)
+                    # harness: allow-loop-io a single batch for each code repository
+                    for path, said in one.db.execute("SELECT path, says FROM files")
+                }
+                return {
+                    **before,
+                    "named": _ask(before["project"], before["parts"], says),
+                    "made": int(time.time()),
+                }
             return _make(
                 before.get("project", _project(around)),
                 before,
@@ -356,7 +373,6 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
     of = {file: part["id"] for part in kept["parts"] for file in part["files"]}
     week: dict[int, Row] = {}
     for prefix, (repo, commit) in repos.items():
-        # harness: allow-loop-io the few repositories of one project
         for part, row in _week(repo, commit, prefix, of).items():
             if was := week.get(part):
                 row = {"commits": was["commits"] + row["commits"], "lines": was["lines"] + row["lines"], "last": max(was["last"], row["last"]), "says": (was["says"] + row["says"])[:3]}  # fmt: skip
@@ -374,6 +390,7 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
         for part in kept["parts"]
     ]
     return {
+        **({"busy": True} if kept.get("busy") else {}),
         **{
             key: kept[key]
             for key in (
@@ -395,7 +412,8 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
 
 
 def working(root: Path, wait_s: float = WAIT_S) -> list[Row]:
-    """Who is at work here now, and in which parts, the one with most files first. It's the list of `harness radar threads`."""
+    """Who is at work here now, and in which parts, the one with most files first. It's the list of `harness radar threads`. A
+    repository goes by its name in that list, and here by its folder."""
     kept, repos = _picture(root, wait_s)
     of = {file: part["id"] for part in kept["parts"] for file in part["files"]}
     now = time.time()
@@ -403,7 +421,6 @@ def working(root: Path, wait_s: float = WAIT_S) -> list[Row]:
     for row in neighbours_list.listing(paths.resolve().state, root, now)["threads"]:
         if row["state"] not in AT_WORK and now - row["last"] > STILL_S:
             continue
-        # A repository goes by its name in that list, and here by its folder.
         all_ = [(prefix if row["changes"].keys() - {""} and len(repos) > 1 else "", path) for name, some in row["changes"].items() for prefix, (repo, _) in repos.items() if len(repos) == 1 or repo.name == name for path in some]  # fmt: skip
         at = Counter(of[prefix + path] for prefix, path in all_ if prefix + path in of)
         found.append(

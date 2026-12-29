@@ -39,9 +39,8 @@ _INDEXES: Final = {
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
     _CHILDREN + "_thread_idx": ("thread_id", "started_at", "subagent_id"),
 }
-# A helper that the provider itself runs inside a turn makes nobody a lead: it reads the file of its provider and nothing else. So T3
-# calls its thread.
 _INSIDE: Final = "thread:subagent:"
+"""A helper that the provider runs inside a turn makes nobody a lead. T3 calls its thread like this."""
 _ITS, _SINCE = "json_extract(its.value, '$[0]')", "json_extract(its.value, '$[1]')"
 _LEADS: Final = f"""
     SELECT {_ITS} FROM json_each(?) its

@@ -98,7 +98,7 @@ def is_config_error(code: str) -> bool:
 
 
 def policy(ws: Path) -> Row:
-    # It says what counts as merged and what may be deleted. So whoever only shows that is refused too, and reports it.
+    """It says what counts as merged and what may be deleted. So whoever only shows that is refused too, and reports it."""
     workspace_policy.settled(ws)
     return validate_parity(workspace_policy.load_section(ws, "parity"))
 
@@ -107,10 +107,10 @@ class UnsafeCheckout(HarnessError):
     """Report the original path without resolving or following the offending component."""
 
     def __init__(self, path: Path, reason: str = "registration mismatch") -> None:
+        """`repo` is only the name, because the path can lead far away from the repository that it is about."""
         super().__init__("parity_unsafe_checkout", paths=[path])
         self.path = path
         self.reason = reason
-        # The path can lead far away from the repository that it is about.
         self.repo = path.name
 
     def issue(self) -> Row:
@@ -130,8 +130,8 @@ def checked_path(
     """Check each original component *before* folding '..' or consulting Git.
 
     What leads to `below` was checked a moment ago, and is not asked again for each of many paths in it.
+    It goes by plain text: there can be thousands of paths, and a Path for each component costs ten times as much.
     """
-    # Plain text. There can be thousands of paths, and a Path for each component costs ten times as much.
     written, start = str(path if path.is_absolute() else path.absolute()), "/"
     if below is not None and written.startswith(f"{below}/"):
         start = str(below)
@@ -219,6 +219,7 @@ def ref_log(repo: Path, ref: str) -> Path:
 
 
 def moves_in(log: Path) -> list[tuple[str, str, int, str]]:
+    """The name of whoever did it can have spaces, so the time and its zone are taken from the end."""
     try:
         text = log.read_bytes()
     except FileNotFoundError, NotADirectoryError:
@@ -226,28 +227,26 @@ def moves_in(log: Path) -> list[tuple[str, str, int, str]]:
     moves: list[tuple[str, str, int, str]] = []
     for line in text.splitlines():
         row, _, why = line.decode(errors="replace").partition("\t")
-        # The name of whoever did it can have spaces. The time and its zone are the last.
         before, after, *_, when, _zone = row.split()
         moves.append((before, after, int(when), why))
     return moves
 
 
-# What Git writes into its log about a move that makes the commit it moves to. What the move was stands before the first
-# colon with a blank, and after it the title of a commit, which can say anything. `cherry-pick: fast-forward` is one move
-# that makes none and also one that takes over a commit with just this title. It counts as the first.
 _MADE = re.compile(
     r"(commit( \([\w-]+\))?|revert|am): |cherry-pick: (?!fast-forward$)"
     r"|(merge|pull)\b.*: (Merge made by [^:]*\.|In-index merge)$"
 )
-# The step of a rebase. A `pull` names before it what it was given, and a folder or a branch can be called like a step.
+"""`cherry-pick: fast-forward` makes none, or takes over a commit of that title. It counts as none."""
 _STEP = re.compile(
     r"(?:rebase\b(?:(?!: ).)*|pull\b(?!.*: Fast-forward$).*?)"
     r" \((pick|reword|edit|squash|fixup|continue|merge)\): "
 )
+"""A step of a rebase. A `pull` names before it what it was given, and that can be called like a step."""
 
 
 def makes(why: str) -> bool:
-    """Whether Git's log says of a move that it made the very commit that it moves to."""
+    """Whether Git's log says of a move that it made the very commit that it moves to. What the move was stands before the first
+    colon with a blank, and after it the title of a commit, which can say anything."""
     return bool(_MADE.match(why) or _STEP.match(why))
 
 
@@ -408,9 +407,9 @@ def usable(workspace: Path) -> tuple[Path, dict[Path, Broken]]:
 
 
 def said_of(repo: Path, exc: Broken) -> str:
-    """What is wrong with a repository that Git cannot read, and the way on."""
+    """What is wrong with a repository that Git cannot read, and the way on. It names `git fsck`, because `git status` says
+    nothing of an older commit that is missing. After a timeout nothing need be wrong."""
     if isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout":
-        # Nothing need be wrong with it.
         return (
             "Git did not answer in time. The machine can be busy, or another Git command"
             " at work there. Then ask again"
@@ -423,7 +422,6 @@ def said_of(repo: Path, exc: Broken) -> str:
         why = f"its .git leads to {to}, which is not there"
     else:
         why = f"Git cannot read it ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})"
-    # `git status` says nothing of an older commit that is missing.
     look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
     return f"{why}. `{look}` shows it. Repair it, or take the folder away from here"
 
@@ -437,11 +435,11 @@ def _issue(repo: Path, exc: Broken) -> Row:
 
 
 def unreadable(repo: Path) -> str:
-    """What is so where Git cannot answer from the store of this repository, and the way on."""
+    """What is so where Git cannot answer from the store of this repository, and the way on. Without the branch that is checked
+    out Git doesn't know where it is, so that comes first."""
     broken: dict[str, Way] = {}
     with suppress(HarnessError, OSError):
         ref_inventory(repo, broken=broken)
-        # Without the branch that is checked out Git does not know where it is.
         if way := broken.get(stands_on(repo)):
             return f"{way}."
     look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
@@ -477,7 +475,7 @@ def submodules(
         about, _, path = entry.partition(b"\t")
         if not about.startswith(b"160000 "):
             continue
-        # A tree says mode, type and ID, and the index mode, ID and stage.
+        # Here mode, ID and stage follow each other, and in a tree the type is second: https://git-scm.com/docs/git-ls-files#OUTPUT
         _, second, third = about.decode("ascii").split()
         at = third if commit else second if third == "0" else ""
         named[os.fsdecode(path)] = oid(at) if at else ""
@@ -492,19 +490,19 @@ def members(
     What the index of the workspace names as a submodule is a part of it, however its
     `.git` looks. `radar.discover_repos` has it too, and answers another question: which
     repository a path belongs to.
+    A submodule that was taken out of the index can still have a checkout. So what is left out by its name goes before
+    `repo_owner` reads its `.git` or asks about its store. A worktree beside its main checkout, or in it, is no other
+    repository: the main one lists it.
     """
     ws = workspace.resolve()
     if exclude and exclude(ws):
         return []
     found = radar.discover_repos(ws)
     if exclude:
-        # A gitlink removed from the index may still have a checkout. Apply the caller's
-        # name policy before repo_owner reads its gitfile or asks about its store.
         found = [repo for repo in found if repo == ws or not exclude(repo)]
     if ws in found and len(found) > 1:
         parts = submodules(ws, [repo.name for repo in found if repo != ws])
         found = [repo for repo in found if repo == ws or repo.name not in parts]
-    # A worktree beside its main checkout, or in it, is no other repository. The main one lists it.
     mains = {repo: radar.repo_owner(repo) for repo in found}
     return [repo for repo in found if mains[repo] == repo or mains[repo] not in mains]
 
@@ -525,8 +523,7 @@ def git_environment(repo: Path) -> dict[str, str]:
         )
     ):
         raise HarnessError("parity_ambiguous_environment")
-    # Only git-config honors this file selector. Leaving it in place can
-    # hide settings that git status and git merge-tree will still use.
+    # Only `git config` heeds it, so it can hide what other Git commands go by: https://git-scm.com/docs/git-config#ENVIRONMENT
     env.pop("GIT_CONFIG", None)
     ceiling = str(repo.absolute().parent)
     own = {"GIT_CEILING_DIRECTORIES": ceiling, "GIT_ALLOW_PROTOCOL": ""}
@@ -639,7 +636,8 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
 
 
 def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
-    """Pipe the patch stream directly between Git processes, retaining only IDs."""
+    """Pipe the patch stream directly between Git processes, retaining only IDs. Every space counts: within quotes one more is
+    another change."""
     env = offline() | {"GIT_ALLOW_PROTOCOL": ""}
     deadline = time.monotonic() + 120
     with TemporaryFile() as revisions:
@@ -667,7 +665,6 @@ def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
         assert diff.stdout is not None
         try:
             digest = subprocess.Popen(
-                # With every space as it is: within quotes one more is another change.
                 ["git", "patch-id", "--verbatim"],
                 cwd=repo,
                 env=env,
@@ -697,13 +694,15 @@ def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
 
 
 def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
-    """Compare each linear topic against the line *after its own fork*, in bulk."""
+    """Compare each linear topic against the line *after its own fork*, in bulk. The fork goes through shared prefixes once, and
+    that a merge equals something is never inferred. Nothing from before the forks may count, because a patch can have been
+    taken back since. Each commit on the line has a bit for every fork that can reach it: such a patch is older than the fork
+    and can't prove that its topic reached the line."""
     if not tips:
         return set()
     graph = outside(repo, sorted(tips), [base])
     boundary = {parent for parents in graph.values() for parent in parents}
     boundary -= graph.keys()
-    # Propagate the fork through shared prefixes once. Never infer merge equivalence.
     forks = {c: c for c in boundary}
     for c, parents in reversed(graph.items()):
         if len(parents) == 1 and parents[0] in forks:
@@ -712,10 +711,7 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     if not starts:
         return set()
     common = oid(read(repo, "merge-base", "--octopus", base, *starts).decode().strip())
-    # Nothing from before the forks may be in here. A patch can have been taken back since.
     upstream = outside(repo, [base], [common])
-    # A bit for every fork that can reach this upstream commit. Such patches
-    # predate that fork and cannot prove that its topic reached the line.
     bits = {c: 1 << i for i, c in enumerate(starts)}
     excluded = defaultdict[str, int](int, bits)
     for c, parents in upstream.items():
@@ -765,8 +761,8 @@ def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
 
 
 def stood(repo: Path, ref: str) -> str:
-    """The last commit of a name by Git's log. Empty where that does not say it."""
-    # What has hurt the file of the name can have hurt the log too.
+    """The last commit of a name by Git's log. Empty where that does not say it. What has hurt the file of the name can have
+    hurt the log too."""
     with suppress(OSError, ValueError):
         moves = [new for _, new, *_ in ref_moves(repo, ref) if new.strip("0")]
         return moves[-1] if moves else ""
@@ -881,11 +877,11 @@ def resolve_line(
 
 
 def deletion_base(ws: Path, repo: Path) -> tuple[str | None, str]:
-    """Return the comparison tree and any configured line missing locally."""
+    """Return the comparison tree and any configured line missing locally. If `.git` is still a file once linked checkouts are
+    resolved, there is no main checkout for the fork, and the caller can still check HEAD. Without a line only a linked checkout
+    has another HEAD to compare with, the one of the main checkout."""
     root = radar.canonical_workspace(repo)
     if (root / ".git").is_file():
-        # A Git file still present after resolving linked checkouts gives us
-        # no main checkout for the fork. The caller can still check HEAD.
         return None, ""
     broken: dict[str, Way] = {}
     refs, upstreams = ref_inventory(root, broken=broken, decides=True)
@@ -897,7 +893,6 @@ def deletion_base(ws: Path, repo: Path) -> tuple[str | None, str]:
         raise Damaged(broken[line])
     target = refs.get(line or "")
     if not target:
-        # Without a line, only a linked checkout has a separate integration HEAD.
         if override or root == repo:
             return "HEAD", override
         target = checkout.get("HEAD")
@@ -1731,13 +1726,12 @@ def display_snapshot(snapshot: Row) -> Row:
 def cleanup_contents(
     root: Path, regenerable_dirs: Sequence[str]
 ) -> tuple[list[str], list[str]]:
-    """Git removes ignored files too. Only allow actual ignored build directories."""
+    """Git removes ignored files too. Only allow actual ignored build directories. Only a slash at its end proves that Git means
+    the folder itself: an ignored file may lie in a tracked folder with the name of a build folder."""
     generated: set[str] = set()
     protected: list[str] = []
     allowed = set(regenerable_dirs)
     for path, code in dirty_entries(root, ignored=True):
-        # Only a trailing slash proves Git matched the directory itself.
-        # An ignored file may live inside a tracked directory with a build name.
         if code == "!!" and path.endswith("/") and Path(path).name in allowed:
             directory = path.removesuffix("/")
             target = checked_path(root / directory)

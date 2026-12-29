@@ -29,7 +29,7 @@ _PY_MANIFESTS = (
 
 
 def _local_domain(step: str) -> str:
-    # Expire passes that could have inherited disabled assertions from the caller.
+    """Older passes of pytest don't count: they could have taken over from their caller that assertions were off."""
     return PYTEST_LOCAL_DOMAIN if step == PYTEST else verify_inputs.DOMAIN
 
 
@@ -51,11 +51,11 @@ def _pytest_declared(repo: Path) -> bool:
 
 
 def _node_declared(repo: Path) -> bool:
+    """Only this one command counts. No shell and no script is run just because `package.json` names it."""
     manifest = repo / "package.json"
     if not manifest.is_file():
         return False
     doc: dict[str, Any] = json.loads(manifest.read_bytes())
-    # Never run a shell or lifecycle scripts just because package.json declares one.
     return doc.get("scripts", {}).get("test") == "node --test"
 
 
@@ -175,6 +175,8 @@ def resolve(
     policy: VerifyPolicy,
     inputs: verify_inputs.Snapshot,
 ) -> Plan:
+    """The link to a program is never followed, because its spelling selects the environment. The reporter is part of the key: a
+    pass from one that accepted weaker evidence must not last."""
     owner = repo.relative_to(ws).as_posix()
     label = repo.name if owner == "." else owner
     try:
@@ -194,13 +196,11 @@ def resolve(
             ).encode()
         )
         if cmd and os.access(cmd[0], os.X_OK) and Path(cmd[0]).is_file():
-            # Never resolve the symlink for execution. Its spelling selects the venv.
             info = os.stat(cmd[0])
             digest.update(
                 str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode()
             )
             if step == NODE:
-                # A pass from a reporter that accepted weaker evidence must expire.
                 digest.update(mapped_runner.NODE_REPORTER.read_bytes())
             configs = _PY_MANIFESTS if step == PYTEST else ("package.json",)
             for name in (*configs, *tests):

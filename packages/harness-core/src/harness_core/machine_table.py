@@ -124,9 +124,10 @@ def _runs(view: View) -> str:
 
 
 def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
-    """The tightest resource decides. Two accounts can put different limits on the same machine."""
-    # Throughput cannot stand in for a missing wait measurement. Where wait
-    # accounting does not exist, require both rates before reporting idle.
+    """The tightest resource decides. Two accounts can put different limits on the same machine. How much is read and written
+    can't stand in for a wait that nobody has measured. Where waits aren't counted, both have to be known before it is called
+    idle. Free space falls as a machine fills, and what is to stay free is still there when it is just reached. Within a state
+    the machine comes first that is furthest from its next limit."""
     rates_only = row.get("disk_wait_supported") is False and all(
         row[key] is not None for key in ("read_bps", "write_bps")
     )
@@ -159,8 +160,6 @@ def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
                     missing = f"{label} limits unknown"
                 continue
             part, full = map(number, pair)
-            # Free space falls as a machine fills. A reserve is still met at
-            # equality, as are the existing limits on waits and the T3 thread.
             free = key.endswith("_gb")
             if part is None or full is None or (part <= full if free else part >= full):
                 missing = f"{label} limits invalid"
@@ -171,7 +170,6 @@ def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
                 level = int(value >= part) + int(value >= full)
             else:
                 level = int(value > part) + int(value > full)
-            # Within a state prefer the machine furthest from the next cutoff.
             if level:
                 fraction = (value - part) / (full - part)
             else:
@@ -219,8 +217,13 @@ def _one(
     now: float,
     siblings: Sequence[View] = (),
 ) -> tuple[float, Row]:
-    # The run manager may see only a subset of the processors. Use a whole host
-    # sample, never the job's allowance or the idle time on its restricted set.
+    """The sample is of the whole machine, because a run manager may see only some of its cores: never what a job may take,
+    nor how idle those few are. Other logins on this boot limit the room too, but they are no way to the machine and no
+    answer for one that is silent. If the newest login couldn't read its settings, another one may have measured the space,
+    always free and total of the same disk. A login may know only the virtual disk, so the tighter pair counts, or none if a
+    mount that is set is missing. Two logins can have T3 servers of their own: the busiest main thread and the largest log
+    count, and no server twice. What fits has to hold for all, so for each size the tightest login counts with its own
+    evidence, and none if a manager at work holds its estimate back."""
     current: list[View] = []
     statuses: list[str] = []
     logins: dict[str, View] = {}
@@ -237,8 +240,6 @@ def _one(
         else:
             statuses.append("?")
     if current:
-        # Other logins on this boot constrain the room too. They confer
-        # neither a route to the machine nor an answer for a silent route.
         current.extend(siblings)
     sample: View = max(
         (v["host"] for v in current), key=lambda s: s["at"], default=dict[str, Any]()
@@ -264,8 +265,6 @@ def _one(
     if sample.get("disk_wait_supported") is False:
         row["disk_wait_supported"] = False
     if row["disk_free_gb"] is None:
-        # Another current login may have measured space even if the newest
-        # one could not read its settings. Never mix free and total volumes.
         disk: View = max(
             (
                 v["host"]
@@ -278,8 +277,6 @@ def _one(
         row["disk_free_gb"] = number(disk.get("disk_free_gb"))
         row["disk_total_gb"] = number(disk.get("disk_total_gb"))
     for view in current:
-        # A newer answer from another login may know only the virtual disk.
-        # Keep the tighter pair, or no pair if a configured mount was missing.
         host = view["host"]
         if host.get("disk_backed") is True and row["disk_free_gb"] is not None:
             free = number(host.get("disk_free_gb"))
@@ -288,8 +285,6 @@ def _one(
                 row["disk_total_gb"] = (
                     number(host.get("disk_total_gb")) if free is not None else None
                 )
-        # Two logins can run separate T3 servers. Report the busiest current
-        # main thread and largest log without counting the same server twice.
         report = fields(view.get("t3"))
         when = reading_time(report.get("t3_at"), now)
         if when and now - when <= listener_cost.T3_WINDOW:
@@ -302,10 +297,7 @@ def _one(
     if logins:
         row["activity"] = activity(logins)
     level, fraction, reason = _capacity(row, current)
-    # Both alternatives must hold for the same room. Apply the tightest
-    # limit across logins and keep the matching evidence with that limit.
     if row["idle_cores"] is not None and math.isfinite(fraction):
-        # An active manager may deliberately withhold both estimates.
         reports = [v["host"] for v in current]
         for key in _FIT:
             if not reports or any(key not in _counts(v, "fits") for v in reports):
@@ -365,7 +357,8 @@ def rows(
 
 
 def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
-    """The same state for every login on a host. Keep each offer's eligibility independent."""
+    """The same state for every login on a host. Keep each offer's eligibility independent. The table has checked these limits
+    for each login already. A burst can use up what is left before the next sample."""
     views = {
         machine: {"host": offer.get("host", {}), "t3": offer}
         for machine, offer in offers.items()
@@ -374,8 +367,6 @@ def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
     for fraction, row in _rated(views, now):
         rating = row | {"tightness": fraction}
         if row["state"] == "empty":
-            # The table already checked these limits on every current login.
-            # A burst can use up the margin before the next host sample.
             limits = [
                 sample["cutoffs"]
                 for name in row["aliases"]
@@ -447,10 +438,10 @@ def _sentence(row: Row) -> str:
 def body(
     table: Sequence[Row], now: float, clean: Callable[[list[str]], dict[str, str]]
 ) -> Row:
+    """Before it is reached first, a machine may only know its own hostname. A name from the settings goes before that, and raw
+    ones stay off the project page."""
     from harness_core import machines, neighbours_list
 
-    # Before its first contact a machine may only know its own hostname.
-    # Prefer a configured alias and keep raw hostnames off the project page.
     taken = {name for row in table for name in row.get("aliases", (row["name"],))}
 
     def label(row: Row) -> str:
@@ -464,7 +455,7 @@ def body(
         return code
 
     def title(name: str) -> str:
-        # Free text may include a local folder, network address, account or conversation.
+        """Free text may have a folder, an address, an account or a conversation in it."""
         return (
             ""
             if re.search(r"[/\\@]|\b(?:mcp:|thread:|(?:\d+\.){3}\d+\b)|\w+:\w*:", name)

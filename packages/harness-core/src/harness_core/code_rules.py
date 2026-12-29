@@ -2,6 +2,7 @@
 
 import difflib
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -30,11 +31,14 @@ class Hit(NamedTuple):
     fix: str
 
 
+_ONLY_SAID: Final = re.compile(r"\s*(?:$|//|#(?:\s|$))")
+
+
 class Change(NamedTuple):
     lines: frozenset[int]
     """New or other than before."""
     at: frozenset[int]
-    """These, and the lines beside each place where something is gone."""
+    """These, and the lines beside each place where something is gone that was more than a comment."""
     gone: Mapping[int, int]
     """The last line with text above each place where something is gone, with the line that opens the block in which that stood, or 0."""
 
@@ -110,6 +114,8 @@ def change(before: str | None, after: str) -> Change:
         if tag == "delete":
             above, opens = _around(now, first, was[old:old_end])
             gone[above] = max(opens, gone.get(above, 0))
+            if all(_ONLY_SAID.match(line) for line in was[old:old_end]):
+                continue
             beside.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))  # fmt: skip
         elif tag != "equal":
             lines.update(range(first + 1, end + 1))
