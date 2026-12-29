@@ -29,9 +29,8 @@ from harness_core.memory.policy import KEEPERS, READERS
 
 __all__ = ["GONE", "Settings", "State", "answer", "at_work", "look", "settings"]
 
-# A text in another form is refused, never changed. Its folder has another name too, so that an older version of the
-# harness, which does not know this one, looks elsewhere.
 _FORM: Final = 7
+"""Another form is refused, never changed. The folder's name changes too, or an older version reads it."""
 _FOLDER: Final = "history-text"
 _STATE: Final = "state.json"
 # In the place of a revision: this source is no more, and its files say so.
@@ -42,10 +41,10 @@ GONE: Final = "gone"
 class Settings:
     root: Path
     zone: ZoneInfo
-    # The hour of the nightly run in the owner's zone.
     nightly: time = time(6)
-    # Who may search the text, by the names the notes use. It holds what was said for every client.
+    """The hour of the nightly run in the owner's zone."""
     readers: tuple[str, ...] = KEEPERS
+    """Who may search the text, by the names of the notes. It holds what was said for every client."""
 
     def may_read(self) -> bool:
         """Whether whoever runs this may be shown the text. The notes tell callers apart in the same way."""
@@ -60,7 +59,8 @@ class Settings:
 
 def settings() -> Settings:
     """`history.toml` in the harness's configuration folder. `time_zone` is required, because it decides where a day
-    ends and cannot change once text exists. `dir`, `nightly` and `readers` are optional."""
+    ends and cannot change once text exists. `dir`, `nightly` and `readers` are optional. A link may lead to the folder. Inside
+    it none is followed."""
     where = paths.resolve()
     file = where.history_toml
     try:
@@ -94,7 +94,6 @@ def settings() -> Settings:
             raise ValueError
     except OSError, TypeError, ValueError, KeyError, RuntimeError:
         raise HarnessError("history_config_invalid", paths=[file]) from None
-    # A link may lead to the folder. Inside it none is followed.
     root = Path(os.path.realpath(root))
     return Settings(root, zone, nightly, tuple(cast(list[str], readers)))
 
@@ -113,32 +112,29 @@ class State:
 
     path: Path
     zone: str
-    # The mark: every file is clean of these first values of the list, and this version of the rule for secrets went through
-    # all of them. The list is always as far as this or further.
     secrets: Which
+    """The values and the rule by which each file is clean. The list is as far as this or further."""
     rule: str = ""
-    # The revision in which each source was read, how many of its files are lost for good, and the days of those it had once
-    # all it said stood in them.
     read: dict[str, str] = field(default_factory=dict[str, str])
-    # What belongs together, also if T3 no longer says so or a file is gone: the threads of a session, and whom a helper
-    # worked for.
+    """The revision in which each source was read, how many of its files are lost, and the days of those."""
     links: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    """The threads of a session, also if T3 no longer says so or a file is gone."""
     helpers: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    # What a session was forked from. It begins with all that one had, and goes on by itself.
+    """Whom a helper worked for, also if T3 no longer says so."""
     forks: dict[str, str] = field(default_factory=dict[str, str])
-    # What a person forgot, with the day.
+    """What a session was forked from. It begins with all that one had, and goes on by itself."""
     forgotten: dict[str, str] = field(default_factory=dict[str, str])
-    # The sources with something that could not be read: the name as it stands in the text, and how much.
+    """What a person forgot, with the day."""
     unread: dict[str, tuple[str, int]] = field(
         default_factory=dict[str, tuple[str, int]]
     )
-    # The sessions that T3 ran and has no thread for. Nothing of them is written.
+    """Sources with something that couldn't be read: the name as it stands in the text, and how much."""
     alone: list[str] = field(default_factory=list[str])
-    # Files of the text that something else changed.
+    """The sessions that T3 ran and has no thread for. Nothing of them is written."""
     damaged: list[str] = field(default_factory=list[str])
-    # The last run: when it `began` and `ended`, its `error` and `where` that was, and what it counted. And the last one that
-    # went through the `whole` of all sources, also if it named some that could not be read, and the last `good` one.
+    """Files of the text that something else changed."""
     run: dict[str, Any] = field(default_factory=dict[str, Any])
+    """The last run: `began`, `ended`, `error`, `where`, its counts, and the last `whole` and `good` one."""
 
     def save(self) -> None:
         said = {k: v for k, v in asdict(self).items() if k != "path"}
@@ -151,7 +147,8 @@ def _whole(zone: str, said: object) -> dict[str, object]:
 
 
 def look(config: Settings) -> State | None:
-    """How the text stands, or ``None`` if there is none yet. A folder with anything else in it is not ours."""
+    """How the text stands, or ``None`` if there is none yet. A folder with anything else in it is not ours. Another version may
+    seal in another way, so the form is looked at first. The rest is compared as text, because 6 and 6.0 are the same number."""
     path = config.root / _STATE
     code = "history_state_damaged"
     try:
@@ -162,12 +159,10 @@ def look(config: Settings) -> State | None:
             if all(p.name[0] == "." for p in there):
                 return None
             code = "history_dir_not_empty"
-        # Another version may seal in another way, so its form is looked at first.
         elif raw["form"] != _FORM:
             code = "history_form_changed"
         elif raw["zone"] != config.zone.key:
             code = "history_zone_changed"
-        # As text, because 6 and 6.0 are the same number.
         elif json.dumps(raw) == json.dumps(_whole(raw["zone"], raw["state"])):
             said = raw["state"] | {"secrets": Which(*raw["state"]["secrets"])}
             return State(path, **said)
