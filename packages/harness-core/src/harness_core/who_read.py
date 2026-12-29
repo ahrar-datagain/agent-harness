@@ -302,10 +302,11 @@ def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None
 
 
 def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
-    """Who has read each of these commits, or who had by the time that `until` names for it. A set of commits is a number here, with one bit
-    for each. For whatever `lets_in` a commit by the answer only a reader that the harness has asked says yes, because only there it is
-    known that somebody else has written it. A line that anybody can write still says no, and takes back a no of its own. `answered` are
-    the readings of which one repairs the other (`readings.answered`)."""
+    """Who has read each of these commits, or who had by the time that `until` names for it: a repair counts if it was there by then as well.
+    A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the answer only a reader that the harness
+    has asked says yes, because only there it is known that somebody else has written it. A line that anybody can write still says no, and
+    takes back a no of its own. `answered` are the readings of which one repairs the other (`readings.answered`)."""
+    until = until or {}
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:  # fmt: skip
         full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
         words = [w._replace(ids=tuple("..".join(full.get(x) or x for x in one.split("..")) for one in w.ids)) for w in words]  # fmt: skip
@@ -370,10 +371,10 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         ways |= {x: f"laid from {x[:10]}" + (" and changed on the way" if x in have else ", which isn't here to compare") for x in twins[c] if x in came[c] and x not in ways}  # fmt: skip
         found = {w: way for w, (its, _) in names.items() for x, way in reversed(ways.items()) if bit[x] & its}  # fmt: skip
         found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}  # fmt: skip
-        end = (until or {}).get(c, float("inf"))
+        end = until.get(c, float("inf"))
         found = {w: way for w, way in found.items() if w.at <= end}
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
-        upon = {w for w in laid if w.at <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
+        upon = {w for w in laid if max(w.at, *(until.get(one.split("..")[-1], 0) for one in w.ids)) <= end and any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
         out[c] = _decided(found, yes, upon, lets_in, answered)._replace(title=title)
     return out
 

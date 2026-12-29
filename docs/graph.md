@@ -48,7 +48,8 @@ From the wish to live, EX-12:
 - **A part** is a version that was seen running, with a commit whose title names the ticket. If the title names none, a line that has nothing but
   the ticket in it counts too. A ticket that is only mentioned, as in `Only-with:`, doesn't. A commit that names no ticket isn't found.
 - **The yes** is that of [any reader](readings.md#who-has-read-which-commit), as the release asks for it: for each commit the first one with which no refusal was
-  left, and for the part the one that came last. A no holds until the reader who said it takes it back, and what is said after it went live doesn't count.
+  left, and for the part the one that came last. A no holds until the reader who said it takes it back, for a repair that was live by then too. What is said
+  later doesn't count.
   What somebody has put together anew is found by half of its lines, as in the graph. A commit that only takes lines out can't be found like that. It is not known
   if a reader had a piece that touches all of its files.
 - **For a reader** it waited from the hand-in until the reader with that yes began. Both are only recorded for readers that a hand-in brings by itself.

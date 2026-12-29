@@ -100,15 +100,19 @@ class _Verdict(NamedTuple):
 
 def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], answered: Collection[tuple[str, str]], now: float) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
     """By the record that the release asks too, as it was when each commit went live: by its number, or the same change under another one.
-    A no holds until its own reader takes it back. And those of which that record can't say it clearly."""
+    A no holds until its own reader takes it back, and has answered every hand-in before it. A repair can lie in a commit that names no ticket
+    or another one, so it is asked for all. And those of which that record can't say it clearly."""
     found: dict[str, _Verdict] = {}
     unsure = set[str]()
-    until = {one: brought[one][1] for one in wanted}
-    for commit, answer in who_read.answers(state, repo, [*wanted], [base], heard, now, answered=answered, until=until).items():  # fmt: skip
+    until = {one: at for one, (_, at) in brought.items()}
+    answers = who_read.answers(state, repo, [*brought], [base], heard, now, answered=answered, until=until)  # fmt: skip
+    for commit in wanted:
+        answer = answers[commit]
         if word := answer.since:
-            read = {one.place: ours[id_] for one in answer.words if (id_ := one.place.removeprefix("reading ")) in ours}  # fmt: skip
+            read = {one.place: ours[id_] for one in (word, *answer.words) if (id_ := one.place.removeprefix("reading ")) in ours}  # fmt: skip
             mine = read.get(word.place)
-            hands = [mine.handed] if mine else [one.handed for one in read.values() if one.handed <= word.at]  # fmt: skip
+            refused = max((one.at for one in answer.words if not one.yes), default=0.0)
+            hands = [mine.handed] if mine else [one.handed for one in read.values() if refused < one.handed <= word.at]  # fmt: skip
             found[commit] = _Verdict(True, word.at, max(hands, default=0.0), mine)
         elif nos := [one for one in answer.words if not one.yes]:
             found[commit] = _Verdict(False, nos[0].at, 0.0)
@@ -219,6 +223,13 @@ def _tickets(keys: Collection[str]) -> tuple[dict[str, Row], set[str]]:
     return rows, mute
 
 
+def _began(world: desk.World, one: Reading) -> float:
+    """When its reader began, by the clock here."""
+    machine = one.reader[0]
+    shift = world.readings[machine][0] if machine != world.here and machine in world.readings else 0  # fmt: skip
+    return one.began + shift if one.began else 0.0
+
+
 def _heard(world: desk.World, its: Collection[str]) -> float:
     """Up to when each of these machines has told what its readers said."""
     if world.unread or world.trouble:
@@ -274,7 +285,7 @@ def of(state: Path, world: desk.World, keys: Collection[str] = ()) -> dict[str, 
     said, missing = who_read.known(state, world.at)
     whole = all(": not heard since " in one for one in missing)
     reads = readings.known(state, world, world.at)
-    ours = {one.id: one for one in reads.readings if one.state in (readings.GO, readings.FIX)}  # fmt: skip
+    ours = {one.id: one._replace(began=_began(world, one)) for one in reads.readings if one.state in (readings.GO, readings.FIX)}  # fmt: skip
     heard = said, whole, ours, reads.answered()
     for repo, root in sorted(older.repositories(state).items()):
         if not (state / "live" / repo[:16] / "runs.json").exists():

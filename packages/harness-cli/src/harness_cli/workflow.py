@@ -1967,7 +1967,8 @@ def run_ui(argv: Sequence[str]) -> int:
             actor,
             pictures=list(zip(opts.route, opts.image, strict=True)),
             before=[
-                None if old == ui_proof.NOTHING else Path(old) for old in opts.before
+                None if desk.NOTHING.fullmatch(old) else Path(old)
+                for old in opts.before
             ],
             spec_image_path=opts.spec_image,
             compare_image_path=opts.compare_image,
