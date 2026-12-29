@@ -1,18 +1,3 @@
-"""One run on another machine, with a proof of what ran there and a receipt for the result.
-
-Both ends of this conversation are in this file. The caller sends the part of its own harness that the other end needs,
-then the job, so the other machine needs only Python. There the run gets a place first. Then the content comes, and
-unpacking it, building, comparing, the command and the look at what it left are steps of that one service.
-
-The moment of no return is the end of the content. Without it nothing can run there, so until then "not started" is a
-fact. After it only an answer from there says how it ended, and "not started" is the word of the other end. The caller
-believes what fits to where it stands and to what it can count itself. What the other end says of itself may take a
-"passed" away, and never makes one.
-
-Messages have a kind, a length and a body. Both ends give a sign of life every few seconds. Whoever hears nothing for
-too long, or finds the line closed, takes the other for gone, and the run ends with the connection.
-"""
-
 import base64
 import fcntl
 import gzip
@@ -83,14 +68,11 @@ from harness_core.run_service import (
 BEAT_S: Final = 5.0
 SILENCE_S: Final = 30.0
 _PREPARE_S: Final = 600.0
-"""For everything before the command, while the place is held already."""
 _LOOK_S: Final = 120.0
 _ASKED_S: Final = 60.0
-"""Until a place knows which part it is for. After that somebody else gets it."""
 _REPLY_S: Final = 60.0
 IDLE_S: Final = 600.0
 _LEAVE_S: Final = 5.0
-"""For the clean-up after a look, whose answer is there already."""
 _LARGEST: Final = 1 << 26
 _ANSWER: Final = {
     "outcome": OUTCOME,
@@ -107,17 +89,12 @@ _ANSWER: Final = {
 }
 _CHANGED: Final = "machine_settings_changed"
 TAKEN: Final = "taken_elsewhere"
-"""Another machine had room first, and has the run."""
 NOT_SHARED: Final = "room_not_for_shared_sets"
 OUT: Final = "HARNESS_OUT"
-"""The folder whose files come back."""
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 _TEMP: Final = Path("/var/tmp")
-"""On a disk. `/tmp` is in memory on more and more machines, and would count in that of the run."""
 _BEFORE: Final = Path("/tmp")
-"""Where it was until 24 December 2026. What was killed there is still cleared."""
 _MEMORY: Final = Path("/dev/shm")
-"""Many small databases are written several times as fast here. It counts in the memory of the run."""
 CODE: Final = (
     "__init__",
     "_directories",
@@ -150,7 +127,6 @@ CODE: Final = (
     "waits",
     "workplace",
 )
-"""All of this harness that travels. What else lies in its folder is nobody's business there."""
 
 _START: Final = """
 import fcntl,io,os,shutil,sys,tarfile,tempfile
@@ -192,8 +168,6 @@ except BaseException:
     raise
 sys.exit(trip.serve(own,hold))
 """
-"""All that a shell is told there. What a caller typed goes through the line, as data."""
-# One step of the service there, in a process of its own.
 _STEP: Final = """
 import sys
 own,name,into=sys.argv[1:]
@@ -205,12 +179,6 @@ sys.exit(trip.step(own,name,into))
 
 @dataclass(frozen=True)
 class Machine:
-    """`reach` is what stands before a command to run it there, such as ssh and its options.
-
-    With `silence` it is given up after so many seconds without a sign of life, and not after the usual ones. Where SSH
-    does not end in a shell of Linux, `shell` starts bash there, and what we want to run is the first that it reads.
-    """
-
     reach: tuple[str, ...]
     python: str
     uv: str
@@ -221,11 +189,7 @@ class Machine:
     observer: str = field(default="", compare=False)
 
     def start(self) -> str:
-        """The new folder there is locked before the parent is let go, so nobody who clears up can take it for a forgotten
-        one."""
-        return "exec " + shlex.join(
-            [self.python, "-I", "-S", "-c", _START, self.folder]
-        )
+        return "exec " + shlex.join([self.python, "-I", "-S", "-c", _START, self.folder])
 
     def argv(self) -> list[str]:
         return [*self.reach, self.shell or self.start()]
@@ -233,30 +197,23 @@ class Machine:
 
 @dataclass(frozen=True)
 class Arrival:
-    """`changed` is what was not as in the commit, before the run if it never started, otherwise after it.
-
-    `tools` has the version of each tool that was asked for, and `prepare` how each preparation ended that has begun.
-    """
-
     outcome: Outcome
     changed: tuple[tuple[str, str], ...] = ()
     tests: Mapping[str, Any] | None = None
     tools: Mapping[str, str] = field(default_factory=dict[str, str])
     prepare: Sequence[Mapping[str, Any]] = ()
     back: str = ""
-    """Why the files that the command has left did not come back. Empty if they did, or nobody asked for them."""
     brought: bool = False
     place: Mapping[str, Any] | None = None
     cleaning: bool = False
 
 
 class Gone(Exception):
-    """The other end is no longer there. The text says how that was noticed."""
+    pass
 
 
 @contextmanager
 def _understood() -> Generator[None]:
-    """What is not said in our way is no answer, whatever could still be read of it."""
     try:
         yield
     except ValueError, TypeError, LookupError:
@@ -273,8 +230,6 @@ class Line:
         self.thread.start()
 
     def _live(self) -> None:
-        """Give signs of life. When the caller wants to stop, close our side: the other end then ends the run. Whoever has hung
-        up only waits for how it ended there, and so long for all of it, whatever else is still said."""
         last = time.monotonic()
         while not self.over.wait(0.2):
             if self.stop.is_set():
@@ -292,7 +247,6 @@ class Line:
         self.write(kind + len(body).to_bytes(4) + body)
 
     def write(self, data: bytes) -> None:
-        """In pieces that never block, so an end that has stalled is noticed."""
         rest = memoryview(data)
         with self.lock:
             while rest:
@@ -303,7 +257,6 @@ class Line:
                     raise Gone("closed") from None
 
     def _writable(self) -> None:
-        """Wait for an end that has stalled, but not once we want to hang up."""
         if self.sink < 0:
             raise Gone("closed")
         until = time.monotonic() + self.silence
@@ -314,7 +267,6 @@ class Line:
                 raise Gone("silent")
 
     def last(self, kind: bytes, stop: Stop) -> bool:
-        """Say what cannot be taken back, unless somebody wants to stop. It is so short that it goes at once or not."""
         with self.lock:
             self._writable()
             try:
@@ -344,15 +296,10 @@ class Line:
         return bytes(data)
 
     def pulse(self, until: float) -> None:
-        """Nothing but a heartbeat can arrive on an unused line."""
         if self._take(5, until) != b"." + bytes(4):
             raise Gone("closed")
 
     def receive(self, within: float = math.inf) -> tuple[bytes, bytes]:
-        """The next message that is more than a sign of life. Half a message is none.
-
-        Signs of life do not extend `within`: two ends that wait for each other are both alive.
-        """
         until = time.monotonic() + within
         while True:
             head = self._take(5, until)
@@ -368,10 +315,6 @@ class Line:
 
 
 def _code() -> bytes:
-    """The modules that the other end needs, as they are committed or released.
-
-    Both ends speak from the same files. So one that somebody has changed is refused, and not sent in another version.
-    """
     here = Path(__file__).parent
     files = {f"{name}.py": (here / f"{name}.py").read_bytes() for name in CODE}
     files["machine_sample.toml"] = (here / "machine_sample.toml").read_bytes()
@@ -387,7 +330,6 @@ def _code() -> bytes:
 
 
 def together[K](machines: Mapping[K, Machine]) -> dict[K, Machine]:
-    """Share one verified copy of the caller's code across the probes and the trip of this invocation."""
     if not machines:
         return {}
     code = _code()
@@ -395,7 +337,6 @@ def together[K](machines: Mapping[K, Machine]) -> dict[K, Machine]:
 
 
 def _released(here: Path, files: Mapping[str, bytes]) -> bool:
-    """Whether these are the bytes that the installed release brought."""
     import importlib.metadata
 
     try:
@@ -411,14 +352,7 @@ def _released(here: Path, files: Mapping[str, bytes]) -> bool:
 
 
 @contextmanager
-def _connected(
-    machine: Machine, stop: Stop, prints: int, *, observing: bool = False
-) -> Generator[Line]:
-    """The line to the other end, which has our code by then. `prints` is where its commands print. Bash takes no more of a pipe
-    than the first line. All that follows is for what it starts, and if that is not there, bash has to be gone too, or it would
-    run the rest as commands. A watcher keeps a copy of our code only for its lifetime, and only the exact same bytes count,
-    also across upgrades. Without one the same private line takes the complete bundle, before any job is sent. Once the line is
-    handed on, only the caller has the pipes, and our child is waited for beside it."""
+def _connected(machine: Machine, stop: Stop, prints: int, *, observing: bool = False) -> Generator[Line]:
     code = machine.bundle or _code()
     process = subprocess.Popen(
         machine.argv(),
@@ -455,7 +389,6 @@ def _connected(
 
 
 def _address(machine: Machine) -> str:
-    """Linux abstract socket. A changed destination or a different build cannot use this spare."""
     fields = (*machine.reach, machine.python, machine.uv, machine.folder, machine.shell)
     key = hashlib.sha256(json.dumps(fields).encode())
     key.update(machine.bundle)
@@ -468,8 +401,6 @@ def _ours(sock: socket.socket) -> bool:
 
 
 def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> None:
-    """No job, service or checkout until one caller takes all three streams. Near its end it isn't handed on, because a job must
-    still have time to arrive. The writer is stopped before that, or a heartbeat could split a job frame."""
     until = time.monotonic() + IDLE_S
     read, write = socket.socketpair()
     with read, write, _connected(machine, stop, write.fileno()) as line:
@@ -488,9 +419,7 @@ def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> Non
                     break
                 if now - heard > 2 * BEAT_S:
                     raise Gone("silent")
-                ready = select.select(
-                    [server.fileno(), line.source], [], [], min(1.0, until - now)
-                )[0]
+                ready = select.select([server.fileno(), line.source], [], [], min(1.0, until - now))[0]
                 if line.source in ready:
                     line.pulse(until)
                     heard = time.monotonic()
@@ -507,9 +436,7 @@ def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> Non
                         sink = os.dup(line.sink)
                     try:
                         line.close()
-                        socket.send_fds(
-                            caller, [b"i"], [line.source, sink, read.fileno()]
-                        )
+                        socket.send_fds(caller, [b"i"], [line.source, sink, read.fileno()])
                         line.handed = True
                         return
                     finally:
@@ -520,7 +447,6 @@ def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> Non
 
 
 def stand_by(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> None:
-    """An idle line is spent by one run. Start its replacement as soon as the handoff completes."""
     while not stop.is_set() and wanted():
         try:
             _offer_once(machine, stop, wanted)
@@ -534,9 +460,6 @@ def stand_by(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> None:
 
 
 def _claim(machine: Machine) -> tuple[int, int, int] | None:
-    """Concurrent callers that missed the spare open their own connections straight away. The helper keeps sending heartbeats,
-    so a closed pipe shows here without another round trip before every job. `recv_fds` doesn't hand its flags on, so the
-    handles are kept from children afterwards."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
         client.settimeout(0.15)
         client.connect(_address(machine))
@@ -559,7 +482,6 @@ def _claim(machine: Machine) -> tuple[int, int, int] | None:
 
 
 def _print_output(output: socket.socket) -> None:
-    """Go on reading when whoever reads us has left, as after `| head`. Else the command there would wait for ever."""
     read = True
     with suppress(OSError):
         while block := output.recv(1 << 16):
@@ -572,7 +494,6 @@ def _print_output(output: socket.socket) -> None:
 
 @contextmanager
 def _forward(output: socket.socket, stop: Stop) -> Generator[None]:
-    """Keep reading the command stream until SSH exits, even if the caller's pipe closes."""
     with output:
         forwarding = threading.Thread(target=_print_output, args=(output,), daemon=True)
         forwarding.start()
@@ -587,15 +508,8 @@ def _forward(output: socket.socket, stop: Stop) -> Generator[None]:
 
 @contextmanager
 def _private(machine: Machine, stop: Stop, check: bool) -> Generator[Line]:
-    """Only fall back before sending the job. Afterwards a lost line means a lost run. What the commands print has a stream of
-    its own. If ssh wrote to the caller's stdout directly, a closed pipe would stall the whole channel, including the result."""
     streams = None
-    if (
-        check
-        and machine.bundle
-        and machine.reach != ("sh", "-c")
-        and sys.platform == "linux"
-    ):
+    if check and machine.bundle and machine.reach != ("sh", "-c") and sys.platform == "linux":
         with suppress(OSError):
             streams = _claim(machine)
     if streams:
@@ -628,11 +542,6 @@ def look(
     *,
     table: bool = False,
 ) -> dict[str, Any]:
-    """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer.
-
-    A machine without one of the tools that are needed has nothing to give, and says which way it lacks it.
-    Whoever leaves now ends it before it has removed its folder, so it waits for that. But not long, because a disk can hang.
-    """
     asked = [size.cores, size.memory, size.disk]
     job = {"look": asked, "silence": SILENCE_S, "tools": [*needs], "can": [*can]}
     if table:
@@ -653,7 +562,6 @@ def look(
 
 @contextmanager
 def watching(machine: Machine, stop: Stop) -> Generator[Callable[[], dict[str, Any]]]:
-    """One private session of the listener, restricted to repeated questions about room."""
     with _connected(machine, stop, prints=subprocess.DEVNULL, observing=True) as line:
         line.send(b"j", json.dumps({"watch": True, "silence": SILENCE_S}).encode())
 
@@ -682,8 +590,6 @@ def bring(
     project: str,
     stop: Stop | None = None,
 ) -> int:
-    """Bring a tree on the run's own line, or on a private connection for a standalone transfer. On the run's own line the tree
-    was checked before, and is only needed again to pack it."""
     outside()
     stop = stop or Stop()
     paths.safe_name(project, what="project")
@@ -705,7 +611,6 @@ def bring(
 
 
 def _supply(line: Line, repo: Path, source: Callable[[], str], stop: Stop) -> int:
-    """A pack ends with an empty b. Only a later empty c, after permission is checked again, can start a run."""
     kind, answer = line.receive(_REPLY_S)
     with _understood():
         there = json.loads(answer)
@@ -714,9 +619,7 @@ def _supply(line: Line, repo: Path, source: Callable[[], str], stop: Stop) -> in
     if there["has"]:
         return 0
     if not there["known"]:
-        print(
-            "harness run: no base in the store. Sending the whole tree", file=sys.stderr
-        )
+        print("harness run: no base in the store. Sending the whole tree", file=sys.stderr)
     tree = source()
     sent = 0
     for bases in (there["known"], ()):
@@ -736,9 +639,7 @@ def _supply(line: Line, repo: Path, source: Callable[[], str], stop: Stop) -> in
             raise Gone("not_understood")
         if not answer:
             return sent
-    raise HarnessError(
-        "workplace_not_brought", detail={"reason": answer.decode(errors="replace")}
-    )
+    raise HarnessError("workplace_not_brought", detail={"reason": answer.decode(errors="replace")})
 
 
 def travel(
@@ -769,42 +670,6 @@ def travel(
     tell: Callable[[str], None] = lambda _reason: None,
     heard: Callable[[parts.Gathered], None] = lambda _so_far: None,
 ) -> Arrival:
-    """Run a command there on exactly this content. What it prints comes out here, all of it on standard output.
-
-    `may` says which machine this may go to by the settings of this moment. It is asked before the connection and once
-    more before the content leaves, because hours may lie between. What has left cannot be taken back.
-
-    `take` is asked when the other end has a place, right before the content leaves. If it says no, another machine has the
-    run already (`harness_core.anywhere`), and nothing goes there.
-
-    With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
-    passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
-    size, the limit and the wait given. Then only what a part printed that did not pass comes out here. `seconds` is how
-    long each test took before, for the cut, under what `results.timed` makes of its name.
-
-    `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
-    content is compared with the commit, and their time is taken off the limit of what comes next. With `in_memory` the
-    temporary files lie there.
-
-    `can` are words that the `[room]` there has to have. What the command writes into the folder in `$HARNESS_OUT` comes
-    `back` into this one, also after a command that failed.
-
-    `reuse` names the project and the full commit for a writer's check. Only the winner gets the tree.
-
-    `heard` gets what is known of the set each time a part has ended.
-
-    With `shared` other machines run parts of the same set. Then this says only how the trip has ended, and what the set
-    is worth is for whoever has `shared` them out (`harness_core.spread`).
-    An answer that doesn't fit counts as none. Nothing of a set can be there before the content is, and the content is asked for
-    once. Without it, or before the tests of a set are named, nothing can have run, and what never began has no results. Without
-    all that was asked for no command begins, so one with an exit code has had it. A tool of another version is none that was
-    asked for.
-    Its own limits end a run long before we stop listening. If a part comes back while a place is told that there is none, that
-    place hears of it at once. If the content is not sent, a service holds the place there by now: so we hang up, which ends it,
-    and hear how it ended. That last word is also waited for when we have closed our side to cancel it.
-    Once the parts have told what they have shown, only the time of the last answer counts. One that was cancelled, and not by
-    us, means that we hung up, or that it no longer heard us though we still heard it.
-    """
     outside()
     if reuse and (purpose not in SMALL or count or shared):
         raise HarnessError("workplace_needs_single_check")
@@ -874,16 +739,10 @@ def travel(
                     if not kept and reuse:
                         project, commit = reuse
                         try:
-                            sent_bytes = workplace.bring(
-                                repo, commit, line, project, stop
-                            )
+                            sent_bytes = workplace.bring(repo, commit, line, project, stop)
                         except (Gone, HarnessError, OSError) as error:
                             if not stop.is_set():
-                                why = (
-                                    error.code
-                                    if isinstance(error, HarnessError)
-                                    else type(error).__name__
-                                )
+                                why = error.code if isinstance(error, HarnessError) else type(error).__name__
                                 print(
                                     f"harness run: store unavailable ({why})",
                                     file=sys.stderr,
@@ -922,9 +781,7 @@ def travel(
                 whole = [*had] == [*needs] and begun == asked
                 if not known or not (whole or outcome.exit_code is None):
                     raise ValueError
-                if not all(tools.fits(*one) for one in had.items()) or (
-                    begun and not sent
-                ):
+                if not all(tools.fits(*one) for one in had.items()) or (begun and not sent):
                     raise ValueError
                 if not results.ready(ready, outcome):
                     raise ValueError
@@ -935,12 +792,7 @@ def travel(
                 final = line.receive(_REPLY_S)[0]
                 removed = final == b"d"
                 cleaning = final == b"y" and bool(reuse and prepare)
-            if (
-                back
-                and not answer["back"]
-                and not outcome.never_began
-                and outcome.outcome not in ("lost", "cancelled")
-            ):
+            if back and not answer["back"] and not outcome.never_began and outcome.outcome not in ("lost", "cancelled"):
                 files.unpack()
     except Gone as gone:
         so_far = shown.judge() if shown.rows else None
@@ -979,10 +831,7 @@ def travel(
     return arrival(worth(outcome, changed, seen), changed, seen)
 
 
-def worth(
-    outcome: Outcome, changed: Iterable[tuple[str, str]], seen: Mapping[str, Any]
-) -> Outcome:
-    """What a run of tests proves that came to its end."""
+def worth(outcome: Outcome, changed: Iterable[tuple[str, str]], seen: Mapping[str, Any]) -> Outcome:
     if outcome.outcome != "finished":
         return outcome
     wrong = ""
@@ -1000,9 +849,6 @@ def worth(
 
 
 class Back:
-    """The files that a command has left for whoever asked. They lie beside the folder until all have come, so half of them
-    are never taken for the whole."""
-
     def __init__(self, goes: Path | None) -> None:
         self.goes, self.wrong = goes, ""
         self.pack: io.BufferedRandom | None = None
@@ -1019,7 +865,6 @@ class Back:
                 self.wrong = type(error).__name__
 
     def unpack(self) -> None:
-        """It reads on after the tar, because the check of gzip stands behind it."""
         if not self.goes or self.wrong:
             return
         if not self.pack:
@@ -1044,8 +889,6 @@ class Back:
 
 
 class _Blocks(io.RawIOBase):
-    """What is written here goes over the line."""
-
     def __init__(self, line: Line) -> None:
         self.line = line
 
@@ -1058,7 +901,6 @@ class _Blocks(io.RawIOBase):
 
 
 def _send_back(line: Line, out: Path) -> str:
-    """The files in there, or why they don't go. No link leads out of it, and nothing else is sent than files and folders."""
 
     def ordinary(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
         return info if info.isfile() or info.isdir() or info.islnk() else None
@@ -1076,7 +918,6 @@ def _send_back(line: Line, out: Path) -> str:
 
 
 def _hint(line: Line, kind: bytes) -> None:
-    """A part is there again, or all have ended. Nobody waits for one that does not take it, or is gone."""
 
     def send() -> None:
         with suppress(Gone):
@@ -1086,8 +927,6 @@ def _hint(line: Line, kind: bytes) -> None:
 
 
 def _give(line: Line, blocks: Generator[bytes], stop: Stop) -> str:
-    """Send the content to its end, or say what has kept it. The answer may still come, also over a line that broke. Git here
-    ends with it, and not only when that answer has come."""
     try:
         with closing(blocks):
             for block in blocks:
@@ -1098,7 +937,6 @@ def _give(line: Line, blocks: Generator[bytes], stop: Stop) -> str:
 
 
 def _packed(repo: Path, tree: str, stop: Stop) -> Generator[bytes]:
-    """The content in blocks. Whoever stops, or waits too long for Git here, gets no end of it."""
     until = time.monotonic() + _PREPARE_S
     with content.pack(repo, tree) as sender:
         assert sender.stdout is not None
@@ -1127,7 +965,6 @@ trip.finish_cleanup(sys.argv[1],sys.argv[2],int(sys.argv[3]))
 
 
 def finish_cleanup(folder: str, marker: str, hold: int) -> None:
-    """The inherited descriptor holds the original folder lock. Leave the reservation on failure."""
     own = Path(folder)
     with fs.SafeDir.open(own.parent, root=own.parent) as area:
         _remove(area, own.name, os.fstat(hold))
@@ -1135,7 +972,6 @@ def finish_cleanup(folder: str, marker: str, hold: int) -> None:
 
 
 def _later(own: Path, hold: int, marker: Path) -> None:
-    """Carry the lock across exec without keeping the caller's connection open."""
     args = [str(own), str(marker), str(hold), str(int(_LOOK_S))]
     subprocess.Popen(
         [sys.executable, "-I", "-S", "-c", _CLEAN, *args],
@@ -1148,9 +984,6 @@ def _later(own: Path, hold: int, marker: Path) -> None:
 
 
 def serve(folder: str, hold: int) -> int:
-    """Only d confirms removal. A y leaves the disk reservation visible until removal is proved. What commands print is no
-    message, so it goes to the other stream. It stays until the caller has the answer or is gone, but not longer than the caller
-    would wait for us. What can't be removed is left for the next trip, and not reported as removed."""
     sink = os.dup(1)
     os.dup2(2, 1)
     own, kept, cleanup = Path(folder), threading.Event(), Cleanup()
@@ -1165,9 +998,7 @@ def serve(folder: str, hold: int) -> int:
                 try:
                     _later(own, hold, cleanup.marker)
                 except OSError as error:
-                    print(
-                        f"harness run: waiting for cleanup ({error})", file=sys.stderr
-                    )
+                    print(f"harness run: waiting for cleanup ({error})", file=sys.stderr)
                 else:
                     handed = True
                     line.send(b"y")
@@ -1184,13 +1015,7 @@ def serve(folder: str, hold: int) -> int:
     return 0
 
 
-def _answer(
-    line: Line, own: Path, kept: threading.Event, cleanup: Cleanup
-) -> dict[str, Any]:
-    """Do what this connection is for. A watcher gets no job, store or content, and heartbeats alone can't keep it alive. A look
-    asks for the same tools as a run, so that nobody is sent here in vain. A Mac gives nothing to runs, and its disk can be full
-    all the same. Whoever brings something waits for no result of a command. Nothing leaves the room as an error once the
-    command can have begun. And what can't be read afterwards takes the proof away, and not the fact that it has run."""
+def _answer(line: Line, own: Path, kept: threading.Event, cleanup: Cleanup) -> dict[str, Any]:
     kind, data = line.receive()
     if kind == b"i":
         line.send(b"i")
@@ -1217,9 +1042,7 @@ def _answer(
                     machine_sample.tend(config)
                     measured = machine_sample.cached(config)
             try:
-                view = Room(config).view(
-                    hint=True, sample=measured if due else None, folder=own
-                )
+                view = Room(config).view(hint=True, sample=measured if due else None, folder=own)
             except HarnessError as error:
                 view = {"obstacle": error.code}
                 measured.pop("fits", None)
@@ -1235,9 +1058,7 @@ def _answer(
     if job.get("look"):
         kept.set()
         try:
-            tools.first(
-                [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
-            )
+            tools.first([tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin")
             view = look_here(
                 paths.resolve(),
                 Size(*job["look"]),
@@ -1264,19 +1085,12 @@ def _answer(
     if job["shared"]:
 
         def ask(slot: int) -> None:
-            """If the caller is gone, the end of the line answers it."""
             with suppress(Gone):
                 line.send(b"n", json.dumps(slot).encode())
 
         turn = parts.Turn(ask)
 
     def listen() -> None:
-        """Take the content, then the word that the answer has arrived. Whatever ends this ends the run.
-
-        After an error here it goes on reading. Otherwise the caller would never get to the answer.
-        For a checkout no more input can arrive after its content. It keeps listening for a stop, but the result and the word on
-        the clean-up can travel together. A message that doesn't fit is trouble too.
-        """
         try:
             with (own / "pack").open("xb") as stream:
                 while (message := line.receive())[0] != b"k":
@@ -1302,7 +1116,7 @@ def _answer(
                         stop.set()
         except Gone:
             pass
-        except (OSError, ValueError, TypeError, LookupError, InvalidStateError) as error:  # fmt: skip
+        except (OSError, ValueError, TypeError, LookupError, InvalidStateError) as error:
             trouble.append(type(error).__name__)
         finally:
             stop.set()
@@ -1318,7 +1132,7 @@ def _answer(
         done = never_made(error)
         if isinstance(error, HarnessError) and (said := tools.why(error)):
             print(said, file=sys.stderr, flush=True)
-    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": [], "back": "", "place": None}  # fmt: skip
+    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": [], "back": "", "place": None}
     if job["back"] and not done.never_began and not stop.is_set():
         more["back"] = _send_back(line, own / "out")
     try:
@@ -1339,7 +1153,6 @@ def _answer(
 
 
 def _offer(line: Line, project: str, commit: str, tree: str) -> None:
-    """Send the hints with the request for content. A hit costs no extra round trip."""
     root = workplace.ROOT.expanduser()
     has = workplace.has(root, project, commit, tree)
     known = [] if has else workplace.known(root, project)
@@ -1347,7 +1160,6 @@ def _offer(line: Line, project: str, commit: str, tree: str) -> None:
 
 
 def _stored(line: Line, own: Path, project: str, commit: str, tree: str) -> None:
-    """Take a pack on the one reader of this line. A damaged base gets one retry with all objects."""
     with tempfile.TemporaryFile(dir=own) as stream:
         while True:
             kind, block = line.receive(_PREPARE_S)
@@ -1377,15 +1189,6 @@ def _run(
     active: ExitStack,
     cleanup: Cleanup,
 ) -> Outcome:
-    """Get a place, then ask for the content. The rest is done by one service, with its limits and its end.
-
-    `trouble` is what kept the content from arriving. Then the run was stopped here, and nobody has cancelled it.
-    The tools come first, because nobody waits for a place on a machine that lacks one of them. A CPU quota still shows pnpm all
-    processors of the host, so it is told how many the run has.
-    With `reuse` the place and its direct child stay in one step of the service, because a handle can't cross `systemd-run`. The
-    same process waits for leave and then takes the place, so it has the time of both preparations. Only a failure of the
-    content comes before all setup and has a reason of its own. A preparation or a command is never tried again.
-    """
     uv = Path.home() / Path(job["uv"]).expanduser()
     had = [tools.find(paths.resolve(), name) for name in job["tools"]]
     env = {
@@ -1419,9 +1222,7 @@ def _run(
         )
     room = Room(paths.resolve(), needs=job["can"])
     cleanup.defer = bool(job["reuse"] and job["prepare"])
-    (own / "job").write_text(
-        json.dumps({**kept, "uv": str(uv), "room": str(room.folder)})
-    )
+    (own / "job").write_text(json.dumps({**kept, "uv": str(uv), "room": str(room.folder)}))
     observed = {
         "HARNESS_RESULTS": str(own / "results"),
         "PYTEST_ADDOPTS": "-p harness_results",
@@ -1432,9 +1233,7 @@ def _run(
         call = [sys.executable, "-I", "-S", "-c", _STEP, str(own), name, str(into)]
         return Step(name, call, own, env, counts)
 
-    def place(
-        work: Work, label: str, begun: Callable[[], None], stop: Stop = stop
-    ) -> Outcome:
+    def place(work: Work, label: str, begun: Callable[[], None], stop: Stop = stop) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
             gate = Room(paths.resolve(), needs=job["can"]) if job["count"] else room
@@ -1454,12 +1253,7 @@ def _run(
         return done
 
     def ask() -> None:
-        """Not before, because waiting for room must not keep other runs' downloads alive."""
-        active.enter_context(
-            workplace.downloads(
-                workplace.ROOT.expanduser(), own.parent / "packages", uv
-            )
-        )
+        active.enter_context(workplace.downloads(workplace.ROOT.expanduser(), own.parent / "packages", uv))
         line.send(b"s", b"content")
         if job["reuse"]:
             project, commit = job["reuse"]
@@ -1494,7 +1288,6 @@ def _run(
         names: Path | None = None,
         mine: Stop | None = None,
     ) -> Outcome:
-        """The first one makes everything ready and finds the tests. After each other one somebody looks what it left."""
         command = Step("command", argv, source, always | env)
         title = f"{job['label'][:60]} {label}".strip()
         if name == parts.FIND:
@@ -1526,8 +1319,6 @@ def _run(
 
 
 def _clear(area: fs.SafeDir, room: Path) -> None:
-    """Exclude held folders before asking the manager. A receiver can die during the query. An older trip that was prepared has
-    only its marker for the clean-up."""
     keep = set[str]()
     candidates = False
     for name in os.listdir(area.fd):
@@ -1552,9 +1343,7 @@ def _clear(area: fs.SafeDir, room: Path) -> None:
                 with suppress(FileNotFoundError):
                     keep.add(link.readlink().name)
                 with suppress(FileNotFoundError):
-                    keep.add(
-                        (room / f"cleaning-{run.name}-{run.size.disk}").readlink().name
-                    )
+                    keep.add((room / f"cleaning-{run.name}-{run.size.disk}").readlink().name)
     except (HarnessError, OSError) as error:
         print(f"harness run: cannot confirm live folders ({error})", file=sys.stderr)
         return
@@ -1562,7 +1351,6 @@ def _clear(area: fs.SafeDir, room: Path) -> None:
 
 
 def _wait_for_content(own: Path, room: Path) -> None:
-    """Wait for the final marker. A store hit by itself never authorizes starting a command."""
     until = time.monotonic() + _PREPARE_S
     with fs.SafeDir.open(own.parent, root=own.parent) as area:
         fcntl.flock(area.fd, fcntl.LOCK_EX)
@@ -1574,9 +1362,6 @@ def _wait_for_content(own: Path, room: Path) -> None:
 
 
 def step(folder: str, name: str, into: str) -> int:
-    """What the service does before and after the command. Each has the limits of the run, and its end. Which tests a place is
-    for is asked once it has room, and without any there is nothing to do. New files are named and allowed, because a build may
-    make some."""
     own = Path(folder)
     job, source, want = json.loads((own / "job").read_text()), own / "src", own / "want"
     if name == "content":
@@ -1592,10 +1377,8 @@ def step(folder: str, name: str, into: str) -> int:
         files = content.listing(source, job["tree"])
         if job.get("reuse"):
             ms = round((time.monotonic() - since) * 1000)
-            (own / "place").write_text(
-                json.dumps({"warm": False, "files_ms": ms, "packages_ms": 0})
-            )
-        rows = {name.hex(): [mode.decode(), id.decode()] for name, (mode, id) in files.items()}  # fmt: skip
+            (own / "place").write_text(json.dumps({"warm": False, "files_ms": ms, "packages_ms": 0}))
+        rows = {name.hex(): [mode.decode(), id.decode()] for name, (mode, id) in files.items()}
         want.write_text(json.dumps(rows))
         return 0
     if name == "workplace":
@@ -1613,7 +1396,7 @@ def step(folder: str, name: str, into: str) -> int:
             time.sleep(0.05)
         return int(not json.loads(Path(into).read_text()))
     rows = json.loads(want.read_text())
-    files = {bytes.fromhex(name): (mode.encode(), id.encode()) for name, (mode, id) in rows.items()}  # fmt: skip
+    files = {bytes.fromhex(name): (mode.encode(), id.encode()) for name, (mode, id) in rows.items()}
     changed = content.differences(source, files)
     Path(into, name).write_text(json.dumps(changed))
     wrong = any(side != "only in the folder" for side, _ in changed)
@@ -1621,15 +1404,12 @@ def step(folder: str, name: str, into: str) -> int:
 
 
 def _checked(own: Path, done: Outcome) -> Outcome:
-    """A missing result is never evidence that the command did not start."""
     if done.outcome != "finished":
         return done
     try:
         result = Outcome.read(json.loads((own / "checked").read_text()))
     except OSError, ValueError:
-        return replace(
-            done, outcome="lost", reason="workplace_result_missing", exit_code=None
-        )
+        return replace(done, outcome="lost", reason="workplace_result_missing", exit_code=None)
     return replace(
         result,
         run=done.run,
@@ -1640,9 +1420,6 @@ def _checked(own: Path, done: Outcome) -> Outcome:
 
 
 def _check(own: Path, job: Mapping[str, Any]) -> int:
-    """Use the chosen tree once. Only a failure before starting the command permits a fresh attempt. The setup stays out of the
-    command's CPU time. Detached children must be gone too, before the files are compared or the place goes to the next run. An
-    error at the folder itself means that the child could not enter it, and is raised."""
     project, commit = job["reuse"]
     started = False
 
@@ -1655,9 +1432,7 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
             _wait_for_content(own, Path(job["room"]))
         except TimeoutError:
             return record(Outcome("not_started", reason="content_timed_out"))
-        with workplace.take(
-            project, commit, job["packages"] or "check", root=Path(job["root"])
-        ) as p:
+        with workplace.take(project, commit, job["packages"] or "check", root=Path(job["root"])) as p:
             if p.tree != job["tree"]:
                 raise HarnessError("workplace_wrong_tree")
             changed = content.differences(p.path, p.files)
@@ -1723,11 +1498,7 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
                 return record(Outcome("timed_out", ran_s=ran, cpu_us=cpu))
             if not settled:
                 p.spoiled("children_remain")
-                return record(
-                    Outcome(
-                        "incomplete", reason="children_remain", ran_s=ran, cpu_us=cpu
-                    )
-                )
+                return record(Outcome("incomplete", reason="children_remain", ran_s=ran, cpu_us=cpu))
             if code < 0:
                 p.spoiled("signal")
             done = Outcome("finished", code, ran_s=ran, cpu_us=cpu)
@@ -1758,8 +1529,6 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
 
 
 def _prepare(job: Mapping[str, Any], source: Path, kept: Path) -> int:
-    """What the caller wants done once before the command. The first that does not succeed is the last. That one has begun is
-    written down first, so it is known also if somebody ends it."""
     rows, until = list[dict[str, Any]](), time.monotonic() + job["limit"]
     for argv in job["prepare"]:
         since, code = time.monotonic(), None
@@ -1779,11 +1548,6 @@ def _prepare(job: Mapping[str, Any], source: Path, kept: Path) -> int:
 
 
 def _short(own: Path, where: Path) -> Path:
-    """The folder for temporary files. The path of a socket has room for 107 characters, and ours may take half of them.
-
-    It is the only thing a trip makes outside of its own folder. So which one it is stands in there.
-    If that can't be written, the folder goes again, because nobody could find it later.
-    """
     made = Path(tempfile.mkdtemp(prefix="harness-", dir=where))
     info = made.stat()
     try:
@@ -1795,10 +1559,6 @@ def _short(own: Path, where: Path) -> Path:
 
 
 def forget(place: Path) -> None:
-    """Clear a folder of trips that nobody uses any more, as the next trip there would have done, and its packages too.
-
-    Another version of the harness may still have a run there. That one stays, and so do the packages then.
-    """
     with suppress(HarnessError, OSError), fs.SafeDir.open(place, root=place) as area:
         fcntl.flock(area.fd, fcntl.LOCK_EX)
         _clear(area, paths.resolve().state / "room" / "1")
@@ -1808,7 +1568,6 @@ def forget(place: Path) -> None:
 
 
 def _made(own: Path) -> tuple[str, list[int]]:
-    """The temporary folder that a trip has made: its name, and which one it was. Nothing if that cannot be read."""
     with suppress(OSError, ValueError, TypeError):
         name, *which = json.loads((own / "short").read_text())
         if type(name) is str:
@@ -1817,12 +1576,6 @@ def _made(own: Path) -> tuple[str, list[int]]:
 
 
 def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
-    """Remove the folder of a trip, and before it the temporary one, if that is still the one that the trip made.
-
-    Nobody else uses them any more, so what a test has left without the right to change it goes as well. If the
-    temporary one cannot be removed, the note of the trip stays, for the next one to try again: only it says where that is.
-    If a link or something else lies in its place by now, that isn't touched.
-    """
     short, made = _made(area.path / name)
     for where in (_TEMP, _MEMORY, _BEFORE):
         if not short or not where.is_dir():
@@ -1841,7 +1594,6 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
 
 
 def _empty(own: Path) -> None:
-    """Remove all of a trip but its note. The checkout and its environment are large, and nobody needs them any more."""
     with suppress(HarnessError, OSError), fs.SafeDir.open(own, root=own) as area:
         for name in os.listdir(area.fd):
             with suppress(HarnessError, OSError):

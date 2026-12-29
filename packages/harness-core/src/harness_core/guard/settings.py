@@ -1,5 +1,3 @@
-"""Edit only the registered JSON member. Never reserialize a person's settings."""
-
 import json
 import os
 import re
@@ -32,19 +30,18 @@ PROBLEMS = (
     RecursionError,
     IndexError,
 )
-"""What can go wrong with the settings of somebody. It costs only the entry that it is about."""
 
 
 class Unsafe(PermissionError):
-    """A fixed diagnosis that never includes personal settings."""
+    pass
 
 
 class Edited(ValueError):
-    """We cannot prove that the registration is still ours."""
+    pass
 
 
 class Invalid(ValueError):
-    """The settings were malformed before we could identify a managed entry."""
+    pass
 
 
 def record_path(path: Path, state: Path) -> Path:
@@ -80,7 +77,6 @@ class Span:
 
 
 def _members(text: str, start: int) -> dict[str | int, Span]:
-    """The full document was validated first. Decode siblings to skip strings and nested values."""
     decoder = json.JSONDecoder()
     pos = _skip(text, start + 1)
     result: dict[str | int, Span] = {}
@@ -105,14 +101,8 @@ def _snapshot(path: Path) -> tuple[os.stat_result | None, bytes | None]:
             raise Unsafe("Use a settings directory that you own.")
         if not info.st_mode & stat.S_IWUSR:
             raise Unsafe("The folder is read-only. Check its permissions.")
-    if any(
-        os.path.lexists(p / marker)
-        for p in path.parents
-        for marker in (".git", ".hg", ".svn")
-    ):
-        raise Unsafe(
-            "The settings are under version control. Use an agent home outside a repository."
-        )
+    if any(os.path.lexists(p / marker) for p in path.parents for marker in (".git", ".hg", ".svn")):
+        raise Unsafe("The settings are under version control. Use an agent home outside a repository.")
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -121,19 +111,10 @@ def _snapshot(path: Path) -> tuple[os.stat_result | None, bytes | None]:
         raise Unsafe("This is a link. Use a regular settings file in the agent home.")
     if not info.st_mode & stat.S_IWUSR:
         raise Unsafe("The file is read-only. Check its permissions.")
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or info.st_mode & 0o7600 != 0o600
-    ):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o7600 != 0o600:
         raise Unsafe("Use a regular settings file you own with read and write access.")
-    if hasattr(os, "listxattr") and any(
-        not name.startswith("security.")
-        for name in os.listxattr(path, follow_symlinks=False)
-    ):
-        raise Unsafe(
-            "The file has extra attributes. Review those before editing it by hand."
-        )
+    if hasattr(os, "listxattr") and any(not name.startswith("security.") for name in os.listxattr(path, follow_symlinks=False)):
+        raise Unsafe("The file has extra attributes. Review those before editing it by hand.")
     return info, tree.read(path, info)
 
 
@@ -155,7 +136,6 @@ class Change:
     removing: bool = False
     removal_applied: bool = False
     leaving: bool = False
-    """Somebody has begun to take it out, and that was cut off."""
 
     @property
     def record(self) -> Path:
@@ -163,22 +143,14 @@ class Change:
 
     def check_unchanged(self) -> None:
         info, raw = _snapshot(self.path)
-        if (
-            raw != self.before
-            or self.info
-            and (not info or tree.key(self.info) != tree.key(info))
-        ):
+        if raw != self.before or self.info and (not info or tree.key(self.info) != tree.key(info)):
             raise ValueError
 
-    def splice(
-        self, text: str, start: int, end: int, value: str, *, delete: bool = False
-    ) -> None:
+    def splice(self, text: str, start: int, end: int, value: str, *, delete: bool = False) -> None:
         raw = (text[:start] + value + text[end:]).encode()
         self.after = None if delete and not raw else raw
 
     def save(self) -> None:
-        """The live file can change again before the receipt is done. Until then the receipt names the step and its very stage.
-        An empty place that was proven to be ours stays ours until the exchange."""
         receipt = self.receipt
         draft = None
         if self.before != self.after:
@@ -199,14 +171,11 @@ class Change:
                 receipt["vacant"] = digest(self.before)
 
         def check() -> None:
-            """The receipt has digests and never settings. It is written before the exchange, or a hook that nobody owns could
-            stay."""
             self.check_unchanged()
             if receipt and files.read_state(self.record) != receipt:
                 files.atomic_write(self.record, compact(receipt).encode())
 
         def finish() -> None:
-            """Still under the lock of the publisher, or an entry that is added at the same moment would lose its proof."""
             if _snapshot(self.path)[1] != self.after:
                 raise Edited
             if self.forget:
@@ -228,31 +197,20 @@ class Change:
 
 
 def _handlers(group: dict[str, files.JSON], event: str, container: str) -> files.JSON:
-    """Only what belongs to a tool has groups with a matcher there. The older form with groups is known too. Neither of them may
-    be changed or taken out without a receipt."""
-    if (
-        container != "hooks"
-        and event not in ("PreToolUse", "PostToolUse")
-        and "hooks" not in group
-    ):
+    if container != "hooks" and event not in ("PreToolUse", "PostToolUse") and "hooks" not in group:
         return [group]
     return group.get("hooks")
 
 
 def _program(group: files.JSON) -> str:
-    """What a foreign entry starts: a script by its path, without the last word, which can be the name of the event. Of anything
-    else the whole command, because a shared last word or a shared Python says nothing."""
     commands = re.findall(r'(?<="command":")(?:[^"\\]|\\.)*', compact(group))
     if len(commands) != 1:
         return ""
     head = commands[0].rpartition(" ")[0]
-    return head if re.search(r"/[^ ]*\.(?:py|sh|js|mjs|rb|pl)(?: |$)", head) else commands[0]  # fmt: skip
+    return head if re.search(r"/[^ ]*\.(?:py|sh|js|mjs|rb|pl)(?: |$)", head) else commands[0]
 
 
 def _place(hooks: dict[str, files.JSON], groups: list[dict[str, files.JSON]]) -> int:
-    """Where a new entry of ours goes for Codex, which knows each one by its place too: behind all others, so that what a
-    person has approved stays approved. Only a program that puts itself at the end again and again would move ours each time.
-    It stands behind ours in two lists or more, and before ours in none. Ours goes before it."""
     before, behind = set[str](), dict[str, set[str]]()
     for event, rows in hooks.items():
         rows = rows if isinstance(rows, list) else []
@@ -271,32 +229,28 @@ def _place(hooks: dict[str, files.JSON], groups: list[dict[str, files.JSON]]) ->
 
 
 def _opened(path: Path, state: Path) -> tuple[Change, str, int]:
-    """A whole file of settings, its text and where its JSON begins. An empty one counts as one without any setting. One that
-    was cut off left its draft there, and nobody could write this file again before that is gone."""
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, forget=True)
     record = files.read_state(change.record, default={})
     if isinstance(record, dict) and isinstance(stage := record.get("stage"), str):
         draft = record.get("draft")
-        change.planned_stage = PlannedStage(stage, draft=draft if isinstance(draft, str) else None)  # fmt: skip
+        change.planned_stage = PlannedStage(stage, draft=draft if isinstance(draft, str) else None)
     text = (raw or b"").decode("utf-8-sig")
     bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
     text = bom + (text if text.strip(" \t\r\n") else "{}\n")
-    root: Any = json.loads(text[len(bom) :], object_pairs_hook=_unique, parse_constant=_invalid)  # fmt: skip
+    root: Any = json.loads(text[len(bom) :], object_pairs_hook=_unique, parse_constant=_invalid)
     if not isinstance(root, dict):
         raise ValueError
     return change, text, _skip(text, len(bom))
 
 
-def _put_in(change: Change, text: str, start: int, name: str, value: files.JSON) -> None:  # fmt: skip
-    """One more member behind the others of the object that begins there."""
+def _put_in(change: Change, text: str, start: int, name: str, value: files.JSON) -> None:
     members = _members(text, start)
     at = next(reversed(members.values())).end if members else start + 1
-    change.splice(text, at, at, (",\n  " if members else "") + compact(name) + ": " + compact(value))  # fmt: skip
+    change.splice(text, at, at, (",\n  " if members else "") + compact(name) + ": " + compact(value))
 
 
 def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
-    """Write one value for the whole file if the file doesn't have it at all. One that is there stays, whatever it says."""
     change, text, start = _opened(path, state)
     if missing := name not in _members(text, start):
         _put_in(change, text, start, name, value)
@@ -305,9 +259,7 @@ def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
     return missing
 
 
-def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], out: Sequence[str]) -> list[str]:  # fmt: skip
-    """Put these names into a list of the file and take those out, and say which of them were not there yet. A list that is missing is
-    begun, and all else stays as it is, letter for letter."""
+def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], out: Sequence[str]) -> list[str]:
     change, text, start = _opened(path, state)
     *above, last = keys
     for number, key in enumerate(above):
@@ -341,35 +293,23 @@ def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], ou
     return new
 
 
-def valid_group(
-    group: files.JSON, event: str, container: str
-) -> TypeGuard[dict[str, files.JSON]]:
-    """The editor needs all groups readable. Inspection can still check healthy neighbours."""
+def valid_group(group: files.JSON, event: str, container: str) -> TypeGuard[dict[str, files.JSON]]:
     if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
         return False
     handlers = _handlers(group, event, container)
     return isinstance(handlers, list) and all(
-        isinstance(item, dict)
-        and isinstance(item.get("type"), str)
-        and (item["type"] != "command" or isinstance(item.get("command"), str))
+        isinstance(item, dict) and isinstance(item.get("type"), str) and (item["type"] != "command" or isinstance(item.get("command"), str))
         for item in handlers
     )
 
 
-def _validate(
-    root: files.JSON, event: str, container: str
-) -> list[dict[str, files.JSON]]:
-    """An entry with a name of ours is ours alone, so one that was edited or switched off stays as it is."""
+def _validate(root: files.JSON, event: str, container: str) -> list[dict[str, files.JSON]]:
     if not isinstance(root, dict):
         raise ValueError
     hooks = root.get(container, {})
     if not isinstance(hooks, dict):
         raise ValueError
-    if (
-        container != "hooks"
-        and container in root
-        and (set(hooks) != {event} or not hooks[event])
-    ):
+    if container != "hooks" and container in root and (set(hooks) != {event} or not hooks[event]):
         raise Edited
     groups = hooks.get(event, [])
     if not isinstance(groups, list):
@@ -384,8 +324,6 @@ def _validate(
 
 @dataclass(frozen=True)
 class Registration:
-    """Each registration needs a separate receipt directory and a distinct marker."""
-
     event: str
     markers: tuple[str, ...]
     entry: dict[str, Any]
@@ -393,21 +331,11 @@ class Registration:
     append_only: bool = False
 
     def indexes(self, groups: Sequence[files.JSON]) -> list[int]:
-        return [
-            i
-            for i, group in enumerate(groups)
-            if any(marker in compact(group) for marker in self.markers)
-        ]
+        return [i for i, group in enumerate(groups) if any(marker in compact(group) for marker in self.markers)]
 
 
 def _occupied(record: files.JSON, count: int) -> bool:
-    """Even without a marker, an occupied registration slot can identify an edit."""
-    return (
-        isinstance(record, dict)
-        and "vacant" not in record
-        and type(slot := record.get("slot")) is int
-        and 0 <= slot < count
-    )
+    return isinstance(record, dict) and "vacant" not in record and type(slot := record.get("slot")) is int and 0 <= slot < count
 
 
 def plan(
@@ -417,13 +345,6 @@ def plan(
     remove: bool = False,
     registration: Registration,
 ) -> Change:
-    """A file that is cut off says nothing about our command, also if all of it is still there. Nor does a broken neighbour. A
-    receipt without a phase is older than the phases. One that was cut off proves its exchange only by the digest of the file. A
-    place that was only proposed, or is empty, proves nothing. The digest proves an entry also at another place. Settings that
-    were copied from another machine have no record here, or an old one, so an entry that is to the letter what would be written
-    now gets a new one. What is around it stays if it's taken out. Codex ties its trust to the place too. A reminder follows the
-    group that is still ours to the letter, and an update asks for trust anew anyway. So nothing has to be taken out first,
-    which would move others. An older receipt names no draft. Its stage is compared with exactly what would be written now."""
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, removing=remove)
     event, container = registration.event, registration.container
@@ -433,9 +354,7 @@ def plan(
         bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
         blank = not text.strip(" \t\r\n")
         if not blank:
-            parsed: files.JSON = json.loads(
-                text, object_pairs_hook=_unique, parse_constant=_invalid
-            )
+            parsed: files.JSON = json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
             if not isinstance(parsed, dict):
                 raise ValueError
             root = parsed
@@ -452,11 +371,7 @@ def plan(
         if isinstance(rows, list):
             marked = registration.indexes(rows)
             if marked:
-                if (
-                    len(marked) == 1
-                    and (container == "hooks" or len(rows) == 1)
-                    and compact(rows[marked[0]]) == compact(registration.entry)
-                ):
+                if len(marked) == 1 and (container == "hooks" or len(rows) == 1) and compact(rows[marked[0]]) == compact(registration.entry):
                     raise Invalid from exc
                 raise Edited from exc
             if _occupied(files.read_state(change.record), len(rows)):
@@ -467,9 +382,7 @@ def plan(
     text = bom + text
     codex = container == "hooks" and path.name == "hooks.json"
     if codex and bom:
-        raise Unsafe(
-            "Codex cannot read this byte-order mark. Save as UTF-8 without a BOM."
-        )
+        raise Unsafe("Codex cannot read this byte-order mark. Save as UTF-8 without a BOM.")
     change.disabled = not codex and root.get("disableAllHooks") is True
     desired = registration.entry
     value = compact(desired)
@@ -488,11 +401,7 @@ def plan(
             raise Edited
         if isinstance(stage, str):
             change.planned_stage = PlannedStage(stage, draft=draft)
-            change.removal_applied = (
-                phase == "removing"
-                and not indexes
-                and stage.endswith("." + digest(raw))
-            )
+            change.removal_applied = phase == "removing" and not indexes and stage.endswith("." + digest(raw))
         record["phase"] = "in_place"
         if indexes:
             record.pop("vacant", None)
@@ -522,29 +431,16 @@ def plan(
         change.slot = index
         existing = compact(groups[index])
         proof = digest(existing.encode())
-        if (
-            not remove
-            and value == existing
-            and proof not in (record.get("digest"), record.get("previous"))
-        ):
+        if not remove and value == existing and proof not in (record.get("digest"), record.get("previous")):
             record = {"digest": proof, "depth": 3, "slot": (slot := index)}
             change.receipt = record
-        if (
-            digest(existing.encode())
-            not in (record.get("digest"), record.get("previous"))
-            or type(slot) is not int
-            or slot < 0
-        ):
+        if digest(existing.encode()) not in (record.get("digest"), record.get("previous")) or type(slot) is not int or slot < 0:
             raise Edited
         original = record.get("depth")
         if type(original) is not int or original not in range(4):
             raise ValueError
         entries = _handlers(groups[index], event, container)
-        if (
-            not isinstance(entries, list)
-            or len(entries) != 1
-            or not isinstance(entries[0], dict)
-        ):
+        if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
             raise Edited
         change.existing = str(entries[0].get("command") or entries[0]["url"])
         change.status = "current" if value == existing else "outdated"
@@ -618,11 +514,7 @@ def plan(
         change.splice(text, span.start, span.end, value)
         change.refilling = True
         depth = 3
-    elif (
-        codex
-        and not registration.append_only
-        and (at := _place(root.get(container, {}), groups)) < len(groups)
-    ):
+    elif codex and not registration.append_only and (at := _place(root.get(container, {}), groups)) < len(groups):
         slot, depth = at, 3
         start = containers[-1][1][slot].start
         change.splice(text, start, start, value + ",")
@@ -655,7 +547,6 @@ def plan(
 
 
 def recovery_order(path: Path, changes: dict[str, Change]) -> tuple[str, ...]:
-    """Recover the event that owns an interrupted exchange before changing its neighbors."""
     if not os.path.lexists(staging(path)):
         return tuple(changes)
     for event, change in changes.items():

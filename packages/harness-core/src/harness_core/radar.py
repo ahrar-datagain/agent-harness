@@ -1,12 +1,3 @@
-"""Live git-aware shared-checkout radar, auto-brief, safe landing check, and advisory hooks.
-
-Designed for shared-checkout multi-agent autonomy:
-- Direct human/T3-steerable thread identities (no opaque 64-char actor hashes).
-- Constant O(1) batched SQLite queries for 1 or 1,000 claimed paths.
-- Multi-repo discovery (handles both single repos and nested workspace folders).
-- Zero PreToolUse denials: strictly advisory SessionStart/PostToolUse/PreInvocation cues.
-"""
-
 from __future__ import annotations
 
 import errno
@@ -39,25 +30,19 @@ from harness_core.actor import owns_thread as owns_thread
 from harness_core.errors import HarnessError
 
 EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
-# What the folder for threads from other machines is called, after the name of its project.
 MOVED: Final = "_moved"
-# Folders that everybody has at home. What lies in one has nothing to do with each other.
 _HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
 _TEMPORARY: Final = (Path("/tmp"), Path("/private/tmp"))
-# How much is looked at to see if a folder merely holds projects. With more it is no single project.
 _MOST_INSIDE: Final = 10_000
 _MOST_BESIDE: Final = 1_000
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
 START_S: Final = 15
-"""How long a session may wait at its start for what the hooks say. After that they are ended and nothing is said."""
 DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
 DEFAULT_SCRATCH_CACHE_SECONDS: Final = 600
 _MAX_SCRATCH_ENTRIES: Final = 2000
-_SHELL_TOOLS: Final[frozenset[str]] = frozenset(
-    {"Bash", "run_command", "exec_command", "shell", "Shell"}
-)
+_SHELL_TOOLS: Final[frozenset[str]] = frozenset({"Bash", "run_command", "exec_command", "shell", "Shell"})
 _READONLY_CMD_RE: Final = re.compile(
     r"^\s*(?:cd\s+[^;&|]+&&\s*)?(?:git\s+(?:status|log|diff|show|branch|rev-parse|ls-files|remote|tag)\b|"
     r"ls\b|cat\b|head\b|tail\b|rg\b|grep\b|fd\b|find\b|pwd\b|echo\b|which\b|stat\b|wc\b|"
@@ -65,9 +50,7 @@ _READONLY_CMD_RE: Final = re.compile(
 )
 _SHELL_CLAIM_MAX_AGE_S: Final = 15.0
 _SHELL_CLAIM_LIMIT: Final = 20
-_SKIP_DIRS: Final[frozenset[str]] = frozenset(
-    {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", ".next"}
-)
+_SKIP_DIRS: Final[frozenset[str]] = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", ".next"})
 _IGNORE_SHM_PREFIXES: Final[tuple[str, ...]] = (
     "org.chromium.",
     ".org.chromium.",
@@ -114,7 +97,6 @@ class DirtyEntry:
     path: str
     repo: str
     code: str
-    """The two letters of `git status --porcelain`, such as ` M`, `??` or `M `."""
 
 
 @dataclass(frozen=True)
@@ -150,23 +132,14 @@ class ScratchWarning:
 
 
 def owned_paths(claims: Sequence[ClaimRecord], owners: frozenset[str]) -> list[str]:
-    """One path per logical claim even if both the CLI and a hook recorded it."""
     return sorted({c.path for c in claims if c.thread_id in owners})
 
 
-def reported_claims(
-    claims: Sequence[ClaimRecord], *, viewer: str = "", viewer_host: str = ""
-) -> tuple[list[ClaimRecord], str]:
-    """Compare only direct, live pairs for display. Keep the underlying claims separate. Two sessions that can message the same
-    host need not have run together."""
+def reported_claims(claims: Sequence[ClaimRecord], *, viewer: str = "", viewer_host: str = "") -> tuple[list[ClaimRecord], str]:
     present = {c.thread_id for c in claims}
     if viewer:
         present.add(viewer)
-    links = {
-        c.thread_id: c.message_thread_id
-        for c in claims
-        if c.message_thread_id in present and c.message_thread_id != c.thread_id
-    }
+    links = {c.thread_id: c.message_thread_id for c in claims if c.message_thread_id in present and c.message_thread_id != c.thread_id}
     if viewer_host in present and viewer:
         links[viewer] = viewer_host
     counts = Counter(links.values())
@@ -187,7 +160,6 @@ def _typed_host(thread_id: str) -> bool:
 
 
 def ensure_actor_links(conn: sqlite3.Connection) -> None:
-    """Add the optional routing index inside an existing CLI write transaction."""
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
         return
     conn.execute("""CREATE TABLE actor_links(
@@ -202,15 +174,8 @@ def ensure_actor_links(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version=3")
 
 
-def shadow_links(
-    conn: sqlite3.Connection | None, native_ids: set[str], *, now: int
-) -> dict[str, tuple[str, str]]:
-    """Return contact candidates only. Never expand an actor's ownership set."""
-    if (
-        not native_ids
-        or conn is None
-        or conn.execute("PRAGMA user_version").fetchone()[0] < 3
-    ):
+def shadow_links(conn: sqlite3.Connection | None, native_ids: set[str], *, now: int) -> dict[str, tuple[str, str]]:
+    if not native_ids or conn is None or conn.execute("PRAGMA user_version").fetchone()[0] < 3:
         return {}
     rows = conn.execute(
         """SELECT a.* FROM json_each(?) n CROSS JOIN json_each(?) s
@@ -222,13 +187,7 @@ def shadow_links(
         key = row["native_id"]
         if row["expires_at"] <= now:
             results.setdefault(key, ("expired", ""))
-        elif (
-            row["source"] != "cli"
-            or not row["host_id"]
-            or row["observed_at"] > now
-            or row["conflict"]
-            or (key in results and results[key][0] != "expired")
-        ):
+        elif row["source"] != "cli" or not row["host_id"] or row["observed_at"] > now or row["conflict"] or (key in results and results[key][0] != "expired"):
             results[key] = ("conflict", "")
         else:
             results[key] = ("matched", row["host_id"])
@@ -242,8 +201,6 @@ def _observe_pairings(
     now: int,
     lease_minutes: int,
 ) -> None:
-    """A conflict stays unresolved for the whole lease. Recency alone cannot choose a host, and a previously learned link never
-    counts as fresh evidence."""
     ensure_actor_links(db)
     db.execute(
         """INSERT INTO actor_links(native_id,scope,provider,kind,host_id,observed_at,expires_at,source)
@@ -266,10 +223,7 @@ def _observe_pairings(
     db.execute("DELETE FROM actor_links WHERE expires_at<=?", (now,))
 
 
-def remember_message_target(
-    config: paths.HarnessPaths, workspace: Path, actor: Actor, *, now: int | None = None
-) -> None:
-    """Observe a routing hint on a mutating command, even before the first claim."""
+def remember_message_target(config: paths.HarnessPaths, workspace: Path, actor: Actor, *, now: int | None = None) -> None:
     native = direct_pairings(actor)
     if native:
         with open_db(config, workspace, write=True) as db:
@@ -285,14 +239,8 @@ def remember_message_target(
 
 
 def git_folder(repo: Path) -> Path | None:
-    """Where the text of a ``.git`` file leads, whether or not that is there. ``None`` if no text says it."""
     try:
-        first_line = (
-            (repo / ".git")
-            .read_text(encoding="utf-8", errors="replace")
-            .splitlines()[0]
-            .strip()
-        )
+        first_line = (repo / ".git").read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
     except OSError, IndexError:
         return None
     if not first_line.lower().startswith("gitdir:"):
@@ -304,8 +252,6 @@ def git_folder(repo: Path) -> Path | None:
 
 
 def repo_owner(repo: Path) -> Path | None:
-    """Identify a repository by its main checkout, even if a linked slot has gone. A submodule's Git directory can be under the
-    slot, in `modules/<name>`. A separate Git directory or a submodule is its own checkout."""
     dotgit = repo / ".git"
     if not dotgit.is_file():
         return repo if dotgit.is_dir() else None
@@ -319,7 +265,6 @@ def repo_owner(repo: Path) -> Path | None:
 
 
 def _is_container_excluded(path: Path) -> bool:
-    """Never scan children of filesystem roots or global system/temp directories."""
     parts = path.parts
     if len(parts) <= 2:
         return True
@@ -330,12 +275,6 @@ def _is_container_excluded(path: Path) -> bool:
 
 
 def _project_of(folder: Path) -> Path:
-    """The project whose threads from other machines come into this folder. Any other folder is its own.
-
-    T3 moves a thread only into a repository. So beside a project with several of them lies an empty one, `NAME_moved`,
-    that ignores every file. Whoever works in one of its folders works in the project: claims and locks are the same.
-    Agents add lines of their own to what is ignored.
-    """
     name = folder.name.removesuffix(MOVED)
     project = folder.with_name(name) if name else folder
     if project == folder or (project / ".git").exists() or not project.is_dir():
@@ -348,7 +287,6 @@ def _project_of(folder: Path) -> Path:
 
 
 def canonical_workspace(root: Path) -> Path:
-    """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
     return _canonical_workspace(root, repo_owner, _child_git_repos)
 
 
@@ -357,8 +295,6 @@ def _canonical_workspace(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
-    """In a multi-repo T3 task folder the child repos are linked worktrees that point back to sibling repos under one workspace
-    folder. A single one shows a task folder only of a workspace: what merely holds projects has none."""
     r = root.resolve()
     if (r / ".git").is_file():
         return _project_of(owner(r) or r)
@@ -381,10 +317,6 @@ def _comes_from(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
-    """The folder that the checkouts in the folder of a thread come from. Each has the name of its main one there.
-
-    Any other folder comes from nowhere. The first checkout that does not fit says so, however many there are.
-    """
     mains: list[Path] = []
     for child in children(folder):
         main = owner(child)
@@ -395,35 +327,19 @@ def _comes_from(
 
 
 def _says_so(folder: Path) -> bool:
-    """It has a mark that makes it a workspace, whatever is in it."""
     return os.path.exists(folder / ".git") or os.path.isfile(folder / "t3.json")
 
 
 def is_workspace(folder: Path) -> bool:
-    """It is marked as one. That its repositories look as if they belong together is a guess, and not enough to share
-    something that only one of them may have."""
-    return not (_is_container_excluded(folder) or _everybody_has(folder)) and (
-        _says_so(folder) or os.path.isfile(folder / ".harness.toml")
-    )
+    return not (_is_container_excluded(folder) or _everybody_has(folder)) and (_says_so(folder) or os.path.isfile(folder / ".harness.toml"))
 
 
 def _everybody_has(folder: Path) -> bool:
-    """The root of a disk, the folder for temporary files, the home folder, or one that comes with it."""
     home = paths.resolve().home
-    return (
-        folder in (home, folder.parent, *_TEMPORARY)
-        or folder.parent == home
-        and folder.name in _HOME_FOLDERS
-    )
+    return folder in (home, folder.parent, *_TEMPORARY) or folder.parent == home and folder.name in _HOME_FOLDERS
 
 
 def merely_holds(folder: Path) -> bool:
-    """Whether a folder only holds projects beside each other, and so is no workspace.
-
-    One with a mark is a workspace. So is one without, if its repositories belong together. They do not if something in it
-    is a workspace of its own: a plain folder with a ``t3.json``, or it holds several repositories. A linked checkout is
-    none of those, it belongs to its main one.
-    """
     if _everybody_has(folder):
         return True
     if _says_so(folder) or os.path.isfile(folder / ".harness.toml"):
@@ -442,9 +358,7 @@ def _has_a_workspace_in_it(folder: Path) -> bool:
     for entry in beside:
         if not _can_be_project(entry):
             continue
-        if os.path.isfile(f"{entry.path}/t3.json") and not os.path.lexists(
-            f"{entry.path}/.git"
-        ):
+        if os.path.isfile(f"{entry.path}/t3.json") and not os.path.lexists(f"{entry.path}/.git"):
             return True
         repositories = 0
         with suppress(OSError), os.scandir(entry) as inside:
@@ -461,10 +375,7 @@ def _can_be_project(entry: os.DirEntry[str]) -> bool:
     return not entry.name.startswith(".") and entry.name not in _SKIP_DIRS
 
 
-def _multiple_repositories(
-    checkouts: list[Path], owner: Callable[[Path], Path | None]
-) -> bool:
-    """A second checkout is evidence of a shared workspace only for a different owner."""
+def _multiple_repositories(checkouts: list[Path], owner: Callable[[Path], Path | None]) -> bool:
     if len(checkouts) < 2:
         return False
     first = None
@@ -479,11 +390,6 @@ def _multiple_repositories(
 
 
 def repo_key(repo: Path, workspace: Path) -> str:
-    """What a repository is called here: the workspace by its name, a child by its folder.
-
-    It is the same in the root and in every linked checkout. A child that has the name of
-    its root is `./<name>`, which is a path of it as well.
-    """
     at, ws = repo.resolve(), workspace.resolve()
     if at == ws or not at.is_relative_to(ws):
         return canonical_workspace(at).name
@@ -494,7 +400,6 @@ def repo_key(repo: Path, workspace: Path) -> str:
 
 
 def checkout_label(root: Path) -> str:
-    """Human-readable checkout tag ('root' vs 'worktree:<name>')."""
     r = root.resolve()
     canon = canonical_workspace(r)
     if canon != r:
@@ -511,8 +416,6 @@ _LOOK: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("look", defau
 
 @contextmanager
 def one_look() -> Generator[None]:
-    """In here a folder is listed once, whoever asks for it. Only for what asks: a folder that comes or goes in between is
-    not seen."""
     token = _LOOK.set({}) if _LOOK.get() is None else None
     try:
         yield
@@ -538,11 +441,6 @@ def _once[T](what: str, where: Path, ask: Callable[[], T]) -> T:
 
 @one_look()
 def resolve_workspace(start: Path | None = None) -> Path:
-    """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers).
-
-    A plain folder belongs to the marked workspace around it. Otherwise whoever works in `docs/` beside the repositories
-    of a project would see none of its claims and locks. What everybody has, such as the home folder, is the
-    workspace of nothing that lies in it, whatever mark it has."""
     base = _folder_of(start)
     owner = cache(repo_owner)
     children = cache(_few_repos)
@@ -573,8 +471,6 @@ def resolve_workspace(start: Path | None = None) -> Path:
 
 @one_look()
 def workspace_before(start: Path | None = None) -> Path:
-    """The workspace that whoever stands here had until 27 December 2026, when a plain folder came to belong to the marked one
-    around it. What was taken there before an update, such as a lock, still counts."""
     base = _folder_of(start)
     for folder in (base, *base.parents):
         if (folder / ".git").exists():
@@ -592,7 +488,6 @@ def _with_its_parent(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
-    """The folder around a repository if that has a mark or its repositories belong together, else the repository."""
     parent = repo.parent
     if parent == repo or _is_container_excluded(parent) or _everybody_has(parent):
         return repo
@@ -604,25 +499,17 @@ def _is_a_group(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> bool:
-    """It has no mark, but its repositories belong together. The folder of a thread is judged as the folder is that its checkouts
-    come from."""
-    return _multiple_repositories(children(folder), owner) and not merely_holds(
-        _comes_from(folder, owner, children)
-    )
+    return _multiple_repositories(children(folder), owner) and not merely_holds(_comes_from(folder, owner, children))
 
 
 def _few_repos(folder: Path) -> list[Path]:
-    """The repositories in a folder. Of one with very many folders nobody knows it: each of them would have to be asked, in every hook."""
     try:
-        return (
-            [] if len(folders_in(folder)) > _MOST_BESIDE else _child_git_repos(folder)
-        )
+        return [] if len(folders_in(folder)) > _MOST_BESIDE else _child_git_repos(folder)
     except OSError:
         return []
 
 
 def folders_in(where: Path) -> list[os.DirEntry[str]]:
-    """The folders in a folder by name, without links. One that nobody can say it of counts as a folder."""
 
     def ask() -> list[os.DirEntry[str]]:
         with os.scandir(where) as inside:
@@ -639,7 +526,6 @@ def _is_folder(entry: os.DirEntry[str]) -> bool:
 
 
 def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
-    """The folders in a folder that have a ``.git``, whatever it is, and those of which nobody can say it, with the error."""
 
     def ask() -> list[tuple[os.DirEntry[str], OSError | None]]:
         found: list[tuple[os.DirEntry[str], OSError | None]] = []
@@ -658,26 +544,15 @@ def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
 
 
 class Around(NamedTuple):
-    """The folder around a workspace, for which claims and locks in this workspace can be kept as well."""
-
     folder: Path
     below: str
-    """How the paths of this workspace begin there."""
     shared: bool
-    """What names no file can be about this workspace too."""
 
     def store(self, config: paths.HarnessPaths, kind: str) -> Path:
         return config.state / kind / (inbox.identity(self.folder) + ".sqlite3")
 
 
 def around(workspace: Path) -> Around | None:
-    """Where else to look for what is held in this workspace.
-
-    A session can stand in the folder of all projects, and until that folder stopped being a workspace, it was the one of
-    each repository in it. What is kept for it stays there, because it can be about several of them. So whoever asks in a
-    repository reads it there, is refused by it and gives it back there. A project with several repositories was always a
-    workspace of its own: only what names one of its files is about it.
-    """
     main = canonical_workspace(workspace)
     if main.parent == main:
         return None
@@ -685,7 +560,6 @@ def around(workspace: Path) -> Around | None:
 
 
 def is_there(path: Path) -> bool:
-    """As `Path.exists`, but what lies in a closed folder isn't taken for deleted: that folder is refused by its name."""
     try:
         path.stat()
     except FileNotFoundError, NotADirectoryError, ValueError:
@@ -705,36 +579,20 @@ def _closed(folder: Path) -> HarnessError:
 
 
 def own_children(folder: Path) -> list[tuple[Path, OSError | None]]:
-    """The repositories in a folder, and why nobody can look into one of them. One that belongs to another user and is closed to
-    this one is no checkout of this one, such as the files of a database."""
     from harness_core import workspace_policy
 
-    return [
-        (Path(entry), error)
-        for entry, error in git_children(folder)
-        if not isinstance(error, PermissionError) or workspace_policy.is_own(entry)
-    ]
+    return [(Path(entry), error) for entry, error in git_children(folder) if not isinstance(error, PermissionError) or workspace_policy.is_own(entry)]
 
 
 def _child_git_repos(root: Path) -> list[Path]:
-    """Those that can be looked into. Only for the guess whose folder this is."""
     try:
         found = git_children(root)
     except OSError:
         return []
-    return [
-        Path(entry)
-        for entry, error in found
-        if not error
-        and entry.name not in _SKIP_DIRS
-        and os.path.exists(f"{entry.path}/.git")
-    ]
+    return [Path(entry) for entry, error in found if not error and entry.name not in _SKIP_DIRS and os.path.exists(f"{entry.path}/.git")]
 
 
 def discover_repos(workspace: Path) -> list[Path]:
-    """The workspace itself, if it is a repository, and those directly in it. One that can't be looked into is among them, so
-    that whoever asks something of it names it or refuses (`parity.apart`). In a repository a closed folder is a part of it, and Git says
-    itself that it can't open that. A folder that can't be listed is refused."""
     root = workspace.resolve()
     if not is_there(root):
         return []
@@ -745,17 +603,10 @@ def discover_repos(workspace: Path) -> list[Path]:
         return found
     except OSError:
         raise _closed(root) from None
-    return found + [
-        repo
-        for repo, closed in inside
-        if repo.name not in _SKIP_DIRS
-        and (not found if closed else (repo / ".git").exists())
-    ]
+    return found + [repo for repo, closed in inside if repo.name not in _SKIP_DIRS and (not found if closed else (repo / ".git").exists())]
 
 
 def led_out(path: str) -> str:
-    """A whole path without `..`. What that leads out of can be a link, so only the file system knows where it is. After the
-    last one every link stays as it was named. Whoever makes a name shorter or measures it from another folder asks here first."""
     before, back, after = f"{path}/".rpartition("/../")
     if not back or not os.path.isabs(path) or "\0" in path:
         return path
@@ -763,7 +614,6 @@ def led_out(path: str) -> str:
 
 
 def normalize_claim_path(workspace: Path, raw: str | Path) -> str | None:
-    """Normalize a workspace-relative POSIX path; return None if outside workspace or invalid."""
     text = str(raw).strip()
     if not text or "\x00" in text:
         return None
@@ -796,9 +646,7 @@ def open_db(
 
 
 @contextmanager
-def workspace_store(
-    state: Path, path: Path, ddl: str, *, write: bool, versioned: bool = False
-) -> Generator[Any]:
+def workspace_store(state: Path, path: Path, ddl: str, *, write: bool, versioned: bool = False) -> Generator[Any]:
     if write:
         files.ensure_private_dir(path.parent, base=state)
     else:
@@ -827,20 +675,13 @@ def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) 
     with workspace_store(config.state, path, _DDL, write=write, versioned=True) as conn:
         if write:
             if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
-                if not any(
-                    r["name"] == "checkout"
-                    for r in conn.execute("PRAGMA table_info(claims)")
-                ):
-                    conn.execute(
-                        "ALTER TABLE claims ADD COLUMN checkout TEXT NOT NULL DEFAULT ''"
-                    )
+                if not any(r["name"] == "checkout" for r in conn.execute("PRAGMA table_info(claims)")):
+                    conn.execute("ALTER TABLE claims ADD COLUMN checkout TEXT NOT NULL DEFAULT ''")
                 conn.execute("PRAGMA user_version=2")
         yield conn
 
 
-def _parse_int_setting(
-    raw: str | None, default: int, *, minimum: int = 1, maximum: int = 100_000
-) -> int:
+def _parse_int_setting(raw: str | None, default: int, *, minimum: int = 1, maximum: int = 100_000) -> int:
     if raw is None:
         return default
     try:
@@ -860,11 +701,7 @@ def effective_settings(
         try:
             stored = {
                 str(r["key"]): str(r["value"])
-                for r in conn.execute(
-                    "SELECT key, value FROM meta WHERE key IN "
-                    "('enabled','lease_minutes','scratch_warn_mb',"
-                    "'scratch_cache_seconds')"
-                )
+                for r in conn.execute("SELECT key, value FROM meta WHERE key IN ('enabled','lease_minutes','scratch_warn_mb','scratch_cache_seconds')")
             }
         except sqlite3.Error:
             stored = {}
@@ -881,8 +718,7 @@ def effective_settings(
         maximum=65_536,
     )
     scratch_cache_s = _parse_int_setting(
-        e.get("HARNESS_RADAR_SCRATCH_CACHE_SECONDS")
-        or stored.get("scratch_cache_seconds"),
+        e.get("HARNESS_RADAR_SCRATCH_CACHE_SECONDS") or stored.get("scratch_cache_seconds"),
         DEFAULT_SCRATCH_CACHE_SECONDS,
         minimum=0,
         maximum=86_400,
@@ -908,7 +744,6 @@ def configure(
     scratch_warn_mb: int | None = None,
     enabled: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist per-workspace radar settings in SQLite."""
     ws = workspace.resolve()
     pairs: list[tuple[str, str]] = []
     if lease_minutes is not None:
@@ -925,8 +760,7 @@ def configure(
         assert conn is not None
         if pairs:
             conn.executemany(
-                "INSERT INTO meta(key, value) VALUES(?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 pairs,
             )
         return effective_settings(conn)
@@ -948,26 +782,13 @@ def _index_entries(slot: Path, *, repair: bool = False) -> list[str]:
         print("warning radar index rebuilding " + render(exc), file=sys.stderr)
         return []
     raw = saved.get("workspaces", []) if isinstance(saved, dict) else None
-    valid = (
-        [
-            w
-            for w in raw
-            if isinstance(w, str) and "\x00" not in w and Path(w).is_absolute()
-        ]
-        if isinstance(raw, list)
-        else []
-    )
+    valid = [w for w in raw if isinstance(w, str) and "\x00" not in w and Path(w).is_absolute()] if isinstance(raw, list) else []
     if valid != raw:
         print("warning radar_thread_index_invalid", file=sys.stderr)
     return valid
 
 
-def _record_thread_workspace(
-    config: paths.HarnessPaths, thread_id: str, workspace: Path
-) -> None:
-    """Remember which workspaces a thread claimed so SessionEnd releases all of them in O(1). A linked checkout can be removed
-    before its last SessionEnd arrives. The lock is the one of `files.update_state`. The index is read again before truncated
-    JSON is repaired, and an unsafe file, such as a link, is never replaced."""
+def _record_thread_workspace(config: paths.HarnessPaths, thread_id: str, workspace: Path) -> None:
     from harness_core.errors import render
 
     slot = _thread_index_slot(config, thread_id)
@@ -984,9 +805,7 @@ def _record_thread_workspace(
             current = _index_entries(slot, repair=True)
             if ws_str not in current:
                 current.append(ws_str)
-                files.atomic_write(
-                    slot, json.dumps({"workspaces": current[-16:]}).encode()
-                )
+                files.atomic_write(slot, json.dumps({"workspaces": current[-16:]}).encode())
     except (OSError, HarnessError) as exc:
         print("warning radar index " + render(exc), file=sys.stderr)
 
@@ -998,8 +817,6 @@ def release_thread_everywhere(
     extra_workspace: Path | None = None,
     state: Path | None = None,
 ) -> int:
-    """Close each workspace once, including indexes left by native hooks. If one fails the pointers to the workspaces stay, so
-    that it can be tried again."""
     from harness_core.errors import render
 
     ids = actor_ids(thread_id) if isinstance(thread_id, Actor) else owner_ids(thread_id)
@@ -1052,11 +869,8 @@ def claim_paths(
     source: str = "manual",
     now: int | None = None,
 ) -> tuple[list[str], list[ClaimRecord]]:
-    """Record claimed paths in O(1) batched SQL and return (claimed, peer_collisions)."""
     ws = workspace.resolve()
-    normalized = sorted(
-        {p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None}
-    )
+    normalized = sorted({p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None})
     if not normalized:
         return [], []
     ts = int(time.time()) if now is None else now
@@ -1123,11 +937,7 @@ def claim_paths(
         peers, contact = _claim_records(conn, rows, ts, actor.thread_id)
     _record_thread_workspace(config, actor.thread_id, ws)
     mine = actor_ids(actor)
-    peers += [
-        c
-        for c in _around_for_a_hook(config, ws, ts)
-        if c.path in normalized and c.thread_id not in mine
-    ]
+    peers += [c for c in _around_for_a_hook(config, ws, ts) if c.path in normalized and c.thread_id not in mine]
     peers = [c for c in _let_go(peers, cutoff) if c.updated_at >= cutoff]
     holders, me = reported_claims(peers, viewer=actor.thread_id, viewer_host=contact)
     return normalized, [c for c in holders if c.thread_id != me]
@@ -1139,7 +949,6 @@ def release_paths(
     thread_id: str,
     raw_paths: Sequence[str | Path] | None = None,
 ) -> int:
-    """Release only this owner's claims, including co-present aliases."""
     return _release_claims(config, workspace, owner_ids(thread_id), raw_paths)
 
 
@@ -1149,16 +958,13 @@ def _release_claims(
     ids: frozenset[str],
     raw_paths: Sequence[str | Path] | None = None,
 ) -> int:
-    """One's own go first: a store of the folder around that cannot be read must not keep those."""
     ws = workspace.resolve()
     owners = json.dumps(sorted(ids))
     query = "DELETE FROM claims WHERE thread_id IN (SELECT value FROM json_each(?))"
     args = [owners]
     normalized: list[str] = []
     if raw_paths:
-        normalized = sorted(
-            {p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None}
-        )
+        normalized = sorted({p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None})
         if not normalized:
             return 0
         query += " AND path IN (SELECT value FROM json_each(?))"
@@ -1180,30 +986,18 @@ def _release_claims(
                 (owners,),
             )
     there = around(ws)
-    if there and (
-        mine := [
-            there.below + c.path
-            for c in claims_from_around(config, ws)
-            if c.thread_id in ids and (not normalized or c.path in normalized)
-        ]
-    ):
+    if there and (mine := [there.below + c.path for c in claims_from_around(config, ws) if c.thread_id in ids and (not normalized or c.path in normalized)]):
         released += _release_claims(config, there.folder, ids, mine)
     return released
 
 
-def prune_claim_rows(
-    conn: sqlite3.Connection, *, cutoff: int, gc_at: int | None = None
-) -> int:
-    """Expire claims and legacy contacts together. Only maintenance scans orphans."""
-    removed = conn.execute(
-        "DELETE FROM claims WHERE updated_at < ?", (cutoff,)
-    ).rowcount
+def prune_claim_rows(conn: sqlite3.Connection, *, cutoff: int, gc_at: int | None = None) -> int:
+    removed = conn.execute("DELETE FROM claims WHERE updated_at < ?", (cutoff,)).rowcount
     if removed or gc_at is not None:
         conn.execute("""DELETE FROM meta WHERE key GLOB 'contact:*'
             AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=substr(meta.key,9))""")
     conn.execute(
-        "DELETE FROM threads WHERE updated_at < ? "
-        "AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=threads.thread_id)",
+        "DELETE FROM threads WHERE updated_at < ? AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=threads.thread_id)",
         (cutoff,),
     )
     if gc_at is not None and conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
@@ -1235,10 +1029,7 @@ def active_claims(
     now: int | None = None,
     include_expired: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any]]:
-    """Read claims with display contacts only. A contact never grants ownership."""
-    claims, cfg, _ = _read_claims(
-        config, workspace, now=now, include_expired=include_expired
-    )
+    claims, cfg, _ = _read_claims(config, workspace, now=now, include_expired=include_expired)
     return claims, cfg
 
 
@@ -1269,7 +1060,6 @@ def _read_claims(
 
 
 def _let_go(claims: list[ClaimRecord], cutoff: int) -> list[ClaimRecord]:
-    """Who has closed or stopped a thread has ended the lease of its claims, whatever time was left. In doubt it goes on."""
     from harness_core import threads
 
     names = {one for c in claims for one in (c.thread_id, c.message_thread_id) if one}
@@ -1277,17 +1067,10 @@ def _let_go(claims: list[ClaimRecord], cutoff: int) -> list[ClaimRecord]:
         over = threads.over(names) if names else set[str]()
     except _UNREAD:
         return claims
-    return [
-        replace(c, updated_at=min(c.updated_at, cutoff - 1))
-        if over & {c.thread_id, c.message_thread_id}
-        else c
-        for c in claims
-    ]
+    return [replace(c, updated_at=min(c.updated_at, cutoff - 1)) if over & {c.thread_id, c.message_thread_id} else c for c in claims]
 
 
-def _claims_since(
-    conn: sqlite3.Connection, cutoff: int, ts: int, viewer: str = "", below: str = ""
-) -> tuple[list[ClaimRecord], str]:
+def _claims_since(conn: sqlite3.Connection, cutoff: int, ts: int, viewer: str = "", below: str = "") -> tuple[list[ClaimRecord], str]:
     rows = conn.execute(
         """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
            FROM claims c
@@ -1300,14 +1083,7 @@ def _claims_since(
     return _claim_records(conn, rows, ts, viewer)
 
 
-def claims_from_around(
-    config: paths.HarnessPaths, workspace: Path, *, now: int | None = None
-) -> list[ClaimRecord]:
-    """What is claimed in this workspace by those who work in the folder around it, as if it had been claimed in here.
-
-    A claim belongs to its file. It must not matter that a session began in the folder of all projects, or that this folder
-    counted as a workspace when the claim was made and does not any more.
-    """
+def claims_from_around(config: paths.HarnessPaths, workspace: Path, *, now: int | None = None) -> list[ClaimRecord]:
     if (there := around(workspace)) is None:
         return []
     with _open_store(config, there.store(config, "radar")) as conn:
@@ -1329,10 +1105,7 @@ def claims_from_around(
 _UNREAD: Final = (sqlite3.Error, OSError, HarnessError)
 
 
-def _around_for_a_hook(
-    config: paths.HarnessPaths, workspace: Path, now: int
-) -> list[ClaimRecord]:
-    """The same, but a store of the folder around that cannot be read takes nothing from what is known here."""
+def _around_for_a_hook(config: paths.HarnessPaths, workspace: Path, now: int) -> list[ClaimRecord]:
     try:
         return claims_from_around(config, workspace, now=now)
     except _UNREAD as exc:
@@ -1342,10 +1115,7 @@ def _around_for_a_hook(
         return []
 
 
-def _unread_around(
-    config: paths.HarnessPaths, workspace: Path
-) -> list[tuple[str, Path]]:
-    """What is kept for the folder around and cannot be read now, with the file it is in."""
+def _unread_around(config: paths.HarnessPaths, workspace: Path) -> list[tuple[str, Path]]:
     if (there := around(workspace)) is None:
         return []
     unread: list[tuple[str, Path]] = []
@@ -1366,26 +1136,15 @@ def _unread_around(
 
 
 def require_around(config: paths.HarnessPaths, workspace: Path) -> None:
-    """For a command that says who holds what. Nobody may take "cannot be read" for "nobody"."""
     if unread := _unread_around(config, workspace):
         raise HarnessError("around_unreadable", paths=[path for _, path in unread])
 
 
-def _claim_records(
-    conn: sqlite3.Connection, rows: list[sqlite3.Row], ts: int, viewer: str
-) -> tuple[list[ClaimRecord], str]:
+def _claim_records(conn: sqlite3.Connection, rows: list[sqlite3.Row], ts: int, viewer: str) -> tuple[list[ClaimRecord], str]:
     if not rows:
         return [], ""
-    native = {
-        r["thread_id"]
-        for r in rows
-        if not r["direct_contact"] and not _typed_host(r["thread_id"])
-    }
-    if (
-        viewer
-        and not _typed_host(viewer)
-        and all(r["thread_id"] != viewer for r in rows)
-    ):
+    native = {r["thread_id"] for r in rows if not r["direct_contact"] and not _typed_host(r["thread_id"])}
+    if viewer and not _typed_host(viewer) and all(r["thread_id"] != viewer for r in rows):
         native.add(viewer)
     hints = shadow_links(conn, native, now=ts)
     return [
@@ -1398,11 +1157,7 @@ def _claim_records(
             claimed_at=int(r["claimed_at"]),
             updated_at=int(r["updated_at"]),
             checkout=str(r["checkout"]) if "checkout" in r.keys() else "",
-            message_thread_id=(
-                hints.get(r["thread_id"], ("", ""))[1]
-                if r["thread_id"] in native
-                else r["thread_id"]
-            ),
+            message_thread_id=(hints.get(r["thread_id"], ("", ""))[1] if r["thread_id"] in native else r["thread_id"]),
         )
         for r in rows
     ], hints.get(viewer, ("", ""))[1]
@@ -1411,11 +1166,7 @@ def _claim_records(
 STATUS_S: Final = 5
 
 
-def git_repo_status(
-    repo: Path, workspace: Path, *, directories: bool = False
-) -> RepoStatus:
-    """The branch of a repository, whether it is a worktree, and its changed files, without those of another repository in it.
-    Git that fails or needs longer than `STATUS_S` is an error, and never a repository without changes."""
+def git_repo_status(repo: Path, workspace: Path, *, directories: bool = False) -> RepoStatus:
     from harness_core.leak import repository
 
     ws = workspace.resolve()
@@ -1475,7 +1226,6 @@ def scratch_warnings(
     max_age_hours: int = DEFAULT_SCRATCH_AGE_HOURS,
     now: float | None = None,
 ) -> list[ScratchWarning]:
-    """Bounded scan of /dev/shm owned by the current user to surface large/stale leftovers."""
     if not shm_root.is_dir():
         return []
     uid = os.getuid()
@@ -1519,11 +1269,7 @@ def scratch_warnings(
                 except OSError:
                     continue
         size_mb = size_bytes / (1024 * 1024)
-        if size_mb >= warn_mb or (
-            entry.is_dir(follow_symlinks=False)
-            and age_h >= max_age_hours
-            and size_mb >= 50.0
-        ):
+        if size_mb >= warn_mb or (entry.is_dir(follow_symlinks=False) and age_h >= max_age_hours and size_mb >= 50.0):
             warnings.append(
                 ScratchWarning(
                     path=entry.path,
@@ -1534,10 +1280,7 @@ def scratch_warnings(
     return sorted(warnings, key=lambda w: w.size_mb, reverse=True)
 
 
-def _all_repo_statuses(
-    workspace: Path, *, directories: bool = False
-) -> tuple[list[RepoStatus], dict[Path, parity.Broken]]:
-    """What has changed in each repository, up to four at the same time, and those of which nobody could say it."""
+def _all_repo_statuses(workspace: Path, *, directories: bool = False) -> tuple[list[RepoStatus], dict[Path, parity.Broken]]:
     from harness_core import parity
 
     repos = discover_repos(workspace)
@@ -1563,7 +1306,6 @@ def cached_scratch_warnings(
     cache_ttl_s: int = DEFAULT_SCRATCH_CACHE_SECONDS,
     now: float | None = None,
 ) -> list[ScratchWarning]:
-    """Return scratch warnings using a bounded TTL cache on hot hook paths."""
     ts = time.time() if now is None else now
     if cache_ttl_s <= 0:
         return scratch_warnings(
@@ -1595,11 +1337,7 @@ def cached_scratch_warnings(
                 rpath = row.get("path")
                 rsize = row.get("size_mb")
                 rage = row.get("age_hours")
-                if (
-                    isinstance(rpath, str)
-                    and isinstance(rsize, (int, float))
-                    and isinstance(rage, (int, float))
-                ):
+                if isinstance(rpath, str) and isinstance(rsize, (int, float)) and isinstance(rage, (int, float)):
                     out.append(
                         ScratchWarning(
                             path=rpath,
@@ -1648,10 +1386,6 @@ def snapshot(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Build the complete live radar snapshot for a workspace.
-
-    For a hook (`for_hook`) it leaves out what cannot be read for the folder around, and names it. Any other caller is refused.
-    """
     ws = workspace.resolve()
     if not for_hook:
         require_around(config, ws)
@@ -1699,9 +1433,7 @@ def snapshot(
             )
         )
 
-    visible, owner = reported_claims(
-        claims, viewer=self_thread or "", viewer_host=contact
-    )
+    visible, owner = reported_claims(claims, viewer=self_thread or "", viewer_host=contact)
     by_path: dict[str, dict[str, ClaimRecord]] = {}
     by_thread: dict[str, list[ClaimRecord]] = {}
     for c in visible:
@@ -1728,13 +1460,8 @@ def snapshot(
 
     all_dirty = [d for repo in repos for d in repo.dirty]
     claimed_paths = set(by_path)
-    unclaimed_dirty = [
-        DirtyEntry(d["path"], repo, d["code"]) for repo, d in mine if not d["owners"]
-    ]
-    unclaimed_groups = Counter(
-        "/".join(d.path.split("/")[:2]) if "/" in d.path else d.path
-        for d in unclaimed_dirty
-    )
+    unclaimed_dirty = [DirtyEntry(d["path"], repo, d["code"]) for repo, d in mine if not d["owners"]]
+    unclaimed_groups = Counter("/".join(d.path.split("/")[:2]) if "/" in d.path else d.path for d in unclaimed_dirty)
 
     threads_summary: list[dict[str, Any]] = []
     for tid, tclaims in sorted(
@@ -1780,12 +1507,7 @@ def snapshot(
     for _, dirty in mine:
         path = dirty["path"]
         parts = path.split("/")
-        if (
-            path.endswith(".py")
-            and len(parts) >= 3
-            and parts[-2] == "versions"
-            and parts[-3] in ("alembic", "migrations")
-        ):
+        if path.endswith(".py") and len(parts) >= 3 and parts[-2] == "versions" and parts[-3] in ("alembic", "migrations"):
             if advisory and dirty["owners"] and viewer.isdisjoint(dirty["owners"]):
                 continue
             full = ws / path
@@ -1825,28 +1547,17 @@ def snapshot(
         ],
         "leftovers": inventory,
         "lost_commits": git_packs.said([Path(r["path"]) for r in inventory["repos"]]),
-        "clash_memories": clash_left.memories(
-            [Path(r["path"]) for r in inventory["repos"]]
-        ),
+        "clash_memories": clash_left.memories([Path(r["path"]) for r in inventory["repos"]]),
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
-        "around_missing": [
-            f"{what} ({path})" for what, path in _unread_around(config, ws)
-        ]
-        if for_hook
-        else [],
+        "around_missing": [f"{what} ({path})" for what, path in _unread_around(config, ws)] if for_hook else [],
         "unclaimed_dirty_count": len(unclaimed_dirty),
         "other_checkouts": {
             "count": len({d["checkout"] for d in elsewhere}),
             "dirty": len(elsewhere),
             "unclaimed": sum(1 for d in elsewhere if not d["owners"]),
         },
-        "unclaimed_top_areas": [
-            {"area": area, "count": count}
-            for area, count in unclaimed_groups.most_common(
-                min(6, inventory["display_limit"])
-            )
-        ],
+        "unclaimed_top_areas": [{"area": area, "count": count} for area, count in unclaimed_groups.most_common(min(6, inventory["display_limit"]))],
         "threads": threads_summary,
         "collisions": collisions,
         "locks": active_locks,
@@ -1855,10 +1566,7 @@ def snapshot(
         "everywhere": neighbours.overview(config.state, viewer, float(ts)),
         "pull_requests": pulls.of_project(config.state, ws),
         "alembic_warnings": alembic_warnings,
-        "scratch_warnings": [
-            {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
-            for w in scratch
-        ],
+        "scratch_warnings": [{"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours} for w in scratch],
         "stale_worktrees": stale_wts,
     }
 
@@ -1876,8 +1584,6 @@ def _format_repo_chip(r: dict[str, Any]) -> str:
 
 
 def format_radar_text(data: dict[str, Any]) -> str:
-    """What Git has remarked closes nothing. A newer Git can say something that matters all the same, so somebody has to see
-    it."""
     checkout = str(data.get("checkout", "root"))
     canon = str(data.get("canonical_workspace", data["workspace"]))
     header = f"Workspace: {data['workspace']}"
@@ -1887,19 +1593,11 @@ def format_radar_text(data: dict[str, Any]) -> str:
 
     lines: list[str] = [header]
     inventory = data.get("leftovers", {})
-    if inventory.get("topic_comparison") == "not_requested" and any(
-        not branch["protected"]
-        for repo in inventory["repos"]
-        for branch in repo["branches"]
-    ):
-        lines.append(
-            f"Branch history not compared. Run {parity.topic_retry(data['workspace'])}"
-        )
+    if inventory.get("topic_comparison") == "not_requested" and any(not branch["protected"] for repo in inventory["repos"] for branch in repo["branches"]):
+        lines.append(f"Branch history not compared. Run {parity.topic_retry(data['workspace'])}")
     for repo in inventory.get("repos", []):
         if repo.get("line_source") in ("no_remote", "line_unpublished"):
-            lines.append(
-                f"{repo['repo']} {repo['line_source']}. No cached line to compare."
-            )
+            lines.append(f"{repo['repo']} {repo['line_source']}. No cached line to compare.")
         lines.append(
             f"{repo['repo']} local branches absent on remote: {repo['local_branches_absent_remote'] if repo['local_branches_absent_remote'] is not None else 'unknown'}"
         )
@@ -1915,24 +1613,15 @@ def format_radar_text(data: dict[str, Any]) -> str:
         some = any(i["code"] != "parity_no_repositories" for i in inventory["issues"])
         lines.append(f"Repos: none {'that can be read' if some else 'detected'}")
     threads = cast(list[dict[str, Any]], data["threads"])
-    lines.append(
-        f"Claims: {data['claimed_count']} files across {len(threads)} active thread(s); "
-        f"{data['unclaimed_dirty_count']} unclaimed dirty file(s)"
-    )
+    lines.append(f"Claims: {data['claimed_count']} files across {len(threads)} active thread(s); {data['unclaimed_dirty_count']} unclaimed dirty file(s)")
     others = cast(dict[str, int], data["other_checkouts"])
     if others["dirty"]:
-        lines.append(
-            f"Other checkouts: {others['dirty']} uncommitted file(s) in"
-            f" {others['count']}, {others['unclaimed']} unclaimed"
-        )
+        lines.append(f"Other checkouts: {others['dirty']} uncommitted file(s) in {others['count']}, {others['unclaimed']} unclaimed")
     collisions = cast(list[dict[str, Any]], data["collisions"])
     if collisions:
         lines.append(f"COLLISIONS ({len(collisions)}):")
         for col in collisions[:10]:
-            who = ", ".join(
-                f"{h['thread_id']} ({h['provider']}, {h['age_min']}m)"
-                for h in col["holders"]
-            )
+            who = ", ".join(f"{h['thread_id']} ({h['provider']}, {h['age_min']}m)" for h in col["holders"])
             lines.append(f"  ! {col['path']} -> {who}")
     from harness_core import neighbours, pulls
 
@@ -1940,19 +1629,13 @@ def format_radar_text(data: dict[str, Any]) -> str:
     lines.extend(pulls.render(data.get("pull_requests", {})))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
     if active_locks:
-        bits = [
-            f"{lk['name']}={lk['owner_thread']} ({lk['remaining_s'] // 60}m left)"
-            for lk in active_locks[:5]
-        ]
+        bits = [f"{lk['name']}={lk['owner_thread']} ({lk['remaining_s'] // 60}m left)" for lk in active_locks[:5]]
         lines.append("Locks: " + ", ".join(bits))
     active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
     if (seen := data.get("migration_lines")) is not None:
         lines.extend(seen)
     elif active_migs:
-        bits = [
-            f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
-            for m in active_migs[:5]
-        ]
+        bits = [f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})" for m in active_migs[:5]]
         lines.append("Reserved migrations: " + ", ".join(bits))
     alembic_warns = cast(list[dict[str, Any]], data.get("alembic_warnings", []))
     for aw in alembic_warns[:3]:
@@ -1968,33 +1651,23 @@ def format_radar_text(data: dict[str, Any]) -> str:
             goal = f" — {t['goal']}" if t["goal"] else ""
             preview = ", ".join(t["paths"][:4])
             extra = f" (+{len(t['paths']) - 4} more)" if len(t["paths"]) > 4 else ""
-            lines.append(
-                f"  * {t['thread_id']}{tag} ({t['provider']}, {t['age_min']}m){goal}: {preview}{extra}"
-            )
+            lines.append(f"  * {t['thread_id']}{tag} ({t['provider']}, {t['age_min']}m){goal}: {preview}{extra}")
     areas = cast(list[dict[str, Any]], data["unclaimed_top_areas"])
     if areas:
         summary = ", ".join(f"{a['area']} ({a['count']})" for a in areas)
         lines.append(f"Unclaimed dirty hotspots: {summary}")
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
     if scratch:
-        sw = ", ".join(
-            f"{w['path']} ({w['size_mb']} MB, {w['age_hours']}h)" for w in scratch[:3]
-        )
+        sw = ", ".join(f"{w['path']} ({w['size_mb']} MB, {w['age_hours']}h)" for w in scratch[:3])
         lines.append(f"Scratch hygiene warning: {sw}")
     return "\n".join(lines)
 
 
 def _policy_warning(error: str) -> str:
-    return (
-        f"Warning — invalid workspace policy. {error}\n"
-        "Correct the policy before continuing. Until then, landing, consult and "
-        "UI will refuse to run."
-    )
+    return f"Warning — invalid workspace policy. {error}\nCorrect the policy before continuing. Until then, landing, consult and UI will refuse to run."
 
 
 def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
-    """What is wrong with the settings of this folder, or with what is kept for it, by what it is about. Every agent that begins there
-    could be told, and none of them has set it. So it goes to whoever leads there, once, with the hourly look."""
     from harness_core import clash_left, workspace_policy
 
     found: dict[str, str] = {}
@@ -2005,12 +1678,8 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
             found["policy"] = workspace_policy.validate(workspace)
         except HarnessError as exc:
             found["policy"] = " ".join(_policy_warning(str(exc)).split())
-        if unread := [
-            f"{what} ({at})" for what, at in _unread_around(config, workspace)
-        ]:
-            found["around"] = (
-                f"What is kept for the folder around can't be read: {', '.join(unread)}."
-            )
+        if unread := [f"{what} ({at})" for what, at in _unread_around(config, workspace)]:
+            found["around"] = f"What is kept for the folder around can't be read: {', '.join(unread)}."
     for repo in repos:
         found[f"clashes.{repo.name}"] = " ".join(clash_left.memories([repo]))
     return {about: text for about, text in found.items() if text}
@@ -2038,7 +1707,7 @@ def _notes_hint(config: paths.HarnessPaths, workspace: Path, warns: bool) -> str
     with suppress(HarnessError):
         if history_state.settings().may_read():
             said = " and all that was said (`harness history find`)"
-    return f"Known here: {count:,} dated notes (`harness memory find` with five to ten related words){said}. Ask before you ask your user."  # fmt: skip
+    return f"Known here: {count:,} dated notes (`harness memory find` with five to ten related words){said}. Ask before you ask your user."
 
 
 def build_brief(
@@ -2054,11 +1723,6 @@ def build_brief(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Produce a compact (<10 lines) situational brief. Without `numbers` it has no migrations.
-
-    The start of a session (`advisory`) has only what is this agent's own. What is about the harness, its settings, the machine or
-    everybody's open things goes once to whoever leads that (`harness_cli.hourly`), and whoever asks for a brief gets it too. A `helper`
-    that a provider runs inside a turn has the thread of whoever began it, and leads nobody."""
     data = snapshot(
         config,
         workspace,
@@ -2085,25 +1749,19 @@ def build_brief(
     unclaimed = int(data["unclaimed_dirty_count"])
     if advisory:
         own = owner_ids(self_thread or "")
-        collisions = [
-            c for c in collisions if any(h["thread_id"] in own for h in c["holders"])
-        ]
+        collisions = [c for c in collisions if any(h["thread_id"] in own for h in c["holders"])]
         active_locks = [lk for lk in active_locks if lk["owner_thread"] in own]
         stale_wts, unclaimed = [], 0
 
     from harness_core import neighbours, parity, pulls, waiting, words
     from harness_core.errors import render
 
-    everywhere = neighbours.short(
-        data["everywhere"], time.time(), always=not (quiet_if_clean or advisory)
-    )
+    everywhere = neighbours.short(data["everywhere"], time.time(), always=not (quiet_if_clean or advisory))
 
     reminders: list[str] = [*data["lost_commits"]]
     if data["around_missing"] and not advisory:
         unread = ", ".join(data["around_missing"])
-        reminders.append(
-            f"Not readable, so missing here: what is kept for the folder around: {unread}."
-        )
+        reminders.append(f"Not readable, so missing here: what is kept for the folder around: {unread}.")
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
     policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
     if policy_error:
@@ -2187,12 +1845,7 @@ def build_brief(
 
     lines: list[str] = []
     repo_str = (
-        ", ".join(
-            f"{r['name']} (not read)" if r["name"] in silent else _format_repo_chip(r)
-            for r in repos
-        )
-        if repos
-        else Path(str(data["workspace"])).name
+        ", ".join(f"{r['name']} (not read)" if r["name"] in silent else _format_repo_chip(r) for r in repos) if repos else Path(str(data["workspace"])).name
     )
     ws_tag = Path(str(data["workspace"])).name
     if data.get("checkout", "root") not in ("root", f"worktree:{ws_tag}"):
@@ -2207,30 +1860,21 @@ def build_brief(
     if told := [parity.short(i) for i in issues if i["code"] != parity.NONE_HERE]:
         if not advisory:
             more = f", and {len(told) - 5} more" if len(told) > 5 else ""
-            lines.append(f"Workspace: {', '.join(told[:5])}{more}. `harness radar` has more.")  # fmt: skip
+            lines.append(f"Workspace: {', '.join(told[:5])}{more}. `harness radar` has more.")
     if collisions:
-        sample = "; ".join(
-            f"{c['path']} [{', '.join(h['thread_id'] for h in c['holders'])}]"
-            for c in collisions[:3]
-        )
+        sample = "; ".join(f"{c['path']} [{', '.join(h['thread_id'] for h in c['holders'])}]" for c in collisions[:3])
         lines.append(f"File collision — coordinate via steer before editing: {sample}.")
     lines.extend(everywhere)
     if alembic_warns:
         top_aw = alembic_warns[0]
         lines.append(f"Alembic alert [{top_aw['rule']}]: {top_aw['message']}")
     if active_locks:
-        lk_str = ", ".join(
-            f"{lk['name']}={lk['owner_thread']} ({lk['remaining_s'] // 60}m)"
-            for lk in active_locks[:3]
-        )
+        lk_str = ", ".join(f"{lk['name']}={lk['owner_thread']} ({lk['remaining_s'] // 60}m)" for lk in active_locks[:3])
         lines.append(f"Active locks: {lk_str}.")
     if (seen := data.get("migration_lines")) is not None:
         lines.extend(seen)
     elif active_migs:
-        mg_str = ", ".join(
-            f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
-            for m in active_migs[:3]
-        )
+        mg_str = ", ".join(f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})" for m in active_migs[:3])
         lines.append(f"Reserved migrations: {mg_str}.")
     if peers and not advisory:
         peer_bits: list[str] = []
@@ -2244,25 +1888,16 @@ def build_brief(
     if unclaimed >= 20 and not all_worktrees:
         areas = cast(list[dict[str, Any]], data["unclaimed_top_areas"])
         hot = ", ".join(f"{a['area']}={a['count']}" for a in areas[:4])
-        lines.append(
-            f"Shared checkout has {unclaimed} unclaimed dirty files ({hot}) — commit by path only."
-        )
+        lines.append(f"Shared checkout has {unclaimed} unclaimed dirty files ({hot}) — commit by path only.")
     if stale_wts:
-        lines.append(
-            f"Worktree bloat: {len(stale_wts)} stale/merged worktree(s) — inspect via `harness doctor --workspace`."
-        )
+        lines.append(f"Worktree bloat: {len(stale_wts)} stale/merged worktree(s) — inspect via `harness doctor --workspace`.")
     if scratch:
         top = scratch[0]
-        lines.append(
-            f"Scratch warning: {top['path']} is {top['size_mb']} MB ({top['age_hours']}h old)."
-        )
+        lines.append(f"Scratch warning: {top['path']} is {top['size_mb']} MB ({top['age_hours']}h old).")
     return "\n".join(lines[: 10 + len(full)]), data
 
 
 def shown(config: paths.HarnessPaths, brief: Mapping[str, Any]) -> None:
-    """This brief is just going out to a session. A person hears of it in the main folder of a project, where whoever leads
-    works, and on the other machines too it is said only there. In a worktree somebody works for whoever has sent them, and
-    that can be on another machine."""
     from harness_core import disk_said
 
     if brief.get("checkout", "root") == "root":
@@ -2286,10 +1921,6 @@ def land_check(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation.
-
-    A directly observed native-only claim can be mine. Two holders that the comparison left apart still collide, even in my own check.
-    """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
     from harness_core import routes
@@ -2299,9 +1930,7 @@ def land_check(
     claims, cfg, contact = _read_claims(config, ws, now=now, viewer=actor.thread_id)
     own_ids = actor_ids(actor)
     if raw_paths:
-        targets = sorted(
-            {p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None}
-        )
+        targets = sorted({p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None})
     else:
         targets = owned_paths(claims, own_ids)
 
@@ -2377,12 +2006,7 @@ def land_check(
             now=now,
             expected=coverage.expected if coverage else None,
         )
-        if (
-            cached is not None
-            and coverage
-            and coverage.required
-            and not coverage.validate(cached)
-        ):
+        if cached is not None and coverage and coverage.required and not coverage.validate(cached):
             cached = None
         if cached is not None:
             receipt_info = {
@@ -2425,11 +2049,7 @@ def land_check(
 
     policy = consult_mod.load_policy(ws)
     high_risk = consult_mod.match_high_risk_paths(targets, policy)
-    consult_target, consult_suggestion = (
-        consult_mod.reviewer_suggestion(ws, actor, targets)
-        if include_reviewer_suggestion
-        else (None, "")
-    )
+    consult_target, consult_suggestion = consult_mod.reviewer_suggestion(ws, actor, targets) if include_reviewer_suggestion else (None, "")
     if high_risk and consult_target:
         consult_suggestion = (
             f"High-risk path(s) touched ({', '.join(high_risk[:3])}): "
@@ -2439,8 +2059,7 @@ def land_check(
 
     repos, unread = states or _all_repo_statuses(ws)
     comparison.notes += [
-        f"What is open in {repo.name} is not known and not counted: Git failed there or needed longer than {STATUS_S} seconds."
-        for repo in unread
+        f"What is open in {repo.name} is not known and not counted: Git failed there or needed longer than {STATUS_S} seconds." for repo in unread
     ]
     dirty_by_path = {d.path: d for r in repos for d in r.dirty}
     target_set = set(targets)
@@ -2452,11 +2071,7 @@ def land_check(
         from harness_core import ui_proof as ui_proof_mod
 
         fp_vis = receipts_mod.compute_tree_fingerprint(ws, targets)
-        repo_entries: list[tuple[str, str]] = (
-            sorted(fp_vis.repo_trees.items())
-            if fp_vis.repo_trees
-            else [(fp_vis.repo, fp_vis.tree_sha)]
-        )
+        repo_entries: list[tuple[str, str]] = sorted(fp_vis.repo_trees.items()) if fp_vis.repo_trees else [(fp_vis.repo, fp_vis.tree_sha)]
         per_repo_gates: list[dict[str, Any]] = []
         for r_k, r_t in repo_entries:
             per_repo_gates.append(
@@ -2482,23 +2097,17 @@ def land_check(
             combined_issues: list[dict[str, Any]] = []
             first_receipt: dict[str, Any] | None = None
             for g in per_repo_gates:
-                combined_affected.extend(
-                    cast(list[dict[str, Any]], g.get("affected_routes", []))
-                )
+                combined_affected.extend(cast(list[dict[str, Any]], g.get("affected_routes", [])))
                 for dr in cast(list[str], g.get("default_capture_routes", [])):
                     if dr not in combined_default:
                         combined_default.append(dr)
                 for dyr in cast(list[str], g.get("dynamic_routes", [])):
                     if dyr not in combined_dynamic:
                         combined_dynamic.append(dyr)
-                combined_traps.extend(
-                    cast(list[dict[str, Any]], g.get("default_view_traps", []))
-                )
+                combined_traps.extend(cast(list[dict[str, Any]], g.get("default_view_traps", [])))
                 combined_reasons.extend(cast(list[str], g.get("reasons", [])))
                 combined_warnings.extend(cast(list[str], g.get("warnings", [])))
-                combined_issues.extend(
-                    cast(list[dict[str, Any]], g.get("visual_issues", []))
-                )
+                combined_issues.extend(cast(list[dict[str, Any]], g.get("visual_issues", [])))
                 if first_receipt is None and g.get("visual_receipt") is not None:
                     first_receipt = cast(dict[str, Any], g["visual_receipt"])
             visual_gate = {
@@ -2533,11 +2142,7 @@ def land_check(
         leak_hits=leak_hits,
         sensor_findings=sensor_findings,
         failed_steps=verify_steps,
-        visual_issues=(
-            cast(list[dict[str, Any]], visual_gate.get("visual_issues", []))
-            if visual_gate is not None
-            else ()
-        ),
+        visual_issues=(cast(list[dict[str, Any]], visual_gate.get("visual_issues", [])) if visual_gate is not None else ()),
     )
     if coverage is not None:
         actionable_failures = coverage.failures + actionable_failures
@@ -2562,16 +2167,9 @@ def land_check(
         "visual_proof": visual_gate,
         "steps": verify_steps,
         "strict": strict,
-        **(
-            {"strict_note": coverage.note}
-            if coverage is not None and coverage.note
-            else {}
-        ),
+        **({"strict_note": coverage.note} if coverage is not None and coverage.note else {}),
         "unrelated_dirty_count": unrelated_dirty,
-        "scratch_warnings": [
-            {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
-            for w in scratch
-        ],
+        "scratch_warnings": [{"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours} for w in scratch],
         "safe_git_add": safe_git_add,
     }
 
@@ -2579,10 +2177,6 @@ def land_check(
 def review_packet_workspace_headers(
     workspace: Path,
 ) -> tuple[tuple[str, str], tuple[str, str]]:
-    """Return `(raw, masked)` pairs for the two workspace header lines emitted by `build_review_packet`.
-
-    Shared with `consult.py` so rendering and outbound leak screening can never drift.
-    """
     ws = workspace.resolve()
     access_raw = (
         f"- Full read-only codebase access: `{ws}` — read surrounding source files, "
@@ -2608,10 +2202,10 @@ def build_review_packet(
 ) -> str:
     from harness_core import change_shown
 
-    leaks = [one for one in (*report.get("leak_hits", ()), *report.get("leaks_now", ())) if rules is None or rules.looks_for(one["pattern"])]  # fmt: skip
-    leaks += [{"path": name, "line": 0, "col": 0, "pattern": "scan.not_done"} for name in report.get("unscanned", ())]  # fmt: skip
+    leaks = [one for one in (*report.get("leak_hits", ()), *report.get("leaks_now", ())) if rules is None or rules.looks_for(one["pattern"])]
+    leaks += [{"path": name, "line": 0, "col": 0, "pattern": "scan.not_done"} for name in report.get("unscanned", ())]
     if leaks:
-        raise change_shown.Held([one for n, one in enumerate(leaks) if one not in leaks[:n]])  # fmt: skip
+        raise change_shown.Held([one for n, one in enumerate(leaks) if one not in leaks[:n]])
     ws = workspace.resolve()
     targets = cast(list[str], report.get("targets", []))
     repos = sorted(discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
@@ -2626,17 +2220,12 @@ def build_review_packet(
                 break
             except ValueError:
                 continue
-        by_repo.setdefault(owner, []).append(
-            full.resolve(strict=False).relative_to(owner).as_posix()
-        )
+        by_repo.setdefault(owner, []).append(full.resolve(strict=False).relative_to(owner).as_posix())
 
     risky = {*cast(list[str], report.get("high_risk_paths", []))}
     room, about, changes = max_diff_chars, list[str](), list[str]()
-    first = {
-        repo: [p for p in rpaths if _in_workspace(ws, repo, p) in risky]
-        for repo, rpaths in by_repo.items()
-    }
-    for repo, rpaths in sorted(by_repo.items(), key=lambda kv: (not first[kv[0]], str(kv[0]))):  # fmt: skip
+    first = {repo: [p for p in rpaths if _in_workspace(ws, repo, p) in risky] for repo, rpaths in by_repo.items()}
+    for repo, rpaths in sorted(by_repo.items(), key=lambda kv: (not first[kv[0]], str(kv[0]))):
         change = change_shown.shown(
             repo,
             rpaths,
@@ -2687,34 +2276,25 @@ def build_review_packet(
         f"arch_sensors={len(cast(list[Any], report.get('sensor_findings', [])))}",
     ]
     if arch_docs and context is None:
-        lines.append(
-            "- Architecture & repo docs: " + ", ".join(f"`{d}`" for d in arch_docs[:10])
-        )
+        lines.append("- Architecture & repo docs: " + ", ".join(f"`{d}`" for d in arch_docs[:10]))
     sensor_list = cast(list[dict[str, Any]], report.get("sensor_findings", []))
     if sensor_list:
         lines.append("")
         lines.append("## Automated Architectural Sensor Findings")
         for sf in sensor_list[:15]:
-            lines.append(
-                f"- `{sf['rule']}` at `{sf['path']}:{sf['line']}`: {sf['message']} Fix: {sf['fix']}"
-            )
+            lines.append(f"- `{sf['rule']}` at `{sf['path']}:{sf['line']}`: {sf['message']} Fix: {sf['fix']}")
     consult_target = cast(dict[str, Any] | None, report.get("consult_target"))
     if consult_target and consult_target.get("target"):
         lines.append("")
         lines.append("## Recommended Reviewer (`delegate_task` target)")
-        lines.append(
-            f"- Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)"
-        )
+        lines.append(f"- Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)")
         lines.append("```json")
         lines.append(json.dumps(consult_target["target"], indent=2))
         lines.append("```")
     high_risk_list = cast(list[str], report.get("high_risk_paths", []))
     if high_risk_list:
         lines.append("")
-        lines.append(
-            f"## High-Risk Paths Touched ({len(high_risk_list)}): "
-            + ", ".join(f"`{p}`" for p in high_risk_list[:8])
-        )
+        lines.append(f"## High-Risk Paths Touched ({len(high_risk_list)}): " + ", ".join(f"`{p}`" for p in high_risk_list[:8]))
     lines.append("")
     lines.append("## Path-Scoped Diff")
     lines += about
@@ -2724,13 +2304,10 @@ def build_review_packet(
 
 
 def _in_workspace(workspace: Path, repo: Path, path: str) -> str:
-    return (repo / path).relative_to(workspace).as_posix() if repo != workspace else path  # fmt: skip
+    return (repo / path).relative_to(workspace).as_posix() if repo != workspace else path
 
 
 def edited_paths(data: dict[str, Any]) -> list[str]:
-    """Extract edited file path(s) from a Claude, Codex, or Antigravity PostToolUse payload.
-
-    A name without a folder is one of the folder that the hook names, and of no other. The workspace can lie further out."""
     at = data.get("cwd")
     at = at.strip() if isinstance(at, str) else ""
     tool = data.get("tool_name")
@@ -2772,26 +2349,16 @@ def _format_collision_hint(collisions: list[ClaimRecord]) -> str:
         peers = ", ".join(h.thread_id for h in holders[:2])
         parts.append(f"{path_key} (held by {peers})")
     more = f" (+{len(by_path) - 3} more)" if len(by_path) > 3 else ""
-    return (
-        "Harness radar collision notice (advisory): "
-        + "; ".join(parts)
-        + more
-        + ". Steer the owning thread directly to coordinate shared edits."
-    )
+    return "Harness radar collision notice (advisory): " + "; ".join(parts) + more + ". Steer the owning thread directly to coordinate shared edits."
 
 
 def _merge_pending_notice(slot: Path, state: Path, collision_text: str) -> None:
     files.ensure_private_dir(slot.parent, base=state)
 
     def _update(raw: files.JSON) -> files.JSON:
-        """Only the last notices are kept, so that what waits stays bounded."""
         cur = raw if isinstance(raw, dict) else {}
         raw_cols = cur.get("collisions")
-        cols: list[files.JSON] = (
-            [c for c in raw_cols if isinstance(c, str)]
-            if isinstance(raw_cols, list)
-            else []
-        )
+        cols: list[files.JSON] = [c for c in raw_cols if isinstance(c, str)] if isinstance(raw_cols, list) else []
         if collision_text not in cols:
             cols.append(collision_text)
         return {"collisions": cols[-3:]}
@@ -2823,7 +2390,6 @@ def _drain_pending_notice(slot: Path) -> list[str]:
 
 
 def tool_failed(data: dict[str, Any]) -> bool:
-    """Detect whether a PostToolUse payload represents a failed tool call."""
     if data.get("error") or data.get("is_error") is True:
         return True
     resp = data.get("tool_response")
@@ -2837,10 +2403,7 @@ def tool_failed(data: dict[str, Any]) -> bool:
                 return True
     elif isinstance(resp, str):
         low = resp.lstrip().lower()
-        if low.startswith("error:") or (
-            low.startswith("command exited with code ")
-            and not low.startswith("command exited with code 0")
-        ):
+        if low.startswith("error:") or (low.startswith("command exited with code ") and not low.startswith("command exited with code 0")):
             return True
     return False
 
@@ -2869,7 +2432,6 @@ def _recent_shell_dirty_paths(
     limit: int = _SHELL_CLAIM_LIMIT,
     now: float | None = None,
 ) -> list[str]:
-    """Find newly created/modified dirty files after a mutating shell command without stealing peer claims."""
     ts = time.time() if now is None else now
     ws = workspace.resolve()
     claims, _, _ = _read_claims(config, ws, now=int(ts), for_hook=True)
@@ -2898,7 +2460,6 @@ def _recent_shell_dirty_paths(
 
 
 def _session_end_hygiene(config: paths.HarnessPaths, workspace: Path) -> None:
-    """Safe, strictly non-destructive background hygiene on SessionEnd."""
     try:
         prune_expired(config, workspace)
     except OSError, sqlite3.Error:
@@ -2918,8 +2479,6 @@ def _session_end_hygiene(config: paths.HarnessPaths, workspace: Path) -> None:
 
 
 def _moved_here(folder: Path) -> str:
-    """Completes the folder of a thread that has just come from another machine, and says where its work is now. Whatever goes
-    wrong, a session starts without this line rather than not at all."""
     from harness_core import move_there, unsaid
 
     with unsaid.noted("moved here"):
@@ -2936,21 +2495,13 @@ def context(
     config: paths.HarnessPaths | None = None,
     goes_on: bool = False,
 ) -> str:
-    """Strictly advisory hook handler. Never blocks or denies any tool call. A conversation that `goes_on` hears of migrations
-    when it has one in hand."""
     if data.get("hook_event_name") != event:
         return ""
     cfg = paths.resolve() if config is None else config
     actor = current_actor(session_id=data.get("session_id"))
     raw_cwd = data.get("cwd")
-    start = (
-        Path(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd.strip() else Path.cwd()
-    )
-    came = (
-        _moved_here(start)
-        if event == "SessionStart" and not data.get("agent_id")
-        else ""
-    )
+    start = Path(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd.strip() else Path.cwd()
+    came = _moved_here(start) if event == "SessionStart" and not data.get("agent_id") else ""
     ws = resolve_workspace(start)
 
     if event == "SessionEnd":
@@ -2962,9 +2513,7 @@ def context(
     target_ws = ws
     if paths_list and (first := Path(paths_list[0])).is_absolute():
         target_ws = resolve_workspace(first.parent)
-    helper = bool(data.get("agent_id")) or is_native_child(
-        conversation=data.get("conversationId"), root=data.get("rootConversationId")
-    )
+    helper = bool(data.get("agent_id")) or is_native_child(conversation=data.get("conversationId"), root=data.get("rootConversationId"))
     with open_db(cfg, ws, write=False) as conn:
         ws_settings = effective_settings(conn)
         if not ws_settings["enabled"]:
@@ -3016,9 +2565,7 @@ def context(
         return ""
     collision_text = _format_collision_hint(collisions)
     if defer:
-        _merge_pending_notice(
-            _pending_slot(state, actor.thread_id), state, collision_text
-        )
+        _merge_pending_notice(_pending_slot(state, actor.thread_id), state, collision_text)
         return ""
     return collision_text
 
@@ -3089,9 +2636,7 @@ def acp_context(
     notices: dict[str, None] = {}
     for tid in sorted(actor_ids(actor)):
         try:
-            notices.update(
-                dict.fromkeys(_drain_pending_notice(_pending_slot(state, tid)))
-            )
+            notices.update(dict.fromkeys(_drain_pending_notice(_pending_slot(state, tid))))
         except (OSError, HarnessError) as exc:
             print("warning radar notice " + render(exc), file=sys.stderr)
     return "\n\n".join(notices)
@@ -3103,10 +2648,6 @@ def _is_ours(importer: str | None, _name: str, _wanted: object) -> bool:
 
 @contextmanager
 def _loading_late() -> Generator[None]:
-    """In here each of our modules is loaded when something in it is used, and not when another one names it at its top.
-
-    A hook is a new process that somebody waits for, and it needs a small part of what our modules name.
-    """
     before = sys.get_lazy_imports(), sys.get_lazy_imports_filter()
     sys.set_lazy_imports_filter(_is_ours)
     sys.set_lazy_imports("all")
@@ -3119,7 +2660,6 @@ def _loading_late() -> Generator[None]:
 
 @contextmanager
 def _start_in_time(event: str) -> Generator[None]:
-    """The start of a session is ended after `START_S`. Without an answer from Git before that, it says the rest."""
     if event != "SessionStart":
         yield
         return
@@ -3130,7 +2670,6 @@ def _start_in_time(event: str) -> Generator[None]:
 
 
 def _finish_installation() -> None:
-    """An installer that ended too early has left out what belongs to the harness. Nobody waits for it here."""
     from harness_core import installation
 
     with suppress(Exception):
@@ -3138,7 +2677,6 @@ def _finish_installation() -> None:
 
 
 def hook() -> None:
-    """Advisory-only hook entrypoint invoked by Claude, Codex, and Antigravity."""
     event = sys.argv[2]
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):

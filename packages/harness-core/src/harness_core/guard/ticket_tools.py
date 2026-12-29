@@ -1,5 +1,3 @@
-"""Conservative read exceptions for the optional pre-tool ticket requirement."""
-
 import os
 import re
 
@@ -125,21 +123,11 @@ def read_program(words: list[str]) -> bool:
             )
         )
     if name == "file":
-        return all(
-            not arg.startswith("-")
-            or arg
-            in ("-b", "--brief", "-i", "--mime", "--mime-type", "--mime-encoding", "--")
-            for arg in args
-        )
+        return all(not arg.startswith("-") or arg in ("-b", "--brief", "-i", "--mime", "--mime-type", "--mime-encoding", "--") for arg in args)
     if name == "rg":
         return not any(x.startswith(("--pre", "--hostname-bin")) for x in args)
     if name == "sed":
-        return (
-            len(args) >= 2
-            and args[0] == "-n"
-            and bool(re.fullmatch(r"[0-9]+(?:,[0-9$]+)?p", args[1]))
-            and not any(x.startswith("-") for x in args[2:])
-        )
+        return len(args) >= 2 and args[0] == "-n" and bool(re.fullmatch(r"[0-9]+(?:,[0-9$]+)?p", args[1])) and not any(x.startswith("-") for x in args[2:])
     if name == "kubectl":
         while args and args[0].startswith("-"):
             option, sep, _ = args[0].partition("=")
@@ -155,18 +143,11 @@ def read_program(words: list[str]) -> bool:
             args = args[1 if sep else 2 :]
         return bool(
             args
-            and (
-                args[0] in ("get", "describe", "logs", "top", "version", "explain")
-                or args[:2] == ["rollout", "status"]
-            )
+            and (args[0] in ("get", "describe", "logs", "top", "version", "explain") or args[:2] == ["rollout", "status"])
             and not any(a.startswith(("--raw", "--output-watch-events=")) for a in args)
         )
     if name == "systemctl":
-        return bool(
-            args
-            and next((a for a in args if a != "--user"), "")
-            in ("is-active", "show", "status", "list-units")
-        )
+        return bool(args and next((a for a in args if a != "--user"), "") in ("is-active", "show", "status", "list-units"))
     return name in READ_PROGRAMS
 
 

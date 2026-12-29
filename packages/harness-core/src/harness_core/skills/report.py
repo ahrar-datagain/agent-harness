@@ -1,5 +1,3 @@
-"""Independent readiness evidence. Output uses caller indices, never private paths."""
-
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -32,7 +30,6 @@ class Row:
     action: str
     reason: str | None
     backups: tuple[Path, ...] = field(default=(), repr=False)
-    """Where each folder is that was taken out of this place."""
     receipt_key: str | None = field(default=None, repr=False)
 
 

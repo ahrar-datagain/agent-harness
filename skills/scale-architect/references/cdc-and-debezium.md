@@ -11,7 +11,7 @@ cutover boundary. Verify actual connector and task states.
 ## Choose the input once per effect
 
 - Use an [outbox](https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html)
-  for business intent. Commit record and event together. Include stable
+  to record the intended action. Commit record and event together. Include stable
   event ID, scoped aggregate identity, version, type and minimal payload.
   Preserve ordering for one aggregate. Test rollback, duplicate delivery
   and schema changes with older consumers.

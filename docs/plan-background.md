@@ -302,7 +302,7 @@ whether it was meant, and the program looks whether the words it names are there
 **How work is proven, in any project:**
 
 1. The agent shows its change once on the running program. A small check it writes for that is thrown away afterwards.
-2. One fresh reader sees the request and the change, once, while it goes to the test site.
+2. One fresh reader sees the request and the change, once, while it is tried out.
 3. The main ways give the same as before, or the ticket says why not.
 4. Nothing else is collected.
 
@@ -976,9 +976,9 @@ be missing: then the harness does nothing there.
 
 ```toml
 [live]
-put  = "git push production $COMMIT:refs/heads/main"
+put  = "git push live $COMMIT:refs/heads/main"
 seen = "curl -fsS https://example.org/version"    # prints the commit that is live
-back = "git push -f production $LIVE:refs/heads/main"
+back = "git push -f live $LIVE:refs/heads/main"
 look = "make look"                                # says what is wrong there. The others: docs/live.md
 yes  = "nobody"                                   # or "lead" or "person"
 

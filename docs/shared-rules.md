@@ -84,11 +84,10 @@ It may be edited by hand. Whatever is taken out or gets other words goes into `r
 Every agent of T3 inherits `T3CODE_HOME`. With a `HOME` that isn't the account's own, one outside of it is refused: a trial would reach the real T3.
 A person's own skills in `~/.agents/skills` are copied for Antigravity, because it reads none through a link.
 
-For a temporary choice of provider, the launcher and these files use the same `~/.config/agent-harness/starts.toml`.
-Send it with [`same = true`](everywhere.md#a-row). The project names, provider and exact end time come from that one setting.
-At the instant given by `until` the choice ends everywhere, whatever the local time zone. Each listener rewrites its own files
-on its next two-second check, also after sleep or restart. A lead's queued instructions are checked again before delivery.
-There is no second entry to make or remove in `rules.md`.
+The machine name selects which rules apply. It stays out of the header.
+The launcher reads the [temporary provider choice](roster.md#a-temporary-provider-for-new-work) from
+`~/.config/agent-harness/starts.toml` at each start. Send it with [`same = true`](everywhere.md#a-row).
+The generated files omit that choice and its list of projects.
 
 **The whole file is ours.** Whoever changes it by hand is told where the source is. At the next writing it is as in the source again, and
 what stood in it lies in `~/.local/state/agent-harness/rules/kept/`. `harness doctor` names it for three days. That is also so the first

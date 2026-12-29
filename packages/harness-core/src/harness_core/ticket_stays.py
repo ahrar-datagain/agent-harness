@@ -1,9 +1,3 @@
-"""The program that keeps the tickets in step with the work, on the one machine that writes them.
-
-It waits for what people do at the screen of Colophon and hands it on in the same moment, and every minute it looks whether something
-has happened that belongs on a ticket. It ends by itself when the harness was exchanged, and after an hour. What it had begun lies on the
-disk, and the next one goes on from there. systemd starts it, and where there is none the regular look of the machine."""
-
 import contextlib
 import json
 import os
@@ -34,13 +28,9 @@ from harness_core.stays import exchanged, rests
 from harness_core.user_timer import Stays
 
 LIFE_S: Final = 3600
-"""A start takes some seconds of a processor. What it has found out lies on the disk."""
 HANGS_S: Final = 720
-"""If one turn takes longer than that, it is ended."""
 LOOKS_S: Final = 60
-"""So often at most it reads what all machines have told. That takes a second of one processor."""
 ELSEWHERE_S: Final = 300
-"""So long it rests on a machine that isn't the one that writes."""
 AGAIN_S: Final = 20
 SERVICE: Final = Stays(
     unit="harness-tickets.service",
@@ -55,8 +45,6 @@ SERVICE: Final = Stays(
 
 
 class Feed:
-    """What Colophon tells, page by page. Its own program waits there and asks again by itself."""
-
     def __init__(self) -> None:
         self.pages: queue.Queue[Row | None] = queue.Queue()
         self.program: subprocess.Popen[str] | None = None
@@ -78,7 +66,6 @@ class Feed:
         self.pages.put(None)
 
     def waits(self, seconds: float) -> list[Row]:
-        """The pages that have come, after so long at most. It is empty as well if the program has ended."""
         found: list[Row] = []
         with contextlib.suppress(queue.Empty):
             page = self.pages.get(timeout=seconds)
@@ -91,7 +78,6 @@ class Feed:
         return found
 
     def lost(self) -> bool:
-        """Whether Colophon doesn't know any more where this reader was. Then it begins with what comes now."""
         return "cursor" in self.why.lower()
 
     def ends(self) -> None:
@@ -110,7 +96,6 @@ def _alone(config: paths.HarnessPaths, waits: float) -> Generator[None]:
 
 
 def stay(waits: float = 0) -> None:
-    """Of several only one does it. Whoever is started by systemd waits for the one before."""
     neighbours_meet.quietly(int(waits + HANGS_S))
     config = paths.resolve()
     ticket_writer.prepares(config)
@@ -124,7 +109,7 @@ def stay(waits: float = 0) -> None:
 
 def _stays(config: paths.HarnessPaths) -> None:
     began, last = time.monotonic(), 0.0
-    if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):  # fmt: skip
+    if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):
         rests(ELSEWHERE_S)
         return
     feed, held = Feed(), list[Row]()
@@ -147,12 +132,10 @@ def _stays(config: paths.HarnessPaths) -> None:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    """Start it if nobody else has. Where systemd keeps it on, it is there already. A look that is still writing here notes by
-    itself whose turn it is."""
     if not ticket_writer.writes(state, world):
         store = ticket_writer.store(state)
         if store.exists():
-            with contextlib.suppress(HarnessError, sqlite3.Error), files.exclusive_lock(store.with_suffix(".lock"), timeout_s=0):  # fmt: skip
+            with contextlib.suppress(HarnessError, sqlite3.Error), files.exclusive_lock(store.with_suffix(".lock"), timeout_s=0):
                 ticket_writer.turn(state, world, now)
         return
     with contextlib.suppress(HarnessError), _alone(paths.resolve(), 0):

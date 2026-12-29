@@ -1,5 +1,3 @@
-"""Pin a trusted directory and address children by a single name, never a resolved input path."""
-
 from __future__ import annotations
 
 import errno
@@ -29,8 +27,6 @@ def _name(name: str) -> str:
 
 @dataclass(frozen=True)
 class LinkFolder:
-    """The project, task directory and existing mirrors before Git removes a member."""
-
     parent: os.stat_result
     directory: os.stat_result
     mirrors: dict[str, os.stat_result]
@@ -50,8 +46,6 @@ class SafeDir:
         root: Path,
         expected: os.stat_result | None = None,
     ) -> Generator[SafeDir]:
-        """Resolve only a registered boundary, then open descendants without following links. Either spelling of it can lead
-        there. Nothing below it is resolved, also no link that leads back into the same tree."""
         try:
             boundary = root.resolve(strict=True)
             absolute = path.absolute()
@@ -69,39 +63,28 @@ class SafeDir:
             ) from None
 
     def info(self, name: str, *, directory: bool = False) -> os.stat_result | None:
-        """A missing entry is already absent. Aliases, non-owned and special files fail."""
         try:
             info = os.stat(_name(name), dir_fd=self.fd, follow_symlinks=False)
         except FileNotFoundError:
             return None
-        kind = (
-            stat.S_ISDIR(info.st_mode)
-            if directory
-            else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-        )
+        kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
         _check(kind and info.st_uid == os.geteuid(), self.path / name)
         return info
 
     def link_folder(self, name: str) -> LinkFolder:
-        """Capture links separately from the worktree folders that Git manages."""
         expected = self.info(name, directory=True)
         if expected is None:
             raise HarnessError("file_identity_changed", paths=[self.path / name])
         fd = os.open(_name(name), _directories.DIR, dir_fd=self.fd)
         try:
             _check(os.path.samestat(expected, os.fstat(fd)), self.path / name)
-            mirrors = {
-                child: info
-                for child, info in _directories.children(fd)
-                if stat.S_ISLNK(info.st_mode)
-            }
+            mirrors = {child: info for child, info in _directories.children(fd) if stat.S_ISLNK(info.st_mode)}
             self.check_folder(name, expected)
             return LinkFolder(os.fstat(self.fd), expected, mirrors)
         finally:
             os.close(fd)
 
     def remove_link_folder(self, name: str, expected: LinkFolder) -> bool:
-        """Retain a new task, a replaced mirror or anything added during cleanup."""
         _check(os.path.samestat(expected.parent, os.fstat(self.fd)), self.path)
         self.check_folder(name, expected.directory)
         fd = os.open(_name(name), _directories.DIR, dir_fd=self.fd)
@@ -110,9 +93,7 @@ class SafeDir:
             _check(os.path.samestat(expected.directory, os.fstat(fd)), path)
             current = dict(_directories.children(fd))
             if current.keys() != expected.mirrors.keys() or any(
-                not stat.S_ISLNK(info.st_mode)
-                or _directories.key(info) != _directories.key(expected.mirrors[child])
-                for child, info in current.items()
+                not stat.S_ISLNK(info.st_mode) or _directories.key(info) != _directories.key(expected.mirrors[child]) for child, info in current.items()
             ):
                 return False
             folder = SafeDir(path, fd)
@@ -132,7 +113,6 @@ class SafeDir:
         )
 
     def remove_empty(self, name: str, expected: os.stat_result) -> None:
-        """`rmdir` goes by the name. An empty folder that took its place after the check can still lose its entry."""
         self.check_folder(name, expected)
         os.rmdir(_name(name), dir_fd=self.fd)
 
@@ -144,17 +124,6 @@ class SafeDir:
         stage: bool = False,
         shut: bool = False,
     ) -> None:
-        """Empty only the named folder through its own handle, then check its name again.
-
-        Only the holder of a private stage lock may request owner writes. A
-        completed publish can leave the old name absent after a failed sync.
-        Never change modes through a handle retained from before publication.
-
-        A folder that its owner may not read is protected and refused. Only
-        with `shut` it goes too: whoever is killed in a test leaves such ones.
-        One handle is kept for each level. A deep folder must not hit Python's recursion limit or be walked by its path. A link
-        goes as the entry that it is, and what it leads to is never opened.
-        """
         _name(name)
         if stage:
             try:
@@ -162,12 +131,8 @@ class SafeDir:
             except FileNotFoundError:
                 return
             if not stat.S_ISDIR(found.st_mode):
-                raise NotADirectoryError(
-                    errno.ENOTDIR, "stage is not a directory", name
-                )
-        stack: list[
-            tuple[SafeDir, os.stat_result, Generator[tuple[str, os.stat_result]]]
-        ] = []
+                raise NotADirectoryError(errno.ENOTDIR, "stage is not a directory", name)
+        stack: list[tuple[SafeDir, os.stat_result, Generator[tuple[str, os.stat_result]]]] = []
 
         def descend(parent: SafeDir, child: str, original: os.stat_result) -> None:
             parent.check_folder(child, original)
@@ -183,9 +148,7 @@ class SafeDir:
             try:
                 info = os.fstat(fd)
                 _check(
-                    os.path.samestat(original, info)
-                    and info.st_dev == expected.st_dev
-                    and info.st_uid == os.geteuid(),
+                    os.path.samestat(original, info) and info.st_dev == expected.st_dev and info.st_uid == os.geteuid(),
                     path,
                 )
                 if stage and info.st_mode & 0o700 != 0o700:
@@ -226,13 +189,10 @@ class SafeDir:
         *,
         published: str | Path | None = None,
     ) -> None:
-        """Only atomic publication may leave two names for the same file: another name here, or a whole path."""
         current = os.stat(_name(name), dir_fd=self.fd, follow_symlinks=False)
         path = self.path / name
         _check(
-            stat.S_ISREG(current.st_mode)
-            and current.st_uid == os.geteuid()
-            and os.path.samestat(current, expected),
+            stat.S_ISREG(current.st_mode) and current.st_uid == os.geteuid() and os.path.samestat(current, expected),
             path,
         )
         if current.st_nlink != 1:
@@ -262,19 +222,13 @@ class SafeDir:
         os.unlink(name, dir_fd=self.fd)
 
     def overwrite(self, name: str, expected: os.stat_result, data: bytes) -> None:
-        """Open without truncation. Verify identity before changing even one byte."""
         from harness_core import files
 
-        fd = os.open(
-            _name(name), os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd
-        )
+        fd = os.open(_name(name), os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
         try:
             info = os.fstat(fd)
             _check(
-                stat.S_ISREG(info.st_mode)
-                and info.st_nlink == 1
-                and info.st_uid == os.geteuid()
-                and _directories.key(info) == _directories.key(expected),
+                stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid() and _directories.key(info) == _directories.key(expected),
                 self.path / name,
             )
             files.write_all(fd, data)
@@ -285,7 +239,6 @@ class SafeDir:
 
 
 def _let_in(parent: SafeDir, child: str, original: os.stat_result) -> None:
-    """Give a folder that nobody may read back to its owner. Without that right it cannot even be opened to do so."""
     if sys.platform != "linux":
         os.chmod(child, 0o700, dir_fd=parent.fd, follow_symlinks=False)
         return
@@ -299,10 +252,7 @@ def _let_in(parent: SafeDir, child: str, original: os.stat_result) -> None:
         os.close(held)
 
 
-def owned_tree(
-    path: Path, *, root: Path, expected: os.stat_result | None = None
-) -> None:
-    """Remove only a verified child. Never treat a link to a sibling as a directory."""
+def owned_tree(path: Path, *, root: Path, expected: os.stat_result | None = None) -> None:
     if not os.path.lexists(path):
         return
     with SafeDir.open(path.parent, root=root) as parent:
@@ -312,11 +262,7 @@ def owned_tree(
 
 
 @contextmanager
-def temporary_area(
-    prefix: str, *, parent: Path | None = None, recursive: bool = False
-) -> Generator[SafeDir]:
-    """Keep the original parent open until a private, per-operation folder is retired. A parent with the setgid bit can pass its
-    group and that bit on, so only the other rights are compared."""
+def temporary_area(prefix: str, *, parent: Path | None = None, recursive: bool = False) -> Generator[SafeDir]:
     base = parent or Path(tempfile.gettempdir())
     with SafeDir.open(base, root=base) as owner:
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=owner.path))
@@ -339,21 +285,16 @@ def temporary_area(
 
 @dataclass(frozen=True)
 class FileRemoval:
-    """Retain the checked policy's parent and file identities across hook exchanges."""
-
     path: Path
     root: Path
     parent: os.stat_result
     file: os.stat_result
 
     def apply(self) -> None:
-        with SafeDir.open(
-            self.path.parent, root=self.root, expected=self.parent
-        ) as area:
+        with SafeDir.open(self.path.parent, root=self.root, expected=self.parent) as area:
             current = area.info(self.path.name)
             _check(
-                current is not None
-                and _directories.key(current) == _directories.key(self.file),
+                current is not None and _directories.key(current) == _directories.key(self.file),
                 self.path,
             )
             area.remove_file(self.path.name, self.file)

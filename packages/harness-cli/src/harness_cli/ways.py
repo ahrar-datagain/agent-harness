@@ -41,14 +41,14 @@ def _parser() -> argparse.ArgumentParser:
     those = parser.add_subparsers(dest="action")
     run = those.add_parser("run", help="Go the ways on both versions and compare.")
     run.add_argument("names", nargs="*", help="Only these ways.")
-    run.add_argument("--old", default="", metavar="COMMIT", help="Instead of what is live.")  # fmt: skip
+    run.add_argument("--old", default="", metavar="COMMIT", help="Instead of what is live.")
     run.add_argument("--new", default="HEAD", metavar="COMMIT")
-    run.add_argument("--wish", default="", help="What somebody asked for, in their words. Otherwise the tickets that the commits name.")  # fmt: skip
-    run.add_argument("--keep", type=Path, metavar="FOLDER", help="A new folder for all that came out.")  # fmt: skip
-    use = those.add_parser("try", help="Both versions ready to be used by hand, and what the new one answers differently.")  # fmt: skip
+    run.add_argument("--wish", default="", help="What somebody asked for, in their words. Otherwise the tickets that the commits name.")
+    run.add_argument("--keep", type=Path, metavar="FOLDER", help="A new folder for all that came out.")
+    use = those.add_parser("try", help="Both versions ready to be used by hand, and what the new one answers differently.")
     use.add_argument("range", metavar="BASE..TIP")
-    last = those.add_parser("last", help="Every line that was different in the last run, and what was said of it.")  # fmt: skip
-    last.add_argument("commit", nargs="?", default="", help="The last run with this one as the new version.")  # fmt: skip
+    last = those.add_parser("last", help="Every line that was different in the last run, and what was said of it.")
+    last.add_argument("commit", nargs="?", default="", help="The last run with this one as the new version.")
     last.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     return parser
 
@@ -84,15 +84,15 @@ def run(argv: Sequence[str]) -> int:
         print(f"[ways] {text}", file=sys.stderr, flush=True)
 
     try:
-        done = ways.run(root, args.old, args.new, args.wish, only=args.names, keep=args.keep, stop=stop, tell=tell)  # fmt: skip
+        done = ways.run(root, args.old, args.new, args.wish, only=args.names, keep=args.keep, stop=stop, tell=tell)
     finally:
         handed.room("", over=True)
     if args.json:
         print(json.dumps(ways.shown(done), ensure_ascii=False, indent=1))
         return 0 if done.good else 1
     how = f" ({done.live})" if done.live else ""
-    where = f", on {done.on}" if done.on else f", here ({done.here})" if done.here else ""  # fmt: skip
-    print(f"Old {done.old[:9]}{how}, new {done.new[:9]}. {done.seconds:.0f} s{where}, {done.tokens:,} tokens.")  # fmt: skip
+    where = f", on {done.on}" if done.on else f", here ({done.here})" if done.here else ""
+    print(f"Old {done.old[:9]}{how}, new {done.new[:9]}. {done.seconds:.0f} s{where}, {done.tokens:,} tokens.")
     if done.why:
         print(done.why)
     for way in done.ways:
@@ -107,11 +107,14 @@ def _lines(row: dict[str, Any], *, as_json: bool) -> int:
         print(json.dumps(row, ensure_ascii=False, indent=1))
         return 0
     when = words.told_at(row["at"])
-    print(f"Old {row['old'][:9]}, new {row['new'][:9]}. {when}, {row['seconds']:.0f} s" + (f", on {row['on']}." if row.get("on") else "."))  # fmt: skip
+    print(f"Old {row['old'][:9]}, new {row['new'][:9]}. {when}, {row['seconds']:.0f} s" + (f", on {row['on']}." if row.get("on") else "."))
     if row["why"]:
         print(row["why"])
     for name, way in row["ways"].items():
-        its = [f"{screen.line(ways.difference(one).line(), 900)}\n    {one['is']}" + (f": {screen.line(one['why'])}" if one["why"] else "") for one in way.get("differences", ())]  # fmt: skip
+        its = [
+            f"{screen.line(ways.difference(one).line(), 900)}\n    {one['is']}" + (f": {screen.line(one['why'])}" if one["why"] else "")
+            for one in way.get("differences", ())
+        ]
         said = "" if its else way["said"]
         if left := way.get("left_out"):
             its.append(f"and {left} more, which were not kept")
@@ -129,13 +132,12 @@ def _say(name: str, state: str, said: str, notes: Sequence[str]) -> None:
 
 
 def _propose(root: Path) -> None:
-    """The ways that are found in the code, as something to begin with. The first who asks waits until they are."""
     with suppress(HarnessError, OSError):
         ways_found.keep(root)
     if found := ways_found.ways(root):
-        print("These are found in its code. Take those that would be missed first, each from its first door to its last one:")  # fmt: skip
+        print("These are found in its code. Take those that would be missed first, each from its first door to its last one:")
     for way in found:
-        doors = [step["label"] for step in way["steps"] if step["kind"] not in ("job", "event", "call")]  # fmt: skip
+        doors = [step["label"] for step in way["steps"] if step["kind"] not in ("job", "event", "call")]
         print(f"  {way['id']}: {' > '.join(map(screen.line, doors))}")
 
 
@@ -148,21 +150,21 @@ def _last(root: Path, *, as_json: bool) -> int:
     if as_json:
         found = ways_found.ways(root)
         left = ways_first.not_gone(root, named.ways.values(), found)
-        print(json.dumps({"ways": named.ways, "last": last, "runs": len(rows), "found": found, "not_gone": left}, ensure_ascii=False, indent=1))  # fmt: skip
+        print(json.dumps({"ways": named.ways, "last": last, "runs": len(rows), "found": found, "not_gone": left}, ensure_ascii=False, indent=1))
         return 0
     if not named.ways:
         print(_BEGIN)
         _propose(root)
         if often := ways_first.often(root, paths.resolve().state):
-            print("What agents ran here most often, with the number of pieces of work: " + ", ".join(f"{one} ({n})" for one, n in often))  # fmt: skip
+            print("What agents ran here most often, with the number of pieces of work: " + ", ".join(f"{one} ({n})" for one, n in often))
         return 0
     for name, command in named.ways.items():
         if one := last.get(name):
             when = words.told_at(float(str(one["at"])))
-            _say(name, str(one["state"]), f"{when}, {str(one['new'])[:9]}" + (f" · {one['said']}" if one["said"] else ""), [])  # fmt: skip
+            _say(name, str(one["state"]), f"{when}, {str(one['new'])[:9]}" + (f" · {one['said']}" if one["said"] else ""), [])
         else:
             _say(name, "not gone yet", command, [])
     if left := ways_first.not_gone(root, named.ways.values(), ways_found.ways(root)):
-        print(f"Found in the code, and no run goes it: {'; '.join(left)}. Their steps: harness where --ways")  # fmt: skip
+        print(f"Found in the code, and no run goes it: {'; '.join(left)}. Their steps: harness where --ways")
     print("Go them: harness ways run")
     return 0

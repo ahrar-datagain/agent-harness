@@ -11,7 +11,7 @@ Whoever wants it on another machine types [its number](neighbours.md#a-commit-fr
 | On the machine that made it | At the place |
 | --- | --- |
 | `refs/heads/fix/totals` | `refs/shared/big/heads/fix/totals` |
-| `refs/harness/open/shop-1a2b` | `refs/shared/big/open/shop-1a2b`, a snapshot of work that is in no commit yet |
+| `refs/harness/open/acme-1a2b` | `refs/shared/big/open/acme-1a2b`, a snapshot of work that is in no commit yet |
 | What `fix/totals` had before it was rewritten or deleted | `refs/shared/big/before/heads/fix/totals/20261225T010203Z-0123456789ab` |
 
 - `big` is the name of the machine in `[machines]` of the place. The time is when it was over, by the clock of the place.
@@ -70,7 +70,7 @@ Then, on the same machine:
 ```
 $ harness commits send
 The commits of this machine go to big.
-  shop: 12 names are there, 3 new (0 min ago)
+  acme: 12 names are there, 3 new (0 min ago)
 ```
 
 It exits with 1 if something has not arrived, and says why. `harness commits` shows the same without sending. At the place
@@ -115,7 +115,7 @@ to the place is checked like any other.
 
 ```toml
 [machines.small]
-not_here = ["~/Documents/shop"]
+not_here = ["~/Documents/acme"]
 ```
 
 Then nothing of it goes there, also not by way of the place: with each visit a machine says who may have the project by its
@@ -142,7 +142,7 @@ commits` at the place counts them for each machine and says how old the first on
 ```
 $ harness commits
 The commits of all machines come here.
-  /home/me/Documents/shop
+  /home/me/Documents/acme
     from big: 41 branches, 2 with open work, 18 states from before, the first 3 days ago
 A state from before is what a branch had until somebody rewrote or deleted it. It stays, so that no commit is lost, and it
 costs nothing. `harness radar who --commit NUMBER` finds it.
