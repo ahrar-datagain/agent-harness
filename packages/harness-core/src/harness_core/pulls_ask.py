@@ -139,10 +139,17 @@ def publish(at: Path, live: str, commit: str, base: str, branch: str, previous: 
 
 
 def checks(at: Path, pull: Row) -> tuple[list[str], bool]:
-    said = {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}
-    red = [name for name, its in said.items() if its not in (*_GREEN, *_AT_WORK)]
-    if red or not said or not _GREEN.issuperset(said.values()):
-        return red, False
+    rows = pull["statusCheckRollup"]
+    green, red = bool(rows), dict[str, None]()
+    for one in rows:
+        name = one.get("name") or one.get("context")
+        result = one.get("conclusion") or one.get("state") or ""
+        if not name or result not in _GREEN or one.get("status", "COMPLETED") != "COMPLETED":
+            green = False
+        if result not in _GREEN and result not in _AT_WORK:
+            red[name or "unnamed check"] = None
+    if not green:
+        return list(red), False
     ask = '[.check_suites[] | select(.app.slug == "github-actions") | .status == "completed"] | all'
     return [], (_says(at, "gh", "api", f"repos/{{owner}}/{{repo}}/commits/{pull['headRefOid']}/check-suites", "--jq", ask) or "").strip() == "true"
 
