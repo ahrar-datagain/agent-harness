@@ -541,6 +541,7 @@ class _Go:
         """Write down what came of the readers that were begun from here. T3 tells their writer nothing of them. One that its
         lead has given up because it hung, and that has said nothing, is left as it is."""
         ended: list[tuple[Any, ...]] = []
+        titles: dict[str, Verdict] = {}
         for hand in hands:
             one = self.own(hand)
             if not one or not _still(one) or not one.reader[1].startswith(readings.OURS):  # fmt: skip
@@ -551,6 +552,7 @@ class _Go:
                     continue
                 ran = [x for x in stand["ran"] if x]
                 model = "/".join(ran[-1]) if ran else one.model
+                titles[one.id] = said
                 ended.append((said.state, self.now, model, json.dumps(said.found), said.why, said.until, one.id))  # fmt: skip
         if not ended:
             return False
@@ -562,6 +564,7 @@ class _Go:
             ).rowcount
         if not changed:
             return False
+        readings.show(self.state, titles, self.now)
         for thread in {hand.thread for hand in hands}:
             readings.look(self.state, (self.here, thread), self.now, spreads=False)
         return True

@@ -12,6 +12,7 @@ Each machine keeps what its own threads have said, and the exchange of `neighbou
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
 import sqlite3
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import (
+    board,
     desk,
     migration_view,
     neighbours,
@@ -1066,6 +1068,32 @@ class Verdict(NamedTuple):
     found: list[str]
     why: str
     until: float = 0
+    shown: board.Shown = board.Shown()
+
+
+def _for_people(lines: list[str]) -> board.Shown:
+    people = ""
+    rows: list[tuple[str, str, str]] = []
+    for line in lines:
+        label, _, value = line.strip().partition(":")
+        if (
+            label == "For people"
+            and value.strip()
+            and not value.lstrip().startswith("<")
+        ):
+            with suppress(HarnessError, OSError, ValueError):
+                people = board.fits(threads.one_line(value, board.SAID))
+                rows.clear()
+        elif label == "Shown" and people and len(rows) < board.COMPARISONS:
+            cells = value.split("|")
+            if len(cells) == 3 and not value.lstrip().startswith("<"):
+                with suppress(HarnessError, OSError, ValueError):
+                    what, before, now = (
+                        board.fits(threads.one_line(cell, board.WIDTH))
+                        for cell in cells
+                    )
+                    rows.append((what, before, now))
+    return board.Shown(people, rows=tuple(rows) if not board.unnoticed(people) else ())
 
 
 def verdict(answer: str, id_: str, tip: str) -> Verdict:
@@ -1086,7 +1114,10 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     if hit[2] == "FIX" and not open_:
         return Verdict(VOID, [], NAMELESS)
     return Verdict(
-        GO if hit[2] == "GO" and not open_ else FIX, open_[:FOUND], _beside(answer)
+        GO if hit[2] == "GO" and not open_ else FIX,
+        open_[:FOUND],
+        _beside(answer),
+        shown=_for_people(answer.splitlines()[:at]),
     )
 
 
@@ -1208,6 +1239,23 @@ def _worked(child: Child, here: str, since_: float) -> list[Model | None]:
     return [(one.instance, one.model) if one else None for one in its]
 
 
+def show(state: Path, titles: Mapping[str, Verdict], now: float) -> None:
+    """Only the verdicts accepted in this round can change the page. A failure there never takes a verdict back."""
+    ids = [id_ for id_, said in titles.items() if said.shown.people]
+    if not ids:
+        return
+    try:
+        with migration_view.opened(store(state)) as db:
+            ask = """SELECT id, thread, unit, tip FROM readings WHERE id IN (SELECT value FROM json_each(?))
+                     AND ended = ? AND state IN ('go', 'fix')"""
+            kept = [(thread, unit, tip, titles[id_].shown) for id_, thread, unit, tip in db.execute(ask, (json.dumps(ids), now))] if db else []  # fmt: skip
+        board.reviewed(state, kept, now)
+    except broken() as exc:
+        logging.getLogger(__name__).warning(
+            "Could not keep the reviewer's title (%s)", type(exc).__name__
+        )
+
+
 def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tuple[str, str]]:  # fmt: skip
     """Write down what T3 knows of the open readings of this thread. Returns those that began or ended just now, with their
     state.
@@ -1220,6 +1268,7 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
     if not waits:
         return []
     changed: list[tuple[Any, ...]] = []
+    titles: dict[str, Verdict] = {}
     for child in children(mine):
         if child.id not in waits:
             continue
@@ -1227,8 +1276,10 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
         author, _, model = own.partition("/")
         by_ = _worked(child, mine[0], at) if child.status == "completed" else []
         said = judged(child, tip, (author, model), by_, mine[0])
-        state_, found, why, until = said or (OPEN, [], "", 0.0)
+        state_, found, why, until, _ = said or Verdict(OPEN, [], "")
         if state_ != was or (said and was == OPEN) or not began:
+            if said:
+                titles[child.id] = said
             last = by_[-1] if by_ else None
             by = "\t".join(child.address) if child.address[1] else "", "/".join(last or (child.provider, child.model))  # fmt: skip
             ended = now if said else 0
@@ -1243,6 +1294,7 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
                 WHERE id = ? AND {STILL}""",
             changed,
         )
+    show(state, titles, now)
     return [(row[-1], row[0]) for row in changed]
 
 
