@@ -148,9 +148,9 @@
     ],
     "release-status": [
       {
-        "bytes": 3418,
+        "bytes": 3442,
         "path": "SKILL.md",
-        "sha256": "0edd1dffba12b1dd94606fa7b163f8404e9ac19affccf5753f86574b75c5e88a"
+        "sha256": "778eeebe670a6974b16f565798168f84b0d7259d3c0a5262784a1d37e64a33c1"
       },
       {
         "bytes": 2320,
@@ -274,9 +274,9 @@
     ],
     "walkthrough": [
       {
-        "bytes": 4484,
+        "bytes": 4469,
         "path": "SKILL.md",
-        "sha256": "d1790885dd7e4088af276f1daed43efd4f0b4a3d4dedd2e59867b5d965f27f4c"
+        "sha256": "c512942794b1c25bbc74abe4c0a60cf201cec18a133cd2d26c38a360f1264535"
       },
       {
         "bytes": 10275,
@@ -289,9 +289,9 @@
         "sha256": "1ef6ccedf7f05054c4d48334c2c651cf86065e56d1c53a99c1f1d0752f51574e"
       },
       {
-        "bytes": 8227,
+        "bytes": 8250,
         "path": "references/deliver.md",
-        "sha256": "97c0aa6e57c173465011edf6f8cbaea9f72664e5b3a6021509a3f4b0d60df349"
+        "sha256": "9a0ba0025c874c26cd53ff08efb187a0d394e397c4771fb4c112025cb310b1e9"
       },
       {
         "bytes": 1118,
@@ -319,9 +319,9 @@
         "sha256": "a7140f6bba2eb961de21134bfa9c228b5e2114e6bfe2d4ff58981259770ec5ef"
       },
       {
-        "bytes": 5212,
+        "bytes": 5236,
         "path": "references/record.md",
-        "sha256": "616970c960b1e1bd5da6219d6c6ff78f465a82d8576f04b68f8f5afd64a74768"
+        "sha256": "624ae6d2ab3059ce6c58d26ef12043e69eec61bb507377287ea20f63cb6f0ba1"
       },
       {
         "bytes": 5222,

@@ -480,7 +480,7 @@ def lines_of(found: Row, ws: Path) -> list[str]:
     out += [f"{name} can't say everything: {one}." for one in found["shut"]]
     out += [f"{name} was not asked for all of it: {x}." for x in found.get("cannot", ())]
     if found["alone"] and found["lacks"]:
-        out.append("No machine is set as the place for the commits of all, so only this one was looked at. docs/commits.md of the harness says how to set it.")
+        out.append("Only this machine was searched. To share commits, set `commits = true` under the destination's [machines.NAME] in host.toml.")
     got: dict[str, Row] = found["got"] or {}
     rows = {row["commit"]: row for row in got.values()}
     looks = [line for row in rows.values() for line in _look(row, len(rows) == 1)]
