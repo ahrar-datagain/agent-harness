@@ -5,20 +5,22 @@ const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eig
 const NOW = () => Date.now(), day = t => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }), hour = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const when = t => { const d = day(t * 1000); return d === day(NOW()) ? `at ${hour(t * 1000)} today` : d === day(NOW() - 864e5) ? `at ${hour(t * 1000)} yesterday` : `on ${d}`; };
 const since = t => when(t).replace(/^(at|on) /, ''), href = u => /^(https?|t3-thread):\/\//i.test(String(u ?? '')) ? String(u) : '';
-const FRESH = 30 * 60, old = made => NOW() / 1000 - made > FRESH; // how long the signs of work count as now
+// For so many seconds the signs of work count as now.
+const FRESH = 30 * 60, old = made => NOW() / 1000 - made > FRESH;
 const icon = { up: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3H3v10h10v-3M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/></svg>',
   alive: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle class="halo" cx="6" cy="6" r="5" fill="none" stroke="currentColor"/><circle cx="6" cy="6" r="3.2" fill="currentColor"/></svg>',
   quiet: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
   stuck: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11.5 11H.5Z" fill="currentColor"/><path d="M6 4.6v3M6 9.2v.1" stroke="var(--danger)" stroke-width="1.4" stroke-linecap="round"/></svg>',
   close: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>' };
 
-// Three different things: at work, quiet (nothing asked of it, or silent for a while), stuck (nothing has moved for an hour). Whoever sends the work says which.
+// stuck: nothing has moved for an hour. quiet: nothing is asked of it. Whoever sends it says which.
 const state = w => ['alive', 'quiet', 'stuck'].includes(w.state) ? w.state : 'quiet';
 const mark = w => { const s = state(w); return `<span class="who ${s}">${icon[s]}<span>${esc(w.name)}${s === 'alive' ? '' : `<span class="w">, ${s}</span>`}</span></span>`; };
 const heat = p => { if (!p.week) return 0; const x = p.week.n / Math.max(...P.parts.map(p => p.week?.n ?? 0)); return x >= .6 ? 4 : x >= .35 ? 3 : x >= .15 ? 2 : 1; };
 const RANK = { stuck: 0, alive: 1, quiet: 2 }, mine = i => P.working.filter(w => w.parts[0] === i).sort((a, b) => RANK[state(a)] - RANK[state(b)] || b.last - a.last), my = b => mine(+b.dataset.i), alsoHere = i => P.working.filter(w => w.parts.indexOf(i) > 0), nowhere = () => P.working.filter(w => !w.parts.length);
 
-function ties(i) { // what it uses and what uses it: the strong ones, never all
+// What it uses and what uses it: the strong ones, never all.
+function ties(i) {
   const o = P.parts.map((_, j) => ({ j, out: 0, in: 0 })); for (const [a, b, w] of P.links) { if (a === i) o[b].out = w; if (b === i) o[a].in = w; }
   const top = Math.max(...o.map(x => Math.max(x.out, x.in))) || 1;
   return o.map(x => ({ ...x, w: Math.max(x.out, x.in) / top, way: x.out > 1.6 * x.in ? 'uses' : x.in > 1.6 * x.out ? 'used' : 'both' })).filter(x => x.w >= .3).sort((a, b) => b.w - a.w).slice(0, 6);
@@ -52,6 +54,7 @@ function waits() {
 }
 
 function shapeOf() { const w = $('#land').clientWidth, tall = w < 620; return P.map[tall ? 'tall' : 'wide']; }
+// The larger a part, the larger its letters, as in an atlas. The box that lets them be larger wins.
 function draw() {
   const m = shapeOf(), near = open === null || open === 'sea' ? [] : ties(open), cls = i => open === null || open === 'sea' ? '' : i === open ? ' self' : near.some(t => t.j === i) ? ' near' : '';
   const land = $('#land'); land.className = 'land' + (m.W < 500 && nowhere().length ? ' tall' : '') + (m.W < 500 ? ' tall-letters' : '') + (open === null || open === 'sea' ? '' : ' chosen'); land.setAttribute('aria-label', `The parts of ${P.name}`);
@@ -65,7 +68,7 @@ function draw() {
       return `<button type="button" class="label h${heat(p)}${cls(i)}" data-i="${i}" aria-expanded="${i === open}" aria-controls="part" aria-label="${esc(tell)}" style="left:${b[0]}%;top:${b[1]}%;width:${b[2]}%;height:${b[3]}%"><span class="n">${esc(p.name)}</span>${my.length ? `<span class="pills">${my.map(w => mark(w)).join('')}<span class="who more" hidden></span></span>` : ''}${al.length ? `<span class="also" data-few="${esc(al.slice(0, 5).map(w => icon[state(w)]).join(''))}" data-all="${esc(al.length > 4 ? `also ${al.length} more` : 'also ' + al.map(w => w.name).join(', '))}"></span>` : ''}</button>`; }).join('');
   const sea = nowhere(); if (sea.length) { const few = sea.slice(0, sea.length > 2 ? 1 : 2), rest = sea.length - few.length, link = w => href(w.link) ? `<a href="${esc(href(w.link))}">${mark(w)}</a>` : mark(w);
     land.insertAdjacentHTML('beforeend', `<p class="sea">${few.map(link).join('')}${rest ? `<button type="button" data-sea>and ${low(word(rest))} more in no single part</button>` : '<span>in no single part</span>'}</p>`); }
-  for (const b of land.querySelectorAll('.label')) { // the letters of a large part are larger, as in an atlas; the box that gives the larger letters wins
+  for (const b of land.querySelectorAll('.label')) {
     const n = b.querySelector('.n'), top = tall ? 19 : 25, extra = [b.querySelector('.also')].filter(Boolean);
     const full = () => { const k = [...b.children].filter(c => !c.hidden); return k.reduce((t, c) => t + c.offsetHeight, 0) + 6 * (k.length - 1) > b.clientHeight + 2 || k.some(c => c.scrollWidth > b.clientWidth + 1 || c.offsetWidth > b.clientWidth + 1); };
     const pills = [...b.querySelectorAll('.pills > .who:not(.more)')], more = b.querySelector('.who.more'), few = k => { if (!more) return; pills.forEach((p, i) => { p.hidden = i >= k; }); more.hidden = k >= pills.length; more.classList.toggle('signs', !k); if (k) more.textContent = `+${pills.length - k}`; else more.innerHTML = my(b).map(w => icon[state(w)]).slice(0, 4).join(''); };
@@ -121,7 +124,8 @@ const spot = i => i === 'sea' ? $('#land [data-sea]') : document.querySelector(`
 function choose(i, how) { const was = open; open = i; panel(); draw(); panel(); keep();
   if (i !== null) { if (how !== 'start') $('#part-name').focus({ preventScroll: true }); if ($('#part').classList.contains('sheet') && spot(i)) { const r = spot(i).getBoundingClientRect(); const free = innerHeight * .38; scrollBy({ top: r.top + r.height / 2 - 52 - (free - 52) / 2, behavior: how === 'start' || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); } }
   else if (was !== null) spot(was)?.focus({ preventScroll: true }); }
-function keep() { const h = new URLSearchParams(); if (P.id !== PROGRAMS[0].id || PROGRAMS.length > 1) h.set('p', P.id); if (view !== 'map') h.set('view', view); if (view === 'map' && open !== null) h.set('part', open); if (view !== 'map' && shown.id) h.set('at', shown.id); const t = document.documentElement.dataset.theme; if (t) h.set('theme', t); try { history.replaceState(null, '', '#' + h); } catch { /* shown inside another page: it has no address of its own */ } }
+// What is open stands in the address. Shown inside another page, it has none of its own.
+function keep() { const h = new URLSearchParams(); if (P.id !== PROGRAMS[0].id || PROGRAMS.length > 1) h.set('p', P.id); if (view !== 'map') h.set('view', view); if (view === 'map' && open !== null) h.set('part', open); if (view !== 'map' && shown.id) h.set('at', shown.id); const t = document.documentElement.dataset.theme; if (t) h.set('theme', t); try { history.replaceState(null, '', '#' + h); } catch {} }
 function fit() { size = $('#stage').clientWidth + 'x' + innerHeight; if (view !== 'map' || !P.map) return; panel(); draw(); panel(); }
 
 // The three views. A drawing that isn't built in has no tab.
@@ -165,5 +169,7 @@ $('#part').addEventListener('click', e => { if (e.target.closest('.close')) choo
 $('#say').addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) { if (view !== 'map') show('map'); choose(+g.dataset.go); } });
 document.querySelectorAll('[name=theme]').forEach(r => { r.checked = r.value === (q.get('theme') ?? ''); r.onchange = () => { r.value ? document.documentElement.dataset.theme = r.value : delete document.documentElement.dataset.theme; keep(); }; }); if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
 new ResizeObserver(() => { if (P && document.querySelector('#stage').clientWidth + 'x' + innerHeight !== size) fit(); }).observe(document.querySelector('#stage')); addEventListener('resize', () => { if (P) fit(); });
-Promise.all(['500 16px Newsreader', '400 14px "Schibsted Grotesk"', '600 12px "Schibsted Grotesk"'].map(f => document.fonts.load(f))).catch(() => {}).then(() => { // the letters first, then the measuring
+// Every size is measured, so the letters have to be there first.
+const loaded = Promise.all(['500 16px Newsreader', '400 14px "Schibsted Grotesk"', '600 12px "Schibsted Grotesk"'].map(f => document.fonts.load(f)));
+loaded.catch(() => {}).then(() => {
   program(q.get('p'), 'start'); document.documentElement.dataset.ready = '1'; });

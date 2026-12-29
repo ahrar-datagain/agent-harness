@@ -10,6 +10,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.hardcoded_model_version: versioned model literals in harness packages.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 - arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
+- arch.travels_without: a file that also runs on another machine without the rest, and an import that isn't with it (`travels.py`).
 - arch.comment: a touched comment without a link, a tool or the map that needs it (`comments.py`, only in a change).
 
 Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
@@ -169,6 +170,7 @@ class SensorConfig:
 
 
 CLASH: Final = "arch.conflict_marks"
+TRAVELS: Final = "arch.travels_without"
 
 
 def clash_finding(path: str, line: int) -> SensorFinding:
@@ -949,7 +951,8 @@ def scan_paths(
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Run all enabled architectural sensors on the specified workspace-relative paths."""
+    """Run all enabled architectural sensors on the specified workspace-relative paths. A file that can't be read is passed
+    over."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     findings: list[SensorFinding] = []
@@ -971,7 +974,7 @@ def scan_paths(
             alembic_dirs.add(full.parent)
             touched_migrations.append(rel)
         if CLASH not in cfg.disabled_rules:
-            with contextlib.suppress(OSError):  # As with the text below.
+            with contextlib.suppress(OSError):
                 left = clash_left.clashes(full.read_bytes())
                 findings.extend(clash_finding(rel, line) for line, _ in left)
         suffix = full.suffix.lower()
@@ -998,5 +1001,19 @@ def scan_paths(
                 known=known,
             )
         )
+
+    if TRAVELS not in cfg.disabled_rules:
+        from harness_core import travels
+
+        findings += [
+            SensorFinding(
+                TRAVELS,
+                gap.path,
+                gap.line,
+                gap.says,
+                f"Add it to the list that [travels] in {travels.SETTINGS} names. If this line never runs there, it goes into the function that needs it, and why into [travels.stays].",
+            )
+            for gap in travels.gaps(ws, {*rel_paths})
+        ]
 
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))

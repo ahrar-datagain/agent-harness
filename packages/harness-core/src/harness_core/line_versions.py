@@ -47,7 +47,7 @@ MAX_REASON = 500
 
 
 def _time(name: str) -> str:
-    # What nobody could write as a day is damage, like a word that nobody knows.
+    """What nobody could write as a day is damage, like a word that nobody knows."""
     return f"{name} REAL NOT NULL CHECK({name} BETWEEN 0 AND 253402300799)"
 
 
@@ -96,11 +96,16 @@ class Fact(NamedTuple):
 
 @dataclass(frozen=True)
 class Version:
-    offered: str = "yes"  # by the last list that could be read: yes, old or no
-    place: int = 0  # among the untried. 0 until a look that can judge has given it one
-    begun: float = 0  # its trial, and what it did well, count from then
-    forgiven: float = 0  # what it did badly counts from then, at first from always
-    noted: float = 0  # when somebody last took a line about it away
+    offered: str = "yes"
+    """By the last list that could be read: yes, old or no."""
+    place: int = 0
+    """Among the untried. 0 until a look that can judge has given it one."""
+    begun: float = 0
+    """Its trial, and what it did well, count from then."""
+    forgiven: float = 0
+    """What it did badly counts from then, at first from always."""
+    noted: float = 0
+    """When somebody last took a line about it away."""
     passed: Fact | None = None
     failed: Fact | None = None
 
@@ -116,7 +121,8 @@ class Word(NamedTuple):
 
 class Answer(NamedTuple):
     model: str | None
-    why: str  # chosen, passed, untried, failed, or left if there is none
+    why: str
+    """Chosen, passed, untried, failed, or left if there is none."""
 
 
 @dataclass(frozen=True)
@@ -213,7 +219,7 @@ class Line:
         self, listed: Listed | None, word: str, model: str, by: str
     ) -> str | None:
         """Why this word of this person cannot be, or None. Asked before a command is shown
-        too, so that every one that is shown works."""
+        too, so that every one that is shown works. What was left and then chosen can be left again."""
         choice, before = self.choice, self.left.get(model)
         names, known = self.names(listed), self.versions.get(model)
         if by != "owner":
@@ -229,7 +235,6 @@ class Line:
             return None if model in names else unknown
         if word == "allow":
             return None if before or (known and known.failed) else "not_sent_back"
-        # What was left and then chosen can be left again.
         chosen = choice and choice.model == model
         gone = before and before.by in (by, "owner") and not chosen
         if gone or not (known or model in names):
@@ -285,8 +290,10 @@ def store() -> Path:
 class Record:
     lines: Mapping[Key, Line] = field(default_factory=dict[Key, Line])
     began: float = 0
-    broken: str = ""  # why it cannot be read
-    closed: bool = False  # it may well be whole, and it only cannot be opened
+    broken: str = ""
+    """Why it can't be read."""
+    closed: bool = False
+    """It may well be whole, and only can't be opened."""
 
     def line(self, key: Key) -> Line:
         return self.lines.get(key) or Line()
@@ -321,8 +328,9 @@ def _all(db: sqlite3.Connection, table: str) -> tuple[int, list[Any]]:
 
 
 def _read(db: sqlite3.Connection) -> Record:
+    """What is wrong is said in one line, and SQLite uses several. SQLite leaves the rules of a table out for whoever may only
+    read a file, so what was read goes through the same tables once more."""
     if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
-        # It is said in one line, and SQLite uses several.
         return Record(broken=f"is damaged ({' '.join(found.split())})")
     tables = {name: _all(db, name) for name in ("began", "versions", "words")}
 
@@ -337,8 +345,6 @@ def _read(db: sqlite3.Connection) -> Record:
     versions: dict[Key, dict[str, Version]] = {}
     words: dict[Key, list[Word]] = {}
     try:
-        # SQLite leaves the rules of a table out for whoever may only read a file. So what
-        # was read goes through the same tables once more.
         with closing(sqlite3.connect(":memory:")) as rules:
             rules.executescript(_SCHEMA)
             for name, (columns, rows) in tables.items():
@@ -361,7 +367,8 @@ def _read(db: sqlite3.Connection) -> Record:
 
 
 def load(wait: float = 2) -> Record:
-    """What everybody reads. One that is being written is no broken one."""
+    """What everybody reads. One that is being written is no broken one. An empty file is damage too, because a record is never
+    put there before it is complete."""
     try:
         store().stat()
         with closing(
@@ -374,7 +381,6 @@ def load(wait: float = 2) -> Record:
     except (sqlite3.Error, OSError) as exc:
         if _busy(exc):
             raise HarnessError("line_versions_busy") from None
-        # An empty file too: a record is never put there before it is complete.
         if _why(exc).startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB", "SQLITE_ERROR")):
             return Record(broken=f"is damaged ({_why(exc)})")
         return Record(broken=f"cannot be opened ({_why(exc)})", closed=True)
@@ -432,7 +438,8 @@ def write(change: Callable[[Record], Record], *, wait: float = 2) -> Record:
     """The only way to write. `change` gets what stands there now and gives what should.
 
     Nobody else can write until it is done, and it may read our runs: that waits for nobody.
-    No list of T3 is read under this lock and nothing is synced."""
+    No list of T3 is read under this lock and nothing is synced. It gives back what stands there afterwards, because that is
+    what counts."""
     if load(wait).broken:
         raise HarnessError("line_versions_unreadable")
     if not may_write():
@@ -447,7 +454,6 @@ def write(change: Callable[[Record], Record], *, wait: float = 2) -> Record:
             if (was := _read(db)).broken:
                 raise HarnessError("line_versions_unreadable")
             _put(db, was, change(was))
-            # What counts is what stands there.
             then = _read(db)
             db.execute("COMMIT")
             return then

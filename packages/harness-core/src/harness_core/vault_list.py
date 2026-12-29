@@ -70,8 +70,8 @@ def _looked(v: Server, me: Who, held: Held, *, change: bool = False) -> Held:
 
 
 def _near(v: Server, me: Who, name: str) -> dict[str, str]:
+    """The entry that may be meant. Whoever knows it by a name from before is led to the one of now."""
     mine = [one for one in v.all() if one.about and _mine(one, me)]
-    # Whoever knows it by a name that it had before is led to the one that it has now.
     near = [one.name for one in mine if name in one.about["was"]]
     names = [one.name for one in mine]
     near += get_close_matches(name, names, 1, 0.6)
@@ -145,6 +145,7 @@ def _hidden(values: Mapping[str, str], shown: Collection[str]) -> list[str]:
 
 
 def _whole(said: Mapping[str, Any]) -> Whole:
+    """A fact with something hidden in it is no fact, and a key of which all may be read is no key."""
     kind = str(said["kind"])
     values, shown = cast(dict[str, str], said["fields"]), {*said["shown"]}
     if kind not in KINDS:
@@ -160,7 +161,6 @@ def _whole(said: Mapping[str, Any]) -> Whole:
     if shown - values.keys():
         raise no("field")
     if KINDS[kind].hidden == (shown == values.keys()):
-        # A fact with something hidden in it is no fact, and a key of which all may be read is no key.
         raise no("hidden" if KINDS[kind].hidden else "fact_hidden")
     if any(len(value.strip()) < SHORT for value in _hidden(values, shown)):
         raise no("short", least=SHORT)
@@ -213,14 +213,14 @@ def _given(
     """The new value under the name of ``old``, which is what lies there now, if anything does. ``before`` is the entry that it
     was until now: whoever sorts it has given nothing new, so it stays the same value, also one that a site has refused. With
     ``other`` it is for another account than it was, so it is a new one, and no session of before counts for it. Says in
-    ``closes`` whether it is something else than it was, for others, for another account or for another site."""
+    ``closes`` whether it is something else than it was, for others, for another account or for another site. What a person has
+    allowed for this name stays with a new password."""
     one = _whole(said)
     projects = sorted({*said["projects"]} or {me.project})
     closes, of = False, old if old.about else before
     if old.about:
         closes = other or _elsewhere(_page(old), one.page)
         closes |= (old.about["kind"], old.about["projects"]) != (said["kind"], projects)
-    # What a person has allowed for this name stays with a new password.
     first, before_ = origin(one.page), cast(list[str], of.about["pages"]) if of else []
     more = [it for it in before_[1:] if it != first] if one.page else []
     pages = [one.page, *more] if one.page else []
@@ -236,7 +236,6 @@ def _given(
         **{"fields": one.fields, "pages": pages, "trusts": bool(of and of.about["trusts"])},
         "shut": [it for it in cast(list[str], of.about["shut"] if of else []) if it not in map(origin, pages)],
         "id": (said.get("id") or secrets.token_hex(12)) if before is None or other else before.about["id"],
-        # A value that a site has refused stays refused until somebody gives another one.
         "refused": bool(before and before.broken),
         **{"mark": v.mark(one.values, one.shown), **now, "chat": bool(said["chat"])},
         "was": [*dict.fromkeys(it for it in was if it != old.name)][-_WAS:],
@@ -253,6 +252,7 @@ def _again(v: Server, held: Held, **change: Any) -> Held:
 
 
 def give(v: Server, me: Who, said: Row) -> Row:
+    """An agent can't name another project: by its name alone it would be open to every project that is called so."""
     old = v.get(_named(said["name"]), why=_LOOK)
     if old.about:
         if me.agent != PERSON and not _mine(old, me):
@@ -264,7 +264,6 @@ def give(v: Server, me: Who, said: Row) -> Row:
         meant = [vault_rules.meant(one, [me.project]) for one in said["projects"]]
         mine = all(vault_rules.inside(one, [me.project]) for one in meant)
         if me.agent != PERSON and not mine:
-            # A name alone would open it to every project that is called so.
             raise no("loosened")
         said = said | {"projects": meant}
     return _given(v, me, said, old)
@@ -296,14 +295,14 @@ def _renewed(old: Held, me: Who, said: Row) -> Row:
 
 
 def _unsaid(old: Held, me: Who, said: Row) -> Row:
-    """What an entry is, where nobody says it anew. And whether this one may say it."""
+    """What an entry is, where nobody says it anew. And whether this one may say it. A person writes only the name of a project.
+    That means the one that is there, and not every other of this name."""
     about = old.about
     said, projects = dict(said), vault_rules.grown(about["projects"], me.project)
     for one in ("kind", "what"):
         said[one] = said[one] or about[one]
     page = _page(old) if said["page"] is None else checked_page(str(said["page"]))
     said["page"] = page
-    # A person writes only the name of a project. That means the one that is there, and not every other of this name.
     here = [*projects, me.project]
     said["projects"] = [
         vault_rules.meant(one, here) for one in said["projects"]
@@ -353,13 +352,13 @@ def _says(v: Server, held: Held) -> dict[str, str]:
 def _alike(v: Server, held: Held, name: str, one: Whole) -> bool:
     """Of something without a name of its own and an entry with the same hidden value: whether they are one. Many people have
     one password for several services, so the same page has to say it, or the same label, or that it is a key that nobody
-    makes up twice. Whoever sorted it has named it anew, and the card has not."""
+    makes up twice. Whoever sorted it has named it anew, and the card has not. What is the user here can be the mail address
+    there, but what has the same name in both has to say the same."""
     page = _page(held)
     if page and one.page and page != one.page:
         return False
     if one.says:
         there = _says(v, held)
-        # What is the user here can be the mail address there. But what has the same name in both has to say the same.
         named = one.says.items() <= (one.says | there).items()
         if not named or not {*one.says.values()} <= {*there.values()}:
             return False
@@ -396,20 +395,21 @@ def _same_account(
 
 
 def loose(said: Row) -> tuple[Row, Whole]:
-    """Something without a name and a kind, as it can be kept."""
+    """Something without a name and a kind, as it can be kept. A page that is no address is left out, because the value is worth
+    more than that."""
     values, shown = cast(dict[str, str], said["fields"]), {*said["shown"]}
     said = said | {"kind": "unsorted" if _hidden(values, shown) else "fact"}
     try:
         said["page"] = checked_page(str(said["page"]))
     except HarnessError:
-        # Whoever opened the card wrote something else there. The value is worth more than that.
         said["page"] = ""
     return said, _whole(said)
 
 
 def take(v: Server, me: Who, said: Row, *, trusts: bool) -> Row:
     """What a person gave without a name for it. The same thing twice is one entry. ``trusts``: on the same card they said
-    that the site may remember the browser."""
+    that the site may remember the browser. What stands in a message has no label of its own. So the one before that didn't work
+    can be of another service."""
     said, one = loose(said)
     base, same, all_ = (
         _slug(str(said["label"])),
@@ -427,7 +427,6 @@ def take(v: Server, me: Who, said: Row, *, trusts: bool) -> Row:
         if change:
             _again(v, v.get(held.name, why=_LOOK), **change)
         return {"name": held.name, "state": "broken" if held.broken else "known"}
-    # What stands in a message has no label of its own. So the one before that did not work can be of another service.
     named = base if said.get("named", True) else ""
     if old := _same_account(v, ours, me, named, one):
         old = v.get(old.name, why=_LOOK)
@@ -443,7 +442,9 @@ def take(v: Server, me: Who, said: Row, *, trusts: bool) -> Row:
 
 
 def sort(v: Server, me: Who, said: Row) -> Row:
-    """Its name, its kind and what it is for, from somebody who knows. Under a name that is there it is the new value."""
+    """Its name, its kind and what it is for, from somebody who knows. Under a name that is there it is the new value. If the
+    same command was cut off before it had taken away the older name, it does that now. A hidden value never comes under a name
+    that may be read, and no text takes the place of a hidden value."""
     name, to = _named(said["name"]), _named(said["to"])
     texts = cast(dict[str, str], said["fields"])
     row = _looked(v, me, v.get(name, why=_LOOK), change=True)
@@ -451,7 +452,6 @@ def sort(v: Server, me: Who, said: Row) -> Row:
     if old.values and not old.about:
         raise no("by_hand")
     if old.about and to != name and old.about["id"] == row.about["id"]:
-        # The same command was cut off before it had taken away the older name.
         if row.broken and not old.broken:
             refused(v, to, row.about["id"])
         _leave(v, row, ())
@@ -463,7 +463,6 @@ def sort(v: Server, me: Who, said: Row) -> Row:
         raise no("which_field")
     open_ = fields.keys() - {*hidden}
     hidden = [called] if called else hidden
-    # A hidden value never comes under a name that may be read, and no text takes the place of a hidden value.
     if {*hidden} & (open_ | texts.keys()):
         raise no("field_taken", field=min({*hidden} & (open_ | texts.keys())))
     values = {called if called and fields[one] else one: value for one, value in row.values.items()}  # fmt: skip
@@ -509,7 +508,8 @@ def _same_site(me: Who, row: Held, old: Held, page: str) -> None:
 
 def site(v: Server, me: Who, said: Row) -> Row:
     """One more address where its password may be typed, or one less, and whether the site may remember the browser. Only a
-    person opens it to more: at a terminal, or on a card, which is ``person``. Without a change it says how it stands."""
+    person opens it to more: at a terminal, or on a card, which is ``person``. Without a change it says how it stands. The last
+    address stays, because without any the next agent could name whichever it likes."""
     add, remove = (checked_page(str(said[one])) for one in ("add", "remove"))
     trusts, person = said["trusts"], me.agent == PERSON or bool(said["person"])
     name = _named(said["name"])
@@ -531,7 +531,6 @@ def site(v: Server, me: Who, said: Row) -> Row:
         if not gone:
             raise no("page_not_there")
         if len(pages) == 1:
-            # Without any, the next agent could name whichever it likes.
             raise no("only_page")
         pages.remove(gone[0])
         shut.add(origin(remove))
@@ -544,7 +543,8 @@ def site(v: Server, me: Who, said: Row) -> Row:
 
 
 def use(v: Server, me: Who, name: str, what: str) -> Held:
-    """With its values. First only what it is, because every reading of a value stands in the server's log as a use."""
+    """With its values. First only what it is, because every reading of a value stands in the server's log as a use. If somebody
+    else writes at the same moment, the next one who uses it notes the project."""
     _usable(_looked(v, me, v.look(_named(name))))
     held = v.get(name, why=" ".join(what.split())[:200])
     _usable(_looked(v, me, held))
@@ -553,18 +553,17 @@ def use(v: Server, me: Who, name: str, what: str) -> Held:
         try:
             _again(v, held, projects=grown)
         except Clash:
-            # The next one who uses it says it.
             pass
     return held
 
 
 def _usable(held: Held) -> None:
+    """A value that is too short was typed in the server's own page. Nobody could take it out of what a command prints."""
     if not KINDS[held.about["kind"]].ready:
         raise no("not_ready", kind=held.about["kind"])
     if held.broken:
         raise no("broken")
     if any(len(value.strip()) < SHORT for value in _hidden(held.values, [one for one, hidden in held.about["fields"].items() if not hidden])):  # fmt: skip
-        # Typed in the server's own page. Nobody could take it out of what a command prints.
         raise no("short", least=SHORT)
 
 
@@ -579,9 +578,9 @@ def facts(v: Server, me: Who, name: str) -> dict[str, str]:
 def worked(v: Server, name: str, id_: str, ok: bool, at: int = 0) -> bool:
     """Of the value that was used, wherever it lies now. Somebody may have given another one meanwhile, or sorted it. And only a
     new one repairs it: a yes that comes after a no is from a use that began before. ``at`` is when it was used, because a use
-    from before there was a server has a number of its own, and none of the value. Says whether that value is the present one."""
+    from before there was a server has a number of its own, and none of the value. Says whether that value is the present one.
+    Several have the same number only if somebody was cut off while they sorted it."""
     all_ = [one for one in v.all() if one.about]
-    # Two only if somebody was cut off while they sorted it.
     those = [one for one in all_ if one.about["id"] == id_]
     if not those:
         named = [one for one in all_ if one.name == name]
@@ -602,9 +601,9 @@ def worked(v: Server, name: str, id_: str, ok: bool, at: int = 0) -> bool:
 
 
 def take_out(v: Server, me: Who, name: str) -> None:
+    """What somebody has put in or deleted in the server's own page is only for a person to take out."""
     held = v.look(_named(name))
     if not held.about and held.version:
-        # Somebody has put it in or deleted it in the server's own page.
         if me.agent != PERSON:
             raise no("by_hand")
     else:

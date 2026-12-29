@@ -41,8 +41,8 @@ MAX_NAME_CHARS: Final = 80
 MAX_ASSIGNEE_CHARS: Final = 254
 FIELD_ID_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 _LABEL_RE: Final = re.compile(r"[^\s,]{1,64}")
-# What Colophon's client takes as a conversation: exactly these members beside `kind`, and for a session its machine.
 _ADDRESS_RE: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}")
+# What Colophon's client takes as a conversation: exactly these members beside `kind`.
 _CONVERSATIONS: Final = {
     "t3": {"environment_id": _ADDRESS_RE, "thread_id": _ADDRESS_RE},
     "native": {
@@ -60,12 +60,11 @@ _ALWAYS_PRESENT: Final = frozenset({"summary", "type", "status", "reporter"})
 REASON_MAX_CHARS: Final = 500
 _REASON_SCAN_CHARS: Final = 4000
 _SERVICE: Final = "https://api.usercontent.colophon.fyi"
-# What stands in place of an answer that is not shown: one sentence wherever that happens, whatever the
-# cause, and it says what to do. The code of the call is printed beside it and names the command.
 WITHHELD: Final = (
     "(withheld: this workspace's leak rules do not allow Colophon's answer to be shown here, or could "
     "not check it. To read it, run the same colophon command yourself.)"
 )
+"""In place of an answer that isn't shown. The same everywhere, and it says what to do."""
 _ANSI_RE: Final = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -120,8 +119,9 @@ def ticket_reason(
 
 
 def _screened(text: str, ruleset: leak.Ruleset | None, hide: Sequence[str]) -> str:
-    """`ticket_reason` before its cut: the answer cleaned and screened, as long as the screen read it."""
-    text = _ANSI_RE.sub("", text)  # First: a colour code can stand inside a value.
+    """`ticket_reason` before its cut: the answer cleaned and screened, as long as the screen read it. Colour codes go first,
+    because one can stand inside a value."""
+    text = _ANSI_RE.sub("", text)
     for value in hide:
         if value:
             text = re.sub(re.escape(value), "(not shown)", text, flags=re.IGNORECASE)
@@ -246,7 +246,8 @@ def create_fields(
     labels: Sequence[str] = (),
     fields: Sequence[tuple[str, str]] = (),
 ) -> CreateFields:
-    """Check what a create is asked to carry and refuse anything outside the bounds by name, never by value."""
+    """Check what a create is asked to carry and refuse anything outside the bounds by name, never by value. A label with a
+    comma would arrive as two, because the ticket program takes them as one value."""
     kind = issue_type.strip()
     if kind and (len(kind) > MAX_NAME_CHARS or not _printable(kind)):
         raise HarnessError("work_type_invalid", detail={"limit": MAX_NAME_CHARS})
@@ -275,7 +276,6 @@ def create_fields(
             "work_labels_invalid", detail={"reason": "too_many", "limit": MAX_LABELS}
         )
     if any("," in label for label in clean_labels):
-        # Labels reach the ticket CLI as one comma-separated value, so this one would arrive as two.
         raise HarnessError("work_labels_invalid", detail={"reason": "comma_in_label"})
     if any(
         not _LABEL_RE.fullmatch(label) or not _printable(label)
@@ -505,20 +505,17 @@ def _scope(exe: str, workspace: object, person: object) -> str:
 
 # Where this code was loaded from: what says whether it is the installed release.
 _CODE: Final = Path(__file__)
-# What a build that is not the installed release says when no ticket program is named. It never looks at the
-# path, so the sentence is the same on every machine, and it carries the name that allows a program on purpose.
 PROGRAM_NOT_NAMED: Final = (
     "this is not the installed release: it runs the ticket program only when "
     "HARNESS_COLOPHON_BIN names it"
 )
-# The line that names the program, as a person pastes it into a shell. The lookup runs in a new `sh`, which
-# knows none of that person's aliases or functions, so only a program on the path is ever named. The
-# assignment carries the lookup's status: when nothing is found the line says so, fails, and exports nothing.
+"""The path is never looked at, so this is the same on every machine. It names what allows a program."""
 NAME_THE_PROGRAM: Final = (
     "HARNESS_COLOPHON_BIN=\"$(sh -c 'command -v colophon || "
     '{ echo "colophon is not on the path" >&2; false; }\')" '
     "&& export HARNESS_COLOPHON_BIN"
 )
+"""For a person's shell. A new `sh` knows none of their aliases. If nothing is found, it sets nothing."""
 
 
 class _NotKept(Exception):
@@ -642,7 +639,8 @@ def run(args: Sequence[str], *, timeout: int = 20) -> subprocess.CompletedProces
 
 
 def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
-    """Read-only probe of Colophon CLI sign-in and ticket scopes."""
+    """Read-only probe of Colophon CLI sign-in and ticket scopes. Colophon's words are cut. `WITHHELD` is ours and says what to
+    do, so it stays whole."""
     exe = resolve_binary(binary)
     if not exe:
         return ColophonStatus(
@@ -669,8 +667,6 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
             authenticated=False,
             tickets_enabled=False,
             binary=exe,
-            # The bound is for Colophon's words. The sentence that stands for a withheld answer is ours
-            # and says what to do, so it stays whole.
             reason=(said if said == WITHHELD else said[:140]) or "not signed in",
         )
     try:
@@ -721,6 +717,7 @@ def list_projects(
     """List accessible Colophon projects (handles both JSON and tabular CLI output).
 
     A refused listing raises `TicketCallError` with Colophon's reason; it is never an empty list.
+    A line of the table is `KEY   role   Name`.
     """
     proc = _run_colophon(["project", "list"], binary=binary, timeout=timeout)
     if proc.returncode != 0:
@@ -754,7 +751,6 @@ def list_projects(
             return out
         except ValueError:
             pass
-    # Tabular output: "KEY   role   Name"
     projects: list[dict[str, str]] = []
     for line in text.splitlines():
         parts = line.strip().split(None, 2)
@@ -795,14 +791,13 @@ def read_workspace_config(workspace: Path) -> dict[str, Any]:
 
 def project_named(names: Sequence[str], projects: Sequence[Mapping[str, str]]) -> str:
     """The one project whose key, or every word of whose name, stands in one of these names. Empty for none, and for several:
-    one word in common is no proof."""
+    one word in common is no proof. A name can also be written as one word, as in `AgentHarness`."""
 
     def said(text: str) -> list[str]:
         return [word for word in _TOKEN_SPLIT_RE.split(text.lower()) if word]
 
     found: set[str] = set()
     for name in names:
-        # Also written as one word, as in `AgentHarness`.
         there = {*said(name), "".join(said(name))}
         for project in projects:
             key, called = (str(project.get(x, "")).strip() for x in ("key", "name"))
@@ -841,7 +836,8 @@ def ensure_no_leaks(
     fields: Sequence[tuple[str, str]],
     ruleset: leak.Ruleset | None = None,
 ) -> None:
-    """Block any outbound Colophon write containing secrets or private denylist hits."""
+    """Block any outbound Colophon write containing secrets or private denylist hits. The error names the field and the rule,
+    never the text that was found."""
     rs = leak.Ruleset.local() if ruleset is None else ruleset
     all_hits: list[dict[str, Any]] = []
     for label, text in fields:
@@ -858,7 +854,6 @@ def ensure_no_leaks(
                 }
             )
     if all_hits:
-        # The label and the rule id are tokens, never the matched text, so the error can say where to look.
         raise HarnessError(
             "work_leak_detected",
             detail={
@@ -880,8 +875,8 @@ def list_issues(
     """Read-only listing of Colophon issues for a project.
 
     A refused listing raises `TicketCallError` with Colophon's reason; it is never an empty list.
+    The project is a part of the question: `--project` is no option of this call, and Colophon would list every project.
     """
-    # The project is a part of the question. `--project` is no option of this call, and Colophon then lists every project.
     asked = tql.strip() or f"project = {project_key}"
     args = ["issue", "list", asked, "--limit", str(max(1, min(200, limit))), "--json"]  # fmt: skip
     proc = _run_colophon(args, binary=binary, timeout=timeout)
@@ -988,8 +983,8 @@ def publish_folder(
 
     The program packs the folder beside it, not in the machine's temporary folder: if it is killed, its
     archive goes with the private copy it was made from.
+    `--name=` is one word, because the program takes a name that starts with dashes for a flag of its own.
     """
-    # Written as one word: the program takes a name that starts with dashes for a flag of its own.
     args = ["publish", str(folder), "--slug", slug, *[f"--name={name}"] * bool(name)]
     if visibility:
         args.extend(["--visibility", visibility])

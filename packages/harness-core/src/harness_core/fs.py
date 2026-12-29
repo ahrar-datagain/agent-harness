@@ -50,12 +50,11 @@ class SafeDir:
         root: Path,
         expected: os.stat_result | None = None,
     ) -> Generator[SafeDir]:
-        """Resolve only a registered boundary, then open descendants without following links."""
+        """Resolve only a registered boundary, then open descendants without following links. Either spelling of it can lead
+        there. Nothing below it is resolved, also no link that leads back into the same tree."""
         try:
             boundary = root.resolve(strict=True)
             absolute = path.absolute()
-            # Either spelling can enter the registered boundary. No descendant
-            # is resolved, including a link that leads back into the same tree.
             prefix = boundary if absolute.is_relative_to(boundary) else root.absolute()
             physical = boundary / absolute.relative_to(prefix)
             with _directories.directory(physical) as fd:
@@ -133,8 +132,7 @@ class SafeDir:
         )
 
     def remove_empty(self, name: str, expected: os.stat_result) -> None:
-        # rmdir checks emptiness by name. An empty replacement between the
-        # identity check and this call can still lose its directory entry.
+        """`rmdir` goes by the name. An empty folder that took its place after the check can still lose its entry."""
         self.check_folder(name, expected)
         os.rmdir(_name(name), dir_fd=self.fd)
 
@@ -154,6 +152,8 @@ class SafeDir:
 
         A folder that its owner may not read is protected and refused. Only
         with `shut` it goes too: whoever is killed in a test leaves such ones.
+        One handle is kept for each level. A deep folder must not hit Python's recursion limit or be walked by its path. A link
+        goes as the entry that it is, and what it leads to is never opened.
         """
         _name(name)
         if stage:
@@ -165,8 +165,6 @@ class SafeDir:
                 raise NotADirectoryError(
                     errno.ENOTDIR, "stage is not a directory", name
                 )
-        # Keep one handle per level. A deeply nested scratch directory must
-        # not hit Python's recursion limit or fall back to a path-based walk.
         stack: list[
             tuple[SafeDir, os.stat_result, Generator[tuple[str, os.stat_result]]]
         ] = []
@@ -214,7 +212,6 @@ class SafeDir:
                 if stat.S_ISDIR(observed.st_mode):
                     descend(folder, child, observed)
                 else:
-                    # Remove a link or other non-directory entry itself. Never open its target.
                     current = os.stat(child, dir_fd=folder.fd, follow_symlinks=False)
                     _check(os.path.samestat(observed, current), folder.path / child)
                     os.unlink(child, dir_fd=folder.fd)
@@ -330,7 +327,8 @@ def owned_tree(
 def temporary_area(
     prefix: str, *, parent: Path | None = None, recursive: bool = False
 ) -> Generator[SafeDir]:
-    """Keep the original parent open until a private, per-operation folder is retired."""
+    """Keep the original parent open until a private, per-operation folder is retired. A parent with the setgid bit can pass its
+    group and that bit on, so only the other rights are compared."""
     base = parent or Path(tempfile.gettempdir())
     with SafeDir.open(base, root=base) as owner:
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=owner.path))
@@ -338,7 +336,6 @@ def temporary_area(
         admitted = False
         try:
             created = owner.info(path.name, directory=True)
-            # A setgid parent can pass its group and setgid bit to private children.
             if created is None or created.st_mode & 0o777 != 0o700:
                 raise HarnessError("file_identity_changed", paths=[path])
             with SafeDir.open(path, root=owner.path, expected=created) as area:

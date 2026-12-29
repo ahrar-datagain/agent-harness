@@ -124,11 +124,11 @@ def pack(repo: Path, tree: str) -> subprocess.Popen[bytes]:
 
 
 def unpack(source: IO[bytes] | Path, folder: Path, tree: str) -> None:
-    """Make a new folder a repository with this content as its only commit."""
+    """Make a new folder a repository with this content as its only commit. From a folder it copies only the objects that this
+    content reaches. Whoever prepares it may look into this repository or change it."""
     folder.mkdir(mode=0o700)
     repository(folder, tree, source)
     if isinstance(source, Path):
-        # Copy only the reachable objects. A preparation may inspect or change its private Git repository.
         git(folder, "repack", "-aqd", "--window=0", "--threads=1")
         (folder / ".git/objects/info/alternates").unlink()
     git(folder, "read-tree", "-u", "--reset", "HEAD")

@@ -42,7 +42,8 @@ def listings(
     alone: bool = False,
 ) -> list[dict[str, Any]]:
     """One native query across all requested workspaces, including nested repositories. `alone` it knows nothing but `home`:
-    not the folder of whoever asks, no other home, and no way out of this machine."""
+    not the folder of whoever asks, no other home, and no way out of this machine. Codex may fetch nothing for this, or it would
+    ask Git for lists of plugins. At the end it has a second to clear up by itself."""
     if not (program := shutil.which("codex")):
         raise NotHere
     # https://learn.chatgpt.com/docs/app-server — initialize once, then hooks/list.
@@ -50,8 +51,6 @@ def listings(
     with (
         subprocess.Popen(
             [program, "app-server", "--listen", "stdio://"],
-            # Hook inspection needs local configuration only. Keep provider
-            # startup from fetching remote plugin catalogs through Git.
             env={
                 **os.environ,
                 "CODEX_HOME": str(home),
@@ -138,8 +137,6 @@ def listings(
                             item["disabled"] = True
             return rows
         finally:
-            # communicate closes stdin and drains any remaining notifications.
-            # Give Codex time to finish its own cleanup before escalating.
             try:
                 try:
                     proc.communicate(timeout=1)
@@ -158,7 +155,9 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
 
     Started in its real home Codex opens its databases there, reads the sign-in and looks for news on the network, only to
     list hooks. Here it finds a copy of `hooks.json` and what a person has decided about its entries, and nothing else. A
-    hash depends on the entry and not on its folder, so the answer is the same. The keys are those of the copy."""
+    hash depends on the entry and not on its folder, so the answer is the same. The keys are those of the copy. Plugins and apps
+    are off, because they would come from the network. Codex names its entries by the folder's real path, and what it still
+    writes at its end is no fault. A folder that is an hour old was left by one that was ended from outside."""
     file, conf = home / "hooks.json", home / "config.toml"
     text = conf.read_text("utf-8") if os.path.lexists(conf) else ""
     known = _table(tomllib.loads(text))
@@ -167,17 +166,13 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
     for name, value in _table(known.get("features", {})).items():
         if "hooks" in name and isinstance(value, bool):
             lines.append(f"{_toml(name)} = {_toml(value)}")
-    # Nothing here needs what is loaded for these, and it would come from the network.
     lines += ["plugins = false", "apps = false"]
     files.ensure_private_dir(state, base=state.parent)
     for old in state.iterdir():
-        # One that was ended from outside has left it. Another one that is just done takes its own away.
         with suppress(FileNotFoundError):
             if time.time() - old.lstat().st_mtime > 3600:
                 shutil.rmtree(old, ignore_errors=True)
-    # What Codex still writes at its end does not make its answer wrong.
     with tempfile.TemporaryDirectory(prefix="codex-", dir=state, ignore_cleanup_errors=True) as folder:  # fmt: skip
-        # Codex names its entries by the folder without links.
         alone = Path(folder).resolve()
         (alone / "hooks.json").write_bytes(file.read_bytes())
         for key, row in decided.items():

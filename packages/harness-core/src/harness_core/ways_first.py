@@ -18,8 +18,8 @@ from harness_core import calm_git, files
 
 _SCRIPT: Final = re.compile(r"\.(?:sh|py|m?js|ts|rb|pl)$")
 _TARGET: Final = re.compile(r"^([\w-]+)\s*:(?!=)", re.M)
+# What is called at the beginning of a command, behind settings and a time limit.
 _CALL: Final = re.compile(
-    # At the beginning of a command, behind settings and a time limit.
     r"(?:^|[;&|(]\s*|\b(?:then|do)\s+)(?:(?:timeout|nice|nohup|time|exec|env)\s+(?:-\S+\s+|\d+\w?\s+)*|\w+=\S*\s+)*"
     r"(?:(?:uv|poetry|pdm|hatch) run\s+(?:-\S+\s+)*)?"
     r"(?:(?P<by>npm|pnpm|yarn|bun)(?: run)?(?: -\S+)* (?P<script>[\w:.-]+)"
@@ -106,11 +106,12 @@ def not_gone(root: Path, named: Iterable[str], found: Sequence[Mapping[str, Any]
 
 
 def often(root: Path, state: Path, most: int = 6) -> list[tuple[str, int]]:
-    """Each with how many pieces of work it occurs in, out of what the bench has recorded. Nothing if it has recorded nothing here."""
+    """Each with how many pieces of work it occurs in, out of what the bench has recorded. Nothing if it has recorded nothing
+    here. A worktree has a name of its own, and a project can be a folder of repositories, so it goes by the main checkout and
+    the folder around."""
     store = state / "bench" / "bench.sqlite3"
     if not store.is_file():
         return []
-    # A worktree has a name of its own, and a project can be a folder of repositories.
     main = Path(calm_git.look(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()).parent  # fmt: skip
     own, seen = _own(root), Counter[str]()
     with files.connection(store, 5) as db, suppress(sqlite3.OperationalError):

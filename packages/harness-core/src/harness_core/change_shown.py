@@ -28,9 +28,9 @@ _SETTINGS: Final = (
 )
 _PATCH: Final = (
     *("--no-color", "--no-renames", "--relative", "--ignore-submodules=none"),
-    # Somebody can have set up other ones, or none.
     *("--src-prefix=a/", "--dst-prefix=b/"),
 )
+"""The prefixes are said, because somebody can have set up other ones, or none."""
 _FROM: Final = "`harness consult --from COMMIT`"
 _FILE: Final = re.compile(r"^(?=diff --git )", re.MULTILINE)
 
@@ -60,7 +60,8 @@ def _commit(repo: Path, name: str) -> str:
 
 
 def _begins(repo: Path, since: str) -> tuple[str, str]:
-    """The commit from which on it is shown, and in words what that means. Without a commit it is all that is there."""
+    """The commit from which on it is shown, and in words what that means. Without a commit it is all that is there. Where Git
+    can't say it, only what is open is shown. That is better than whole files."""
     head = _commit(repo, "HEAD")
     if since:
         if not (start := _commit(repo, since)):
@@ -79,7 +80,6 @@ def _begins(repo: Path, since: str) -> tuple[str, str]:
     try:
         since_ = own_changes.since(repo, branch, head)
     except HarnessError as exc:
-        # What is open can still be told apart, and that is better than whole files.
         return head, f"{open_} Git can't say where the branch began ({exc.code}). {_FROM} says it."  # fmt: skip
     if not since_:
         return head, f"{open_} the log of {name} doesn't say where it began. {_FROM} says it."  # fmt: skip
@@ -97,9 +97,8 @@ def _begins(repo: Path, since: str) -> tuple[str, str]:
 
 
 def _whole(root: Path, path: str, what: str) -> tuple[str, str]:
-    """All of a file, written like a difference, with what it is. Or nothing, and why."""
-    # As one that the commit below has: every kind of text, but no rows that somebody has only put there for a test, and
-    # nothing whose name says that it holds secrets.
+    """All of a file, written like a difference, with what it is. Or nothing, and why. It counts like a file of a commit: every
+    kind of text, but no rows that somebody only put there for a test, and nothing whose name says that it holds secrets."""
     raw = open_file.read(root, path, LARGE_MB, known=True)
     if raw.why:
         return "", raw.why
@@ -155,7 +154,9 @@ def shown(
     out: a reader is also sent to what does not fit. If it stands in the file now, that is `Held`. If it is only in a line
     that was removed, nobody can repair it any more, so just this file stays out, and no command shows it.
 
-    `at` is the folder of the repository, for the command, if that is not where the reader begins."""
+    `at` is the folder of the repository, for the command, if that is not where the reader begins. Before the first file Git
+    says which ones somebody still has to merge. Only if not one file fits, the beginning of one goes in, and it says that it is
+    one."""
     names = list(dict.fromkeys(names))
     few = names if len(names) <= own_changes.FEW else []
     try:
@@ -175,7 +176,6 @@ def shown(
     said, pieces, why = list[str](), list[tuple[str, str]](), dict[str, str]()
     for text in _FILE.split(os.fsdecode(raw)):
         if not text.startswith("diff --git "):
-            # Git says there which files somebody still has to merge.
             said += [f"- {screen.line(row)}" for row in text.splitlines() if row]
             continue
         path = own_changes.path_in(text.partition("\n")[0])
@@ -194,6 +194,8 @@ def shown(
     held = list[dict[str, Any]]()
 
     def may(path: str, text: str) -> bool:
+        """A name that says that the file holds secrets is no matter any more once the file is gone. The name can hold one
+        itself, so it is shown without."""
         if rules is None:
             return True
         names = rules.path_hits(path)
@@ -201,9 +203,7 @@ def shown(
             return True
         now = "\n".join(row for row in text.split("\n") if row[:1] != "-")
         found = [hit.pattern_id for hit in leak.scan_text(rules, now, path=path).hits]
-        # A name that says that the file holds secrets is no matter any more once the file is gone.
         found += names if os.path.lexists(repo / path) else []
-        # A name can hold one itself.
         name = Scanner(rules).display(path)
         held.extend({"path": name, "line": 0, "col": 0, "pattern": one} for one in found)  # fmt: skip
         kept.append(path)
@@ -220,7 +220,6 @@ def shown(
             room -= len(text)
     fresh, cut = {*new}, ""
     if long and not out and (begin := long[0][1][: max(room, 0)].rpartition("\n")[0]):
-        # The beginning of one is better than nothing, as long as it says that it is one.
         cut = long[0][0]
         out.append(begin + "\n")
 

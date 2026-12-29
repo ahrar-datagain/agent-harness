@@ -33,7 +33,6 @@ _INDEXES: Final = {
 OWN_FILES: Final = ("claudeAgent", "codex")
 """These are read from their own files (`history_sessions`)."""
 _ABOUT: Final = "json_extract(i.payload_json, '$.text', '$.toolName', '$.input', '$.title', '$.fileName', '$.pattern')"  # fmt: skip
-# By way of the runs: a thread can have a hundred thousand items, and only those of the runs since the last look are read.
 _ASKED: Final = f"""
     SELECT r.thread_id, i.turn_item_id, i.type, coalesce(json_extract(i.payload_json, '$.completedAt'), i.updated_at), {_ABOUT}, i.run_id, r.status,
            coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root, '')
@@ -43,6 +42,7 @@ _ASKED: Final = f"""
      WHERE r.provider NOT IN ({", ".join("?" * len(OWN_FILES))}) AND (r.completed_at IS NULL OR r.completed_at >= json_extract(k.value, '$[1]'))
        AND i.type IN ({", ".join("?" * 7)}) AND json_valid(i.payload_json)
 """
+"""By way of the runs: a thread can have a hundred thousand items, and only those of new runs are read."""
 FIRST_S: Final = 16 * 86_400
 """So far back goes the first look at a thread. That is what two weeks of the numbers need. T3's store can be some fifty gigabytes large."""
 MESSAGE: Final = "assistant_message"

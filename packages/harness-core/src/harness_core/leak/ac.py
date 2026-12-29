@@ -21,6 +21,7 @@ class Automaton:
     __slots__ = ("_classes", "_out", "_table", "_width", "lengths")
 
     def __init__(self, patterns: Sequence[bytes]) -> None:
+        """In the table each state holds where the row of the next one begins, so the search needs no multiplication."""
         self.lengths: tuple[int, ...] = tuple(len(p) for p in patterns)
         alphabet = sorted({b for p in patterns for b in p})
         index = {b: i + 1 for i, b in enumerate(alphabet)}
@@ -58,7 +59,6 @@ class Automaton:
                 fail[s] = g if g != s else 0
                 out[s].extend(out[fail[s]])
 
-        # The DFA: every state's row holds the next state's row offset, so the scan loop needs no multiplication.
         table = [0] * (width * len(goto))
         for c, s in goto[0].items():
             table[c] = s * width

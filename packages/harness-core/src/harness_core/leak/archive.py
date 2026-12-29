@@ -36,24 +36,17 @@ from harness_core.errors import HarnessError
 from .model import LeakError
 from .text import SEGMENT_BYTES, Reader
 
-# --- limits ----------------------------------------------------------------------------------------------------------
-#
-# Measured in December 2026 on an 18-core Linux host with 94 GiB of memory: 84 real archives of 2 MB or more (npm package tarballs, pip wheels and
-# browser-build zips in the local package caches). Largest expansion 444.6 MB; largest whole-archive ratio 11.7x;
-# median ratio 3.2x. The limits are that measurement times a stated headroom. They are defaults: callers pass their
-# own `ArchiveLimits` from configuration.
-
 MEASURED_MAX_EXPANDED_BYTES: Final = 444_600_000
+"""The largest of 84 real archives over 2 MB (npm, pip, builds of browsers), in December 2026."""
 MEASURED_MAX_RATIO: Final = 11.7
+"""The highest of the same archives. Half of them had less than 3.2."""
 HEADROOM: Final = 10
 
 MAX_EXPANDED_BYTES: Final = MEASURED_MAX_EXPANDED_BYTES * HEADROOM
 """4.4 GB: total bytes one archive (all nesting levels together) may expand to before it is refused as a bomb."""
 
-# A source release tarball inside a distribution zip measured two archive
-# levels (a compressed tar is streamed as one). Use the same 10x headroom
-# to bound ancestor sets and member paths even for tiny nested archives.
 MEASURED_MAX_DEPTH: Final = 2
+"""The tarball of a source in a zip. The limit also bounds what many tiny ones inside each other cost."""
 MAX_DEPTH: Final = MEASURED_MAX_DEPTH * HEADROOM
 
 MAX_RATIO: Final = MEASURED_MAX_RATIO * HEADROOM
@@ -122,7 +115,7 @@ def _decompressor(kind: str, raw: BinaryIO) -> io.BufferedIOBase:
         return bz2.BZ2File(raw, mode="rb")
     if kind == "xz":
         return lzma.LZMAFile(raw, mode="rb")
-    from compression import zstd  # CPython 3.14+
+    from compression import zstd
 
     return zstd.ZstdFile(raw, mode="rb")
 
@@ -221,8 +214,6 @@ class ArchiveRun:
         self._open: list[BinaryIO] = []
         self._current: frozenset[str] = frozenset()
 
-    # -- budget --
-
     def _take(self, n: int) -> None:
         self.expanded += n
         limits = self._limits
@@ -239,8 +230,6 @@ class ArchiveRun:
             return chunk
 
         return counted_read
-
-    # -- materialising --
 
     def _spill_file(self) -> BinaryIO:
         try:
@@ -289,6 +278,7 @@ class ArchiveRun:
         read: Reader,
         ancestors: frozenset[str],
     ) -> None:
+        """The same content is read again if it now lies deeper: its own members may be too deep here."""
         depth = len(ancestors) + 1
         self.depth = max(self.depth, depth)
         if depth > self._limits.max_depth:
@@ -298,7 +288,6 @@ class ArchiveRun:
         if sha in ancestors:
             sink.add(suffix, 0, 0, "scan.archive_cycle")
             return
-        # A previous shallower copy cannot certify this copy's descendants.
         if self._seen.get(sha, 0) >= depth:
             return
         self._seen[sha] = depth
@@ -306,8 +295,6 @@ class ArchiveRun:
             _Item(source, suffix, ancestors | {sha}, source.read(SEGMENT_BYTES))
         )
         source.seek(0)
-
-    # -- running --
 
     def run_file(
         self, sink: Sink, suffix: str, source: BinaryIO, size: int, sha: str
@@ -330,7 +317,8 @@ class ArchiveRun:
         self, sink: Sink, suffix: str, start: Callable[[], tuple[BinaryIO, str]]
     ) -> None:
         """Any limit is a `scan.archive_bomb` hit on the top archive; the rest of it is then not scanned, which is a
-        refusal, never a pass. Spill files and the spill directory are removed whatever happens."""
+        refusal, never a pass. Spill files and the spill directory are removed whatever happens. A folder that can't be removed
+        is only said, and changes nothing in what was found."""
         try:
             source, sha = start()
             self._seen[sha] = 1
@@ -350,7 +338,6 @@ class ArchiveRun:
                 try:
                     self._spills.close()
                 except OSError, HarnessError:
-                    # An incomplete cleanup must not change a completed scan's verdict.
                     self.cleanup_failures += 1
                     print(
                         "warning archive_cleanup_failed: retained private spill directory",
@@ -359,6 +346,7 @@ class ArchiveRun:
                 self._spill_dir = None
 
     def _one(self, sink: Sink, item: _Item) -> None:
+        """Whatever can't be read is a finding without any of its text, and never a pass."""
         kind = archive_kind(item.head)
         try:
             if kind == "zip":
@@ -373,9 +361,7 @@ class ArchiveRun:
             raise
         except NotImplementedError, ImportError:
             sink.add(item.suffix, 0, 0, "scan.unsupported")
-        except (
-            Exception
-        ):  # any failure to read is a loud, value-free finding, never a pass
+        except Exception:
             sink.add(item.suffix, 0, 0, "scan.unreadable")
 
     def _member(
@@ -386,13 +372,12 @@ class ArchiveRun:
         ancestors: frozenset[str],
         name: str | None = None,
     ) -> None:
+        """Only the path of a real member can allow it. The name in a gzip, or of what is around it, can't."""
         first = read_upto(read, SEGMENT_BYTES)
         self._current = ancestors
         kind = self._host.content(
             sink, suffix, first, read, substring=self._substring, run=self
         )
-        # Only a real member path can grant an allowance. A wrapper's
-        # name or a gzip metadata label cannot authorize its payload.
         if kind == "binary" and (name is None or not self._host.binary_allowed(name)):
             sink.add(suffix, 0, 0, "scan.unsupported")
 
@@ -401,6 +386,7 @@ class ArchiveRun:
         self.push(sink, suffix, first, read, self._current)
 
     def _zip(self, sink: Sink, item: _Item) -> None:
+        """A member that can't be read is a finding, and never a pass."""
         host = self._host
         with zipfile.ZipFile(item.source) as zf:
             if zf.comment:
@@ -440,9 +426,7 @@ class ArchiveRun:
                     raise
                 except NotImplementedError:
                     sink.add(member, 0, 0, "scan.unsupported")
-                except (
-                    Exception
-                ):  # a member that cannot be read is a finding, never a pass
+                except Exception:
                     sink.add(member, 0, 0, "scan.unreadable")
 
     def _tar(self, sink: Sink, item: _Item, stream: BinaryIO) -> None:

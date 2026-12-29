@@ -127,14 +127,14 @@ def _states(count: int) -> str:
 
 
 def _tidied(repos: dict[str, dict[str, Any]], now: float) -> str:
-    """What was done with the names last, for a person."""
+    """What was done with the names last, for a person. Only what went that night is counted. A repository that it didn't reach
+    has an older row."""
     if not repos:
         return "At night the names are put together, so that Git stays fast. That has not been done yet."
     last = max(row.get("at", 0) for row in repos.values())
     out = "The names could not be put together yet."
     if last:
         out = f"The names were last put together {neighbours.since(now - last)} ago, so that Git stays fast."
-    # Of that night only. What was not reached in it has an older one.
     night = 3600 * len(shared_tidy.NIGHT)
     of_it = {
         at: row["went"]
@@ -206,6 +206,8 @@ def _by_itself() -> str:
 
 
 def run(argv: Sequence[str]) -> int:
+    """A machine that doesn't know its own name can be the place itself. So nothing goes then, and nothing is said of where its
+    commits go."""
     config = paths.resolve()
     if [*argv] == ["take"]:
         return shared_take.take(config, shared_tidy.begins)
@@ -249,7 +251,6 @@ def run(argv: Sequence[str]) -> int:
         both = dict.fromkeys(map(str, exc.detail.values()))
         why = _TWO_WAYS.format(" and ".join(both))
     if (ways := shared.ways(config)) and not neighbours.name_here(config.state):
-        # It can be the place itself, so nothing goes, and nothing is said of where its commits go.
         print(f"The commits of all machines go to {ways[0]}. Now {shared.NO_NAME}.")
         return 1
     if goal and args.do == "send":

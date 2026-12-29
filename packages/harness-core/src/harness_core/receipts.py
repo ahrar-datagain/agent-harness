@@ -322,14 +322,14 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _policy_hash(workspace: Path) -> str:
+    """The first line keeps these keys apart from those of older readers, which know no signed plans. A file that is refused is
+    another state than none, so what was proven with either isn't taken for the other."""
     ws = workspace.resolve()
     h = hashlib.sha256()
-    # Older readers predate plan signatures. Separate their lookup keys too.
     h.update(b"mapped-inputs-v2\n")
     h.update(("rules:" + ",".join(sensors.ALL_RULES) + "\n").encode("utf-8"))
     for root in (ws, radar.canonical_workspace(ws)):
         if os.path.lexists(root / sensors.CONFIG):
-            # One that is refused is another state than none, so what was proven with either is not taken for the other.
             said = workspace_policy.beside(root, sensors.CONFIG)
             h.update(b"refused\n" if said is None else b"sensors:" + said + b"\n")
             break
@@ -367,6 +367,8 @@ def _git_tree_sha_for_paths(repo: Path, repo_paths: Sequence[str]) -> str | None
 
 
 def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str | None:
+    """What is gone is taken out before the rest goes in with `--replace`. So a tracked folder can become a file or a link, also
+    one to a folder, without a clash in the index or "beyond a symbolic link" errors."""
     env = offline()
     env["GIT_INDEX_FILE"] = str(index)
     env["GIT_OPTIONAL_LOCKS"] = "0"
@@ -391,9 +393,7 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
             if rt.returncode != 0:
                 return None
         if repo_paths:
-            # Apply removals BEFORE additions with `--replace` so replacing a tracked directory
-            # with a regular file OR a symlink (including a symlink to a directory!) succeeds cleanly
-            # without D/F index collisions or "beyond a symbolic link" errors.
+
             def _has_symlink_parent(rel_p: str) -> bool:
                 cur = repo
                 for part in Path(rel_p).parts[:-1]:
@@ -525,19 +525,18 @@ def canonical_repo_key(repo: Path, workspace: Path) -> str:
     return radar.repo_key(repo, workspace)
 
 
-# How much of a command line the folders asked about may take. Beyond it Git lists the
-# whole repository, and the folders are looked for in that.
 _FOLDERS_ON_A_LINE: Final = 100_000
+"""So much of a command line the folders may take. Beyond it Git lists the whole repository instead."""
 
 
 def _tracked_under(repo: Path, folders: Collection[str]) -> list[str]:
-    """The tracked files in these folders of a repository, by one command. None where Git does not say."""
+    """The tracked files in these folders of a repository, by one command. None where Git does not say. A folder's name is a
+    name: `[id]` is no pattern."""
     if not (repo / ".git").exists():
         return []
     fits = sum(len(os.fsencode(name)) + 1 for name in folders) <= _FOLDERS_ON_A_LINE
     asked = sorted(folders) if fits else ["."]
     try:
-        # A folder's name is a name: `[id]` is no pattern.
         listed = subprocess.run(
             ["git", "-C", str(repo), "--literal-pathspecs", "ls-files", "-z", "--"]
             + asked,
@@ -571,6 +570,8 @@ def _expand_target_paths(
 
     Git runs once for each repository that has a folder among them, however many folders
     there are. The repositories are different stores, so that part grows with them.
+    Behind a link the files are those of the folder that it leads to, and the links are entries too. Tracked files count also if
+    they are gone, so that a deletion in the folder shows.
     """
     ws = workspace.resolve()
     expanded: set[str] = set()
@@ -581,7 +582,6 @@ def _expand_target_paths(
             continue
         full = (ws / clean).resolve(strict=False)
         if full.is_dir() and not full.is_symlink():
-            # The files are those of the folder it leads to. The links are entries too.
             expanded.update(
                 link.relative_to(ws).as_posix()
                 for link in _places(ws, clean)[:-1]
@@ -601,7 +601,6 @@ def _expand_target_paths(
                         expanded.add(fp.resolve().relative_to(ws).as_posix())
                     except ValueError:
                         continue
-            # Also include tracked git files under this directory so deletions inside it are reflected.
             for repo in repos:
                 if full.is_relative_to(repo):
                     folders.setdefault(repo, set()).add(
@@ -819,7 +818,7 @@ def _host_showed(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _proof_fields(row: sqlite3.Row) -> dict[str, Any]:
-    # Older clients omit the column even if an upgrade has already added it.
+    """Older versions leave the column out, even if an upgrade has added it already."""
     if "proof_plan_json" not in row.keys() or row["proof_plan_json"] is None:
         return {"proof_plan": None}
     try:
@@ -900,9 +899,10 @@ def save_receipt(
     failed_in: Collection[str] = (),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Persist a verification attempt and step history in one SQLite transaction."""
+    """Persist a verification attempt and step history in one SQLite transaction. The fingerprint can come again, but each run
+    is a new attempt. One that came to no end, by a timeout or a missing runner, stays on the receipt and teaches nothing about
+    flaky tests. Receipts without steps are cleared by their own number, or they would grow for ever."""
     ts = int(time.time()) if now is None else now
-    # The fingerprint is reusable. An actual execution is always a new attempt.
     receipt_id = "rcpt-" + secrets.token_hex(8)
     targets_json = json.dumps(list(targets), separators=(",", ":"))
     sensors_json = json.dumps(list(sensor_findings), separators=(",", ":"))
@@ -928,8 +928,6 @@ def save_receipt(
             ts,
         )
         for s in steps
-        # Keep inconclusive attempts on the receipt without training a flaky
-        # test retry from a timeout or an unavailable runner.
         if s.get("status", "failed") in ("passed", "failed")
     ]
 
@@ -988,7 +986,6 @@ def save_receipt(
                 _prune_conn(conn, now=ts)
                 pruned = True
         if not pruned:
-            # Also prune zero-step receipts unconditionally on receipt rowid stride so receipts never grow unbounded!
             rc_row = conn.execute("SELECT MAX(rowid) FROM receipts").fetchone()
             rc_id = int(rc_row[0]) if (rc_row and rc_row[0] is not None) else 0
             if rc_id > 0 and (rc_id % _PRUNE_STRIDE == 0):
@@ -1046,6 +1043,8 @@ def receipt_refusal(
     run a new one may reuse. Whether a receipt is proof at a close is the proof
     matcher's answer (`verify.proof_refusals`), which also reads what the run recorded
     of its tree.
+    By now Git may be able to read a tree that it couldn't read then, so a new run can be worth more. A file outside the run may
+    lower the grade, but never turns off the check against the tests that are required now.
     """
     if not rec["run_tests"]:
         return "no_executed_tests" if require_tests else ""
@@ -1055,7 +1054,6 @@ def receipt_refusal(
 
     plan: dict[str, Any] = rec.get("proof_plan") or {}
     if plan.get("reason") == proof_plan.GIT_UNAVAILABLE:
-        # By now Git can be able to read the tree, so a new run can be worth more.
         return proof_plan.GIT_UNAVAILABLE
     if plan.get("scope") == "unbound" and (tree_only or local_steps is None):
         return proof_plan.UNBOUND
@@ -1074,8 +1072,6 @@ def receipt_refusal(
             return ""
         return proof_plan.UNBOUND
     if plan.get("members"):
-        # A file outside the run may lower the grade, but must never
-        # disable the check against the currently required tests.
         answer = verify.proof_refusals(workspace, [(rec, True)])[
             rec["receipt_id"], True
         ]
@@ -1191,10 +1187,11 @@ def _failed_later(
 
     `rows` are whole rows with their `rowid` as `n`. One statement, however many runs,
     failures or files there are.
+    A store that no version with the newer columns has written to is read as it is. A run of several repositories has one name
+    for all of them, and under that one every file counts.
     """
     if not rows:
         return {}
-    # A store that no build with this column has written to is read as it is.
     trees = "f.trees_json" if "trees_json" in rows[0].keys() else "NULL"
     plans = "f.proof_plan_json" if "proof_plan_json" in rows[0].keys() else "NULL"
     older = f"({trees} IS NULL AND instr(f.repo, ',') > 0)"
@@ -1231,7 +1228,6 @@ def _failed_later(
         repos = radar.discover_repos(workspace)
         return name in {canonical_repo_key(repo, workspace) for repo in repos}
 
-    # The newest failure at each of our paths, by the tree it failed on.
     newest: dict[tuple[str, str, str], tuple[int, str]] = {}
     for failed in failures:
         said = (int(failed["n"]), str(failed["receipt_id"]))
@@ -1258,7 +1254,6 @@ def _failed_later(
     )
     cancelled: dict[str, str] = {}
     for n, receipt_id, held, given in ours:
-        # Under the one name for all of its repositories every file counts.
         whole = next(iter(held))
         last, failed_id = max(
             (
@@ -1501,12 +1496,11 @@ _MODEL_FAMILY_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
         "google",
     ),
 )
-# A host that serves the models of two vendors. Only a recognised model of a vendor
-# it offers says which family a record there has. Without one the family is unknown.
 _TWO_VENDOR_HOSTS: Final[dict[str, frozenset[str]]] = {
     "antigravity": frozenset({"google", "anthropic"}),
     "agy": frozenset({"google", "anthropic"}),
 }
+"""Only a known model of a vendor says which family a record there has. Without one it is unknown."""
 
 
 def _infer_families_from_model(model: str) -> frozenset[str]:
@@ -1648,7 +1642,7 @@ def is_independent_reviewer_actor(
     A manually supplied `reviewer_run_id` NEVER overrides a same-thread check or substitutes for a
     distinct reviewer thread.
     """
-    _ = reviewer_run_id  # Explicitly never trusted alone to override thread separation.
+    _ = reviewer_run_id
     if not is_cross_provider_pair(
         author_provider,
         reviewer_provider,
@@ -2265,7 +2259,8 @@ def _expected_png_raw_size(
     return total
 
 
-_MAX_PNG_RAW_BYTES: Final = 128 * 1024 * 1024  # 128 MiB decompression ceiling
+_MAX_PNG_RAW_BYTES: Final = 128 * 1024 * 1024
+"""The most that a picture may have once it is unpacked."""
 
 
 def _validate_png_scanline_filters(
@@ -2342,10 +2337,9 @@ def is_valid_png_bytes(data: bytes) -> tuple[bool, int, int]:
                 return (False, 0, 0)
             saw_ihdr = True
         elif ctype == b"IHDR":
-            # Duplicate IHDR chunk is invalid per RFC-2083.
             return (False, 0, 0)
         elif ctype == b"PLTE":
-            # Per RFC-2083: PLTE must precede IDAT, appear at most once, and is forbidden for grayscale (0, 4).
+            # At most once, and never for grayscale: https://www.rfc-editor.org/rfc/rfc2083#section-4.1.2
             if (
                 saw_plte
                 or saw_idat
@@ -2368,7 +2362,7 @@ def is_valid_png_bytes(data: bytes) -> tuple[bool, int, int]:
             pos = crc_end
             break
         else:
-            # Unknown critical chunks (bit 5 of first byte == 0) MUST be rejected per RFC-2083.
+            # With bit 5 at 0 it is critical, so it can't be passed over: https://www.rfc-editor.org/rfc/rfc2083#section-3.3
             if (ctype[0] & 0x20) == 0:
                 return (False, 0, 0)
             if saw_idat:
@@ -2834,7 +2828,10 @@ def record_visual_review(
     require_independent: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Record a visual verdict. Only a scoped dispatch can prove independence."""
+    """Record a visual verdict. Only a scoped dispatch can prove independence. The pictures and the host's record of the run are
+    read before the store is locked for writing, and the receipt is compared again under the lock, before either change. Without
+    a run that proves a model the answer is what the capture saved. A capture takes one verdict: another conclusion needs a new
+    capture."""
     visual_id = visual_id.strip()
     detail = {"visual_id": visual_id}
     verdict = verdict.strip().lower()
@@ -2848,8 +2845,6 @@ def record_visual_review(
     reviewer_thread = reviewer_thread.strip() or caller_thread.strip()
     reviewer_run_id = reviewer_run_id.strip()
     dispatch_id = dispatch_id.strip()
-    # Read and hash PNGs without holding the SQLite writer lock. Recheck the
-    # snapshot inside the transaction before committing either change.
     rec = latest_visual_receipt(config, workspace, visual_id=visual_id)
     if rec is None:
         raise HarnessError("visual_receipt_not_found", detail=detail)
@@ -2881,13 +2876,11 @@ def record_visual_review(
     ):
         raise HarnessError("review_author_mismatch", detail=detail)
     select = "SELECT * FROM visual_receipts WHERE visual_id = ?"
-    # Read the host's run record before this store is locked.
     shown: str | None = None
     if dispatch_id and rec["author_model"] is not None:
         note = _capture_note(rec)
         if note.read():
             model = note.resolve(_read_runs([note]))[0]
-            # Without a run that proves one, the answer is what the capture saved.
             shown = model if model != note.model else ""
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
@@ -2910,7 +2903,6 @@ def record_visual_review(
         current = conn.execute(select, (visual_id,)).fetchone()
         if current is None or _row_to_visual_receipt(current) != rec:
             raise HarnessError("review_receipt_changed", detail=detail)
-        # A capture takes one verdict. A different conclusion needs a fresh capture.
         if rec["review_verdict"] != "pending":
             raise HarnessError("review_dispatch_already_used", detail=detail)
         conn.execute(
@@ -2994,9 +2986,10 @@ def latest_visual_receipt(
 
 
 def dynamic_template_matches(template: str, concrete: str) -> bool:
-    """True if concrete path `concrete` matches a Next.js dynamic route template like `/orders/[id]` or `/docs/[...slug]`."""
+    """True if concrete path `concrete` matches a Next.js dynamic route template like `/orders/[id]` or `/docs/[...slug]`. Up to
+    two rounds of percent-encoding are taken off, so neither `/accounts/%5Bid%5D` nor `%255Bid%255D` gets past: a real route
+    never has such brackets. `[[...slug]]` also fits nothing at all, and `[...slug]` needs one part at least."""
     t_norm = _normalize_visual_route(template)
-    # Decode up to 2 rounds of percent-encoding so `/accounts/%5Bid%5D` or `%255Bid%255D` cannot sneak past!
     decoded = concrete
     for _ in range(2):
         nxt = unquote(decoded)
@@ -3006,7 +2999,6 @@ def dynamic_template_matches(template: str, concrete: str) -> bool:
     c_norm = _normalize_visual_route(decoded)
     t_segs = [s for s in t_norm.strip("/").split("/") if s]
     c_segs = [s for s in c_norm.strip("/").split("/") if s]
-    # Concrete captures must never contain literal or percent-encoded dynamic template brackets like `[id]`.
     if any("[" in s or "]" in s for s in c_segs) or "[" in concrete or "]" in concrete:
         return False
     i = 0
@@ -3014,9 +3006,9 @@ def dynamic_template_matches(template: str, concrete: str) -> bool:
     while i < len(t_segs):
         seg = t_segs[i]
         if seg.startswith("[[...") and seg.endswith("]]"):
-            return True  # Optional catch-all matches 0+ concrete remaining segments
+            return True
         if seg.startswith("[...") and seg.endswith("]"):
-            return j < len(c_segs)  # Catch-all requires >=1 concrete remaining segment
+            return j < len(c_segs)
         if j >= len(c_segs):
             return False
         if seg.startswith("[") and seg.endswith("]"):
@@ -3424,13 +3416,13 @@ def lookup_fresh_visual_receipt(
 
 
 def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result | None:
+    """Some old receipts point at a link. That link and what it leads to stay, and the record that has run out can still be
+    retired."""
     if not name.startswith(prefix) or "/" in name or "\\" in name or ".." in name:
         raise HarnessError("receipt_artifact_invalid")
     try:
         return area.info(name, directory=True)
     except HarnessError as exc:
-        # Some old receipts point at a link. Preserve the link and its
-        # destination while allowing the expired metadata to be retired.
         warnings.warn(
             f"Protected receipt directory {name!r} ({exc.code})", stacklevel=2
         )

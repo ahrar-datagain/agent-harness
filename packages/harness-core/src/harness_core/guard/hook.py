@@ -6,5 +6,5 @@ import sys
 
 
 def run() -> None:
-    # Whoever asks writes all of it, and would complain about a reader that has gone.
+    """Reads all of it and says nothing: whoever asks would complain about a reader that has gone."""
     sys.stdin.buffer.read()

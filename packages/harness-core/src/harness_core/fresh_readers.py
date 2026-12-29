@@ -245,7 +245,7 @@ def _left_out(hand: Hand, no: set[str], barred: set[str], avoid: Mapping[tuple[s
         if who in about["wrote"]:
             how = f'has worked in a helper of its writer, "{threads.one_line(helped[who], 60)}"' if who in helped else "has written a part of it"  # fmt: skip
         elif who in barred:
-            how = "has failed at this piece before, or its own filter has stopped it"
+            how = "has failed at this commit, or its own filter has stopped it there, so only its lead can name it for that"  # fmt: skip
         elif who in no:
             how = "may have written a commit without a name under it, so only its lead can name it"  # fmt: skip
         elif ends_ := [until for (_, name), until in avoid.items() if name == who]:

@@ -52,8 +52,6 @@ class Recordings:
         }
         self._service, self._access, self._rules = service, access, rules
         self._folder, self._wait = walk.beside, wait
-        # The same recording of the same walk has the same number, however often it is sent. A walk of the
-        # team and one that anyone can open never share one: a recording has a single access.
         self.numbers = {
             name: str(
                 uuid.uuid5(
@@ -63,6 +61,7 @@ class Recordings:
             )
             for name, (_, digest) in self.sent.items()
         }
+        """The same for the same recording of the same walk. A recording has a single access, so that counts."""
         there = stored(service, set(self.numbers.values()))
         self.known = {
             name: there[number]
@@ -109,7 +108,8 @@ class Recordings:
         )
 
     def send(self) -> None:
-        """Add what is not there yet, one after the other, with the access of the walk from the start."""
+        """Add what is not there yet, one after the other, with the access of the walk from the start. What counts is what is
+        there, not what the program said."""
         for name in self.missing:
             number, size = self.numbers[name], self.sent[name][0]
             self._under_way = name
@@ -128,7 +128,6 @@ class Recordings:
             except HarnessError as error:
                 said = f"The program colophon failed: {render(error)}"
                 refused = error.code != "colophon_timeout"
-            # What counts is what is there, not what the program said.
             if (file := stored(self._service, {number}).get(number)) is None:
                 way = " Another name in the folder gives the recording a new id."
                 raise (Refused if refused else Stop)(

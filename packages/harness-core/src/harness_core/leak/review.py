@@ -23,8 +23,8 @@ from .rules import Ruleset
 
 
 def entries(denylist: Denylist, ev: Evidence, *, strict: bool) -> dict[str, str]:
-    # Old product baselines could exempt a name found only inside another
-    # word. Recompute it at the next protect, never from uncommitted text.
+    """Counted anew at the next protect, never from text that isn't committed. An older baseline could let a name pass that it
+    had only found inside another word."""
     kind = "literal" if strict else "word"
     result = {
         f"denylist:L{line}": ev.token(kind, normal, *sorted(profile))
@@ -91,6 +91,7 @@ class Review:
         ]
 
     def inspect(self, selection: Selection, *, use_cache: bool = True) -> list[Match]:
+        """The same content at another place or in another commit is compared with the old versions of that place and commit."""
         with ExitStack() as stack:
             batch = stack.enter_context(object_batch(self.repo.root))
             cache = cache_for(stack) if use_cache else None
@@ -116,8 +117,6 @@ class Review:
             if not new or not changes:
                 return new
 
-            # Equal object IDs at different paths or in different commits
-            # must be compared to the appropriate set of old versions.
             sources = {m.source for m in new if m.value}
             owners: dict[tuple[str, str], list[str]] = defaultdict(list)
             for commit, change in changes.items():
@@ -202,8 +201,8 @@ class Group:
     first: Match
     note: bool
     places: int = 1
-    # Only commit notes collapse different files into a single line.
     files: set[str] | None = None
+    """Set only for a note on a commit, where several files make one line."""
 
     def priority(self) -> int:
         hit = self.first.hit
@@ -213,6 +212,7 @@ class Group:
 
 
 def group_findings(findings: list[Match], strict: bool, hook: str) -> list[Group]:
+    """By the private digests of path and value, because two files can look the same once their paths are made safe."""
     groups: dict[tuple[str, str, str], Group] = {}
     for m in findings:
         rule = m.hit.pattern_id
@@ -220,8 +220,6 @@ def group_findings(findings: list[Match], strict: bool, hook: str) -> list[Group
         if note and hook == "pre-push":
             continue
         summary = note and hook == "commit-msg"
-        # Use the private path and value digests. Two distinct files may
-        # have the very same redacted display path.
         key = ("", rule, "") if summary else (m.path, rule, m.value)
         if group := groups.get(key):
             group.places += 1
@@ -287,7 +285,8 @@ class WorkspaceScan:
     def range_hits(
         self, repo: Repository, expr: str, *, ruleset: Ruleset | None = None
     ) -> list[Hit]:
-        """Use the range CLI's effective policy and approvals, without writing state."""
+        """Use the range CLI's effective policy and approvals, without writing state. Rules that the caller brings come on top,
+        and never replace the repository's own."""
         check = self.review(repo)
         selected = repo.commit_range(expr)
         findings = check.inspect(selected, use_cache=False)
@@ -296,8 +295,6 @@ class WorkspaceScan:
             for group in group_findings(findings, check.state.strict, "")
             if not group.note
         ]
-        # A caller-supplied policy may impose additional checks, never
-        # substitute for the repository's own protections.
         if ruleset is not None and ruleset.hash != check.rules.hash:
             extra = Review(repo, ruleset, State(strict=True), {}, None)
             hits.extend(m.hit for m in extra.inspect(selected, use_cache=False))

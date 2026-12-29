@@ -121,10 +121,10 @@ class Name(NamedTuple):
 
     machine: str
     kind: str
-    # The branch, or the checkout whose open work it is.
     rest: str
-    # For what a branch had before: since when that is over, and the first 12 digits of the commit.
+    """The branch, or the checkout whose open work it is."""
     over: str = ""
+    """For what a branch had before: since when that is over, and the first 12 digits of the commit."""
 
     def __str__(self) -> str:
         if self.over:
@@ -138,13 +138,12 @@ class Name(NamedTuple):
 
     @property
     def since(self) -> float:
-        """When it was over, in seconds. Nothing for a name that still holds."""
+        """When it was over, in seconds. Nothing for a name that still holds. Nor for a time that nobody here has written."""
         if not self.over:
             return 0.0
         with suppress(ValueError):
             then = time.strptime(self.over.partition("-")[0], _STAMP)
             return float(calendar.timegm(then))
-        # Nobody here has written such a time.
         return 0.0
 
 
@@ -176,11 +175,11 @@ class Listed(NamedTuple):
 
 
 def listed(repo: Path, *below: str, decides: bool = False) -> Listed:
-    """All names below these. Whoever `decides` something by a name that is not there says so."""
+    """All names below these. Whoever `decides` something by a name that is not there says so. The answer is parted only where
+    Git ends a line: a name can have other signs in it that count as the end of one."""
     warned: list[str] = []
     form = "--format=%(objectname) %(refname)"
     raw = parity.read(repo, "for-each-ref", form, *below, warned=warned)
-    # Only where Git ends a line. A name can have other signs in it that count as the end of one.
     rows = (row.partition(" ") for row in os.fsdecode(raw).split("\n") if row)
     found = damaged_names.standing({ref: oid for oid, _, ref in rows}, warned)
     ways = damaged_names.ways(repo, warned, found, decides=decides, asked=below)
@@ -212,8 +211,8 @@ TWO_WAYS: Final = "commits_two_ways"
 class Place(NamedTuple):
     name: str
     there: Machine
-    # Whether it is this machine itself.
     here: bool
+    """Whether it is this machine itself."""
 
 
 def place(config: paths.HarnessPaths) -> Place | None:
@@ -286,7 +285,8 @@ def say(fd: int, said: Row) -> None:
 
 
 def hear(fd: int) -> Row:
-    """The next line of the other end. It reads no byte more than that, because Git may speak right after it."""
+    """The next line of the other end. It reads no byte more than that, because Git may speak right after it. A login can print
+    something without ending its line, so only what stands behind our mark counts."""
     line = bytearray()
     size = 0
     while one := os.read(fd, 1):
@@ -296,7 +296,6 @@ def hear(fd: int) -> Row:
         if one != b"\n":
             line += one
             continue
-        # A login can print something without ending its line.
         _, mark, text = line.partition(_MARK)
         if mark:
             with suppress(ValueError):
@@ -416,7 +415,8 @@ def caller(config: paths.HarnessPaths, asked: Row) -> str:
 
     One that shows no secret, or not the last one, gets a new one over a line that this machine opens to that name. Then it
     comes again. So whoever takes the name of another one gets nothing, and a new machine takes the place of the old one as
-    soon as its name leads to it."""
+    soon as its name leads to it. Another visit can have come a moment ago, also without a secret. What was left for it then is
+    for this one too: a second one would take the first one away from it, and so on."""
     said = asked.get("who")
     row = cast(Row, said) if isinstance(said, dict) else {}
     name, secret = row.get("name"), row.get("secret")
@@ -429,8 +429,6 @@ def caller(config: paths.HarnessPaths, asked: Row) -> str:
     lock = file(config, f"secret-{name}.lock")
     files.ensure_private_dir(lock.parent, base=config.state)
     with files.exclusive_lock(lock, timeout_s=2 * ANSWER_S):
-        # Another visit can have come a moment ago, also without one. What was left for it then is for this one too: a second
-        # one would take the first one away from it, and so on.
         left = kept(config, _THEIRS).get(name, {}).get("at", 0)
         if not 0 <= time.time() - left < JUST_S:
             _leave(config, name, machines.reach(known[name]))
@@ -438,13 +436,13 @@ def caller(config: paths.HarnessPaths, asked: Row) -> str:
 
 
 def _leave(config: paths.HarnessPaths, name: str, there: Machine) -> None:
+    """The secret doesn't go into the command: everybody on a machine can read those."""
     secret = token_hex(32)
     line = begin(there, "secret")
     assert line.stdin and line.stdout
     late = threading.Timer(ANSWER_S, finish_group, (line,))
     late.start()
     try:
-        # Not in the command: everybody on a machine can read those.
         say(line.stdin.fileno(), {"secret": secret})
         if hear(line.stdout.fileno()).get("held") is not True:
             raise No("it did not keep the secret")
@@ -649,12 +647,12 @@ def _made(store: Path) -> str:
 
 
 def index(config: paths.HarnessPaths, wanted: set[str]) -> dict[str, list[Path]]:
-    """Read the projects once for a whole visit, even when several lie in one project folder."""
+    """Read the projects once for a whole visit, even when several lie in one project folder. If one is missing all are read
+    again, because a first commit may be another one since."""
     here = repositories(config)
     was = kept(config, "first.json")
     ids = {store: was.get(_made(store), "") for store in here}
     if not wanted.issubset(ids.values()):
-        # A first commit may be another one since.
         ids = dict.fromkeys(here, "")
     found: dict[str, list[Path]] = {}
     for store, main in here.items():
@@ -675,7 +673,8 @@ def find(
 ) -> Path:
     """The main checkout of a repository that another machine has described with `about`. `No` says why there is none.
 
-    The first commit alone is not enough: a fork has the same one, and a project can lie here twice."""
+    The first commit alone is not enough: a fork has the same one, and a project can lie here twice. What is said of an address
+    there may name this very folder."""
     first, name = asked.get("first"), asked.get("name")
     remotes = asked.get("remotes")
     if (
@@ -691,7 +690,6 @@ def find(
         raise Chosen(f"{plain(name)} is no project of T3 there")
     if len(same) == 1 and same[0].name == name:
         return same[0]
-    # What is said of an address there may name this very folder.
     paths_ = {f"/{one.partition('/')[2]}" for one in theirs}
 
     def like(main: Path) -> tuple[bool, bool]:

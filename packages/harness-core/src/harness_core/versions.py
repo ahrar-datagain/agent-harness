@@ -54,33 +54,34 @@ class One(NamedTuple):
     has: str
     since: float
     why: str
-    # When it was heard last, since when without a gap, and when somebody has put this version back there.
     heard: float
+    """When it was heard last."""
     awake: float
+    """Since when it is heard without a gap."""
     back: float
+    """When somebody has put this version back there."""
 
 
 def row(release: object, since: float, refused: Iterable[object]) -> Row:
     """What an installation says: its version, since when, and why the one after it was refused, in the words of whoever did
-    that. Empty if its record names no version."""
+    that. Empty if its record names no version. An updater can also have written down there what it did on another machine."""
     has = cast(Row, release).get("installed_revision") if isinstance(release, dict) else ""  # fmt: skip
     if not isinstance(has, str) or not installation.REVISION.fullmatch(has):
         return {}
     why = ""
     for one in refused:
-        # An updater can also have written down there what it did on another machine.
         if isinstance(one, dict) and (about := cast(Row, one)).get("hold") and about.get("old") == has != about.get("rev"):  # fmt: skip
             why = threads.one_line(about.get("reason", ""), 120)
     return {"has": has[:SHORT], "since": since, "why": why}
 
 
 def _here(config: paths.HarnessPaths) -> Row:
+    """What is installed here. The notes of what was refused belong to an updater, which may just be writing one."""
     found = installation.installed(config)
     if not found.prefix or not found.revision:
         return {}
     refused = list[object]()
     for file in config.state.glob(_REFUSED):
-        # It belongs to an updater, which may just be writing.
         with suppress(OSError, ValueError):
             refused.append(json.loads(file.read_bytes()))
     since = (found.prefix / "release.json").stat().st_mtime
@@ -119,16 +120,15 @@ def seen(last: Row, one: Row, now: float) -> Row:
 
 
 def look(config: paths.HarnessPaths, last: Row, now: float) -> Row:
-    """What this machine says: of each account here which version it has, and as the place for the commits of all which are out."""
+    """What this machine says: of each account here which version it has, and as the place for the commits of all which are out.
+    While the installation is exchanged there is none for a moment, so the last one holds. A note in another form costs only
+    itself. The place itself need not stand in its own settings."""
     before = last.get("of", {})
-    # While it is exchanged there is none for a moment.
     of = {"": seen(before.get("", {}), one, now)} if (one := _here(config)) else {"": before[""]} if "" in before else {}  # fmt: skip
     for name, note in _notes().items():
         with suppress(KeyError, TypeError, AttributeError):
             one = seen(before.get(name, {}), note, now) | {"id": note["id"]}
-            # One in another form costs only itself.
             of |= which_versions({"of": {name: one}, "out": []}).get("of", {})
-    # The place itself need not stand in its own settings.
     elsewhere = (place := shared.place(config)) and not place.here
     return {
         "of": of,
@@ -137,7 +137,9 @@ def look(config: paths.HarnessPaths, last: Row, now: float) -> Row:
 
 
 def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[list[Any]]:  # fmt: skip
-    """The versions that came onto `main`, each with its time and whether it was taken back, the newest last."""
+    """The versions that came onto `main`, each with its time and whether it was taken back, the newest last. Without that
+    branch nobody knows what is out, so what was there before still holds. If `main` went back to a version, all that came after
+    it was taken back."""
     kept = cast(Row, files.read_state(config.state / "checkout.json", default={}))
     if not (at := kept.get("path")):
         return []
@@ -145,14 +147,12 @@ def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[li
     try:
         text = calm_git.look(Path(at), *ask)
     except HarnessError:
-        # Without that branch nobody knows what is out. If it was there before, that still holds.
         return last.get("out", [])
     out: list[tuple[str, float]] = []
     for line in reversed(text.decode().splitlines()):
         one, _, when = line.partition(" ")
         names = [name for name, _ in out]
         if one[:SHORT] in names:
-            # `main` went back to it.
             del out[names.index(one[:SHORT]) + 1 :]
         else:
             out.append((one[:SHORT], float(when.rpartition("{")[2].rstrip("}"))))
@@ -165,7 +165,8 @@ def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[li
 
 
 def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[Any]], str]:  # fmt: skip
-    """Every account of which something is known here, the versions that are out, and the machine that says so."""
+    """Every account of which something is known here, the versions that are out, and the machine that says so. A harness from
+    before this says nothing of its version. Another account that takes part itself says its own."""
     here, all_, awake = threads.machine(), said(config), dict[str, float]()
     with neighbours.opened(config.state) as db:
         rows = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall() if db else []  # fmt: skip
@@ -177,10 +178,8 @@ def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[
     for id_, name, heard in rows:
         its = all_.get(id_, {}).get("versions", {})
         when, since = (now if id_ == here else heard), awake.get(id_, 0.0)
-        # One from before this says nothing of it at all.
         of = cast(dict[str, Row], its["of"] if its else {"": {}})
         for who, one in of.items():
-            # Another account that takes part itself says it already.
             if not who or one["id"] not in ids:
                 found.append(One(f"{id_}/{who}" if who else id_, f"{who} on {name}" if who else name, one.get("has", ""), one.get("since", 0.0), one.get("why", ""), when, since, one.get("back", 0.0)))  # fmt: skip
         if id_ == place:
@@ -194,28 +193,30 @@ def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[
 
 
 def helpers(config: paths.HarnessPaths) -> dict[str, Row]:
-    """The servers that only do runs, as the hourly look has found them (`late`)."""
+    """The servers that only do runs, as the hourly look has found them (`late`). Until 26 December 2026 only those stood there
+    that were silent, each with a time."""
     kept = files.read_state(config.state / "helpers.json", default={})
-    # Until 26 December 2026 only those stood there that were silent, each with a time.
     return {name: one if isinstance(one, dict) else {"silent": one} for name, one in cast(Row, kept).items()}  # fmt: skip
 
 
 class Lack(NamedTuple):
-    # Since when the first version is out that it lacks, and whether it had enough time for that.
     first: float
+    """Since when the first version is out that it lacks."""
     behind: bool
+    """Whether it had enough time for that one."""
 
 
 def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float) -> dict[str, Lack]:  # fmt: skip
     """What each account lacks that is awake.
 
     A version counts once the place for the commits has it, or half of those that are awake: before that it is still on its way,
-    or was taken back. What counts isn't how many came since, but for how long there was one that an account could have had."""
+    or was taken back. What counts isn't how many came since, but for how long there was one that an account could have had.
+    Some are only asked once an hour, and what has come out since then says nothing about them."""
     order, times = {one: at for at, (one, *_) in enumerate(out)}, [at for _, at, _ in out]  # fmt: skip
     awake = [one for one in all_ if now - one.heard <= neighbours.SILENT_S]
 
     def at(one: One) -> int:
-        # What never was on `main` is as new as the version that was out when it was installed.
+        """What never was on `main` is as new as the version that was out when it was installed."""
         return order.get(one.has, bisect_right(times, one.since) - 1) if one.has else -1
 
     if not awake or not times:
@@ -226,15 +227,16 @@ def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float)
     found: dict[str, Lack] = {}
     for one in awake:
         if later := [when for where, when in count if where > at(one)]:
-            # Some are only asked once an hour. What has come out since then says nothing about them.
             had_time = one.heard - max(later[0], one.awake, one.back) > _LATE_S
             found[one.key] = Lack(later[0], had_time)
     return found
 
 
 def late(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """One line for each that stays behind. It stays as it is until that one has caught up, also while it sleeps."""
-    # An installation says it if there can be no note (`harness_cli.always`), and all others count here nevertheless.
+    """One line for each that stays behind. It stays as it is until that one has caught up, also while it sleeps. If this one
+    can't leave its note, its installation says so (`harness_cli.always`), and all others count here nevertheless. Whoever wakes
+    gets time before there is a line. One that is there stays, or it would be news after each night. A harness from before this
+    can't say which version it has. It may just be getting its first one that can, so that takes two looks."""
     with suppress(OSError, HarnessError):
         leave_note(config)
     all_, out, place = known(config, now)
@@ -245,14 +247,12 @@ def late(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
     for one in all_:
         asleep = now - one.heard > neighbours.SILENT_S
         last = kept.get(one.key, {})
-        # Whoever wakes gets time before there is a line. One that is there stays, or it would be news after each night.
         if last and last["has"] == one.has and (asleep or one.key in lack):
             new[one.key] = last
         elif one.key in lack and lack[one.key].behind:
             new[one.key] = {"has": one.has, "first": now}
         else:
             continue
-        # One from before this can't say which it has. It may just be getting its first one that can, so that takes two looks.
         if not asleep and "text" not in new[one.key] and (one.has or now - new[one.key]["first"] > _LOOK_S):  # fmt: skip
             new[one.key] = {**new[one.key], "text": _text(one, lack[one.key].first, names.get(place, ""))}  # fmt: skip
     if new != kept:
@@ -266,7 +266,6 @@ def late(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 def _text(one: One, first: float, place: str) -> str:
     has = f"version {one.has[:8]}, since {day(one.since)}, and a newer one is out since {day(first)}" if one.has else "a version so old that it doesn't say which"  # fmt: skip
-    # Whoever brings the versions from there has seen how it ended.
     why = f"It was refused there: {threads.one_line(one.why, 100).rstrip('.')}." if one.why else f"The versions go out from {place}, and how it ended is in the log of the installation there."  # fmt: skip
     return f"{one.name} stays behind. It has {has}. {why}"
 

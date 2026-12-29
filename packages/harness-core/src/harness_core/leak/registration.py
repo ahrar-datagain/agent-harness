@@ -85,7 +85,7 @@ def clients() -> list[tuple[Path, bool]]:
 
 
 def command(event: str) -> str:
-    # The fallback must live in Git's config so it also handles a missing script.
+    """What to do without the script stands in Git's own settings, because the script itself can be missing."""
     if event == "commit-msg":
         fallback = (
             "echo 'Warning: harness unavailable. Commit not checked.' >&2; exit 0"
@@ -117,8 +117,7 @@ def program() -> Path:
 
 
 def launcher() -> bytes:
-    # Only the completed launcher signals success. A zero-byte or
-    # truncated shell script can otherwise return zero without a check.
+    """Ends with 42 if all is well. An empty or half written script would end with 0 and pass without a check."""
     return f"""#!/bin/sh
 {shlex.quote(str(program()))} leak _hook "$@"
 status=$?
@@ -224,8 +223,8 @@ def load(repo: Repository) -> State | None:
 
 
 def save(repo: Repository, state: State) -> None:
+    """Keeps what only another version knows. An older one needs its list of remotes, also an empty one."""
     path = private(repo) / "state.json"
-    # What only another version knows stays as it is. An older one needs its list of remotes, also if it is empty.
     there = files.read_state(path)
     assert isinstance(there, dict)
     doc = {"remotes": {}, **there, **asdict(state)}

@@ -95,7 +95,8 @@ def _digest(sent: Mapping[str, bytes]) -> str:
 
 def screen(config: paths.HarnessPaths, found: Board) -> tuple[Board, dict[str, str], leak.Ruleset]:  # fmt: skip
     """The board without the pieces in whose words a private name or a key stands. They are counted like all that nobody has
-    described, and the lead is told which rule each has met. So one sentence never holds up all others."""
+    described, and the lead is told which rule each has met. So one sentence never holds up all others. What is out already
+    keeps its words, but not such ones. The words that its writer says instead count, however late they come."""
     private = leak.Denylist.load_optional(config.leak_denylist)
     if private is None or not (private.literals() or private.regexes()):
         raise Held("This machine has no list of private names, so nobody can say what may not go out. Publish from the one that has it.")  # fmt: skip
@@ -109,7 +110,6 @@ def screen(config: paths.HarnessPaths, found: Board) -> tuple[Board, dict[str, s
         else:
             good.append(one)
     names = [name for name in found.working if not leak.scan_text(rules, name).hits]
-    # What is out keeps its words, but not these. The ones that its writer says instead count, however late they come.
     out: dict[str, list[Any]] = {}
     for one, (since, said, anew) in found.out.items():
         lost = [key for key, says in said.items() if says in words]
@@ -128,7 +128,8 @@ def _clean(rules: leak.Ruleset, sent: Mapping[str, bytes]) -> None:
 
 
 def _may(call: Call, service: walks.Service, site: Row | None, kept: Row) -> None:
-    """Whether the board may take the place of what is live. It ends here if nobody can say that."""
+    """Whether the board may take the place of what is live. It ends here if nobody can say that. The answer to the last send
+    may never have come. What it has brought is known by its content."""
     at = call.chosen.address
     if site is None:
         if kept.get("site"):
@@ -142,7 +143,6 @@ def _may(call: Call, service: walks.Service, site: Row | None, kept: Row) -> Non
         return
     sending: Row = kept.get("sending") or {}
     if live and sending and sending.get("before") != live:
-        # The answer to the last send never came. What it has brought is known by its content.
         sent = {name: (size, digest) for name, (size, digest) in sending["files"].items()}  # fmt: skip
         if not any(service.live(site, sent)[1:]):
             _arrived(kept, site)
@@ -168,17 +168,18 @@ def _arrived(kept: Row, site: Row) -> None:
 
 
 def _shut(service: walks.Service, kept: Row) -> None:
-    """Open the page signed out. That has to be refused."""
+    """Open the page signed out. That has to be refused. If that fails, the next run sends the page anew and asks again, or it
+    would be forgotten. This is asked too when nothing had to be sent, because the last send may have arrived after all."""
     try:
         service.door(kept["url"], "index.html", (0, ""), kept["site"], everyone=False)
     except Stop as exc:
-        # The next run sends it anew and tries the door again, or this would be forgotten.
         kept.pop("what", None)
         raise (Held if exc.lines[0].startswith("Signed out") else Stop)(*exc.lines) from None  # fmt: skip
 
 
 def _send(call: Call, service: walks.Service, site: Row | None, kept: Row, sent: Mapping[str, bytes], what: str, rules: leak.Ruleset) -> None:  # fmt: skip
-    """One publish, and then the page as it really is, whatever the program has answered."""
+    """One publish, and then the page as it really is, whatever the program has answered. It always goes with its access: if
+    somebody deletes the page right now, Colophon would make one that is open."""
     at, area = call.chosen.address, _area(call.config)
     copy, before = area / "site", site["versions"][0]["id"] if site and site["versions"] else ""  # fmt: skip
     sizes = {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in sent.items()}  # fmt: skip
@@ -190,7 +191,6 @@ def _send(call: Call, service: walks.Service, site: Row | None, kept: Row, sent:
             files.ensure_private_dir((copy / name).parent, base=area)
             files.atomic_write(copy / name, data, durable=False)
         try:
-            # Always with its access: if somebody deletes the page right now, Colophon would make one that is open.
             done = colophon_tickets.publish_folder(
                 *(copy, at),
                 name=site["name"] if site else call.chosen.title,
@@ -221,15 +221,15 @@ def _send(call: Call, service: walks.Service, site: Row | None, kept: Row, sent:
     _shut(service, kept)
     others = [one["id"] for one in versions[1:]]
     if others and others[0] != before:
-        # It is said for a day, whatever else there is to say.
         kept["lost"] = f"Somebody published at {at} in the same second, and the board has taken its place. Their version {len(others)} is still there.", call.now  # fmt: skip
 
 
 def _run(call: Call, kept: Row) -> tuple[str, list[str]]:
-    """What came of it, and what the lead has to know."""
+    """What came of it, and what the lead has to know. If nobody can say how all pieces stand, the page and what was noted stay
+    as they are. The moment stands on every page, and whoever builds something says a new word every few minutes. Neither is a
+    reason for a new version. If the last run has failed, only a look at Colophon can say that all is well again."""
     found = board.look(call.config, call.chosen, kept.get("out", {}), call.now)
     if found.blind:
-        # The page stays as it is and says of when it is. What was noted stays as well.
         raise (Stop if found.passes else Held)("Nobody can say how all pieces stand, so nothing goes out.", *found.blind)  # fmt: skip
     found, bad, rules = screen(call.config, found)
     kept |= {
@@ -238,8 +238,6 @@ def _run(call: Call, kept: Row) -> tuple[str, list[str]]:
     }
     sent = board_page.files(call.chosen, found)
     _clean(rules, sent)
-    # The moment stands on every page, and whoever builds something says a new word every few minutes. Neither is a reason
-    # for a new version.
     still = [one._replace(since=0.0) if one.state == board.BUILT else one for one in found.pieces]  # fmt: skip
     what = _digest(board_page.files(call.chosen, found._replace(at=0, pieces=still)))
     news = [f"The words for {unit} have a private name or a key in them ({rule}), so {unit} is only counted on the page. Its writer says it anew with `harness desk say --people`." for unit, rule in bad.items()]  # fmt: skip
@@ -252,7 +250,6 @@ def _run(call: Call, kept: Row) -> tuple[str, list[str]]:
         sends = not call.due or call.now - kept.get("sent", 0.0) >= wait
         return "" if sends else "same" if same else "soon"
 
-    # If the last run has failed, only a look at Colophon can say that all is well again.
     if (state := early()) and not kept.get("failed"):
         return state, news + _lost(call, kept)
     service = walks.Service(call.config, call.stopping)
@@ -263,7 +260,6 @@ def _run(call: Call, kept: Row) -> tuple[str, list[str]]:
     site = service.site(call.chosen.address)
     _may(call, service, site, kept)
     if state := early():
-        # Also if it is the last send that has arrived after all.
         _shut(service, kept)
     else:
         _send(call, service, site, kept, sent, what, rules)
@@ -326,12 +322,12 @@ def _tell(call: Call, news: list[str]) -> None:
 
 
 def publish(call: Call, say: Callable[[str], None] = print) -> Row:
-    """One run. The same call goes on wherever an earlier one was cut off."""
+    """One run. The same call goes on wherever an earlier one was cut off. If nobody knows whether it is quiet now, nothing is
+    touched, not even the lead's desk. What needs a person is said at once. The rest may pass by itself."""
     chosen, now = call.chosen, call.now
     try:
         times = board.quiet(chosen)
     except desk.No as exc:
-        # Nobody knows whether it is quiet now, so nothing is touched, not even the lead's desk.
         say(exc.said)
         return {"ok": False, "state": "held", "why": exc.said}
     if until := board.is_quiet(board.silent(times), now):
@@ -356,7 +352,6 @@ def publish(call: Call, say: Callable[[str], None] = print) -> Row:
             tries = kept.get("tries", 0) + 1
             wait = min(LEAST_S * 2 ** min(tries - 1, 6), LONGEST_S)
             kept |= {"failed": since, "tries": tries, "next": now + wait}
-            # What needs a person is said at once. The rest may pass by itself.
             if isinstance(exc, (Held, desk.No)) or now - since >= LONGEST_S - _SLACK_S:
                 _tell(call, [why])
             _save(call, kept)

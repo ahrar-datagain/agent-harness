@@ -118,9 +118,9 @@ def split(argv: Sequence[str]) -> tuple[list[str], list[str]]:
 
 
 def run(argv: Sequence[str]) -> int:
+    """Options behind the name are ours too if a `--` ends them. Without one they belong to the command."""
     args = parser().parse_args(argv)
     if args.action == "exec":
-        # Options behind the name are ours too, if a -- ends them. Without one they belong to the command.
         ours, command = split(argv)
         said, strange = parser("*").parse_known_args(ours)
         if command and not strange and not said.command:

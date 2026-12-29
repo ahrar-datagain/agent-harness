@@ -92,9 +92,9 @@ def left(state: Path) -> dict[str, list[float]]:
         return {}
 
     def fits(both: object) -> bool:
+        """`NaN` doesn't fit either, because it is below nothing."""
         if not isinstance(both, list) or len(times := cast(list[object], both)) != 2:
             return False
-        # That leaves out what is no number as well.
         return all(type(one) in (int, float) and abs(cast(float, one)) <= FOR_GOOD for one in times)  # fmt: skip
 
     if not isinstance(said, dict) or not all(map(fits, cast(Row, said).values())):
@@ -103,13 +103,13 @@ def left(state: Path) -> dict[str, list[float]]:
 
 
 def leave(state: Path, urls: Collection[str], until: float, now: float) -> None:
-    """Say nothing more of these until then. A time that is over takes it back."""
+    """Say nothing more of these until then. A time that is over takes it back. The next look says it to the other machines, and
+    takes away what lies ready."""
     at = left_file(state)
     files.ensure_private_dir(at.parent, base=state)
     with files.exclusive_lock(at.with_suffix(".lock")):
         said = {**left(state), **{url: [until, now] for url in urls}}
         files.atomic_write(at, json.dumps(said).encode())
-    # The next look says it to the other machines, and takes away what lies ready.
     if neighbours.wants(state, str(Path.home()), now):
         neighbours.begin()
 
@@ -165,10 +165,12 @@ def tell(
     lying: Collection[str],
     now: float,
 ) -> Iterator[tuple[str, Row]]:
-    """What is to lie ready for the threads of this machine, and for `harness radar` what there is."""
+    """What is to lie ready for the threads of this machine, and for `harness radar` what there is. What lay ready and is gone
+    was read, and the hook has left the time. What no longer lies ready for another reason was not read. The latest come first,
+    because something can still be done about them. One that is left alone is looked at too: it can come back at any time, and
+    then it is shown before the next look."""
     ask = "SELECT me, url, at FROM pulls"
     told = {(me, url): at for me, url, at in db.execute(ask).fetchall()}
-    # What lay ready and is gone was read, and the hook has left the time.
     gone = [
         key
         for key, at in told.items()
@@ -178,12 +180,10 @@ def tell(
     told |= {(me, url): times[me] for me, url in gone}
     shown: list[Row] = []
     lies: set[tuple[str, str]] = set()
-    # The latest first: something can still be done about it.
     for url, row in sorted(all_.pulls.items(), key=lambda one: -one[1]["since"]):
         if all_.over.get(url, 0.0) > row["asked"]:
             continue
         row = {**row, "left": all_.left.get(url, (0.0, 0.0))}
-        # Also for one that is left alone. It can come back at any time, and then it is shown before the next look.
         who, how = hearer(all_, row)
         title = neighbours.called(all_.people[who]) if who else ""
         shown.append(
@@ -197,7 +197,6 @@ def tell(
             told[key] = READY
             lies.add(key)
             yield who[1], {**row, "peer": "", "pull": url, "how": how}
-    # What no longer lies ready was not read.
     keep = [
         (*key, at)
         for key, at in told.items()
@@ -257,23 +256,23 @@ def told(things: list[Row], now: float) -> list[str]:
 
 
 def _of_project(state: Path, ws: Path) -> Row:
-    """What `tell` has left for a project, by the repositories that lie in its folder."""
+    """What `tell` has left for a project, by the repositories that lie in its folder. Every look leaves something, also if
+    there is nothing in it. A folder of several repositories can have only a link to one of them. Two checkouts can be of one
+    repository: it is asked for once, and one of them is enough for that. What was said here just now counts at once, and of all
+    machines the last word counts. If that can't be read, more is shown than somebody wants, and nothing is missing."""
     from harness_core import own_changes, radar, threads
 
     with neighbours.opened(state, 0.1) as db:
         if not db:
             return {}
         kept = migration_view.kept(db, SHOWN, "offer", "pulls", "here")
-    # Every look leaves it, also if there is nothing in it.
     if not (shown := kept.get(SHOWN, {})):
         return {}
     offer: Row = kept.get("offer", {})
     root = Path(os.path.realpath(radar.canonical_workspace(ws)))
-    # A folder of several can have only a link to one of them.
     roots = [root, *map(Path, own_changes.linked(root))]
     unread: list[str] = offer.get("unread", [])
     gits: dict[str, str] = {**offer.get("ids", {}), **dict.fromkeys(unread, "")}
-    # Two checkouts can be of one repository. That one is asked for once.
     same: dict[str, list[str]] = {}
     for git, id_ in sorted(gits.items(), key=lambda one: Path(one[0]).parent):
         if any(Path(git).is_relative_to(at) for at in roots):
@@ -302,22 +301,18 @@ def _of_project(state: Path, ws: Path) -> Row:
         repos[id_] = {
             **{"name": name, "also": also, "asked": shown["covered"].get(id_, 0.0)},
             **{"lacks": shown["lacks"].get(id_, "")},
-            # One of several is enough to ask for all.
             "none": whys[0] if all(whys) else "",
         }
     off: list[str] = [] if repos else offer.get("off", [])
-    # What was said here just now counts at once, also before the next look.
     mine, damaged = dict[str, list[float]](), ""
     try:
         mine = left(state)
     except OSError, ValueError:
-        # Then more is shown than somebody wants, and nothing is missing.
         damaged = str(left_file(state))
     rows = list[Row]()
     for row in shown["rows"]:
         if row["id"] in repos:
             until, at = mine.get(row["url"], (0.0, 0.0))
-            # Whoever has said something last, here or on another machine.
             _, until = max((at, until), tuple(row["left"]))
             rows.append({**row, "until": until if until > now else 0.0})
     return {
@@ -365,13 +360,13 @@ def brief(
 
 
 def _not_yet(state: Path, me: str, rows: list[Row], now: float) -> list[Row]:
-    """Those that were not in a brief of this thread today. If that cannot be written down, it is said once too often."""
+    """Those that were not in a brief of this thread today. If that cannot be written down, it is said once too often. All that
+    are very old are one line, so they are written down as one."""
     who = f"brief\t{me}"
     with suppress(*neighbours.broken()), neighbours.writing(state, 0.1) as db:
         ask = "SELECT url FROM pulls WHERE me = ? AND at > ?"
         done = {url for (url,) in db.execute(ask, (who, now - AGAIN_S))}
         new = [row for row in rows if row["url"] not in done and not row["old"]]
-        # All that are very old are one line, so they are written down as one.
         old = [row for row in rows if row["old"] and _OLD not in done]
         said = [row["url"] for row in new[:MOST]] + ([_OLD] if old else [])
         db.executemany(
@@ -414,13 +409,13 @@ def listing(found: Row, now: float) -> list[str]:
 
 
 def _asked(found: Row, now: float) -> list[str]:
-    """What became of each repository of the project, so that none of them is missing without a word."""
+    """What became of each repository of the project, so that none of them is missing without a word. Why GitHub said nothing of
+    one is said with the numbers, in `harness radar` as well."""
     lines: dict[str, list[str]] = {}
     for one in found["repos"]:
         if one["asked"]:
             how = f"GitHub was asked {since(now - one['asked'])} ago for"
         elif one["lacks"]:
-            # That is said with the numbers, in `harness radar` as well.
             continue
         else:
             how = one["none"] and f"Not asked for, because {one['none']}:"

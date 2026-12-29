@@ -45,6 +45,7 @@ and be noted as passed.
 | Somebody else in the same file, the known faults of a file, what gets slow with much data | nothing | they look at the file that was just changed, and at what is written down about it |
 | Routes, for the pages that a change touches and calls to an address that is gone | nothing | it reads FastAPI, Starlette, Next.js, Express and Hono, and says so if it finds none |
 | Main ways, going live | a line for the project | `[ways]` and `[live]` of `.harness.toml` |
+| Whether files that also run on another machine have everything with them | a line for the project | `[travels]` of `.harness.toml` |
 | Everything about T3, messages, helpers, the clock, memory and tickets | nothing | they belong to the machine or the conversation, and work in every folder, also without Git |
 
 **A step counts as well.** Whoever writes the first migration of a project, or works on one of another project, hears about migrations

@@ -14,8 +14,7 @@ KINDS: Final[tuple[str, ...]] = (
     "docs",
     "probe",
 )
-# Work whose result is code that somebody hands in. Only these hand-ins say whether a
-# model writes well here.
+# Work whose result is code that is handed in. Only this says whether a model writes well here.
 WRITING_KINDS: Final[tuple[str, ...]] = ("writer", "hard_change")
 
 # Work that may try a new version out first. The rest is too costly to redo.

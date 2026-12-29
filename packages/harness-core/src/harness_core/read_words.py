@@ -95,13 +95,12 @@ def _words(row: str) -> list[tuple[str, bool, tuple[str, ...]]]:
 
 
 def _noes(row: str) -> list[tuple[str, bool, tuple[str, ...]]]:
-    """Each no in a line that doesn't have the form. Where a yes names the same commit beside it, both are an example."""
-    # What stands before a word, the word, and what follows it up to the next one.
+    """Each no in a line that doesn't have the form. Where a yes names the same commit beside it, both are an example. An ID in
+    brackets is mostly what the piece stands on, so it counts only where there is no other."""
     first, *said = _LOOSE.split(_plain(row))
     before, shown = [first, *said[1::2]], set[str]()
     out: list[tuple[str, bool, tuple[str, ...]]] = []
     for unit, word, rest in zip(before, said[::2], said[1::2], strict=False):
-        # What stands in brackets is mostly what it stands on.
         ids = re.findall(_SHORT, re.sub(r"\([^)]*\)", "", rest)) or re.findall(_SHORT, rest)  # fmt: skip
         if word.lower() == "yes":
             shown.update(ids)

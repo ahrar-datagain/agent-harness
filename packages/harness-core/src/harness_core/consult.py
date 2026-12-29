@@ -447,9 +447,8 @@ def _resolve_line(
 def paths_allowed(
     workspace: Path, policy: ReviewPolicy, target_paths: Sequence[str]
 ) -> Callable[[ModelSpec], bool]:
-    """Whether the policy lets a model read these paths."""
-    # Match both the caller's coordinate system and the owning container's.
-    # A directory target also covers files explicitly excluded below it.
+    """Whether the policy lets a model read these paths. The paths count as the caller writes them and as the folder that owns
+    them does. A folder also covers files below it that are excluded."""
     covered: set[str] = set()
     selected: set[str] = set()
     if any(m.exclude_paths for m in policy.allowed_models):
@@ -696,7 +695,8 @@ _GENERIC_STEMS: Final[frozenset[str]] = frozenset(
 
 
 def _discover_architecture_docs(workspace: Path) -> tuple[list[str], str, Path | None]:
-    """Return (relative doc paths, primary map relpath, primary map full Path)."""
+    """Return (relative doc paths, primary map relpath, primary map full Path). The map of the workspace's root goes before the
+    one of a touched repository."""
     ws = workspace.resolve()
     roots: list[Path] = [ws]
     for repo in radar.discover_repos(ws)[:4]:
@@ -725,7 +725,6 @@ def _discover_architecture_docs(workspace: Path) -> tuple[list[str], str, Path |
                     seen.add(rel)
                     found.append(rel)
                 rk = rank_map.get(fname, 999)
-                # Prefer workspace-root primary map, then touched repo primary map.
                 bias = 0 if root == ws else 10
                 if rk + bias < primary_rank:
                     primary_rank = rk + bias
@@ -819,7 +818,6 @@ def _discover_callers_and_tests(
         selected = verify.select_tests(ws, repo, repo_paths, policy)
         mapped_tests.extend(prefix + t for t in (*selected.python, *selected.node))
 
-        # Batched O(1) `git grep -l -F` for changed module stems to expose downstream callers.
         stems = sorted(
             {
                 Path(rp).stem

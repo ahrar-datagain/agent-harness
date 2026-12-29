@@ -163,10 +163,11 @@ def _own(repo: Path) -> str:
 
 
 def tip(repo: Path, *, own: str | None = None) -> str:
-    """The commit of the main line that a map is made of: of the published lines the one that has moved last."""
+    """The commit of the main line that a map is made of: of the published lines the one that has moved last. `own` is already
+    verified for this reader, so it is the answer if there is no second line to compare."""
     lines, _ = own_changes.published(repo, own_changes.lines_of(repo), ())
     if own and (not lines or lines == [own]):
-        return own  # Already verified for this reader, with no second line to compare.
+        return own
     ask = ("rev-list", "--no-walk=sorted", "--max-count=1", "--end-of-options")
     found = calm_git.look(repo, *ask, *lines).decode().strip() if lines else _own(repo)
     if not found:
@@ -210,8 +211,8 @@ def _why(folder: Path, why: str) -> None:
 
 
 def _make(repo: Path, folder: Path, commit: str) -> None:
+    """Whoever has left an unfinished map had the lock that is held here now, and is gone."""
     for old in folder.glob("*.tmp*"):
-        # Whoever wrote it had the lock that we hold now, and is gone.
         old.unlink(missing_ok=True)
     new = folder / f"{commit}.tmp"
     if (before := _kept(folder)) and not _worn(before[0]):
@@ -270,11 +271,11 @@ def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subproc
 
 
 def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = False) -> Path:  # fmt: skip
-    """The map of this commit, as soon as it is there."""
+    """The map of this commit, as soon as it is there. Whoever was at it can have been ended, and then it's the next one's turn.
+    As soon as the map is there, the program that makes it only tidies up."""
     at = _file(folder, commit)
     mine: subprocess.Popen[bytes] | None = None
     while not at.exists():
-        # Whoever was at it can have been ended, and then it's the next one's turn.
         mine = _begin(repo, folder, commit, idle) or mine
         with suppress(OSError):
             raise NoAnswer("where_not_made", why=(folder / "why").read_text())
@@ -282,7 +283,6 @@ def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = Fals
             raise NoAnswer("where_being_made")
         time.sleep(0.1)
     if mine:
-        # It only tidies up now.
         with suppress(subprocess.TimeoutExpired):
             mine.wait(5)
     return at
@@ -305,7 +305,9 @@ def _nearest(repo: Path, own: str) -> tuple[str, list[str]]:
 
 def _map(repo: Path, git: Path, own: str, wait_s: float) -> tuple[Path, str, list[str]]:
     """The map that fits this checkout (`_nearest`), its commit, and the files that are otherwise here. As long as that one is being
-    made, another one that is near enough does as well."""
+    made, another one that is near enough does as well. After a branch was written anew its commit can be gone. Nobody can say
+    then what is otherwise here, so that map isn't taken. Making one can take a minute, so a different baseline is refused
+    afterwards, and edits made while waiting are included. The two that were used last are kept."""
     until = time.monotonic() + wait_s
     folder = _folder(paths.resolve(), git)
     commit, changed = _nearest(repo, own)
@@ -313,19 +315,16 @@ def _map(repo: Path, git: Path, own: str, wait_s: float) -> tuple[Path, str, lis
         _ready(folder)
         for other in _kept(folder):
             one = other.name.partition(".")[0]
-            # After a branch was written anew its commit can be gone. Nobody can say then what is otherwise here, so it isn't taken.
             with suppress(HarnessError):
                 if len(some := _changed(repo, one)) <= FAR:
                     _begin(repo, folder, commit)
                     return other, one, some
         at = _wait(repo, folder, commit, until)
-        # Making a map can take a minute. Refuse a different baseline and include edits made while waiting.
         if _own(repo) != own:
             raise HarnessError("where_checkout_changed")
         current, changed = _nearest(repo, own)
         if current != commit:
             raise HarnessError("where_checkout_changed")
-    # The two that were used last are kept.
     with suppress(OSError):
         os.utime(at)
     return at, commit, changed
@@ -339,8 +338,10 @@ def _ready(folder: Path) -> None:
 
 
 def _changed(repo: Path, commit: str) -> list[str]:
-    """Each program file that is another one here than in the commit, or is gone."""
-    # Ask again even when HEAD has not moved. Git must check ctime even if the checkout usually trusts size and mtime.
+    """Each program file that is another one here than in the commit, or is gone. Git is asked again even when HEAD has not
+    moved, and must check ctime even if the checkout usually trusts size and mtime. A warning about future line endings says
+    nothing about whether Git could read the file. Git omits edits to assume-unchanged and skip-worktree paths, so these are
+    added, but an absent sparse file is intentional."""
     warned: list[str] = []
     raw = calm_git.look(
         repo,
@@ -351,7 +352,6 @@ def _changed(repo: Path, commit: str) -> list[str]:
         "-z",
         commit,
         "--",
-        # A warning about future line endings says nothing about whether Git could read this file.
         more={
             "core.trustctime": "true",
             "core.checkStat": "default",
@@ -377,7 +377,7 @@ def _changed(repo: Path, commit: str) -> list[str]:
         if row.startswith(b"? "):
             names.add(os.fsdecode(row[2:]))
         elif row and row[:1] in (b"h", b"s", b"S"):
-            # Git omits edits to assume-unchanged and skip-worktree paths. An absent sparse file is intentional.
+            # Small letters are assume-unchanged, and S is skip-worktree: https://git-scm.com/docs/git-ls-files
             path = os.fsdecode(row[2:])
             if reach.is_code(path) and (
                 row[:1] == b"h" or os.path.lexists(repo / path)
@@ -387,14 +387,14 @@ def _changed(repo: Path, commit: str) -> list[str]:
 
 
 def _text(at: Path) -> str | None:
-    """Only an ordinary file of a size that a person writes. An unreadable file is not a deletion."""
+    """Only an ordinary file of a size that a person writes. An unreadable file is not a deletion. A directory replaced with a
+    link no longer holds these files."""
     try:
         info = at.lstat()
     except FileNotFoundError, NotADirectoryError:
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_size > reach.LARGEST:
         return None
-    # A directory replaced with a link no longer holds these files.
     if at.parent.resolve() != at.parent:
         return None
     with open(os.open(at, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
@@ -415,13 +415,13 @@ def _text(at: Path) -> str | None:
 
 def _program(repo: Path, line: bool, commit: str) -> Program:
     """What there is to read, in one question to Git. Whoever has made no commit of their own yet gets what is published. `line`: of the
-    main line, whatever is checked out here, for what everybody gets."""
+    main line, whatever is checked out here, for what everybody gets. A link or a repository inside this one is no file of
+    it."""
     read, large = 0, list[str]()
     others: dict[str, int] = {}
     for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", commit or not line and _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
         said, _, name = row.partition(b"\t")
         path = os.fsdecode(name)
-        # A link or a repository inside this one is no file of it.
         if not said.startswith(b"100") or reach.is_beside(path) or line and COPIED.search(path):  # fmt: skip
             continue
         code = reach.is_code(path)
@@ -534,11 +534,11 @@ def _never_ends(what: int, said: str | None, *_: str | None) -> int:
 def _own_layer(at: Path) -> sqlite3.Connection:
     """The map for somebody who has changed files. What is otherwise with them goes into a transaction that is never ended: SQLite
     holds the pages that it touches in memory and writes none of them, and all others read the same file meanwhile. A copy of the
-    whole map took as much memory as the map is large, for each of them (docs/where.md)."""
+    whole map took as much memory as the map is large, for each of them (docs/where.md). Whoever may not write there gets a copy
+    all the same: SQLite takes no changes then, not even such."""
     try:
         os.close(os.open(at, os.O_RDWR))
     except OSError:
-        # Whoever may not write there gets a copy: SQLite takes no changes then, not even such.
         copy = sqlite3.connect(":memory:", isolation_level=None)
         with closing(_reader(at)) as db:
             db.backup(copy)
@@ -557,11 +557,11 @@ def _own_layer(at: Path) -> sqlite3.Connection:
 
 
 def _one(repo: Path, git: Path, own: str, of: Program, wait_s: float) -> Map:
+    """The map can be the oldest one and go in this very moment, so it is looked for once more."""
     at, commit, changed = _map(repo, git, own, wait_s)
     try:
         db = _own_layer(at) if changed else _reader(at)
     except (sqlite3.OperationalError, FileNotFoundError):  # fmt: skip
-        # It was the oldest one, and has gone in this very moment.
         at, commit, changed = _map(repo, git, own, wait_s)
         db = _own_layer(at) if changed else _reader(at)
     try:
@@ -752,10 +752,10 @@ def _entry(n: int, one: Place) -> str:
 def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "", root: Path | None = None) -> str:  # fmt: skip
     """The answer for whoever begins the work, in at most `MOST` letters. What belongs to one file stands together, and the
     numbers say which place is the likeliest. `above` is said first, with the commits in it. With `root`, the folder that was asked about,
-    it says on which ways through the program they lie."""
+    it says on which ways through the program they lie. If most of the program wasn't read, the right place is hardly among
+    them, and their code would only be in the way."""
     careful = _mostly_unread(maps)
     if careful:
-        # Then the right place is hardly among them, and their code would only be in the way.
         found = [one._replace(code="") for one in found]
     first = f"{careful}The places that fit best, 1 is the likeliest. `harness where --show FILE:NAME` shows one whole, with everything that uses it."
     if above:

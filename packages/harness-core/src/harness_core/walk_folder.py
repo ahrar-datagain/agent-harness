@@ -37,33 +37,32 @@ MAX_FILE, MAX_WALK, MAX_FILES = 100 * MIB, 1024 * MIB, 2000
 # Colophon checks so many addresses of other sites in one publish, and each recording is one.
 MAX_RECORDINGS: Final = 100
 _TOO_BIG: Final = "has more than 100 MB. Cut it into parts or encode it smaller."
-# A browser asks for any other sign in a code of its own, such as %20 for a space. Colophon looks for a file by
-# what the browser sent, so such a file would arrive and never show.
 _NAME: Final = re.compile(r"[A-Za-z0-9._-]+")
+"""A browser sends any other sign as a code such as %20, and Colophon finds no file by that."""
 # Colophon's program leaves some of these out without a word, and its server never shows others.
 _NOT_THESE: Final = ("node_modules", "__pycache__", "_v", "_media")
 _NEVER: Final = "script form base iframe frame object embed applet".split()
 _ADDRESSES: Final = "src href poster background xlink:href".split()
-# What a style sheet is read by: a string, a bare url(...), the start and end of a function, and @import.
-# Nothing in it looks further than the next sign of its kind, so a large file takes no longer than its size.
 _CSS: Final = re.compile(
     r"""(["'])(?P<text>(?:\\.|(?!\1)[^\\\n])*)\1|\burl\(\s*(?P<bare>[^()"'\s]+)\s*\)"""
     r"""|(?<![\w-])(?P<call>[\w-]*)\(|(?P<end>\))|(?P<word>@import\b|;)""",
     re.S | re.I,
 )
+"""Nothing in it looks further than the next sign of its kind, so a large file takes only its size."""
 _LOADS: Final = "url src image image-set -webkit-image-set cross-fade".split()
 _MAIL: Final = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(\.[\w-]+)+")
 ONE_LINE: Final = ", read as one line"
 # What captions hold beside their words: times, numbers and tags.
 _CUES: Final = re.compile(r"^.*-->.*$|^\d+$|<[^<>]*>", re.M)
 _JPEG_MARK: Final = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]")
-# What a picture is made of: its pixels, their colours, its size and time. Any other block can hold words, a
-# place or a second picture. `mogrify -strip` leaves these alone and takes out the rest.
 _PNG: Final = (
     "IHDR PLTE IDAT IEND tRNS gAMA cHRM sRGB iCCP cICP sBIT bKGD pHYs tIME".split()
 )
+"""The pixels, their colours, size and time. Any other block can hold words, a place or a picture."""
 _WEBP: Final = ("VP8 ", "VP8L", "VP8X", "ALPH", "ICCP")
-_JPEG: Final = (*range(0xFFC0, 0xFFD0), 0xFFDA, 0xFFDB, 0xFFDD)
+_JPEG_PIXELS: Final = 0xFFDA
+"""They go up to the next mark."""
+_JPEG: Final = (*range(0xFFC0, 0xFFD0), _JPEG_PIXELS, 0xFFDB, 0xFFDD)
 _JPEG_COLOURS: Final = re.compile(
     rb"\xff(\xe0JFIF\0.{9}|\xe2ICC_PROFILE\0.*|\xeeAdobe.{7})", re.S
 )
@@ -175,6 +174,7 @@ class _Page(HTMLParser):
                 self.address(found["text"].strip(), False)
 
     def address(self, text: str, is_link: bool) -> None:
+        """Only the host is named, because a whole address can hold a sign-in."""
         try:
             parts = urlsplit(text)
             host = parts.hostname or ""
@@ -199,7 +199,6 @@ class _Page(HTMLParser):
                 "a file of the walk and name that."
             )
             return
-        # The host is enough to find it. A whole address can hold a sign-in.
         where = host or f"{parts.scheme}:"
         self.wrong.append(
             f"{'links to' if is_link else 'loads something from'} {where}. A walk holds all it shows."
@@ -216,7 +215,7 @@ def _beside(data: bytes) -> str:
             if mark not in _JPEG and not _JPEG_COLOURS.fullmatch(block):
                 return f"{mark:X}"
             at += 2 + size
-            if mark == 0xFFDA:  # Pixels, up to the next mark.
+            if mark == _JPEG_PIXELS:
                 if (following := _JPEG_MARK.search(data, at)) is None:
                     raise ValueError("cut off")
                 at = following.start()
@@ -255,9 +254,9 @@ def _other_name(path: Path, taken: set[str]) -> str:
     """A name like this one that may go out and is not ``taken``: by a file here, or by an earlier proposal.
 
     Those are in small letters, since `Photo.png` and `photo.png` are the same file on a Mac.
+    An accent goes, and its letter stays.
     """
     end = "" if path.is_dir() else path.suffix
-    # An accent stands behind its letter here, and goes.
     signs = unicodedata.normalize("NFKD", path.name.removesuffix(end))
     words = "".join(sign for sign in signs if not unicodedata.combining(sign))
     stem = re.sub(r"[^A-Za-z0-9._]+", "-", words).strip("-.") or "file"
@@ -291,10 +290,10 @@ def _unfit(path: Path, name: str, taken: set[str]) -> str:
 def _copy(
     source: Path, target: Path, look: Callable[[], None]
 ) -> tuple[tuple[int, str], str]:
-    """Copy one file. Returns its size and SHA-256, and what is wrong with what is inside."""
+    """Copy one file. Returns its size and SHA-256, and what is wrong with what is inside. A file can still grow or turn into
+    something else after it was looked at, so it is looked at again on the way."""
     kind, digest, size, fits = media.suffix(target.name), hashlib.sha256(), 0, True
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # A file can still grow or turn into something else after it was looked at.
     with open(source, "rb", opener=regular_reader) as read, target.open("xb") as write:
         while size <= MAX_FILE and (piece := read.read(MIB)):
             look()
@@ -320,6 +319,7 @@ def take(
     """Copy a folder that may go out, or stop with everything that is wrong with it.
 
     ``look`` ends it between two pieces of a file, by an exception of its own.
+    A page is shown if links lead to it from the start, as a reader goes. Pages that only name each other are leftovers.
     """
     names: list[str] = []
     wrong: list[str] = []
@@ -366,7 +366,6 @@ def take(
     }
     for name, page in pages.items():
         wrong += [f"{name}: {why}" for why in dict.fromkeys(page.wrong)]
-    # Along the links from the start, as a reader goes. Pages that only name each other are leftovers.
     shown, ahead = {"index.html"}, ["index.html"]
     while ahead:
         if page := pages.get(ahead.pop()):
@@ -383,7 +382,10 @@ def take(
 
 
 def _read(walk: Walk, name: str, everyone: bool) -> _Page:
-    """Read one text file: which files of the walk it shows, and what is wrong with it."""
+    """Read one text file: which files of the walk it shows, and what is wrong with it. Two words may stand in one with a tag
+    between them, or in two cells beside each other, so the words are looked at in both ways. A browser asks for `a//b.png` as
+    it stands, and no file is called that. Colophon answers `steps` with the page of that folder, but only after `steps/` does a
+    browser look into the folder for what that page shows. `.` and `..` get their slash from the browser."""
     data = (walk.copy / name).read_bytes()
     page, text = _Page(), data.decode("utf-8", "replace")
     seen = [text]
@@ -395,7 +397,6 @@ def _read(walk: Walk, name: str, everyone: bool) -> _Page:
         page.feed(text)
         page.close()
         walk.words[name] = html.unescape(text)
-        # Two words may stand in one with a tag between them, or in two cells beside each other.
         seen = [walk.words[name], "".join(page.said), " ".join(page.said)]
         if re.search(rb"data-colophon|/colophon\.js", data, re.I):
             page.wrong.append("was saved from Colophon. Take Colophon's tags out.")
@@ -409,12 +410,9 @@ def _read(walk: Walk, name: str, everyone: bool) -> _Page:
     walk.words[name + ONE_LINE] = "\n".join(" ".join(one.split()) for one in seen)
     for named in page.names:
         file = posixpath.normpath(posixpath.join(posixpath.dirname(name), named))
-        # A browser asks for `a//b.png` as it stands, and no file is called that.
         there = set[str]() if "//" in named else walk.files.keys()
         start = posixpath.normpath(f"{file}/index.html")
         page.shown |= {file, start} & there
-        # Colophon answers `steps` with the page of that folder, but only after `steps/` does a browser look into
-        # the folder for what that page shows. `.` and `..` get their slash from the browser.
         is_folder = named.rpartition("/")[2] in ("", ".", "..")
         if (start if is_folder else file) in there:
             continue

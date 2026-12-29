@@ -264,12 +264,6 @@ _LEFT: Final = f"""
      ORDER BY r.requested_at, r.ordinal
 """
 """What waits for a provider that its thread has left, and with what the thread works now."""
-# The providers whose own filter has stopped one of these threads.
-_FILTERED: Final = f"""
-    SELECT DISTINCT {_json("f", "providerInstanceId")}
-      FROM json_each(?) k CROSS JOIN {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx CROSS JOIN {_RUNS} f ON f.run_id = e.run_id
-     WHERE e.thread_id = k.value AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})
-"""
 _EMPTY: Final = f"""
     SELECT {_json("r", "providerInstanceId")} by, max(r.completed_at)
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_usage_limit_idx CROSS JOIN {_RUNS} r ON r.run_id = i.run_id
@@ -743,12 +737,6 @@ def room() -> Room:
     catalog = limits_read.fresh(paths.resolve(), Catalog(), empty, ROOM)
     lines = roster_advice.Advice(catalog).policy.orders["writer"]["lines"]
     return Room(catalog, lines, empty)
-
-
-def filtered(names: Collection[str]) -> set[str]:
-    """The providers whose own filter has stopped one of these threads of this machine."""
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        return {str(by) for (by,) in db.execute(_FILTERED, (json.dumps([*names]),))}
 
 
 def step(

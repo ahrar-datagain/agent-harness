@@ -68,7 +68,8 @@ _DIRECTORY: Final = getattr(os, "O_DIRECTORY", 0)
 _NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
 _TEMP_RE: Final = re.compile(r"\..+\.(?:[0-9a-f]{16}|locked)\.tmp")
 _LOCK_MAX_DELAY_S: Final = 0.005
-_TICK_NS: Final = 10_000_000  # the longest one of a file time that Linux is built with
+_TICK_NS: Final = 10_000_000
+"""The longest tick of a file time that Linux is built with."""
 
 
 def _unsafe(path: str | os.PathLike[str], reason: str) -> HarnessError:
@@ -80,7 +81,8 @@ def _open_dir_nofollow(path: str) -> int:
 
 
 def _hold_dir(path: str, *, create: bool) -> None:
-    """Make ``path`` a real 0700 directory owned by us: create it, narrow it, or refuse it."""
+    """Make ``path`` a real 0700 directory owned by us: create it, narrow it, or refuse it. Where the owner has fewer rights
+    than that, somebody made it so on purpose. It is never opened up again."""
     for _ in range(2):
         try:
             fd = _open_dir_nofollow(path)
@@ -109,7 +111,6 @@ def _hold_dir(path: str, *, create: bool) -> None:
             mode = stat.S_IMODE(info.st_mode)
             if mode != DIR_MODE:
                 if mode & DIR_MODE != DIR_MODE:
-                    # Narrower than 0700 for its owner: someone made it so on purpose. Never reopen it.
                     raise HarnessError(
                         "file_permission_denied",
                         paths=[path],
@@ -125,7 +126,7 @@ def _hold_dir(path: str, *, create: bool) -> None:
 
 
 def _create_parent(path: str) -> None:
-    """Create a missing directory above the held base with mode 0700; never change an existing one."""
+    """Create a missing directory above the held base with mode 0700, whatever the umask; never change an existing one."""
     if os.path.isdir(path):
         return
     parent = os.path.dirname(path)
@@ -140,7 +141,7 @@ def _create_parent(path: str) -> None:
     try:
         fd = _open_dir_nofollow(path)
         try:
-            os.fchmod(fd, DIR_MODE)  # exactly 0700, whatever the umask
+            os.fchmod(fd, DIR_MODE)
         finally:
             os.close(fd)
     except OSError as exc:
@@ -267,7 +268,8 @@ def atomic_write(
     trigger files). ``replace=False`` creates ``path`` only if it does not exist, by an exclusive link, and returns
     ``False`` if it did. On failure, clean up only the temp this call still owns. A failed directory sync
     after publication leaves the new file visible with uncertain durability. Failures are value-free:
-    ``file_no_space``, ``file_permission_denied``, ``file_not_found``, ``file_unsafe`` or ``file_io_error``."""
+    ``file_no_space``, ``file_permission_denied``, ``file_not_found``, ``file_unsafe`` or ``file_io_error``. If that temp is
+    gone, the rename was completed before a later step failed."""
     if mode & ~0o777:
         raise HarnessError("file_mode_invalid")
     target = os.path.abspath(path)
@@ -324,7 +326,6 @@ def atomic_write(
             try:
                 folder.remove_file(temp, identity)
             except FileNotFoundError:
-                # The rename completed before a later step failed.
                 identity = None
             except OSError as cleanup:
                 raise os_error("file", cleanup, paths=[target]) from None
@@ -401,8 +402,8 @@ _UNSUPPORTED_LINUX_FS: Final = {
     0x01021997: "9p",
     0x00C36400: "ceph",
     0x0BD00BD0: "lustre",
-    0x5346414F: "afs",  # AFS_SUPER_MAGIC
-    0x6B414653: "afs",  # AFS_FS_MAGIC
+    0x5346414F: "afs",
+    0x6B414653: "afs",
 }
 
 _FSTATFS_SYMBOL: Final = (
@@ -413,7 +414,7 @@ _FSTATFS_SYMBOL: Final = (
 
 
 def _lock_libc() -> ctypes.CDLL:
-    # CDLL caches attributes. Configure the shared function before any threads use it.
+    """`CDLL` keeps its functions, so this one is set up before any threads use it."""
     library = ctypes.CDLL(None, use_errno=True)
     probe = getattr(library, _FSTATFS_SYMBOL, None)
     if probe is not None:
@@ -425,13 +426,10 @@ def _lock_libc() -> ctypes.CDLL:
 _LIBC = _lock_libc()
 
 
-# fstatvfs omits the filesystem type. Query the actual open descriptor so path
-# changes and bind mounts cannot make the probe describe a different filesystem.
 def _lock_filesystem(fd: int) -> str:
-    """Identify mounts where the local open-description flock contract cannot be assumed."""
-    # Linux statfs starts with a native word (f_type). Darwin's 64-bit statfs
-    # has a 16-byte f_fstypename at byte 72, followed by two MAXPATHLEN paths
-    # and 32 bytes of flags/reserved space (sys/mount.h).
+    """Identify mounts where the local open-description flock contract cannot be assumed. It asks by the open handle, so a
+    changed path or another mount can't make it speak of a different one. On Linux the answer begins with a native word
+    (`f_type`). On a Mac the 16 bytes at 72 are the name of the kind, before two paths and 32 more bytes (`sys/mount.h`)."""
     darwin = sys.platform == "darwin"
     if not darwin and sys.platform != "linux":
         raise OSError(errno.ENOTSUP, "filesystem probe unavailable")
@@ -489,10 +487,11 @@ def _flock(
     *,
     mode: int = fcntl.LOCK_EX,
 ) -> None:
-    """Block in the kernel for an unlimited wait. Only timed waits poll against the common deadline."""
+    """Block in the kernel for an unlimited wait. Only timed waits poll against the common deadline. Python itself goes on with
+    a wait that was interrupted."""
     if deadline is None:
         try:
-            fcntl.flock(fd, mode)  # an interrupted wait is retried by Python itself
+            fcntl.flock(fd, mode)
         except OSError as exc:
             raise _lock_failed(lock_path, exc) from None
         return
@@ -517,10 +516,8 @@ def _flock(
             raise _lock_failed(lock_path, exc) from None
 
 
-# The locks held in this process, by (device, inode) of the lock file and the holding thread. Only a nested
-# acquisition by the holding thread could wait on itself, so only that is refused; another thread has its own
-# descriptor, conflicts like another process, and waits its turn.
 _held: set[tuple[int, int, int]] = set()
+"""Device and inode of the lock file, and the thread that holds it. Only it could wait on itself."""
 _held_guard = threading.Lock()
 
 
@@ -565,6 +562,7 @@ def exclusive_lock(
 def _lock(
     lock_path: str | os.PathLike[str], timeout_s: float | None, mode: int
 ) -> Generator[None]:
+    """The turn is given on, whether the lock was taken or not."""
     fd, info = _open_lock_file(lock_path)
     try:
         key = (info.st_dev, info.st_ino, threading.get_ident())
@@ -578,7 +576,7 @@ def _lock(
             _flock(turn, lock_path, start, deadline)
             _flock(fd, lock_path, start, deadline, mode=mode)
         finally:
-            os.close(turn)  # releases the turnstile, whether the lock was taken or not
+            os.close(turn)
         with _held_guard:
             _held.add(key)
         try:
@@ -611,7 +609,7 @@ def lock_is_held(lock_path: str | os.PathLike[str], *, or_shared: bool = False) 
     except OSError as exc:
         raise os_error("state_lock", exc, paths=[lock_path]) from None
     finally:
-        os.close(fd)  # releases it too
+        os.close(fd)
     return False
 
 
@@ -768,9 +766,9 @@ def open_sqlite(
     SQLite could read the file as unchangeable instead, and then a writer that comes meanwhile gives an answer
     that is half old and half new, and nobody notices.
 
-    Only for our own stores: whoever writes one of them keeps its log beside it until everything is in the main file."""
+    Only for our own stores: whoever writes one of them keeps its log beside it until everything is in the main file. SQLite is
+    imported here, because most hooks need no store, and they start more often than anything else."""
 
-    # Most hooks need no store, and they start more often than anything else.
     import sqlite3
 
     def connect(name: str) -> sqlite3.Connection:
@@ -856,7 +854,8 @@ def share_sqlite(db: sqlite3.Connection) -> str:
 
     The first writer of a new store has to be alone for this one step. SQLite refuses it at once if it is not: the step
     already reads when it wants to write, and there SQLite's own waiting never applies. So several sessions that open
-    a new store in the same moment wait here, together no longer than this connection waits for anything else."""
+    a new store in the same moment wait here, together no longer than this connection waits for anything else. The next try can
+    also wait inside SQLite for whoever writes just then, so it only gets the time that is left."""
     import sqlite3
 
     begun, pause, allowed = time.monotonic(), 0.001, None
@@ -905,7 +904,7 @@ def _settled_store(path: Path) -> bytes | None:
                 return None
             whole = path.read_bytes()
             if look() == before and len(whole) == before[1]:
-                # Bytes 18 and 19 say that there is a log. In memory there can be none, and it is empty.
+                # Both say 2 if there is a log, and in memory there can be none: https://www.sqlite.org/fileformat2.html#file_format_version_numbers
                 return (
                     whole[:18] + b"\1\1" + whole[20:]
                     if whole[18:20] == b"\2\2"

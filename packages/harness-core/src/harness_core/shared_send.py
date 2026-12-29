@@ -81,10 +81,11 @@ def visit(
 def _visit(
     config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]
 ) -> Row:
+    """One name that Git can't read holds up no other one, and it is said, so that nobody takes it for deleted. Where there is
+    no commit yet Git can't name one, and that is no failure. Only what was listed can be taken, whatever the place asks for."""
     main = repos[store]
     if not machines.may_have(config, place.name, main):
         raise shared.Chosen(f"{place.name} may not have it by the settings here")
-    # One name that Git can't read holds up no other one. It is said, so that nobody takes it for deleted.
     found, damaged, doubt = shared.listed(main, *shared.GOES, decides=True)
     goes = {ref: oid for ref, oid in found.items() if shared.goes(ref)}
     clones = {digest(str(one)): folder for one, folder in repos.items()}
@@ -93,7 +94,6 @@ def _visit(
     except HarnessError:
         if found or damaged or doubt:
             raise
-        # Git can't name a commit where there is none.
         raise shared.Meant(f"{main.name} has no commit yet") from None
     asked: Row = {
         "repo": about,
@@ -116,7 +116,6 @@ def _visit(
                 late.cancel()
                 late = threading.Timer(SEND_S, finish_group, (line,))
                 late.start()
-                # What was listed is all that is there to take, whatever the place asks for.
                 with shared_git.offer(
                     config, store, {*goes.values()}, source, sink
                 ) as offered:
@@ -189,7 +188,8 @@ def go(
     config: paths.HarnessPaths, place: Place, repos: dict[Path, Path], *, all_: bool
 ) -> Row:
     """Send what is new, and write down how it went. Returns that by repository. With `all_` everything goes now, also what
-    is to wait."""
+    is to wait. Of two folders with the same repository the first one counts for good. So they go one after another, and the one
+    with the shorter path is first."""
     now, kept = time.time(), shared.kept(config, "sent.json")
     marks, may = {store: sign(store) for store in repos}, _may(config)
     due = [
@@ -201,17 +201,17 @@ def go(
         return {}
 
     def one(store: Path) -> Row:
+        """`since` is when it stopped arriving, for `late`. Where the place is away nothing is known of what is there now, so
+        what was known before is no answer."""
         main = repos[store]
         row: Row = {"at": time.time(), "sign": marks[store], "name": main.name}
         row |= {"folder": str(main), "may": may}
         before = kept.get(str(store), {})
         tries = before.get("tries", 0) + 1
-        # Since when it doesn't arrive. `late` reads it.
         since = {"since": before.get("since", row["at"])}
         try:
             return row | {"said": visit(config, place, store, repos)}
         except Away as away:
-            # Nothing is known of what is there now, so what was known before is no answer.
             return row | since | {"away": str(away), "tries": tries}
         except Later as later:
             return row | since | {"why": str(later), "tries": tries}
@@ -226,8 +226,6 @@ def go(
             why = f"it can't be read here ({type(exc).__name__})"
         return row | since | {"why": why, "tries": tries}
 
-    # Of two folders with the same repository the first one counts for good. So they go one after another, and which one is
-    # first is no accident: the one with the shorter path.
     groups: dict[str, list[Path]] = {}
     for store in sorted(due, key=lambda store: (len(store.parts), str(store))):
         groups.setdefault(_first(repos[store]), []).append(store)
@@ -274,21 +272,20 @@ def trouble(state: Path) -> str:
 
 def reader(stays: bool = False) -> None:
     """Look every few seconds, and send what is new. It ends some time after the last hook, unless it `stays`, for commits
-    of which no hook says anything. Then whoever has started it starts it again."""
+    of which no hook says anything. Then whoever has started it starts it again. Whoever comes second leaves at once, because
+    the first one sees all that is new. Nobody sees this process. So `harness commits` shows what went wrong, and a hook tries
+    again in a minute, but not every hook. If somebody came in the moment in which it ended, the next one begins."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     os.nice(19)
     config = paths.resolve()
     state = config.state
-    # Whoever comes second leaves at once. The first one sees all that is new.
     with suppress(HarnessError), alone(config, "reader", LIFE_S if stays else 0):
         try:
             _reads(config, stays)
             mark(state, "trouble").unlink(missing_ok=True)
         except (HarnessError, OSError, ValueError, sqlite3.Error) as exc:
-            # Nobody sees this process. `harness commits` shows it, and the next hook tries again.
             why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
             mark(state, "trouble").write_text(why)
-            # Not every hook is to try it again. In a minute one does.
             off = mark(state, "off")
             off.touch(0o600)
             then = time.time() - OFF_S + TROUBLE_S
@@ -297,17 +294,17 @@ def reader(stays: bool = False) -> None:
         finally:
             mark(state, "alive").unlink(missing_ok=True)
         if not stays and young(mark(state, "asked"), ALIVE_S):
-            # Somebody has come in the moment in which this one ended, or it was here for long enough.
             wakes(state)
 
 
 def _reads(config: paths.HarnessPaths, stays: bool) -> None:
+    """The alarm rings later than any visit lasts. Whoever hangs is ended, and the next hook begins anew. What everybody should
+    know comes back from the shared place on the same round."""
     state = config.state
     began = time.monotonic()
     repos: dict[Path, Path] = {}
     read = -float(PROJECTS_S)
     while time.monotonic() - began < LIFE_S and not exchanged():
-        # Longer than any visit. Whoever hangs is ended, and the next hook begins anew.
         signal.alarm(int(2 * SEND_S))
         place = shared.goal(config)
         if not place:
@@ -324,7 +321,6 @@ def _reads(config: paths.HarnessPaths, stays: bool) -> None:
             go(config, place, repos, all_=False)
         from harness_core import shared_lines, shared_notes, shared_words
 
-        # The other way round: what everybody should know comes from there.
         if place == shared.place(config):
             shared_lines.due(config, place, repos)
             shared_notes.due(config, place)
