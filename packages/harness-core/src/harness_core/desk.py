@@ -888,7 +888,7 @@ def _until(seconds: float) -> str:
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
     """The threads of this machine that stand still. A reader of ours is left out, because another one takes its place by itself. One that
-    may go on by itself is told only after that. Whoever gave a thread its last work hears of it too."""
+    may go on by itself is told only after that. `who_hears.also` decides whether the last sender needs a copy."""
     from harness_core import readings
 
     for row in said.get("stops", ()):
@@ -955,12 +955,20 @@ def _rests(world: World) -> None:
     for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):  # fmt: skip
         both = now_(sender), now_(to)
         said[both] = max(said[both], when)
+
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
         if not lead or not world.rests(who):
             continue
         wrote, at = orders[lead, who]
+        if who_hears.subject_captain(world, who) and (
+            starter := who_hears.started_by(world, who)
+        ):
+            starter = now_(starter)
+            request = orders[starter, who]
+            if request[0] > said[who, starter]:
+                wrote, at = max((wrote, at), request)
         if wrote > said[who, lead]:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
@@ -2030,10 +2038,20 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             "A recorded assignment is as new as this one or newer. Check the clock and look again.",
         )
     related = above_ | selected.keys()
+    confirmed = False
     for old_, new_, at in db.execute("SELECT old, new, at FROM desk_heirs"):
         if old_.startswith(LED):
             current = _assignment(old_, new_, at)
             writer = threads.follow(world_.moves, current.writer)
+            if (
+                len(selected) == 1
+                and current.writer in selected
+                and current.lead == lead
+                and who_hears.new_subject(world_, writer)
+                and who_hears.leads(world_, writer) == lead
+            ):
+                confirmed = True
+                continue
             changed = current not in seen and (
                 writer in related
                 or writer not in world_.states
@@ -2050,6 +2068,8 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
                 "desk_changed",
                 "A desk has changed since this look. Look at the list again.",
             )
+    if confirmed:
+        return {}
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []
