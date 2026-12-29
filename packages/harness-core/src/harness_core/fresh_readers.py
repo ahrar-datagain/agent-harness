@@ -7,7 +7,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
-from functools import partial
+from functools import cached_property, partial
 from itertools import chain
 from pathlib import Path
 from secrets import token_hex
@@ -40,8 +40,6 @@ from harness_core.readings import FIX, GO, OPEN, VOID, Known, Piece, Reading, Ve
 from harness_core.threads import Address
 
 BEGINS_S: Final = 120
-ALONE_S: Final = 600
-ASKS: Final = "You have named nobody who reads what is ready."
 AGAIN_S: Final = 60
 GONE_S: Final = 600
 SHORT_S: Final = 5
@@ -195,10 +193,10 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Call
     return place
 
 
-def silent(state: Path, lead: Address, here: str, now: float) -> str:
-    if lead[0] == here or lead == desk.NOBODY:
+def silent(world: desk.World, lead: Address, now: float) -> str:
+    if lead[0] == world.here or lead == desk.NOBODY:
         return ""
-    heard = _heard(state).get(lead[0])
+    heard = world.listed.get(lead[0])
     if heard and now - heard < neighbours.SILENT_S:
         return ""
     long = f"for {neighbours.since(now - heard)}" if heard else "yet"
@@ -384,7 +382,6 @@ class _Go:
     its: Known = field(init=False)
     asked: dict[Address, Row] = field(default_factory=dict[Address, Row])
     mute: set[str] = field(default_factory=set[str])
-    leads: set[Address] = field(default_factory=set[Address])
 
     def __post_init__(self) -> None:
         self.state = self.config.state
@@ -593,7 +590,7 @@ class _Go:
         lead = self.its.world.now(hand.lead)
         if self.word(hand.lead, hand.unit):
             return ""
-        if self.its.world.trouble or silent(self.state, lead, self.here, self.now):
+        if self.its.world.trouble or silent(self.its.world, lead, self.now):
             return "no reader begins, because nobody knows right now whether it was stopped"
         return None
 
@@ -605,7 +602,6 @@ class _Go:
         return bool(line.ready and line.tip == tip and self.its.world.mark(line.key).over < line.at)
 
     def over(self, hand: Hand, own: Reading | None) -> None:
-        self.closes(hand)
         gone = [*hand.ends]
         if hand.next:
             self.lets_go(hand)
@@ -654,9 +650,6 @@ class _Go:
     def needs(self, hand: Hand) -> tuple[str, str, float]:
         its, now = self.its, self.now
         lead, one = its.world.now(hand.lead), its.of(hand.tip)
-        plan = its.plan(lead, hand.unit)
-        if plan:
-            self.closes(hand)
         if (why := self.unwanted(hand)) is not None:
             needless = self.word(hand.lead, hand.unit) == readings.NEEDLESS
             return "", why, self.late(hand) if needless else self.soon(hand)
@@ -669,39 +662,21 @@ class _Go:
         own = self.own(hand)
         if own and not (own.why == readings.STOPPED and own.ended < said):
             return self.ended(own, hand)
-        if plan:
-            why, ends_ = readings.still_at(its, (self.here, hand.thread), lead, hand.unit, _piece(hand), said)
-            return ("", why, now + 30 if ends_ else self.soon(hand)) if why else (UNNAMED if UNNAMED in hand.causes else FIRST, "", 0)
-        if now < (by := hand.at + ALONE_S):
-            return "", "", by
-        if by_hand := self.by_hand(hand):
-            return "", by_hand, now + AGAIN_S
-        self.asks_lead(hand, lead)
-        return "", "nobody is named to read it, and whether it needs a reader only its lead can say", self.late(hand)
+        if not its.plan(lead, hand.unit):
+            if UNNAMED in hand.causes or not (grace := hand.about["piece"].get("by_hand_s")):
+                return "", hand.why, self.late(hand)
+            if now < (by := hand.at + grace):
+                return "", "", by
+            if by_hand := self.by_hand(hand):
+                return "", by_hand, now + AGAIN_S
+        why, ends_ = readings.still_at(its, (self.here, hand.thread), lead, hand.unit, _piece(hand), said)
+        return ("", why, now + 30 if ends_ else self.soon(hand)) if why else (FIRST, "", 0)
 
     def soon(self, hand: Hand) -> float:
         return self.now + (30 if self.now - hand.at < STUCK_S else BEGINS_S)
 
     def late(self, hand: Hand) -> float:
         return self.now + (AGAIN_S if self.now - hand.at < 86_400 else STUCK_S)
-
-    def asks_lead(self, hand: Hand, lead: Address) -> None:
-        if UNNAMED not in hand.causes:
-            _notes(self.state, hand, causes=[*hand.causes, UNNAMED])
-        world = self.its.world
-        before = (x for x in world.asks if x.text.startswith(ASKS) and world.now(x.lead) == lead)
-        if lead == desk.NOBODY or lead in self.leads or next(before, None):
-            return
-        self.leads.add(lead)
-        text = f'{ASKS} If this one needs a reader: `harness desk plan --reader any --unit "{hand.unit}"`, or without --unit for all of yours. If not: `--nobody`. You are asked this only once.'
-        desk.say(self.state, (self.here, hand.thread), lead, hand.unit, self.now, directed=False, asks={desk.WORD: (text[: desk.LETTERS], "nobody reads it")})
-
-    def closes(self, hand: Hand) -> None:
-        mine, world = (self.here, hand.thread), self.its.world
-        for x in world.asks:
-            if x.sender == mine and x.unit == hand.unit and x.text.startswith(ASKS) and world.open(x):
-                with suppress(desk.No):
-                    desk.close(self.state, world, mine, x.id, self.now)
 
     def at_work(self, one: Reading) -> tuple[str, str, float]:
         now, late = self.now, one.began + BEGINS_S
@@ -730,15 +705,20 @@ class _Go:
             return HUNG, "", 0
         return FAILED if one.why.startswith(readings.BROKE) else SILENT, "", 0
 
+    @cached_property
+    def manual(self) -> tuple[dict[str, list[who_read.Word]], list[set[str]]]:
+        world = self.its.world
+        known = {world.now(one.reader): one.unit for one in sorted(self.its.readings, key=lambda r: r.when)}
+        titles = [_names(known.get(who, title)) for who, (title, _) in world.titles.items() if world.states.get(who) in desk.WORKS and goes_on.reads(title)]
+        return _by_tip(self.state, self.now), titles
+
     def by_hand(self, hand: Hand) -> str:
-        words, _ = who_read.known(self.state, self.now)
-        if word := next((w for w in reversed(words) if w.at >= hand.at and _names_it(w, hand.tip)), None):
+        words, titles = self.manual
+        if word := next((w for w in reversed(words.get(hand.tip[:7], [])) if w.at >= hand.at and _names_it(w, hand.tip)), None):
             _notes(self.state, hand, over=self.now, began=word.at, why="")
             return "it was read by somebody whom its lead has asked"
-        world, about = self.its.world, _names(hand.unit)
-        for who, (title, _) in world.titles.items():
-            if about and about <= _names(title) and goes_on.reads(title) and world.states.get(who) in desk.WORKS:
-                return "somebody whom its lead has asked reads it"
+        if (about := _names(hand.unit)) and any(about <= title for title in titles):
+            return "somebody whom its lead has asked reads it"
         return ""
 
     def takes(self, hand: Hand, code: str) -> Hand:
@@ -748,7 +728,7 @@ class _Go:
             *hand.causes,
             *([code] if code in CAUSES and code not in hand.causes else []),
         ]
-        anew = code not in (FIRST, UNNAMED) or bool(hand.avoid)
+        anew = code != FIRST or bool(hand.avoid)
         piece = _piece(hand)
         old = self.its.of(hand.tip)
         step = readings.chosen(
@@ -993,20 +973,25 @@ class Wait(NamedTuple):
     why: str
 
 
-def all_waits(state: Path, since: float) -> list[Wait]:
-    found: dict[str, Wait] = {}
-    words, _ = who_read.known(state, time.time())
+def _by_tip(state: Path, now: float) -> dict[str, list[who_read.Word]]:
+    words, _ = who_read.known(state, now)
     by_tip: defaultdict[str, list[who_read.Word]] = defaultdict(list)
     for word in words:
         for id_ in word.ids:
             by_tip[id_.rpartition("..")[2][:7]].append(word)
+    return by_tip
+
+
+def all_waits(state: Path, since: float) -> list[Wait]:
+    found: dict[str, Wait] = {}
+    by_tip = _by_tip(state, time.time())
     marks = desk.world(state, threads.machine()).marks
     with migration_view.opened(desk.store(state)) as db:
         ask = "SELECT thread, unit, tip, at, lead(at, 1, 0) OVER (PARTITION BY thread, unit ORDER BY at) FROM desk_handed WHERE at > ? AND tip <> ''"
         known_ = db and db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'desk_handed'").fetchone()
         rows = db.execute(ask, (since,)).fetchall() if db and known_ else []
     for thread, unit, tip, at, newer in rows:
-        read = next((w.at for w in by_tip[tip[:7]] if w.at >= at and _names_it(w, tip)), 0.0)
+        read = next((w.at for w in by_tip.get(tip[:7], ()) if w.at >= at and _names_it(w, tip)), 0.0)
         mark = marks.get(desk.key(thread, unit))
         over = newer or (mark.first if mark and mark.over >= at else 0.0)
         found[tip[:SHORT]] = Wait(unit, tip, at, read, over, [], "")

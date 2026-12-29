@@ -48,10 +48,11 @@ type Said = tuple[Row, list[str]]
 
 NAMES: Final = 30
 ANYBODY: Final = ("stop", "go-on", "who-read")
+_DEFAULT: Final = "By default, each new hand-in with a commit gets an available reader under [review]. You have three minutes to assign one by hand first."
 
 
 def add(sub: Any) -> Mapping[str, Any]:
-    plan = sub.add_parser("plan", allow_abbrev=False, help="as a lead: who reads what is ready")
+    plan = sub.add_parser("plan", allow_abbrev=False, help="as a lead: who reads what is ready", description=_DEFAULT)
     how = plan.add_mutually_exclusive_group()
     how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever can begin now. Or as JSON, the target that T3's delegate_task takes")
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")
@@ -148,7 +149,7 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
             how = f"read with {one.joined}" if one.joined else _who(one.target) or "nobody has to read it"
             out.append(f"{one.unit or 'All others'}: {how}")
     rows = [one._asdict() for one in plans]
-    return {"ok": True, "plans": rows}, out or ["You have named no reader, so nothing that is ready is read by itself: harness desk plan --reader any"]
+    return {"ok": True, "plans": rows}, out or [_DEFAULT]
 
 
 def _waiting(its: readings.Known, lead: Address, units: Collection[str]) -> list[str]:
@@ -451,18 +452,11 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
         return reply({"id": step.reading.id, "state": step.reading.state}, [step.why])
     if barred:
         return reply({"why": step.why}, [step.why])
-    if silent := fresh_readers.silent(state, lead, mine[0], now):
+    if silent := fresh_readers.silent(its.world, lead, now):
         return reply({"why": "silent"}, [silent])
-    if step.unnamed:
-        return reply(
-            {"why": "unnamed"},
-            [
-                f"{step.why} If nobody whom they ask by hand is at it in ten minutes, they are asked whether it needs a reader. If it does, one begins by itself, and its verdict comes to you."
-            ],
-        )
     desk.spread(state, now)
     why, _ = readings.still_at(its, mine, lead, unit, piece, now)
-    when = f"{why[0].upper()}{why[1:]}" if why else "The harness will ask a reader within a minute"
+    when = f"{why[0].upper()}{why[1:]}" if why else step.why or "The harness will ask a reader within a minute"
     out = [f"{when}. Its verdict comes to you, and there is nothing to send. Go on with what is next, or end your turn."]
     if edits := sum(state_ != "??" for _, state_ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")

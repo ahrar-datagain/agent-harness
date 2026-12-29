@@ -472,6 +472,7 @@ class Piece(NamedTuple):
     seen: str = ""
     different: str = ""
     unread: Mapping[str, Sequence[str] | None] = {}
+    by_hand_s: int = 180
 
 
 class Step(NamedTuple):
@@ -487,19 +488,6 @@ class Step(NamedTuple):
     round: int = 1
     attempt: int = 1
     unnamed: bool = False
-
-
-def unnamed(its: Known, lead: Address) -> str:
-    if lead == desk.NOBODY:
-        return "Nobody leads this project right now, so nobody has named a reader."
-    if lead[0] == its.world.here:
-        return "Your lead has not named a reader."
-    name, at = its.world.told.get(lead[0], ("", 0.0))
-    machine = threads.one_line(name, 60) or "the machine of your lead"
-    if "plans" not in its.world.readings.get(lead[0], (0, {}))[1]:
-        since = f" What is known of it is from {clock(at)}." if at else ""
-        return f"{machine} has said nothing here about who reads, so it isn't known whether your lead has named somebody.{since}"
-    return f"When {machine} last said something new, at {clock(at)}, your lead had named no reader."
 
 
 WRONG: Final = "not what the owner asked for"
@@ -538,7 +526,7 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece)
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
     if why := _decided(its, now(lead), unit, before):
         return Step(why)
-    return Step("" if plan else unnamed(its, now(lead)), unnamed=not plan)
+    return Step("" if plan else f"The harness will ask a reader in {since(piece.by_hand_s)} unless your lead assigns one by hand", unnamed=not plan)
 
 
 def _decided(its: Known, lead: Address, unit: str, before: Sequence[Reading]) -> str:
@@ -1051,7 +1039,7 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         plan = its.plan(lead, line.unit)
         if plan and not plan.target:
             return "nobody has to read it"
-        return "no reader has begun yet" if plan else ""
+        return "no reader has begun yet"
     if one.state == OPEN and one.began:
         instead = f", {one.why}" if one.why else ""
         return f"being read by {_short(one.model)} for {since(now - one.when)}, round {one.round} of {ROUNDS}{instead}"
@@ -1075,7 +1063,8 @@ def broken() -> tuple[type[Exception], ...]:
 def _comes(its: Known, line: desk.Line) -> bool:
     lead = its.world.now(line.lead)
     plan = its.plan(lead, line.unit)
-    return bool(plan and plan.target and not its.stopped(lead, line.unit))
+    pending = bool(plan.target) if plan else (threads.follow(its.world.moves, line.sender), line.tip) in its.repositories
+    return pending and not its.stopped(lead, line.unit)
 
 
 def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float, *, waking: bool = False) -> dict[str, str]:
@@ -1095,15 +1084,6 @@ def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float,
     except broken() as exc:
         said = f"whether it was read can't be seen right now ({type(exc).__name__})"
         return {line.key: said for line in ready}
-
-
-def unplanned(state: Path, world: World, mine: Address, lines: Collection[desk.Line], now: float) -> str:
-    if any(line.ready and line.tip for line in lines):
-        with suppress(*broken()):
-            its = known(state, world, now)
-            if not any(world.now(plan.lead) == mine for plan in its.plans):
-                return "You have named no reader, so nobody reads what is ready by itself: `harness desk plan --reader any`, or `--nobody` if none of it needs one."
-    return ""
 
 
 def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: float = 5) -> None:

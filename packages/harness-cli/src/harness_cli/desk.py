@@ -626,8 +626,6 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         out += board.beside(shows.get(_handed_in(line)))
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
-        if hint := core.unplanned(state, world, mine, lines, now):
-            out.append(hint)
     new = [line for line in lines if not world.read(line, mine)]
     desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
     if (heir := world.now(mine)) != mine:
