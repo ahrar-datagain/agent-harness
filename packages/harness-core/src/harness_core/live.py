@@ -1097,6 +1097,7 @@ class Go:
         stays = [name for name, at in one.places.items() if at != one.new and f" on {name}," not in said]  # fmt: skip
         one.why = f"It isn't on {', '.join(stays)}, which answers." if stays else ""
         self._end(one, LIVE)
+        self._quiet(one)
         its = [x for x in one.notes if not x.startswith(_WENT)]
         self._still_open(one, [*one.steps, *its, *filter(None, (one.why, unsure, self._to_writers(one)))])  # fmt: skip
 
@@ -1238,22 +1239,28 @@ class Go:
         return f"live.{self.folder.name}.{one.id}"
 
     def _quiet(self, one: Run) -> None:
-        """What was said of it is over."""
+        """What was said of it is over. If the desk is busy the next call takes it off, and nothing here may stop whoever watches a version."""
         state = self.config.state
-        who_hears.matter(state, self._part(one), "", "")
-        if one.told:
-            with suppress(*neighbours.broken()), desk.writing(state) as db:
+        with suppress(*neighbours.broken(), TimeoutError):
+            who_hears.matter(state, self._part(one), "", "")
+            if not one.told:
+                return
+            with desk.writing(state) as db:
                 for thread in one.told:
                     desk.reports(db, f"{self._part(one)}.{thread}", None, {})
             one.told = []
             self._keeps(one)
 
     def _says(self, one: Run, text: str) -> None:
-        """One line for the lead, and one for each thread that wrote something of it, while it can still do something."""
+        """One line for the lead, and one for each thread that wrote something of it, while it can still do something. A desk that is busy stops
+        no version on its way out or back."""
         head = f"{one.key}, {self.root.name} {one.new[:9]}: "
         said = threads.one_line(head + text, desk.LETTERS)
         state = self.config.state
-        if not who_hears.matter(state, self._part(one), "LIVE", said, folder=self.root):
+        there = False
+        with suppress(*neighbours.broken(), TimeoutError):
+            there = who_hears.matter(state, self._part(one), "LIVE", said, folder=self.root)  # fmt: skip
+        if not there:
             print(f"Nobody could be told: {said}", file=sys.stderr)
         with suppress(*neighbours.broken(), TimeoutError):
             if not (here := threads.machine()):
@@ -1267,16 +1274,18 @@ class Go:
             desk.spread(state, at)
 
     def _writers(self, one: Run, world: desk.World) -> set[Address]:
-        """Whoever has handed in something of it, on any machine, and whoever made a commit of it here. A join is nobody's work."""
+        """Whoever has handed in something of it, on any machine, and whoever made a commit of it here, wherever they are now. Whoever has taken
+        over their desk wrote none of it. A join is nobody's work."""
         its = between(self.root, one.old, one.new)
         known = readings.known(self.config.state, world, time.time())
         handed = [(x.tip, x.sender) for x in world.lines if x.ready and x.tip]
         handed += [(x.tip, x.writer) for x in known.readings]
         full = who_has.commits_of(self.root, [tip for tip, _ in handed])
-        who = {world.now(by) for commit, (_, by) in zip(full, handed, strict=True) if commit in its}  # fmt: skip
+        who = {by for commit, (_, by) in zip(full, handed, strict=True) if commit in its}  # fmt: skip
         own = [id_ for id_, commit in its.items() if len(commit.parents) < 2]
         made = who_made.threads_of(self.root, own[-50:], 5).values()
-        return who | {(world.here, thread) for thread in made if thread}
+        who |= {(world.here, thread) for thread in made if thread}
+        return {threads.follow(world.moves, by) for by in who}
 
     def _to_writers(self, one: Run) -> str:
         """Its writers read once what nobody had asked for, with the old and the new line. What is left for the lead: nothing, unless none of
