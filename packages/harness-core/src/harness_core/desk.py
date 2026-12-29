@@ -1258,7 +1258,7 @@ def heading(title: str) -> str:
     if role not in ROLES or not rest.strip():
         return head
     parts = rest.split(" · ")
-    if role == "reviewer":
+    if role == "reviewer" and " · round " in rest:
         subject = rest.partition(" · round ")[0].split(" · ")
         if len(subject) > 1 and threads.TICKET.fullmatch(subject[-1]):
             subject.pop()

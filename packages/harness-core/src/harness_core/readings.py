@@ -800,6 +800,10 @@ def review_subject(unit: str, writer: str) -> str:
         unit = desk.heading(writer)
     ticket = threads.TICKET.match(unit)
     name = unit[ticket.end() :].lstrip(" ·:,-") if ticket else unit
+    if not name:
+        return unit
+    if task_names.leads(writer):
+        return " · ".join(filter(None, (name[0].upper() + name[1:], ticket[0] if ticket else "")))
     sentence = task_names.does(writer)
     if sentence and task_names.plain(desk.unit_of(sentence)).casefold() == task_names.plain(desk.unit_of(name)).casefold():
         sentence = ""
