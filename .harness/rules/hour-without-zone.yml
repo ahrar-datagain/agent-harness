@@ -1,4 +1,4 @@
-# Proven on 841c52f80d79, 29 Dec 2026 IST: 13 hits before it, 0 in the code of that day, 0 wrong.
+# Proven on 841c52f80d79, 29 Dec 2026 IST: 14 hits before it, 0 in the code of that day, 0 wrong.
 id: hour-without-zone
 language: python
 message: An hour in this machine's own zone, and the text doesn't say which zone that is.
@@ -14,6 +14,6 @@ rule:
         - regex: '(localtime|fromtimestamp|astimezone\(\))'
   not:
     any:
-      - regex: '%Z|%z|UTC'
+      - regex: '%Z|%z|UTC|timezone\.utc'
       - regex: 'fromtimestamp\([^:]*(, *zone|words\.zone\(\))'
       - has: {stopBy: end, kind: call, regex: '^[\w.]*strftime\('}

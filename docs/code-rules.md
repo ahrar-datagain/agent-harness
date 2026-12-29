@@ -11,15 +11,16 @@ over the changed files. Only what a change touches is red. A project's old code 
 ## A rule
 
 ```yaml
-id: no-fixed-wait
+id: bare-sleep
 language: python
 message: A fixed wait hides what it waits for.
-note: Wait for the thing itself, with a time limit.
-rule: {pattern: time.sleep($N)}
+note: Wait for the thing itself with `waits.until(check, limit)`.
+rule: {pattern: time.sleep($S)}
 ```
 
 - `message` says what is wrong, and `note` says in one sentence what to do instead. People see both, with file and line.
-- Every rule in these folders is red, whatever its `severity` says. A hit counts if one of its lines is new or changed.
+- Every rule in these folders is red, whatever its `severity` says. A hit counts if one of its lines is new or changed,
+  or if a line is gone from its middle.
 - One rule is for one language. For another one write it again below `---`, with the same `id`. TypeScript and TSX are two languages.
 - `files` and `ignores` count from the top of the repository.
 - An `id` that begins with `part.` is no fault. It tells the harness what a file consists of.
@@ -51,8 +52,14 @@ The program takes the version before the repair and the one with it, and refuses
 looked right at 14 of 14 places. At four of them a key forbade the mistake or the result stayed the same, so that rule stayed out. A place is no
 mistake either if something around it already sets the limit.
 
-With `--looked` the rule goes to `.harness/rules/ID.yml`, with a line that says on what it was proven. Commit it with the repair. If it holds for
-every project, say so in your hand-in: it was only proven in one.
+Of two hits on one line the second is called `src/a.py:12#2`.
+
+With `--looked` the rule goes to `.harness/rules/ID.yml`, or into the file there that holds this `id` already, with a line that says on what
+it was proven. Commit it with the repair. If it holds for every project, say so in your hand-in: it was only proven in one.
+
+**Some mistakes have no form.** Of 12 waits of a fixed length outside a loop 5 could have waited for the event, and no pattern can tell which. So
+the harness has one name for each kind, and `bare-sleep` only lets these two pass: `waits.until(check, limit)`, and `waits.apart(seconds)` for
+two readings or a second try. A file that stands alone, without the harness's other modules, may sleep.
 
 Whoever hands in a repair with a line `Mends: ID` is asked once whether a program could have seen the fault. No answer is fine.
 

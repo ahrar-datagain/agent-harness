@@ -91,7 +91,7 @@ def _answer(args: argparse.Namespace) -> Answer:
     me = (world.here, os.environ.get("T3CODE_THREAD_ID") or "shell")
     name = f"{desk.unit_of(world.titles.get(me, ('',))[0]) or 'somebody'}, {older_take.clock(now)}"  # fmt: skip
     if args.verb == "rule":
-        return rule_tries.answer(args, older.open_(state, world))
+        return rule_tries.answer(args, older.open_(state, world), older.past(state, world))  # fmt: skip
     if args.verb == "add":
         said = older_read.Said(me, now, "", args.file.read_text(encoding="utf-8-sig"), str(Path.cwd()), args.file.name)  # fmt: skip
         words, wrong = older_take.take(state, world, [said], now)
