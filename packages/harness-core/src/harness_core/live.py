@@ -361,6 +361,12 @@ def _current(all_: Sequence[Run]) -> Run | None:
     return last if last and last.state == LIVE else None
 
 
+def _status_runs(all_: Sequence[Run]) -> tuple[Run | None, Run | None]:
+    current = _current(all_)
+    going = next((one for one in reversed(all_) if one is current or one.state in OPEN), None)
+    return current, None if going is current else going
+
+
 def _outstanding(one: Run, places: Mapping[str, str]) -> None:
     left, changed = set(one.outstanding), set(one.diverged)
     for name, at in places.items():
@@ -382,13 +388,20 @@ def _sees(one: Run, now: Seen) -> None:
         _outstanding(one, now.places)
 
 
-def _observe(config: paths.HarnessPaths, root: Path, how: Plan, one: Run, now: Seen, *, locked: bool = False) -> None:
+def _observe(
+    config: paths.HarnessPaths, root: Path, how: Plan, one: Run, now: Seen, *, locked: bool = False, going: Run | None = None, covered: Collection[str] = ()
+) -> None:
+    if covered:
+        now = Seen({name: at for name, at in now.places.items() if name not in covered}, now.away)
     if not now.places:
         return
     before = replace(one)
     if how.put == _RELEASE_PUT:
         one.missed = [name for name in one.missed if name not in now.places]
     _sees(one, now)
+    if covered:
+        one.places.update((name, before.places[name]) for name in covered if name in before.places)
+        one.away = now.away | {name: before.away[name] for name in covered if name in before.away}
     if (before.outstanding, before.diverged, before.had, before.missed) == (one.outstanding, one.diverged, one.had, one.missed):
         return
     if locked:
@@ -396,7 +409,7 @@ def _observe(config: paths.HarnessPaths, root: Path, how: Plan, one: Run, now: S
     elif mine(config, how):
         try:
             with files.exclusive_lock(store(config, root).with_name("one.lock"), timeout_s=0):
-                if _current(runs(config, root)) == before:
+                if _status_runs(runs(config, root)) == (before, going):
                     _keep(config, root, one)
         except HarnessError as exc:
             if exc.code not in ("state_lock_busy", "state_lock_reentrant"):
@@ -1618,7 +1631,7 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
     from harness_core import landing
 
     how = plan(root)
-    all_ = runs(config, root)
+    before = _status_runs(runs(config, root))
     log = store(config, root).with_name(f"asked-{token_hex(3)}.log")
     try:
         its = places(root, how, log)
@@ -1627,22 +1640,25 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         its, trouble = Seen({}, {}), exc.said
     finally:
         log.unlink(missing_ok=True)
+    all_ = runs(config, root)
+    current, going = _status_runs(all_)
     old = its.commit
     since = next((one for one in reversed(all_) if one.new == old and one.seen_at), None)
     title = since.title if since else ""
     if not title and _commit(root, old):
         title = calm_git.look(root, "log", "-1", "--no-merges", "--format=%s", old, missing=True).decode(errors="replace").strip()
     found = ready(config, root, how, old, now)
-    current = _current(all_)
     outstanding = dict[str, str]()
     waits = list[str]()
     if current:
-        _observe(config, root, how, current, its)
-        if current.outstanding:
-            outstanding = dict.fromkeys(current.outstanding, current.new)
-            waits.append(f"Still waiting for {current.new[:9]} on {', '.join(current.outstanding)}.")
+        incoming = going.new if going and going.state in (GOES, WATCHED) and going.new != current.new else ""
+        covered = {name for name, at in its.places.items() if at == incoming} if incoming else set[str]()
+        if before == (current, going):
+            _observe(config, root, how, current, its, going=going, covered=covered)
+        outstanding = {name: current.new for name in current.outstanding if name not in covered}
+        if outstanding:
+            waits.append(f"Still waiting for {current.new[:9]} on {', '.join(outstanding)}.")
     found = found._replace(waits=(*waits, *landing.Lands(config, root).kept.get("waits", ()), *found.waits))
-    going = next((one for one in reversed(all_) if one.state in OPEN), None)
     follows = next((one for one in reversed(all_) if one.state in NEXT and one.old == (going.new if going else old)), None)
     way = [one for one in (going, follows) if one]
     back = next((one for one in reversed(all_) if one.state in (BACK, NO_WAY, NOT_OUT)), None)
