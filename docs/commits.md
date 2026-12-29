@@ -11,13 +11,13 @@ Whoever wants it on another machine types [its number](neighbours.md#a-commit-fr
 | On the machine that made it | At the place |
 | --- | --- |
 | `refs/heads/fix/totals` | `refs/shared/big/heads/fix/totals` |
-| `refs/harness/open/shop-1a2b` | `refs/shared/big/open/shop-1a2b`, a snapshot of work that is in no commit yet |
+| `refs/harness/open/acme-1a2b` | `refs/shared/big/open/acme-1a2b`, a snapshot of work that is in no commit yet |
 | What `fix/totals` had before it was rewritten or deleted | `refs/shared/big/before/heads/fix/totals/20261225T010203Z-0123456789ab` |
 
 - `big` is the name of the machine in `[machines]` of the place. The time is when it was over, by the clock of the place.
 - None of these names is in `git branch`, nothing is checked out, and nobody's branch moves. `git show NUMBER` just works.
 - **Only branches and open work go to the place by themselves.** T3 keeps snapshots of its own under `refs/t3`, and those
-  can hold secrets and files of clients. They stay where they are, and so do tags and the stash.
+  can hold secrets and private files. They stay where they are, and so do tags and the stash.
 - A branch that only goes on gets no name for what it had before, because it still has it. Nor does a snapshot of open work
   that is replaced by a newer one. Once nothing is open any more, its last state is kept.
 - A commit that is on the published line at the place gets no new name.
@@ -70,7 +70,7 @@ Then, on the same machine:
 ```
 $ harness commits send
 The commits of this machine go to big.
-  shop: 12 names are there, 3 new (0 min ago)
+  acme: 12 names are there, 3 new (0 min ago)
 ```
 
 It exits with 1 if something has not arrived, and says why. `harness commits` shows the same without sending. At the place
@@ -115,7 +115,7 @@ to the place is checked like any other.
 
 ```toml
 [machines.small]
-not_here = ["~/Documents/shop"]
+not_here = ["~/Documents/acme"]
 ```
 
 Then nothing of it goes there, also not by way of the place: with each visit a machine says who may have the project by its
@@ -142,7 +142,7 @@ commits` at the place counts them for each machine and says how old the first on
 ```
 $ harness commits
 The commits of all machines come here.
-  /home/me/Documents/shop
+  /home/me/Documents/acme
     from big: 41 branches, 2 with open work, 18 states from before, the first 3 days ago
 A state from before is what a branch had until somebody rewrote or deleted it. It stays, so that no commit is lost, and it
 costs nothing. `harness radar who --commit NUMBER` finds it.

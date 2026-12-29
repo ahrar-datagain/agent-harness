@@ -1,6 +1,5 @@
 name: ci
 
-# Manual only. The same checks run on our own machines before a commit goes to `main`: docs/release-check.md.
 on:
   workflow_dispatch:
 
@@ -17,23 +16,22 @@ jobs:
         shell: bash
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
 
       - name: Use the repository Node version
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.13.7"
           require-checksums: "true"
-          # No Actions cache: a restored cache is shared state that a run cannot verify.
           enable-cache: "false"
 
       - name: Install Python (from .python-version)

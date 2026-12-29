@@ -1,11 +1,3 @@
-"""The parts of a program, found from the links between its files, and that they stay the same parts tomorrow.
-
-`group` is the way of Louvain (Blondel and others, 2008): each file goes to the group that it has more to do with than chance says,
-then the groups go together in the same way. It is done once. From then on a file stays where it is, and what is new is put
-somewhere (`go_on`), because a person learns the picture by heart. A program is grouped anew only if its parts have become clearly
-worse than what one would find today, and then `match` finds those of before again by the files that they share. Nothing here
-reads a file, asks Git or a model."""
-
 import math
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping
@@ -13,30 +5,22 @@ from dataclasses import dataclass
 from typing import Final
 
 type Links = dict[tuple[str, str], float]
-"""How much the first file uses the second one."""
 type Around = dict[str, dict[str, float]]
 type Parts = dict[int, set[str]]
 
 FEWEST, MOST = 9, 16
-"""So many parts a person can take in at a look. A small program has fewer."""
 _ROOM: Final = 4
-"""So many more are left for a part that has to be divided."""
 SMALLEST: Final = 0.02
-"""What is a smaller share of the lines goes to the part that it has most to do with."""
 ALONE: Final = 0.1
 THIRD: Final = 1 / 3
 CLEARLY: Final = 0.2
 STILL_RIGHT: Final = 0.8
 WIDE: Final = 0.1
-"""A part with more of the lines says which subjects are in it."""
 LARGE: Final = 0.25
-"""A part with more of the lines swallows the program: for most wishes the picture then says no more than "in the large one"."""
 DIVIDED: Final = 0.3
-"""From this modularity on what hangs together inside a part is no accident (Newman and Girvan, 2004)."""
 
 
 def around(links: Links, files: Iterable[str]) -> Around:
-    """How much two files have to do with each other, whoever uses whom. A file that everybody uses counts little for each."""
     all_ = defaultdict[str, float](float)
     for (one, other), much in links.items():
         all_[one] += much
@@ -49,13 +33,10 @@ def around(links: Links, files: Iterable[str]) -> Around:
 
 
 def groups(near: Around, fine: float) -> list[set[str]]:
-    """Groups in which more hangs together than chance says. `fine`: the higher, the smaller. Always in the same order, so the
-    same program has the same groups on every machine. Each turn makes the sum better, but the last digits could go round in a
-    circle, so the turns are counted."""
     names = list(near)
     group = {n: {name} for n, name in enumerate(names)}
     number = {name: n for n, name in enumerate(names)}
-    links = {number[one]: {number[other]: much for other, much in row.items()} for one, row in near.items()}  # fmt: skip
+    links = {number[one]: {number[other]: much for other, much in row.items()} for one, row in near.items()}
     inside = dict.fromkeys(links, 0.0)
     while True:
         weight = {n: sum(row.values()) + inside[n] for n, row in links.items()}
@@ -102,7 +83,7 @@ def groups(near: Around, fine: float) -> list[set[str]]:
 
 
 def _pull(near: Around, some: Collection[str], to: Collection[str]) -> float:
-    return sum(much for file in some for other, much in near[file].items() if other in to)  # fmt: skip
+    return sum(much for file in some for other, much in near[file].items() if other in to)
 
 
 @dataclass(eq=False)
@@ -112,14 +93,11 @@ class _Group:
     files: set[str]
 
 
-def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor: float = 0) -> list[set[str]]:  # fmt: skip
-    """What is small goes to the group that it hangs on most. What hangs on nothing stays out. How large each group is stands beside it:
-    a large program begins with thousands of them, and to add all of that up again for each took two minutes. A lone script or
-    migration is no part, unless it is a good share of the whole."""
+def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor: float = 0) -> list[set[str]]:
     whole = sum(size.values())
     floor = floor or SMALLEST * whole
-    rows = [_Group(sum(size[file] for file in some), min(some), some) for some in groups]  # fmt: skip
-    rows = [row for row in rows if len(row.files) > 1 or near[row.first] or row.lines >= ALONE * whole]  # fmt: skip
+    rows = [_Group(sum(size[file] for file in some), min(some), some) for some in groups]
+    rows = [row for row in rows if len(row.files) > 1 or near[row.first] or row.lines >= ALONE * whole]
     of = {file: row for row in rows for file in row.files}
     done: list[_Group] = []
     while rows:
@@ -141,8 +119,6 @@ def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor:
 
 
 def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
-    """The parts of a program that nobody has divided yet, the largest first. Where little hangs together, as in a folder of
-    scripts, only the folders say what belongs together."""
 
     def cut(fine: float) -> list[set[str]]:
         return _large(near, size, groups(near, fine))
@@ -161,7 +137,7 @@ def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
     whole, held = sum(size.values()), {file for some in found for file in some}
     left = _folders(near.keys() - held, size)
     if sum(_lines(size, some) for some in left) > LARGE * whole:
-        found += [some for some in left if not found or _lines(size, some) >= SMALLEST * whole][: MOST - len(found)]  # fmt: skip
+        found += [some for some in left if not found or _lines(size, some) >= SMALLEST * whole][: MOST - len(found)]
     parts = divide(near, size, dict(enumerate(found)), len(found))
     return sorted(parts.values(), key=lambda some: (-_lines(size, some), min(some)))
 
@@ -171,12 +147,10 @@ def _lines(size: Mapping[str, int], some: Iterable[str]) -> int:
 
 
 def swallows(size: Mapping[str, int], parts: Iterable[Collection[str]]) -> bool:
-    return max((_lines(size, some) for some in parts), default=0) > LARGE * sum(size.values())  # fmt: skip
+    return max((_lines(size, some) for some in parts), default=0) > LARGE * sum(size.values())
 
 
 def divide(near: Around, size: Mapping[str, int], parts: Parts, next_: int) -> Parts:
-    """Of a part that swallows the program the largest subjects become parts of their own, as long as there are not too many. The subject that the
-    others hang on most stays with the rest, and keeps the number. All other parts stay as they are."""
     parts, whole = dict(parts), sum(size.values())
     for n in sorted(parts, key=lambda n: (-_lines(size, parts[n]), n)):
         room = MOST - len(parts)
@@ -184,18 +158,17 @@ def divide(near: Around, size: Mapping[str, int], parts: Parts, next_: int) -> P
             break
         found = subjects(near, size, {*parts[n]})
         of = {file: at for at, some in enumerate(found) for file in some}
-        hangs = [sum(much for file in some for other, much in near[file].items() if of.get(other, at) != at) for at, some in enumerate(found)]  # fmt: skip
+        hangs = [sum(much for file in some for other, much in near[file].items() if of.get(other, at) != at) for at, some in enumerate(found)]
         core = max(range(len(found)), key=lambda at: (hangs[at], -at), default=0)
-        out = [some for at, some in enumerate(found) if at != core and _lines(size, some) >= SMALLEST * whole]  # fmt: skip
+        out = [some for at, some in enumerate(found) if at != core and _lines(size, some) >= SMALLEST * whole]
         parts |= dict(enumerate(out[:room], next_))
         next_ += len(out[:room])
         parts[n] = parts[n].difference(*out[:room])
     return parts
 
 
-def subjects(near: Around, size: Mapping[str, int], some: Collection[str]) -> list[set[str]]:  # fmt: skip
-    """What a part consists of, by the links that it has in itself, the largest first. Empty if they don't divide it clearly."""
-    inner = {file: {other: much for other, much in near[file].items() if other in some} for file in sorted(some)}  # fmt: skip
+def subjects(near: Around, size: Mapping[str, int], some: Collection[str]) -> list[set[str]]:
+    inner = {file: {other: much for other, much in near[file].items() if other in some} for file in sorted(some)}
     lines = {file: size[file] for file in inner}
     found = _large(inner, lines, groups(inner, 1.0), SMALLEST / 2 * sum(size.values()))
     found.sort(key=lambda one: (-_lines(size, one), min(one)))
@@ -203,7 +176,6 @@ def subjects(near: Around, size: Mapping[str, int], some: Collection[str]) -> li
 
 
 def _folders(near: Iterable[str], size: Mapping[str, int]) -> list[set[str]]:
-    """The files by their folder, the largest ones."""
     found = defaultdict[str, set[str]](set)
     for file in near:
         found[file.rpartition("/")[0]].add(file)
@@ -211,8 +183,6 @@ def _folders(near: Iterable[str], size: Mapping[str, int]) -> list[set[str]]:
 
 
 def _homes(left: Collection[str], of: Mapping[str, int]) -> dict[str, int]:
-    """For files that nothing hangs on: the part that has most of their folder. But where most files of a folder are like that,
-    such as old migrations, they are no part of anything, and a part would only look large by them."""
     there: dict[str, Counter[int]] = defaultdict(Counter[int])
     alone = Counter(file.rpartition("/")[0] for file in left)
     for file, part in of.items():
@@ -227,8 +197,6 @@ def _homes(left: Collection[str], of: Mapping[str, int]) -> dict[str, int]:
 
 
 def settle(near: Around, parts: Parts) -> None:
-    """Each file that is in no part goes to the one that it has most to do with, or else to that of its folder. If neither says
-    anything, it stays out and is counted."""
     of = {file: part for part, some in parts.items() for file in some}
     left = [file for file in near if file not in of]
     while left:
@@ -250,8 +218,6 @@ def settle(near: Around, parts: Parts) -> None:
 
 
 def _belong(near: Around, parts: Parts) -> None:
-    """A file that has clearly more to do with another part goes there, such as one whose work has changed. Clearly: by a good
-    share of all its links more than chance says. So nothing moves to and fro, and a picture that was right stays as it is."""
     of = {file: part for part, some in parts.items() for file in some}
     weight = {file: sum(row.values()) for file, row in near.items()}
     whole = sum(weight.values()) or 1.0
@@ -263,7 +229,7 @@ def _belong(near: Around, parts: Parts) -> None:
                 pull[of[other_]] += much
         was = of[file]
         chance = weight[file] / whole
-        worth: dict[int, float] = {part: pull[part] - chance * (total[part] - weight[file] * (part == was)) for part in {*pull, was}}  # fmt: skip
+        worth: dict[int, float] = {part: pull[part] - chance * (total[part] - weight[file] * (part == was)) for part in {*pull, was}}
         to = min(worth.items(), key=lambda row: (-row[1], row[0]))[0]
         if worth[to] > worth[was] + CLEARLY * weight[file] and len(parts[was]) > 1:
             parts[was].remove(file)
@@ -274,25 +240,21 @@ def _belong(near: Around, parts: Parts) -> None:
 
 
 def quality(near: Around, parts: Iterable[Collection[str]]) -> float:
-    """How much more hangs together inside the parts than chance says (modularity, Newman)."""
     whole = sum(much for row in near.values() for much in row.values()) or 1.0
-    return sum(_pull(near, some, some) / whole - (sum(sum(near[file].values()) for file in some) / whole) ** 2 for some in parts)  # fmt: skip
+    return sum(_pull(near, some, some) / whole - (sum(sum(near[file].values()) for file in some) / whole) ** 2 for some in parts)
 
 
 def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> Parts:
-    """The parts of a later commit. A file that was there stays in its part, unless it clearly belongs to another one. Files that
-    are new and have more to do with each other than with the rest are a new part, if they are not too few. If the parts have
-    become a good deal worse than what one would find today, they are found anew, and `match` keeps what can be kept."""
     floor = SMALLEST * sum(size.values())
 
     def remaining(parts: Parts) -> Parts:
-        return {n: some for n, some in parts.items() if some and _lines(size, some) >= floor / 4}  # fmt: skip
+        return {n: some for n, some in parts.items() if some and _lines(size, some) >= floor / 4}
 
     parts = remaining({n: some & near.keys() for n, some in before.items()})
     old = {file for some in parts.values() for file in some}
-    fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}  # fmt: skip
+    fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}
     for some in groups(fresh, 1.0) if fresh else []:
-        if len(parts) < MOST and sum(size[file] for file in some) >= floor and _pull(near, some, some) > _pull(near, some, old):  # fmt: skip
+        if len(parts) < MOST and sum(size[file] for file in some) >= floor and _pull(near, some, some) > _pull(near, some, old):
             parts[next_] = some
             next_ += 1
     settle(near, parts)
@@ -302,27 +264,24 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
         parts = left
         settle(near, parts)
     now = group(near, size)
-    no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)  # fmt: skip
-    if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):  # fmt: skip
+    no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)
+    if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):
         parts = match(parts, now, next_)
         settle(near, parts)
     return divide(near, size, parts, max([next_, *(n + 1 for n in parts)]))
 
 
 def other(then: Collection[str], now: Collection[str]) -> float:
-    """How much of a part has changed since it was named. Deleted files count as gone."""
     whole = max(len(then), len(now), 1)
     return (whole - len(set(then).intersection(now))) / whole
 
 
 def match(before: Parts, groups: Iterable[Collection[str]], next_: int) -> Parts:
-    """The new groups with the numbers of before. The two that share most belong together first. What shares nothing that
-    is worth it is a new part and gets the next free number."""
     new = [set(some) for some in groups]
-    pairs = sorted((-len(some & was), part, n) for n, some in enumerate(new) for part, was in before.items() if some & was)  # fmt: skip
+    pairs = sorted((-len(some & was), part, n) for n, some in enumerate(new) for part, was in before.items() if some & was)
     found: dict[int, int] = {}
     for shared, part, n in pairs:
-        if n not in found and part not in found.values() and -shared * 2 > min(len(before[part]), len(new[n])):  # fmt: skip
+        if n not in found and part not in found.values() and -shared * 2 > min(len(before[part]), len(new[n])):
             found[n] = part
     for n in range(len(new)):
         if n not in found:

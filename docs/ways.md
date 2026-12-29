@@ -56,7 +56,7 @@ wait = "2m"                                      # so long for room, then they g
   scripts names half of its doors. Take what would be missed first if it broke tomorrow. An import, an export and a setting say more than ten small calls.
 
 What it finds depends on the ways: whatever they don't touch, nobody compares. Faults that need a special case, such as two at the same
-moment or a very large amount, stay with [the reader](readings.md). What it found in the history of two projects stands in
+moment or a very large number, stay with [the reader](readings.md). What it found in the history of two projects stands in
 [the plan](plan-background.md#8-the-main-ways-keep-working-old-beside-new).
 
 **What it costs:** the build, then three times the longest way, five times if something is different. In both projects that was 35 to 45
@@ -69,7 +69,7 @@ Naming a way in `pictures` is the project's promise that it uses **only invented
 anything it opens. Leave it out if there is any doubt. Only names in both versions and the current project get `$PICTURES`, the path
 `$OUT/pictures`. Without it, take no pictures. The runner reserves that folder even with `--keep`.
 
-At each settled step write a browser PNG there, such as `Changing the currency.png`. Use a different, stable name for each step. Hold the
+At each settled step write a browser PNG there, such as `Changing the language.png`. Use a different, stable name for each step. Hold the
 size, time zone and clock still, let fonts and loading finish, and hide the cursor and animations. Skip a failed picture and carry on.
 Write the total seconds spent on capture to `$PICTURES/seconds` to leave them out of the timing comparison.
 
@@ -80,7 +80,7 @@ a note instead of a count. The files lie beside the run record in `ways/pictures
 PROJECT is the record filename without `.json`, RUN is `pictures.id`. Each pair has `ID-before.png`, `ID-now.png` and `ID.json`.
 The latter lists all changed stretches as the first and past-last row before, then the first and past-last row now, counting from zero.
 
-For a version with several changes, put the files the page uses in `Changing the currency.txt` beside its picture, one repository-relative
+For a version with several changes, put the files the page uses in `Changing the language.txt` beside its picture, one repository-relative
 path per line. The change page calls `ways_pictures.pairs(root, run, changes)` once with **all** the changes and their files. If exactly
 one changed a file the page uses, that change gets the pair. Otherwise the record says why nobody gets it. A single change gets all pairs. Pass
 `record=False` for a read-only preview.

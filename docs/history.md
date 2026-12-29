@@ -68,7 +68,7 @@ readers = ["any"]               # who may search. Without this line: claude and 
 
 `readers` says who gets an answer from `find`, sees what `forget` would remove, reads in `status` which sources have
 gaps, and hears at session start when it is not kept up, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
-holds what was said for every client. An installation that writes this file lets every provider read it. This decides what the
+holds what was said in every project. An installation that writes this file lets every provider read it. This decides what the
 command hands out, not who can open the files: every agent runs as the same user.
 
 The first run reads everything and can take an hour. `harness history write` begins it at once. You can stop it at
@@ -170,7 +170,7 @@ scheduler, such as launchd on a Mac, call `harness history write` once a night. 
 
 ## What the text may hold
 
-**The text may hold client data, and passwords somebody typed in a sentence.** `find` says so in its first
+**The text may hold private data, and passwords somebody typed in a sentence.** `find` says so in its first
 line. Use what you find where you are. Do not copy it into tickets, commits, pages or messages.
 
 Only the owner of the account can read the folders (0700, files 0600). Before anything is written, secrets
@@ -182,7 +182,7 @@ are replaced by a note such as `[github secret removed]`. One rule says what a s
 - a password in a sentence, also one of several words between quotes, a code or PIN, also in groups such
   as "482 913", and what looks like a password after a word such as "login", but not the number of a ticket such as
   ABC-1234 unless a sign gives it to that word, as in "login: ABC-1234";
-- a value beside its name, as in `api_key: …`, `password (staging): …`, `the token is …`, `bearer …` or a table, or
+- a value beside its name, as in `api_key: …`, `password (new): …`, `the token is …`, `bearer …` or a table, or
   below it if it is all of its line, also without a colon as on a screen. The value itself must look like a
   secret, so "the token is expired" stays;
 - a password before what it is: "… is the password", "use … to log in", "password … hai";
@@ -195,7 +195,7 @@ use T3's own request for one: that value never gets into this text. If one was t
 is …" with it once. Unless it is made of words and numbers only, it then goes everywhere.
 
 A password that looks like an ordinary word, stands far from any hint, or is named in a language this rule does not
-know, can stay. Names, amounts, addresses and paths stay on purpose, because people search by them.
+know, can stay. Names, numbers, addresses and paths stay on purpose, because people search by them.
 
 ### A secret that is named directly is replaced everywhere
 

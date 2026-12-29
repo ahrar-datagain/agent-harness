@@ -27,15 +27,17 @@ names the situation, what the model says and what the program says. `mended` is 
 
 ## Change a model
 
+All commands run at the top of the repository.
+
 1. Change the rule in the `.tla` or `.lean` file. Its steps name their places in the code.
 2. Let a program try every order. In TLA+ all settings `Without…` have to break the promise that they name, and all others have to hold:
 
    ```sh
-   cd promises/yes-to-live
-   for x in *.cfg; do echo "$x: $(java -cp ~/.local/share/tla2tools.jar tlc2.TLC -cleanup -config $x YesToLive.tla | grep -E 'violated|No error')"; done; rmdir states
+   (cd promises/yes-to-live
+   for x in *.cfg; do echo "$x: $(java -cp ~/.local/share/tla2tools.jar tlc2.TLC -cleanup -config $x YesToLive.tla | grep -E 'violated|No error')"; done; rmdir states)
    ```
 
-   In Lean `lean Readers.lean` says nothing if every proof holds.
+   In Lean `(cd promises/readers; lean Readers.lean)` says nothing if every proof holds.
 3. `uv run python promises/compare.py NAME` asks the model of this folder and takes in its answers. If Java or Lean isn't there or ends before
    it is through, the answers from before stay, and it says so.
 

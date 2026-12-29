@@ -1,16 +1,3 @@
-"""Scoped credential vault and reference registry with 90-day inactivity auto-deletion.
-
-What a person has given once for all machines is not here but in `vault`, on one server for all.
-Nothing here can list, run or delete that.
-
-Strict privacy boundaries:
-- Manages ONLY credentials explicitly saved into Harness's own namespace.
-- Never scans, imports, harvests, or deletes unrelated personal credentials.
-- Never accepts raw secret values in CLI arguments or prints secret bytes to output/logs.
-- Enforces inactivity expiry (default 90 days) synchronously on every operation with zero
-  background daemons, cron jobs, or unattended processes.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -91,9 +78,7 @@ def _blob_path(conf: paths.HarnessPaths, name: str) -> Path:
 
 
 def _now_s(timer: clock.Clock | None = None) -> int:
-    return (
-        clock.read_ns(clock=clock.SYSTEM if timer is None else timer) // 1_000_000_000
-    )
+    return clock.read_ns(clock=clock.SYSTEM if timer is None else timer) // 1_000_000_000
 
 
 def _run_cmd(
@@ -113,9 +98,7 @@ def _run_cmd(
                 os.write(w_fd, pass_secret + b"\n")
             finally:
                 os.close(w_fd)
-            actual_argv = [
-                f"fd:{r_fd}" if part == "{PASS_FD}" else part for part in actual_argv
-            ]
+            actual_argv = [f"fd:{r_fd}" if part == "{PASS_FD}" else part for part in actual_argv]
             pass_fds = (r_fd,)
         with subprocess.Popen(
             actual_argv,
@@ -173,10 +156,7 @@ def _load_or_create_key(conf: paths.HarnessPaths) -> bytes:
         files.atomic_write(key_path, raw, mode=files.FILE_MODE, replace=False)
     info = key_path.lstat()
     _require(
-        stat.S_ISREG(info.st_mode)
-        and info.st_uid == os.geteuid()
-        and stat.S_IMODE(info.st_mode) == files.FILE_MODE
-        and info.st_nlink == 1,
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == files.FILE_MODE and info.st_nlink == 1,
         "unsafe_key",
     )
     key = key_path.read_bytes()
@@ -185,12 +165,8 @@ def _load_or_create_key(conf: paths.HarnessPaths) -> bytes:
 
 
 def _derive_keys(master: bytes, salt: bytes, name: str) -> tuple[bytes, bytes]:
-    enc = hashlib.pbkdf2_hmac(
-        "sha256", master, b"enc:" + salt + name.encode(), 100_000, dklen=32
-    )
-    mac = hashlib.pbkdf2_hmac(
-        "sha256", master, b"mac:" + salt + name.encode(), 100_000, dklen=32
-    )
+    enc = hashlib.pbkdf2_hmac("sha256", master, b"enc:" + salt + name.encode(), 100_000, dklen=32)
+    mac = hashlib.pbkdf2_hmac("sha256", master, b"mac:" + salt + name.encode(), 100_000, dklen=32)
     return enc, mac
 
 
@@ -236,10 +212,7 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
     _require(os.path.lexists(blob), "not_found")
     info = blob.lstat()
     _require(
-        stat.S_ISREG(info.st_mode)
-        and info.st_uid == os.geteuid()
-        and stat.S_IMODE(info.st_mode) == files.FILE_MODE
-        and info.st_nlink == 1,
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == files.FILE_MODE and info.st_nlink == 1,
         "unsafe_vault",
     )
     raw_data: object = json.loads(blob.read_bytes().decode("utf-8"))
@@ -251,11 +224,7 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
     salt_raw = data.get("salt")
     ct_raw = data.get("ct")
     mac_raw = data.get("mac")
-    if not (
-        isinstance(salt_raw, str)
-        and isinstance(ct_raw, str)
-        and isinstance(mac_raw, str)
-    ):
+    if not (isinstance(salt_raw, str) and isinstance(ct_raw, str) and isinstance(mac_raw, str)):
         raise HarnessError("creds_corrupt")
     salt = bytes.fromhex(salt_raw)
     ct = base64.b64decode(ct_raw)
@@ -285,7 +254,6 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
 
 
 def shred(path: Path, *, root: Path) -> None:
-    """Remove a file in ``root``, and write over it first."""
     if not os.path.lexists(path):
         return
     with fs.SafeDir.open(path.parent, root=root) as parent:
@@ -295,17 +263,12 @@ def shred(path: Path, *, root: Path) -> None:
             parent.remove_file(path.name, info)
 
 
-def _backend_put(
-    conf: paths.HarnessPaths, backend: str, name: str, secret: bytes
-) -> None:
+def _backend_put(conf: paths.HarnessPaths, backend: str, name: str, secret: bytes) -> None:
     if backend == "openssl-sealed":
         _sealed_put(conf, name, secret)
     elif backend == "macos-keychain":
         encoded = base64.b64encode(secret).decode("ascii")
-        cmd_line = (
-            f"add-generic-password -U -s {shlex.quote(SERVICE)} "
-            f"-a {shlex.quote(name)} -w {shlex.quote(encoded)}\n"
-        )
+        cmd_line = f"add-generic-password -U -s {shlex.quote(SERVICE)} -a {shlex.quote(name)} -w {shlex.quote(encoded)}\n"
         res = _run_cmd(["security", "-i"], input_bytes=cmd_line.encode("utf-8"))
         _require(res.returncode == 0, "vault_write_failed")
     elif backend == "secret-service":
@@ -331,15 +294,11 @@ def _backend_get(conf: paths.HarnessPaths, backend: str, name: str) -> bytes:
     if backend == "openssl-sealed":
         return _sealed_get(conf, name)
     if backend == "macos-keychain":
-        res = _run_cmd(
-            ["security", "find-generic-password", "-s", SERVICE, "-a", name, "-w"]
-        )
+        res = _run_cmd(["security", "find-generic-password", "-s", SERVICE, "-a", name, "-w"])
         _require(res.returncode == 0, "not_found")
         return base64.b64decode(res.stdout.strip())
     if backend == "secret-service":
-        res = _run_cmd(
-            ["secret-tool", "lookup", "application", SERVICE, "harness_cred", name]
-        )
+        res = _run_cmd(["secret-tool", "lookup", "application", SERVICE, "harness_cred", name])
         _require(res.returncode == 0 and bool(res.stdout), "not_found")
         return res.stdout
     raise HarnessError("creds_backend")
@@ -363,10 +322,7 @@ def _normalize_index(raw: files.JSON) -> dict[str, Doc]:
     return {str(k): cast(Doc, v) for k, v in items.items() if isinstance(v, dict)}
 
 
-def prune_expired(
-    conf: paths.HarnessPaths, *, timer: clock.Clock | None = None
-) -> list[str]:
-    """Delete ONLY Harness-managed credentials inactive for >= ttl_days (default 90 days)."""
+def prune_expired(conf: paths.HarnessPaths, *, timer: clock.Clock | None = None) -> list[str]:
     sweep(conf)
     index_file = _index_path(conf)
     if not os.path.lexists(index_file):
@@ -494,17 +450,11 @@ def list_all(
     pruned = prune_expired(conf, timer=timer)
     now = _now_s(timer)
     items = _normalize_index(files.read_state(_index_path(conf)))
-    out = [
-        _public_meta(name, entry, now)
-        for name, entry in sorted(items.items())
-        if scope is None or entry.get("scope") == scope
-    ]
+    out = [_public_meta(name, entry, now) for name, entry in sorted(items.items()) if scope is None or entry.get("scope") == scope]
     return {"credentials": out, "pruned_expired": pruned}
 
 
-def delete(
-    conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None
-) -> Doc:
+def delete(conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None) -> Doc:
     _valid_name(name)
     prune_expired(conf, timer=timer)
     removed_backend: list[str] = []
@@ -523,13 +473,7 @@ def delete(
     return {"deleted": bool(removed_backend), "name": name}
 
 
-def reveal(
-    conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None
-) -> bytes:
-    """The value of one active credential, for code of ours that sends it itself.
-
-    No command prints it. Whoever calls this keeps it out of arguments, output, records and errors.
-    """
+def reveal(conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None) -> bytes:
     _valid_name(name)
     prune_expired(conf, timer=timer)
     now = _now_s(timer)
@@ -542,7 +486,6 @@ def reveal(
     secret = _backend_get(conf, backend, name)
 
     def touch(raw: files.JSON) -> files.JSON:
-        """Its 90 days without use begin anew."""
         cur = _normalize_index(raw)
         if name in cur:
             cur[name]["last_used_at"] = now
@@ -553,15 +496,11 @@ def reveal(
 
 
 _GUARD = 'cat >/dev/null; rm -f -- "$0"'
-"""Waits until nobody holds its input any more, which also happens when we are killed, and then removes the file."""
 _FRESH_S = 60
 
 
 @contextlib.contextmanager
 def _private_file(conf: paths.HarnessPaths, secret: bytes) -> Generator[Path]:
-    """A file that only this user can read, for as long as one command runs. It is gone afterwards, whatever ends us:
-    after a signal by our own hand (`run_with`), after a kill by the guard, and after a power cut by the next `sweep`. Whoever
-    holds its lock is alive, however long the command takes."""
     path = _tmp(conf) / f".cred-{secrets.token_hex(12)}"
     with subprocess.Popen(
         ["/bin/sh", "-c", _GUARD, str(path)],
@@ -584,7 +523,6 @@ def _tmp(conf: paths.HarnessPaths) -> Path:
 
 
 def sweep(conf: paths.HarnessPaths) -> None:
-    """Remove the files of commands whose harness and guard are both gone, as after a power cut."""
     if not (_creds_dir(conf) / "tmp").exists():
         return
     old = time.time() - _FRESH_S
@@ -611,8 +549,6 @@ def run_with(
     hide: Collection[str],
     limit: float,
 ) -> int:
-    """Give values to one command: in variables, and in files whose paths stand in variables. What it prints is masked. Whoever
-    asks us to end from the first line on ends us only after the files are gone."""
     all_ = {**os.environ, **env}
     with stopping.listening() as stop, contextlib.ExitStack() as open_:
         for name, value in files_.items():
@@ -630,7 +566,6 @@ def exec_with_credential(
     timeout: float = 120.0,
     timer: clock.Clock | None = None,
 ) -> int:
-    """Give one active credential to a single command, as a variable or a private file. What it prints is masked."""
     _valid_name(name)
     _require(bool(command), "command")
     place = variable(env_var or file_env)
