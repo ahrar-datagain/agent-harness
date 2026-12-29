@@ -17,6 +17,7 @@ import filecmp
 import hashlib
 import json
 import os
+import pwd
 import secrets
 import shutil
 import socket
@@ -160,8 +161,20 @@ def state() -> Path:
     return Path(base) / "agent-harness"
 
 
+def t3_home(given: str, home: Path) -> Path:
+    """The folder of T3, by T3CODE_HOME and HOME. This is the one place for the whole harness, as `t3_program` is.
+
+    Every agent of T3 inherits T3CODE_HOME. With it a trial in a home of its own would reach the real T3, so that is refused."""
+    if not given:
+        return home / ".t3"
+    own, mine = Path(pwd.getpwuid(os.geteuid()).pw_dir).resolve(), home.resolve()
+    if mine != own and not Path(given).resolve().is_relative_to(mine):
+        raise No("This HOME is a trial, and T3CODE_HOME leads to a T3 outside of it. Unset T3CODE_HOME.")  # fmt: skip
+    return Path(given)
+
+
 def _t3() -> Path:
-    return Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    return t3_home(os.environ.get("T3CODE_HOME", ""), Path.home())
 
 
 def _private(folder: Path) -> Path:
