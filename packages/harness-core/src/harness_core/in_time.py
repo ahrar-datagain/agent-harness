@@ -12,7 +12,6 @@ import select
 import subprocess
 import threading
 import time
-from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, cast
@@ -21,8 +20,6 @@ from harness_core import paths
 from harness_core.trip import Machine
 
 type Row = dict[str, Any]
-type Answer = tuple[Row, Callable[[], None] | None]
-"""What one side says, and what it does once the other has taken it."""
 
 DOES: Final = frozenset({"anew", "found"})
 _HERE: Final = "harness: here"

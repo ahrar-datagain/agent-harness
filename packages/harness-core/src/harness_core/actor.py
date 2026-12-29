@@ -23,7 +23,6 @@ _PROFILES = {
     "claude": "CLAUDE_CONFIG_DIR",
     "antigravity": "ANTIGRAVITY_HOME",
 }
-_SCOPE = ("T3CODE_ENVIRONMENT_ID", "T3CODE_HOME", "T3CODE_PROVIDER_INSTANCE_ID")
 _CHILD = {
     "CLAUDE_CODE_AGENT_ID": "claude",
     "CLAUDE_CODE_SUBAGENT_ID": "claude",
@@ -32,15 +31,6 @@ _CHILD = {
 _ROOT = "ANTIGRAVITY_ROOT_CONVERSATION_ID"
 # Set by several programs for the commands they run. Claude Code's starts with its name.
 _ANY_AGENT = "AI_AGENT"
-AGENT_ENVIRONMENT = (
-    "T3CODE_THREAD_ID",
-    _ROOT,
-    _ANY_AGENT,
-    *_MARKERS,
-    *_SCOPE,
-    *_PROFILES.values(),
-    *_CHILD,
-)
 
 
 def provider_hint(env: Mapping[str, str] | None = None) -> str:

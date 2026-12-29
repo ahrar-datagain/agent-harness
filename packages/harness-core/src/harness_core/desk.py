@@ -22,7 +22,7 @@ import re
 import sqlite3
 import time
 import zlib
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -103,13 +103,11 @@ RUNS: Final = (LIVE, LANDED, BACK)
 TAKEN_S: Final = 86_400
 """A unit stays in the short project view for a day after its lead has dealt with it."""
 OVER_S: Final = KEPT_S
-"""So long the others hear of what is over: as long as `harness stats` counts back."""
+"""So long the others hear of what is over."""
 PAST_S: Final = 90 * 86_400
 """So long a question can be open. Its answer is kept longer, or it would be open again."""
 _ASKED_S, _APART_S = 86_400, 60
 """So long a question counts that has only come as a message, and by so much the clocks of two machines may differ."""
-SOON_S: Final = 45 * 60
-"""A message that the same sender follows up so soon was out of date for whoever read it."""
 MOST: Final = 500
 LETTERS: Final = 300
 """How long a line may be. What needs more goes into a file, and the line names it."""
@@ -218,16 +216,6 @@ _ABOUT: Final = f"""
       FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = t.thread_id AND m.role = 'user' ORDER BY m.updated_at LIMIT 1)
       FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
-"""
-# What agents have written to these threads since then, one row for each message.
-_WROTE: Final = f"""
-    SELECT m.thread_id, m.updated_at, coalesce({_json("m", "linkedSender.threadId")}, {_json("m", "senderThreadId")})
-      FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = k.value AND m.updated_at >= ?2 AND m.role = 'user' AND {_json("m", "createdBy")} = 'agent'
-     ORDER BY m.updated_at
-"""
-_NAMES: Final = f"""
-    SELECT t.thread_id, t.title FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
 """
 _STATE: Final = f"""
     SELECT r.status FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -2468,95 +2456,3 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
 
 
 # ---- Whether it helps ---------------------------------------------------------------------------------------------------
-
-
-def _rate(wrote: Collection[tuple[float, str]]) -> Row:
-    """How many messages came in an hour in which any came, and how many were out of date soon after."""
-    rows = sorted(wrote)
-    last: dict[str, float] = {}
-    late = 0
-    for at, sender in rows:
-        late += at - last.get(sender, 0) <= SOON_S
-        last[sender] = at
-    hours = len({int(at // 3600) for at, _ in rows})
-    return {
-        "messages": len(rows),
-        "an_hour": round(len(rows) / hours, 1) if hours else 0.0,
-        "out_of_date": round(100 * late / len(rows)) if rows else 0,
-    }
-
-
-def counts(state: Path, days: int, now: float) -> list[Row]:
-    """For each lead of this machine that has a desk: what interrupted them before the first line lay there, and since.
-
-    T3 keeps every message, so the time before can be counted too, by the same rule."""
-    if not (here := threads.machine()):
-        return []
-    try:
-        found = world(state, here)
-        with migration_view.opened(store(state)) as db:
-            if not db:
-                return []
-            began = dict(db.execute("SELECT thread, at FROM desk_began").fetchall())
-            read = "SELECT what, first FROM desk_marks WHERE length(what) = 6 AND first >= ?"
-            marks = db.execute(read, (now - days * 86_400,)).fetchall()
-        begin = datetime.fromtimestamp(now - days * 86_400, UTC).isoformat()[:19]
-        names = json.dumps([*began])
-        with _t3() as db:
-            rows = db.execute(_WROTE, (names, begin)).fetchall()
-            titles = dict(db.execute(_NAMES, (names,)).fetchall())
-    except _broken():
-        return []
-    begins = now - days * 86_400
-    asks_ = {ask.id: ask for ask in found.asks if ask.when >= begins}
-    whose = {id_: found.now(ask.lead)[1] for id_, ask in asks_.items()}
-    out: list[Row] = []
-    for thread, first in began.items():
-        wrote = [(_seconds(at), str(by or "")) for to, at, by in rows if to == thread]
-        waits = sorted(
-            # Both by the clock here.
-            max(0.0, read - asks_[id_].when)
-            for id_, read in marks
-            if whose.get(id_) == thread
-        )
-        lines, asks = found.of((here, thread))
-        kinds = Counter(ask.kind for ask in asks_.values() if whose[ask.id] == thread and ask.kind in KINDS)  # fmt: skip
-        out.append(
-            {
-                "lead": unit_of(str(titles.get(thread) or thread)),
-                "thread": thread,
-                "since": first,
-                "before": _rate([one for one in wrote if one[0] < first]),
-                "after": _rate([one for one in wrote if one[0] >= first]),
-                "lines": len(lines),
-                "open": len(asks),
-                "could_not_wait": dict(kinds),
-                "read_after_s": {
-                    "middle": round(waits[len(waits) // 2]) if waits else None,
-                    "longest": round(waits[-1]) if waits else None,
-                },
-            }
-        )
-    return sorted(out, key=lambda row: -row["after"]["messages"])
-
-
-def counted(rows: Collection[Row], now: float) -> list[str]:
-    """The same in words."""
-
-    def rate(row: Row) -> str:
-        if not row["messages"]:
-            return "none"
-        return f"{row['an_hour']} an hour, {row['out_of_date']}% out of date within 45 min"  # fmt: skip
-
-    out: list[str] = []
-    for row in rows:
-        kinds = ", ".join(f"{n} {kind}" for kind, n in row["could_not_wait"].items())
-        waits = row["read_after_s"]
-        read = f" Read after {waits['middle']} s in the middle, {waits['longest']} s at the longest." if waits["longest"] is not None else ""  # fmt: skip
-        out += [
-            f"Desk of {row['lead']}, since {since(now - row['since'])}",
-            f"  Messages from agents before: {rate(row['before'])}",
-            f"  Messages from agents since:  {rate(row['after'])}",
-            f"  On it now: {row['lines']} lines, {row['open']} open. Could not wait in the last days: {kinds or 'nothing'}.{read}",
-        ]
-    return out

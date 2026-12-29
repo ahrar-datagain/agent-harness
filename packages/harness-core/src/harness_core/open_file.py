@@ -32,15 +32,6 @@ class Raw(NamedTuple):
     """When it was changed."""
 
 
-class Look(NamedTuple):
-    mode: str
-    data: bytes
-    """What may go along. Empty if the file stays out."""
-    said: str
-    """One of `copies_allowed.WHOLE`, `copies_allowed.CUT` with what was cut out, or why it stays out."""
-    when: float
-
-
 def read(
     at: Path,
     path: str,
@@ -111,15 +102,6 @@ def _read(parent: int, name: str, path: str, limit_mb: float, known: bool) -> Ra
     if why := copies_allowed.too_large(len(data), limit_mb):
         return out._replace(why=why)
     return out._replace(data=data)
-
-
-def look(at: Path, path: str, limit_mb: float, *, known: bool) -> Look:
-    """The same, and then what is in it."""
-    raw = read(at, path, limit_mb, known=known)
-    if raw.why:
-        return Look(raw.mode, b"", raw.why, raw.when)
-    data, said = copies_allowed.content(raw.data, copies_allowed.way(path))
-    return Look(raw.mode, data, said, raw.when)
 
 
 def _plain(parent: int, name: str, most: int, expected: os.stat_result) -> bytes:

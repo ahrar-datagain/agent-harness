@@ -389,7 +389,7 @@ class Look:
                 full = dict(zip(names, who_has.commits_of(runs.repo, names), strict=True))  # fmt: skip
                 there = {one for one in full.values() if one}
                 self.missing -= {name for name, one in full.items() if one}
-                was = _tips(runs.repo, runs.ref)
+                was = tips_since(runs.repo, runs.ref)
                 self.bare |= {hand.tip for hand in hands.values() if was.get(full[hand.tip], hand.when) < hand.when}  # fmt: skip
                 above = parity.outside(runs.repo, there, [runs.line]) if there else {}
                 self.above |= above
@@ -960,7 +960,7 @@ class Look:
         return one
 
 
-def _tips(repo: Path, ref: str) -> dict[str, float]:
+def tips_since(repo: Path, ref: str) -> dict[str, float]:
     """Since when each commit was the tip of the line, as far back as Git's own log of it goes here."""
     log = parity.read(repo, "log", "-g", "-n", "200", "--date=unix", "--format=%H%x00%gd", ref, "--")  # fmt: skip
     rows = [row.split("\0") for row in log.decode(errors="replace").splitlines() if "@{" in row]  # fmt: skip

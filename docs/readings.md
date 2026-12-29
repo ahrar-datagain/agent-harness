@@ -319,7 +319,7 @@ A repair of a line of which nobody knows the repository is looked up in every re
 files: everything in the branch that isn't published yet, committed or not. If the branch was made on commits that aren't
 published either, it begins there, and the brief says how many lie below.
 
-- **It begins with the same first question and has the same rule for what may stop a piece,** also for `--mode evaluate`. A second opinion
+- **It begins with the same first question and has the same rule for what may stop a piece.** A second opinion
   gets neither.
 - **On `main` it shows only what isn't committed**, because nobody can tell there which commits are meant. `--from COMMIT`
   says it, and works on every branch.

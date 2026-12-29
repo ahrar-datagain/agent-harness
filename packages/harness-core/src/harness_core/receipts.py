@@ -1,7 +1,7 @@
 """Deterministic Tree-SHA Verification Receipts and flake history.
 
 Keys verification receipts by `(canonical_workspace, repo, git_tree_sha, targets_hash,
-files_digest, policy_hash)` in SQLite WAL so `harness verify`, `harness land-check`
+files_digest, policy_hash)` in SQLite WAL so `harness verify-changed`, `harness land-check`
 and `harness work submit` can:
 - Reuse a fresh passing receipt in milliseconds when the exact verified tree and
   policy have not changed.
@@ -56,18 +56,6 @@ _PRUNE_STRIDE: Final = 100
 _PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
 _UNKNOWN_PROVIDERS: Final[frozenset[str]] = frozenset(
     {"", "unknown", "none", "null", "local", "default"}
-)
-
-HIGH_CONFIDENCE_SENSOR_RULES: Final[frozenset[str]] = frozenset(
-    {
-        "arch.alembic_multi_head",
-        "arch.alembic_untracked_parent",
-        "arch.silent_except",
-        "arch.n_plus_one_loop",
-        "arch.hardcoded_customer_branch",
-        "arch.broad_git_stage",
-        "arch.conflict_marks",
-    }
 )
 
 _DDL: Final = """
@@ -2246,15 +2234,6 @@ def is_independent_reviewer_actor(
     return not ct or ct in reviewer_ids
 
 
-def review_manifest_sha(fingerprint: TreeFingerprint) -> str:
-    """Bind the paths, file contents and policy as well as the tree for a code review."""
-    return _sha256_bytes(
-        json.dumps(
-            fingerprint.to_dict(), sort_keys=True, separators=(",", ":")
-        ).encode()
-    )
-
-
 @dataclass(frozen=True)
 class _ReviewSubject:
     kind: str
@@ -2674,296 +2653,6 @@ def _complete_dispatch(
     return row
 
 
-def _review_targets(
-    workspace: Path, targets: Sequence[str] | None, fingerprint: TreeFingerprint
-) -> list[str] | None:
-    """The paths a review was given, as they are stored.
-
-    Each is already in the one form the workspace uses for a path, the form an item's
-    files are kept in, or is a link by its own name (`paths_given`), so the two compare
-    as text. Anything else is refused, not rewritten: an absolute path, one that leaves
-    the workspace, one with `.` or `..`.
-
-    They are the paths the reviewed tree was made from: expanded the way a fingerprint
-    expands its own, they name the same files. A review therefore records no file,
-    of its own repository or another, that the tree it judged does not hold.
-    """
-    if targets is None:
-        return None
-    if any(path not in paths_given(workspace, path) for path in targets):
-        raise HarnessError(
-            "review_targets_invalid",
-            detail={"hint": "give_paths_relative_to_the_workspace"},
-        )
-    given = sorted(set(targets))
-    ws = workspace.resolve()
-    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
-    if targets_hash_for(_expand_target_paths(ws, given, repos)) != (
-        fingerprint.targets_hash
-    ):
-        raise HarnessError(
-            "review_targets_mismatch",
-            detail={"hint": "record_the_paths_the_reviewed_tree_was_made_from"},
-        )
-    return given
-
-
-def save_review_receipt(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    *,
-    fingerprint: TreeFingerprint,
-    author_provider: str,
-    reviewer_provider: str,
-    reviewer_model: str = "",
-    verdict: str = "pass",
-    summary: str = "",
-    author_thread: str = "",
-    reviewer_thread: str = "",
-    reviewer_run_id: str = "",
-    dispatch_id: str = "",
-    require_independent: bool = False,
-    targets: Sequence[str] | None = None,
-    now: int | None = None,
-) -> dict[str, Any]:
-    """Record a code review. Unassigned notes retain provider attribution only.
-
-    `targets` are the paths the review was given, relative to the workspace, and they
-    are the paths `fingerprint` was made from. A pass counts as the evaluation of an
-    item only when they cover the item's files, so a review recorded without them
-    evaluates no item.
-    """
-    ts = int(time.time()) if now is None else now
-    verdict = verdict.strip().lower()
-    if verdict not in {"pass", "changes_requested", "fail"}:
-        raise HarnessError("invalid_review_verdict")
-    given = _review_targets(workspace, targets, fingerprint)
-    subject = (fingerprint.repo, fingerprint.tree_sha)
-    # One that lists no repository is about the one it names.
-    trees = fingerprint.repo_trees or dict([subject])
-    if tree_subject(trees) != subject:
-        raise HarnessError("review_tree_mismatch")
-    clean_author = author_provider.strip() or "unknown"
-    clean_reviewer = reviewer_provider.strip() or "unknown"
-    eff_author_thread = author_thread.strip()
-    eff_reviewer_thread = reviewer_thread.strip() or actor.thread_id.strip()
-    eff_run_id = reviewer_run_id.strip()
-    clean_dispatch = dispatch_id.strip()
-    authenticated = False
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        if clean_dispatch or require_independent:
-            assignment = _complete_dispatch(
-                conn,
-                clean_dispatch,
-                _ReviewSubject(
-                    "review",
-                    fingerprint.repo,
-                    fingerprint.tree_sha,
-                    review_manifest_sha(fingerprint),
-                ),
-                author_provider=author_provider.strip(),
-                author_thread=eff_author_thread,
-                caller_provider=actor.provider,
-                caller_thread=actor.thread_id,
-                reviewer_provider=clean_reviewer,
-                reviewer_model=reviewer_model.strip(),
-                reviewer_thread=eff_reviewer_thread,
-                reviewer_run_id=eff_run_id,
-                verdict=verdict,
-                now=ts,
-            )
-            clean_author = assignment["author_provider"]
-            eff_author_thread = assignment["author_thread"]
-            authenticated = True
-        cross = authenticated
-        seed = (
-            f"rev:{fingerprint.repo}:{fingerprint.tree_sha}:{clean_author}:"
-            f"{clean_reviewer}:{clean_dispatch}:{ts}:{secrets.token_hex(4)}"
-        )
-        review_id = "rev-" + _sha256_bytes(seed.encode("utf-8"))[:16]
-        conn.execute(
-            """INSERT INTO review_receipts(
-                 review_id, repo, tree_sha, targets_hash, author_provider,
-                 reviewer_provider, reviewer_model, cross_provider,
-                 verdict, summary, thread_id, created_at,
-                 author_thread, reviewer_thread, reviewer_run_id, dispatch_id, authenticated,
-                 targets_json, by_repository
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)""",
-            (
-                review_id,
-                fingerprint.repo,
-                fingerprint.tree_sha,
-                fingerprint.targets_hash,
-                clean_author,
-                clean_reviewer,
-                reviewer_model.strip(),
-                1 if cross else 0,
-                verdict,
-                " ".join(summary.split())[:300],
-                actor.thread_id,
-                ts,
-                eff_author_thread,
-                eff_reviewer_thread,
-                eff_run_id,
-                clean_dispatch,
-                1 if authenticated else 0,
-                None if given is None else json.dumps(given, separators=(",", ":")),
-            ),
-        )
-        conn.execute(
-            """INSERT INTO review_trees(
-                 review_id, repo, tree_sha, verdict, cross_provider, created_at)
-               SELECT ?, json_extract(value,'$[0]'), json_extract(value,'$[1]'), ?, ?, ?
-                 FROM json_each(?)""",
-            (
-                review_id,
-                verdict,
-                1 if cross else 0,
-                ts,
-                json.dumps(sorted(trees.items())),
-            ),
-        )
-    return {
-        "review_id": review_id,
-        "repo": fingerprint.repo,
-        "tree_sha": fingerprint.tree_sha,
-        "targets_hash": fingerprint.targets_hash,
-        "targets": given,
-        "author_provider": clean_author,
-        "author_thread": eff_author_thread,
-        "reviewer_provider": clean_reviewer,
-        "reviewer_model": reviewer_model.strip(),
-        "reviewer_thread": eff_reviewer_thread,
-        "reviewer_run_id": eff_run_id,
-        "dispatch_id": clean_dispatch,
-        "cross_provider": cross,
-        "authenticated": authenticated,
-        "verdict": verdict,
-        "summary": " ".join(summary.split())[:300],
-        "thread_id": actor.thread_id,
-        "created_at": ts,
-    }
-
-
-def _by_repository(conn: sqlite3.Connection) -> bool:
-    """Whether this store keeps the repositories of a review one by one. An older one does not."""
-    return (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_trees'"
-        ).fetchone()
-        is not None
-    )
-
-
-def latest_review_receipt(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    repo: str,
-    tree_sha: str,
-    producers: EvaluationProducers | None = None,
-) -> dict[str, Any] | None:
-    """The most recent review of this tree, given alone or with other repositories.
-
-    `producers` are those of the item the tree is landed for: a review by one of them, or
-    by their model family, is then no independent one.
-    """
-    with open_db(config, workspace, write=False) as conn:
-        if conn is None:
-            return None
-        found = """SELECT * FROM (SELECT rowid AS n, * FROM review_receipts
-                     WHERE repo=?1 AND tree_sha=?2
-                     ORDER BY created_at DESC, rowid DESC LIMIT 1)"""
-        try:
-            if _by_repository(conn):
-                found = f"""SELECT * FROM ({found} UNION ALL
-                    SELECT * FROM (SELECT r.rowid AS n, r.* FROM review_trees x
-                      JOIN review_receipts r ON r.review_id=x.review_id
-                     WHERE x.repo=?1 AND x.tree_sha=?2 ORDER BY x.seq DESC LIMIT 1))
-                    ORDER BY created_at DESC, n DESC LIMIT 1"""
-            row = conn.execute(found, (repo, tree_sha)).fetchone()
-        except sqlite3.Error:
-            return None
-        if row is None:
-            return None
-        keys = set(row.keys())
-        problem = ""
-        if "authenticated" in keys and row["authenticated"]:
-            try:
-                assignment = conn.execute(
-                    "SELECT * FROM review_dispatches WHERE dispatch_id=?",
-                    (row["dispatch_id"],),
-                ).fetchone()
-            except sqlite3.Error:
-                assignment = None
-            issued = dict(assignment) if assignment else None
-            problem = _assignment_problem(
-                issued, {key: row[key] for key in keys}, producers
-            )
-            if (
-                issued
-                and not problem
-                and (
-                    issued["kind"] != "review"
-                    or issued["verdict"] != row["verdict"]
-                    or (issued["repo"], issued["tree_sha"])
-                    != (row["repo"], row["tree_sha"])
-                )
-            ):
-                problem = "review_dispatch_mismatch"
-        return {
-            "review_id": str(row["review_id"]),
-            "repo": str(row["repo"]),
-            "tree_sha": str(row["tree_sha"]),
-            "targets_hash": str(row["targets_hash"]),
-            "author_provider": str(row["author_provider"]),
-            "author_thread": str(row["author_thread"])
-            if "author_thread" in keys
-            else "",
-            "reviewer_provider": str(row["reviewer_provider"]),
-            "reviewer_model": str(row["reviewer_model"]),
-            "reviewer_thread": str(row["reviewer_thread"])
-            if "reviewer_thread" in keys
-            else "",
-            "reviewer_run_id": str(row["reviewer_run_id"])
-            if "reviewer_run_id" in keys
-            else "",
-            "dispatch_id": str(row["dispatch_id"]) if "dispatch_id" in keys else "",
-            # Derived on every read: the stored bits say only what was recorded.
-            "cross_provider": bool(row["cross_provider"]) and not problem,
-            "authenticated": bool(row["authenticated"]) and not problem
-            if "authenticated" in keys
-            else False,
-            "independence_problem": problem,
-            "verdict": str(row["verdict"]),
-            "summary": str(row["summary"]),
-            "thread_id": str(row["thread_id"]),
-            "created_at": int(row["created_at"]),
-        }
-
-
-def review_standing_note(review: Mapping[str, Any]) -> str:
-    """Why the latest code review on a tree is not an independent one, with the next step."""
-    problem = str(review.get("independence_problem") or "")
-    if problem == LEGACY_VERDICT:
-        why = "was recorded before independence checks"
-    elif problem in ("self_review_rejected", "lineage_unknown"):
-        why = f"cannot be shown to be independent of this work ({problem})"
-    elif problem:
-        why = f"no longer matches its assignment ({problem})"
-    elif same_host(review["reviewer_provider"], review["author_provider"]):
-        return (
-            f"Review {review['review_id']} came from the same provider "
-            f"({review['reviewer_provider']}) as the author ({review['author_provider']}); "
-            "request an opposite-provider review via `harness consult`."
-        )
-    else:
-        why = "is a note that was not recorded against an assignment"
-    return f"Review {review['review_id']} {why}: request a new review via `harness consult`."
-
-
 def create_review_dispatch(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -3186,7 +2875,7 @@ def format_actionable_failures(
                 "path": str(step.get("repo", "")),
                 "line": 1,
                 "message": f"Verification step '{step.get('name', 'step')}' {problem} in {step.get('repo', '')}{where}.",
-                "fix": "Inspect the failing step output below, fix the defect, and re-run `harness verify`.",
+                "fix": "Inspect the failing step output below, fix the defect, and re-run `harness verify-changed`.",
                 "command": " ".join(cast(list[str], step.get("command", [])))[:200],
             }
         )
@@ -3741,8 +3430,6 @@ def save_visual_receipt(
     model, author_ids = _source_actor(actor)
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
-        # Strict INSERT for new attempts: preserves immutable original `rowid` & `created_at`
-        # ordering; finalization must call `finalize_visual_receipt` (conditional UPDATE-only).
         conn.execute(
             """INSERT INTO visual_receipts(author_model, author_ids_json,
                  visual_id, repo, tree_sha, targets_hash, policy_hash,
@@ -3778,102 +3465,6 @@ def save_visual_receipt(
         if max_row is not None and max_row[0] is not None:
             if int(max_row[0]) % _PRUNE_STRIDE == 0:
                 _prune_visual_receipts(conn, config, workspace, ts)
-        row = conn.execute(
-            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
-        ).fetchone()
-        assert row is not None
-        return _row_to_visual_receipt(row)
-
-
-def finalize_visual_receipt(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    visual_id: str,
-    captures: Sequence[Mapping[str, Any]],
-    ok: bool,
-    spec_refs: Sequence[Mapping[str, Any]] | None = None,
-    now: int | None = None,
-) -> dict[str, Any]:
-    """Conditionally finalize a `started` visual receipt in-place without altering `rowid` or `created_at`.
-
-    Strictly enforces `state = 'started'`: a rejected (`review_verdict='fail'`) or already-finalized
-    receipt can NEVER be re-finalized back to `pending`! Raises `visual_receipt_not_found` if evicted
-    or `visual_receipt_already_finalized` if already transitioned out of `started`.
-    """
-    ts = int(time.time()) if now is None else now
-    vid = visual_id.strip()
-    new_state = "captured" if ok else "failed"
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        existing = conn.execute(
-            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
-        ).fetchone()
-        if existing is None:
-            raise HarnessError("visual_receipt_not_found", detail={"visual_id": vid})
-        cur_state = (
-            str(existing["state"])
-            if "state" in existing.keys()
-            else ("captured" if existing["ok"] else "failed")
-        )
-        if cur_state != "started":
-            raise HarnessError(
-                "visual_receipt_already_finalized",
-                detail={
-                    "visual_id": vid,
-                    "state": cur_state,
-                    "review_verdict": str(existing["review_verdict"]),
-                },
-            )
-        manifest = _compute_visual_manifest_sha(
-            repo=str(existing["repo"]),
-            tree_sha=str(existing["tree_sha"]),
-            base_url=str(existing["base_url"]),
-            routes=cast(list[str], json.loads(str(existing["routes_json"]))),
-            captures=captures,
-        )
-        if spec_refs is not None:
-            cur = conn.execute(
-                """UPDATE visual_receipts
-                   SET captures_json = ?, spec_refs_json = ?, ok = ?,
-                       state = ?, manifest_sha = ?,
-                       review_verdict = 'pending', reviewer_provider = '',
-                       reviewer_model = '', reviewer_thread = '',
-                       reviewer_run_id = '', dispatch_id = '',
-                       cross_provider = 0, review_summary = '', updated_at = ?
-                   WHERE visual_id = ? AND state = 'started'""",
-                (
-                    json.dumps(list(captures), separators=(",", ":")),
-                    json.dumps(list(spec_refs), separators=(",", ":")),
-                    1 if ok else 0,
-                    new_state,
-                    manifest,
-                    ts,
-                    vid,
-                ),
-            )
-        else:
-            cur = conn.execute(
-                """UPDATE visual_receipts
-                   SET captures_json = ?, ok = ?, state = ?, manifest_sha = ?,
-                       review_verdict = 'pending', reviewer_provider = '',
-                       reviewer_model = '', reviewer_thread = '',
-                       reviewer_run_id = '', dispatch_id = '',
-                       cross_provider = 0, review_summary = '', updated_at = ?
-                   WHERE visual_id = ? AND state = 'started'""",
-                (
-                    json.dumps(list(captures), separators=(",", ":")),
-                    1 if ok else 0,
-                    new_state,
-                    manifest,
-                    ts,
-                    vid,
-                ),
-            )
-        if cur.rowcount == 0:
-            raise HarnessError(
-                "visual_receipt_already_finalized", detail={"visual_id": vid}
-            )
         row = conn.execute(
             "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
         ).fetchone()
@@ -5232,18 +4823,6 @@ def lookup_fresh_visual_receipt(
 # ---------------------------------------------------------------------------
 
 
-def identity_source(row: sqlite3.Row) -> str:
-    """How the evaluator of a walkthrough was identified: none, self_declared or legacy_unknown."""
-    if row["review_verdict"] == "pending":
-        return "none"
-    if (
-        "evaluator_identity_source" in row.keys()
-        and row["evaluator_identity_source"] == "self_declared"
-    ):
-        return "self_declared"
-    return "legacy_unknown"
-
-
 def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result | None:
     if not name.startswith(prefix) or "/" in name or "\\" in name or ".." in name:
         raise HarnessError("receipt_artifact_invalid")
@@ -5384,7 +4963,7 @@ def walks(
                 "SELECT subject, walk_json FROM walks ORDER BY id"
             ).fetchall()
         except sqlite3.OperationalError:
-            return found  # A store from before walks were recorded.
+            return found
         versions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for row in rows:
             walk = json.loads(row["walk_json"])
@@ -5397,7 +4976,6 @@ def walks(
             ):
                 key = walk["workspace"], walk["site_id"], walk["version_id"]
                 versions.setdefault(key, []).append(walk)
-        # Keep the original receipts intact. A later declaration can add a build to an earlier page.
         for same in versions.values():
             if len(same) > 1:
                 share_walk_builds(same)

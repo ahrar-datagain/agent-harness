@@ -440,13 +440,6 @@ def _show(
     return 3 if blocking else 0
 
 
-def range_hits(
-    scan: private_list.WorkspaceScan, repo: Repository, expr: str
-) -> list[leak.Hit]:
-    """Compatibility entry point for callers supplying a command-scoped scan."""
-    return scan.range_hits(repo, expr)
-
-
 @private_list.with_report
 def _check(
     scan: private_list.WorkspaceScan, repo: Repository, args: argparse.Namespace

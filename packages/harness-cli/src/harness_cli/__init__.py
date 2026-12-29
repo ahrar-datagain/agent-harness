@@ -17,7 +17,7 @@ _PRIMARY_COMMANDS = {
     "brief": ("harness_cli.radar", "run_brief"),
     "radar": ("harness_cli.radar", "run_radar"),
     "work": ("harness_cli.workflow", "run_work"),
-    "verify": ("harness_cli.radar", "run_verify_changed"),
+    "verify-changed": ("harness_cli.radar", "run_verify_changed"),
     "land-check": ("harness_cli.radar", "run_land_check"),
     "lock": ("harness_cli.workflow", "run_lock"),
     "migration": ("harness_cli.workflow", "run_migration"),
@@ -42,11 +42,7 @@ _UTILITY_COMMANDS = {
     "reach": ("harness_cli.reach", "run"),
     "bench": ("harness_cli.bench", "run"),
     "numbers": ("harness_cli.numbers", "run"),
-    "routes": ("harness_cli.workflow", "run_routes"),
-    "stats": ("harness_cli.workflow", "run_stats"),
-    "eval": ("harness_cli.workflow", "run_eval"),
     "vault": ("harness_cli.vault", "run"),
-    "creds": ("harness_cli.creds", "run"),
     "leak": ("harness_cli.leak", "run"),
     "scale": ("harness_cli.scale", "run"),
     "skills": ("harness_cli.skills", "run"),
@@ -66,12 +62,15 @@ _UTILITY_COMMANDS = {
 _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
 
 _COMPAT_COMMANDS = {
-    "verify-changed": ("harness_cli.radar", "run_verify_changed"),
-    "tk": ("harness_tickets.cli", "run"),
-    "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.version_out", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "compact": ("harness_cli.compact", "run"),
+}
+
+# These work and stand in no list: `verify-changed` and `vault` are the names to learn.
+_SECOND_NAMES = {
+    "verify": ("harness_cli.radar", "run_verify_changed"),
+    "creds": ("harness_cli.creds", "run"),
 }
 
 # Nobody types these. Another machine of the same owner starts them over ssh.
@@ -82,7 +81,12 @@ _BETWEEN_MACHINES = {
     "rules-there": ("harness_cli.rules_bring", "serve"),
 }
 
-_COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}
+_COMMANDS = {
+    **_CORE_COMMANDS,
+    **_COMPAT_COMMANDS,
+    **_SECOND_NAMES,
+    **_BETWEEN_MACHINES,
+}
 
 
 def _usage() -> str:
@@ -95,7 +99,7 @@ def _usage() -> str:
         f"  brief       Compact (<10-line) situational project brief for session start\n"
         f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
         f"  work        Unified Colophon work-item lifecycle (start, show, status, verify, submit, done, sync)\n"
-        f"  verify      Changed-files verification with deterministic Tree-SHA receipts (alias: verify-changed)\n"
+        f"  verify-changed  Format, lint, types and the tests of the changed files, remembered for this exact content\n"
         f"  land-check  Whether changed files can go onto the line: rules, secrets, clashes and what has not been run\n"
         f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"
         f"  migration   Atomic cross-worktree Alembic revision allocator (status/list, next, release, mark-landed)\n"
@@ -124,14 +128,10 @@ def _usage() -> str:
         f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"
         f"  bench       Try a change of the harness on work that really happened, before any agent gets it (collect, label, try, check-the-judge, halves)\n"
         f"  numbers     Whether each project gets better, in four numbers of all machines, and which version made one worse (why, did)\n"
-        f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
-        f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
-        f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"
         f"  sensors     Fast architectural AST sensors with actionable fix hints\n"
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
         f"  vault       What a person has given once: passwords, keys and facts, used by name on every machine and never shown\n"
-        f"  creds       The store of this machine behind the vault\n"
         f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"
@@ -182,24 +182,6 @@ def _dispatch(argv: Sequence[str]) -> int:
         )
         return 0 if help_requested else 2
     module, function = _COMMANDS[argv[0]]
-    if argv[0] == "tk" and len(argv) > 1 and argv[1] in ("refresh", "current"):
-        module, function = "harness_guardd.ticket_read", "command"
-    if (
-        argv[0] == "tk"
-        and len(argv) > 1
-        and argv[1]
-        in (
-            "brief",
-            "handoff",
-            "deadlines",
-            "artifacts",
-            "inbox",
-            "progress",
-            "coverage",
-            "investigation",
-        )
-    ):
-        module, function = "harness_guardd.ticket_share", "command"
     try:
         command = import_module(module)
     except ModuleNotFoundError as exc:

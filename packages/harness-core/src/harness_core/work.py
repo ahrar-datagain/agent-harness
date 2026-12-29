@@ -1514,24 +1514,6 @@ def _note_producer(
     )
 
 
-def producer_history(
-    config: paths.HarnessPaths, ws: Path, wid: str
-) -> list[sqlite3.Row]:
-    """Everyone recorded on the item.
-
-    It is the item's parties (`_item_parties`), whatever build wrote them. An item from
-    before producers were recorded has its stored owner and what its store says about it. Whether that is enough to show anyone independent of
-    it is `receipts.item_producers`' answer, not a refusal here.
-    """
-    with open_db(config, ws) as conn:
-        if conn is None:
-            raise HarnessError("work_provenance_incomplete")
-        conn.execute("BEGIN")
-        if not conn.execute("SELECT 1 FROM work_items WHERE id=?", (wid,)).fetchone():
-            raise HarnessError("work_provenance_incomplete")
-        return _item_parties(conn, wid)
-
-
 # harness: commands-about ticket
 def _ticket_exists_now(
     row: sqlite3.Row,
@@ -4006,16 +3988,14 @@ def submit_work(
 
     settings_warning = _settings_warning(ws, item, ts)
     target_paths = list(raw_paths) or list(cast(list[str], item["files"]))
-    # Reject author-supplied review flags loudly instead of silently ignoring or self-certifying!
     if reviewer_provider.strip() or reviewer_model.strip():
         raise HarnessError(
             "self_review_rejected",
             detail={
-                "hint": "submit_work cannot record reviewer verdicts; record reviews from the reviewer thread via `harness consult --record-verdict --dispatch-id ...`."
+                "hint": "submit_work cannot record reviewer verdicts; a verdict comes from the reader that `harness desk say --ready` brings."
             },
         )
     if strict:
-        # A submitted subset must not hide an untested declared source.
         target_paths = sorted(set(target_paths) | set(item["files"]))
     lc = radar.land_check(
         config,
@@ -4027,12 +4007,9 @@ def submit_work(
         strict=strict,
         submitting=strict,
         use_receipt=True,
-        # A hand-in changes no file, so for the owner it can be done while they hold them.
         on_behalf_of=owners,
         now=ts,
     )
-    # Whoever made a run that is only looked at here has no hand in the item: the item
-    # rests on the runs that were attached to it.
     rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
     if not lc["ok"]:
         return {
@@ -4059,13 +4036,9 @@ def submit_work(
                 detail={"work_id": str(item["id"])},
             )
 
-    # Always union submitted paths with all declared `item["files"]` so a subset `--files` flag
-    # can never narrow away an edited declared file!
     submitted = work_scope.normalized(ws, target_paths)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
     absent = receipts.repositories_not_here(ws, all_scope_paths)
-    # The whole item is judged as it lies here, so all of it is what was handed in. What
-    # an earlier hand-in left for a repository that is not named now would be another state.
     elsewhere = {file for files in absent.values() for file in files}
     subject = close_subject(config, ws, {"files": all_scope_paths}, only_here=True)
     binding = work_scope.bind(
@@ -4083,7 +4056,6 @@ def submit_work(
                 f"during the check. Nothing was handed in. Check the branch with `{status}` "
                 "and submit again from the folder with the work.",
             )
-    # Only a committed hand-in can stand for a checkout that disappears.
     for member, sources in binding.items():
         if commit := subject.commits.get(member):
             for source in sources:
@@ -4097,7 +4069,6 @@ def submit_work(
             commits=subject.commits,
         ).environments
     )
-    # A tree that could not be read refuses every hand-in.
     if subject.unread or strict or require_evaluator:
         decision = evaluate_completion_decision(
             config,
@@ -4131,7 +4102,6 @@ def submit_work(
     with open_db(config, ws, write=False) as conn:
         assert conn is not None
         unchanged(conn.execute(read_version, (item["id"],)).fetchone())
-    # Before anybody else hears of it. A ticket program that fails now loses nothing, and the repeat is no second first.
     noted = _note_hand_in(config, ws, actor, str(item["id"]), lc, ts)
 
     vis_gate = cast(dict[str, Any] | None, lc.get("visual_proof"))
@@ -4150,7 +4120,6 @@ def submit_work(
         review_ref=review_ref,
         note=note,
     )
-    # Always run outbound leak check before posting or queueing.
     colophon_tickets.ensure_no_leaks(
         [("submit_comment", comment_body)], ruleset=ruleset
     )
@@ -4189,8 +4158,6 @@ def submit_work(
                 }
                 queued_sync = True
         else:
-            # Offline-created local work item without a remote key yet: ALWAYS queue outbound comment
-            # against the stable local work ID so `work sync` replays it right after creating the issue!
             new_pending_op = {
                 "op_id": _idempotency_key(
                     f"op-comment:{item['id']}:{rcpt['receipt_id'] if rcpt else ''}:{review_ref}:{ts}"
@@ -4254,7 +4221,6 @@ def submit_work(
                         "trees": {
                             k: v for k, v in subject.lands_with.items() if k in binding
                         },
-                        # For `who_has`. No close asks for it.
                         "commits": {
                             k: v for k, v in subject.commits.items() if k in binding
                         },

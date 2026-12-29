@@ -66,7 +66,7 @@ flowchart LR
    ticket, before anybody writes code.
 3. **Write.** The writer usually works in a Git worktree, a second folder of the same repository with a branch of its
    own. Nobody shares files that are half done.
-4. **Check.** `harness verify app/export.py` runs only the checks that belong to the changed files. The result is
+4. **Check.** `harness verify-changed app/export.py` runs only the checks that belong to the changed files. The result is
    tied to the exact content, so nobody has to run it twice for the same files, and it counts for nothing else.
 5. **Hand in.** `harness work submit` names the commit that is meant.
 6. **Review.** `harness consult` picks a reviewer from another provider and writes the brief for it. What the
@@ -214,12 +214,9 @@ and never keep an agent from working.
 
 | Command | What it offers |
 | --- | --- |
-| `harness verify PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
+| `harness verify-changed PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
 | `harness land-check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
 | `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last, [the marks of a clash](docs/clashes.md) that nobody has solved |
-| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists. `harness land-check` names by itself those that a change has broken |
-| `harness eval` | Turns a bug that was fixed into a permanent check, so that it cannot come back unseen |
-| `harness stats` | What the checks caught, how long they take, which tests are shaky |
 
 ### Having it judged by somebody else
 
@@ -227,7 +224,6 @@ and never keep an agent from working.
 | --- | --- |
 | `harness consult` | Picks a reviewer of another provider than the author and writes the brief: the change, its callers, the rules of the project, what was promised |
 | `harness consult --mode second-opinion` | The same for a plan or a problem nobody gets out of |
-| `harness consult --mode evaluate` | An independent judge for a finished item: all its files, against what was promised |
 | `harness roster` | Which models are there, how each did on this kind of work here, and which version is in use. A new version is tried first, and a person can always go back |
 
 ### Screens and walks
@@ -273,7 +269,6 @@ and never keep an agent from working.
 | `harness leak protect` | Checks every commit and push of a repository for keys, tokens and private names, and stops it. A person can approve a single exception |
 | `harness leak scan` | The same check on request, for files or a range of commits |
 | [`harness vault`](docs/vault.md) | Keeps what a person has given once: passwords, keys and facts. Every agent that may uses them by name, on every machine, and none of the hidden ones is shown |
-| `harness creds` | Keeps a password or key for an agent and gives it to one command, without ever printing it. One that nobody uses for 90 days is deleted |
 
 ### Keeping it tidy and healthy
 
@@ -310,7 +305,6 @@ result. Most of them work without the rest of the harness too.
 | --- | --- | --- |
 | [Centaur](skills/centaur/SKILL.md) | “Trace why this customer sees the wrong result.” | Find the first divergence from a working case. Check evidence throughout a task. |
 | [Council](skills/council/SKILL.md) | “Run council on this diff. Report only.” | Three independent providers review one target. Only a direct request for council starts it. |
-| [Session Retro](skills/session-retro/SKILL.md) | “Compare these two retrospectives. Are we repeating the same mistakes?” | A private comparison with coverage, limits and a reusable prompt. |
 | [Lead Handoff](skills/lead-handoff/SKILL.md) | “Prepare a handoff for the next lead.” | Reconcile active work, missing changes, owners and acceptance. A draft transfers no authority. |
 | [Release Status](skills/release-status/SKILL.md) | “Did this fix reach users?” | Trace the change through source, checks, deployment and observed behavior. |
 | [Query Cost](skills/query-cost/SKILL.md) | “Does this search scale to 1,000 items?” | Compare whole-operation counts with actual work inside the query. |
@@ -417,8 +411,6 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | --- | --- | --- |
 | Check workspace policy, reviewer selection and the settings for pictures of a page. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Say a general rule once, and every agent on every machine works by it. | `harness rules say "…"` | [General rules](docs/shared-rules.md) |
-| See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
-| Find missing ticket criteria and evidence. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Take a T3 thread or a project to another machine. | `harness move` | [Move to another machine](docs/move.md) |
@@ -426,9 +418,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Find the places that a change may have forgotten, before somebody else reads it. | `harness reach` | [Where else does it have to hold?](docs/reach.md) |
 | Put a finished walk on Colophon and learn which files may be deleted here. | `harness ui publish FOLDER --subject NAME --check` | [Walks on Colophon](docs/walks.md) |
 | Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |
-| Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Kept on one machine](docs/vault.md#on-one-machine-for-90-days) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
-| Create tickets or find private text copies saved during an outage. | `uv run harness tk projects --local` | [Tickets and offline files](docs/tickets.md) |
 
 ## Contribute
 

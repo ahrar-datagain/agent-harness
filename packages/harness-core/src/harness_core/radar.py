@@ -78,6 +78,7 @@ _IGNORE_SHM_PREFIXES: Final[tuple[str, ...]] = (
     "wayland-",
 )
 
+
 if TYPE_CHECKING:
     from harness_core.leak import Ruleset
 
@@ -2299,7 +2300,7 @@ def land_check(
     """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
-    from harness_core import routes, telemetry
+    from harness_core import routes
     from harness_core import verify as verify_mod
 
     ws = workspace.resolve()
@@ -2314,8 +2315,6 @@ def land_check(
 
     peer_map: dict[str, list[ClaimRecord]] = {}
     visible, me = reported_claims(claims, viewer=actor.thread_id, viewer_host=contact)
-    # A directly observed native-only claim can be mine. Two separate holders
-    # that the comparison left apart still collide, even in my own check.
     mine = {me} if any(c.thread_id == me for c in visible) else own_ids
     for c in visible:
         if c.thread_id not in mine and c.thread_id not in on_behalf_of:
@@ -2367,11 +2366,8 @@ def land_check(
     sensor_findings = comparison.findings("sensor")
     safe_comparison = not comparison.errors and not comparison.new
     strict_ok = True
-    # Check for a fresh passing verification receipt & review receipt for this exact tree SHA.
     receipt_info: dict[str, Any] | None = None
-    review_receipt: dict[str, Any] | None = None
     verify_steps: list[dict[str, Any]] = []
-    receipt_hit = False
     coverage = None
     if (existing or deleted) and not missing_errors and use_receipt and safe_comparison:
         if strict and not collisions:
@@ -2381,9 +2377,6 @@ def land_check(
                 config, ws, existing, grouped, deleted=deleted, submit=submitting
             )
         fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
-        review_receipt = receipts_mod.latest_review_receipt(
-            config, ws, repo=fp.repo, tree_sha=fp.tree_sha
-        )
         cached = receipts_mod.lookup_fresh_receipt(
             config,
             ws,
@@ -2400,7 +2393,6 @@ def land_check(
         ):
             cached = None
         if cached is not None:
-            receipt_hit = True
             receipt_info = {
                 "receipt_id": cached["receipt_id"],
                 "tree_sha": cached["tree_sha"],
@@ -2452,9 +2444,6 @@ def land_check(
             f"run `harness consult` for a read-only {consult_target['reviewer_provider']} "
             f"({consult_target['reviewer_model']}) architecture-aware review via `delegate_task`."
         ) + (f" {consult_suggestion}" if consult_suggestion else "")
-    same_provider_warning = ""
-    if review_receipt is not None and not review_receipt.get("cross_provider", True):
-        same_provider_warning = receipts_mod.review_standing_note(review_receipt)
 
     if repos is None:
         repos = _all_repo_statuses(ws)
@@ -2559,25 +2548,6 @@ def land_check(
         actionable_failures = coverage.failures + actionable_failures
     actionable_failures = missing_errors + actionable_failures
     safe_git_add = shlex.join(["git", "add", "--", *targets]) if targets else ""
-    if targets and not (submitting and strict and not ok):
-        telemetry.record(
-            config,
-            ws,
-            actor,
-            "land_check",
-            ok=ok,
-            count=len(targets),
-            meta={
-                "collisions": len(collisions),
-                "leaks": len(leak_hits),
-                "sensors": len(sensor_findings),
-                "review_packet": review_packet,
-                "strict": strict,
-                "receipt_hit": receipt_hit,
-                "high_risk": bool(high_risk),
-            },
-            now=now,
-        )
     return {
         "ok": ok,
         "workspace": str(ws),
@@ -2591,11 +2561,9 @@ def land_check(
         "calls": calls,
         "actionable_failures": actionable_failures,
         "receipt": receipt_info,
-        "review_receipt": review_receipt,
         "high_risk_paths": high_risk,
         "consult_target": consult_target,
         "consult_suggestion": consult_suggestion,
-        "same_provider_review_warning": same_provider_warning,
         "visual_proof": visual_gate,
         "steps": verify_steps,
         "strict": strict,

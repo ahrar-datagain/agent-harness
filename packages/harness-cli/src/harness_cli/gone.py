@@ -30,8 +30,12 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "with `harness ui attach --route ROUTE --image PNG`.",
     ("ui", "walkthrough"): "`harness ui walkthrough` is gone: walk the page as the `walkthrough` skill says, and put "
     "the walk on Colophon with `harness ui publish FOLDER`.",
-    ("ui", "record-walkthrough"): "`harness ui record-walkthrough` is gone: the reader's verdict on a change goes in "
-    "with `harness consult --record-verdict`.",
+    ("ui", "record-walkthrough"): "`harness ui record-walkthrough` is gone: `harness desk say --ready` brings the reader and keeps the "
+    "verdict.",
+    ("consult", "--record-verdict"): "`harness consult --record-verdict` is gone: `harness desk say --ready` brings the reader and keeps the "
+    "verdict. `harness consult` still picks who gives a second opinion.",
+    ("consult", "--mode evaluate"): "`harness consult --mode evaluate` is gone: `harness desk say --ready` brings a reader for the whole "
+    "piece. `harness consult` still picks who gives a second opinion.",
     ("older", "give"): "`harness older give` is gone: whoever works on a ticket has its faults. Start one agent for the ticket, "
     "and `harness older KEY` shows its lines.",
     ("older", "back"): "`harness older back` is gone: tell your lead that you don't take them. If they belong elsewhere: "
@@ -40,6 +44,14 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     ("older", "ticket"): "`harness older ticket` is gone: `harness older group ID --to KEY` puts a fault into a ticket.",
     ("ui", "specs"): "`harness ui specs` is gone: `harness ui routes --specs` names the design pages of what a change "
     "touches.",
+    ("stats",): "`harness stats` is gone: `harness numbers` says whether a project gets better, and `harness listener` what our own "
+    "checks cost.",
+    ("eval",): "`harness eval` is gone: `harness older add FILE` keeps a fault that is known, and `harness sensors` finds what breaks a rule.",
+    ("routes",): "`harness routes` is gone: `harness where \"WORDS\"` finds the place of an address or a page, and `harness land-check PATHS` "
+    "names calls to an address that is gone.",
+    ("tk",): "`harness tk` is gone: `harness work show TICKET` shows a ticket with all that belongs to it, `harness work add FILE` puts "
+    "what was found where it belongs, and `colophon issue` creates and changes one.",
+    ("project",): "`harness project` is gone with `harness tk`: a project is set up in Colophon, and `harness work show TICKET` shows a ticket.",
 }  # fmt: skip
 FIRST: Final = frozenset(words[0] for words in _GONE)
 # The options that can stand before the second word and take the next one with them.
@@ -62,7 +74,12 @@ def _words(argv: Sequence[str]) -> Iterator[str]:
 def said(argv: Sequence[str]) -> str:
     """Empty for a command that is there. It holds with `--help` too: nobody has to learn a command that is gone."""
     words = tuple(_words(argv))[:2]
-    return _GONE.get(words[:1]) or _GONE.get(words, "")
+    options = (option for word, after in zip(argv, (*argv[1:], "")) for option in (word.partition("=")[0], f"{word} {after}", word.replace("=", " ", 1)) if word.startswith("--"))  # fmt: skip
+    return (
+        _GONE.get(words[:1])
+        or _GONE.get(words)
+        or next((said for one in options if (said := _GONE.get((*words[:1], one)))), "")
+    )
 
 
 def for_a_hook() -> bool:

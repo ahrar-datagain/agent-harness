@@ -70,17 +70,6 @@ PATH_CLASSES: Final = (
 )
 BINARY_CLASSES: Final = ("binary.not_allowed", "binary.store")
 DENYLIST_CLASS: Final = "denylist"
-SCAN_IDS: Final = (
-    "scan.unreadable",
-    "scan.unsupported",
-    "scan.encrypted",
-    "scan.archive_cycle",
-    "scan.archive_bomb",
-    "scan.object_missing",
-    "scan.not_regular",
-)
-"""Findings about input the engine could not scan. They are not a class a profile can turn off: an input that cannot
-be read is always refused."""
 
 ALL_CLASSES: Final = frozenset(
     (*VALUE_CLASSES, *PATH_CLASSES, *BINARY_CLASSES, DENYLIST_CLASS)
@@ -114,8 +103,6 @@ AGENTS: Final = frozenset(
 )
 """What only our own agents read, on machines of ours, such as the call of a reader: secrets, the files that hold them and the
 deny-list. A home path, a thread or an address of ours is what they work with."""
-
-PROFILES: Final = {"strict": STRICT, "product": PRODUCT}
 
 FIX_HINTS: Final = {
     "token": "remove the secret and rotate it; read it from the environment or a secret store at run time",

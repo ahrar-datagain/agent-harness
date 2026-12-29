@@ -13,11 +13,18 @@ try:
     from harness_core import damaged_names, parity
     from harness_core.errors import HarnessError
     from harness_core.leak.repository import Repository, lines, oid, overlooked
-    from harness_core.project import local_git
 except ImportError:
     raise SystemExit(
         "Use the harness environment or the manual checks in references/git.md."
     ) from None
+
+
+def local_git(
+    repo: Repository, *args: str, missing: bool = False, data: bytes = b""
+) -> bytes:
+    """Ask Git without a lock, so nothing is written into the checkout."""
+    quiet = "--no-optional-locks", "-c", "core.fsmonitor=false"
+    return repo.run(*quiet, *args, missing=missing, data=data)
 
 
 def snapshot(repo: Repository) -> tuple[bytes, ...]:

@@ -52,7 +52,6 @@ __all__ = [
     "read_bytes",
     "read_state",
     "share_sqlite",
-    "shared_lock",
     "sweep_stale_temps",
     "update_state",
     "write_all",
@@ -559,18 +558,6 @@ def exclusive_lock(
     shares the parent's open lock description, so the lock stays held until both have closed it or one unlocks it;
     the child's own `exclusive_lock` on that file waits (or is busy), it is not refused as re-entry."""
     with _lock(lock_path, timeout_s, fcntl.LOCK_EX):
-        yield
-
-
-@contextlib.contextmanager
-def shared_lock(
-    lock_path: str | os.PathLike[str], *, timeout_s: float | None = 5.0
-) -> Generator[None]:
-    """Admit concurrent readers with the same budget and no re-entry as exclusive_lock.
-
-    Each reader takes the turnstile exclusively, so a writer there can drain existing readers.
-    """
-    with _lock(lock_path, timeout_s, fcntl.LOCK_SH):
         yield
 
 

@@ -8,8 +8,6 @@ requires-python = ">=3.15,<3.16"
 dependencies = [
     "harness-cli",
     "harness-core",
-    "harness-guardd",
-    "harness-tickets",
 ]
 
 [dependency-groups]
@@ -26,13 +24,11 @@ required-version = ">=0.13.7"
 
 [tool.uv.workspace]
 # By name: a package that is gone leaves its Python caches behind, and uv takes a folder without a project for a broken one.
-members = ["packages/harness-cli", "packages/harness-core", "packages/harness-guardd", "packages/harness-tickets"]
+members = ["packages/harness-cli", "packages/harness-core"]
 
 [tool.uv.sources]
 harness-cli = { workspace = true }
 harness-core = { workspace = true }
-harness-guardd = { workspace = true }
-harness-tickets = { workspace = true }
 
 [tool.ruff]
 target-version = "py315"

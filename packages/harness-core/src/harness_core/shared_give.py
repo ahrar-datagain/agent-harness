@@ -49,7 +49,6 @@ LIMIT_S: Final = 900
 _WORDS: Final = 50
 _MOST: Final = 5
 _ORDER: Final = (shared.HEADS, shared.OPEN)
-_BRANCHES: Final = "refs/heads/"
 _PUBLISHED: Final = "refs/remotes/"
 _ALL: Final = (f"{shared.AREA}/", *shared.GOES, _PUBLISHED)
 """Nothing else of what a repository holds is meant for anybody."""

@@ -35,12 +35,9 @@ __all__ = [
     "APP",
     "HarnessPaths",
     "Platform",
-    "RootTier",
-    "check_socket_path",
     "current_platform",
     "look_as_an_agent",
     "resolve",
-    "root_tier",
     "safe_name",
     "search_path",
     "t3_home",
@@ -53,8 +50,6 @@ SKILL_RELEASE_RECORDS: Final = "skills-release"
 type Platform = Literal["linux", "darwin"]
 
 _SAFE_NAME_RE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-# sizeof(sockaddr_un.sun_path), which includes the terminating NUL.
-_SUN_PATH: Final[dict[Platform, int]] = {"linux": 108, "darwin": 104}
 
 
 def current_platform(platform: str | None = None) -> Platform:
@@ -74,21 +69,6 @@ def safe_name(value: str, *, what: str) -> str:
     if type(value) is not str or _SAFE_NAME_RE.fullmatch(value) is None:
         raise HarnessError("paths_name_invalid", detail={"what": what})
     return value
-
-
-def check_socket_path(
-    path: str | os.PathLike[str], *, platform: str | None = None
-) -> None:
-    """Refuse a Unix socket path that does not fit ``sun_path`` (108 bytes on Linux, 104 on macOS, with the NUL), with
-    ``paths_socket_too_long``. Never truncated, never moved elsewhere."""
-    size = _SUN_PATH[current_platform(platform)]
-    length = len(os.fsencode(path))
-    if length >= size:
-        raise HarnessError(
-            "paths_socket_too_long",
-            paths=[path],
-            detail={"len": length, "max": size - 1},
-        )
 
 
 def _home(env: Mapping[str, str]) -> Path:
@@ -167,10 +147,6 @@ class HarnessPaths:
 
     # --- config (never committed) -----------------------------------------------------------------------------------
     @property
-    def user_toml(self) -> Path:
-        return self.config / "user.toml"
-
-    @property
     def host_toml(self) -> Path:
         return self.config / "host.toml"
 
@@ -199,29 +175,10 @@ class HarnessPaths:
         return self.config / "leak-denylist.txt"
 
     @property
-    def leak_denylist_sealed(self) -> Path:
-        return self.config / "leak-denylist.sealed"
-
-    @property
     def keys_dir(self) -> Path:
         return self.config / "keys"
 
-    @property
-    def tickets_key(self) -> Path:
-        """The user tier's key file for the ticket service (0600). On the root tier the key lives only in guardd's
-        store."""
-        return self.keys_dir / "tickets-agent"
-
-    @property
-    def anchor_dir(self) -> Path:
-        """The user tier's policy anchor. On the root tier it is `RootTier.anchor`."""
-        return self.config / "anchor"
-
     # --- state ----------------------------------------------------------------------------------------------------
-    @property
-    def tickets_dir(self) -> Path:
-        """Local ticket records, separate from the remote credential and session journal."""
-        return self.state / "tickets"
 
     @property
     def memory_dir(self) -> Path:
@@ -239,48 +196,15 @@ class HarnessPaths:
         return self.state / SKILL_RELEASE_RECORDS
 
     @property
-    def triggers_dir(self) -> Path:
-        return self.state / "triggers"
-
-    @property
     def leak_seen_db(self) -> Path:
         return self.state / "leak" / "seen.sqlite"
-
-    @property
-    def policy_proposals_dir(self) -> Path:
-        return self.state / "policy" / "proposals"
-
-    @property
-    def outbox_db(self) -> Path:
-        """The user tier's outbox. On the root tier it lives in `RootTier.guardd_state`."""
-        return self.state / "outbox.sqlite3"
-
-    @property
-    def install_manifest(self) -> Path:
-        return self.state / "install" / "manifest.json"
-
-    @property
-    def onboard_state(self) -> Path:
-        return self.state / "onboard" / "state.json"
 
     @property
     def salt_file(self) -> Path:
         """32 random bytes (0600) that key the `<path:xxxxxxxx>` tokens of value-free errors."""
         return self.state / "salt"
 
-    @property
-    def guard_socket_user(self) -> Path:
-        """guardd's socket on the user tier, where guardd runs as the dev. On the root tier: `RootTier.guard_socket`."""
-        return self.state / "guard.sock"
-
     # --- data -----------------------------------------------------------------------------------------------------
-    def release_dir(self, version: str) -> Path:
-        return self.data / safe_name(version, what="version")
-
-    @property
-    def user_guard_client(self) -> Path:
-        return self.data / "bin" / "harness-guard"
-
     @property
     def skill_releases_dir(self) -> Path:
         """Skill bundles, one folder per manifest digest. Beside the runtime, because a bundle must outlive a
@@ -291,13 +215,6 @@ class HarnessPaths:
     def skill_revisions_dir(self) -> Path:
         """One record per released revision, naming the digest of the bundle it shipped."""
         return self.data / "skill-revisions"
-
-    # --- runtime --------------------------------------------------------------------------------------------------
-    def require_runtime(self) -> Path:
-        """The runtime directory, or ``paths_runtime_dir_unset`` (Linux without ``XDG_RUNTIME_DIR``)."""
-        if self.runtime is None:
-            raise HarnessError("paths_runtime_dir_unset")
-        return self.runtime
 
     # --- creating -------------------------------------------------------------------------------------------------
     def ensure_state_dir(self, path: Path) -> Path:
@@ -365,39 +282,3 @@ def resolve(
         runtime_base = _xdg(environ, "TMPDIR", None)
     runtime = runtime_base / APP if runtime_base is not None else None
     return HarnessPaths(kind, home, config, state.resolve(), data, cache, runtime)
-
-
-@dataclass(frozen=True)
-class RootTier:
-    """The root tier's paths (names only; the anchor setup creates and owns them)."""
-
-    opt: Path
-    opt_bin: Path
-    etc: Path
-    guard_conf: Path
-    anchor: Path
-    guardd_state: Path
-    guard_socket: Path
-
-
-def root_tier(user: str, *, platform: str | None = None) -> RootTier:
-    """The root tier's layout for one dev. Linux and macOS differ only in guardd's store and the socket's folder."""
-    name = safe_name(user, what="user")
-    kind = current_platform(platform)
-    opt = Path("/opt") / APP
-    etc = Path("/etc") / APP
-    if kind == "darwin":
-        guardd_state = Path("/Library/Application Support/AgentHarness/state") / name
-        socket = Path("/var/run") / APP / "guard.sock"
-    else:
-        guardd_state = Path("/var/lib") / APP / name
-        socket = Path("/run") / APP / "guard.sock"
-    return RootTier(
-        opt=opt,
-        opt_bin=opt / "bin",
-        etc=etc,
-        guard_conf=etc / "guard.conf",
-        anchor=etc / name,
-        guardd_state=guardd_state,
-        guard_socket=socket,
-    )
