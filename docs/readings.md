@@ -6,7 +6,8 @@ itself, and the verdict comes back to the writer. **If that reader can't read, a
 
 ## As a lead
 
-Name a reader once. If you have named nobody, nothing is read by itself, and you are asked about it once, ten minutes after a hand-in.
+Here the piece's lead is its captain, or the project lead in a project without captains.
+Name a reader once. Otherwise automatic reading waits and you are asked once, ten minutes after a hand-in.
 
 ```sh
 harness desk plan --reader '{"providerInstanceId": "codex", "model": "...", "options": {"reasoningEffort": "xhigh"}}'
@@ -275,7 +276,7 @@ Below a "None." only a point with a weight counts: what else stands there was lo
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
 | It is new | One of those who work on the ticket hears of it: who changes most of the files that the report names, at least half of them. If there is none, all of them hear it, and whoever has written the file takes it. What somebody brings with `harness older add` they give out themselves, and the program tells nobody. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
-| Nobody works on a ticket with a CRITICAL or a HIGH | [Whoever leads the project](desk.md#as-a-lead) has it on their desk, in one line for all such tickets. Start one agent for each. |
+| Nobody works on a ticket with a CRITICAL or a HIGH | The [project lead](desk.md#as-a-lead) forwards the tickets to their captains. Each captain assigns one writer per ticket. Without captains the lead assigns them. |
 | A live commit names it | [The line gets its tick](#when-a-line-is-over), whoever has made that commit. |
 | All lines have their tick | The ticket closes. One that asks for a person or a proof doesn't. |
 

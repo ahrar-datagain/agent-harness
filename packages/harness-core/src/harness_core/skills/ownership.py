@@ -10,7 +10,7 @@ import sys
 import tempfile
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import Lock
 from typing import Any, Final, cast
@@ -29,7 +29,8 @@ SCHEMA = "agent-harness/skill-ownership/1"
 class Identity:
     mode: str
     owner_uid: int
-    dev: int
+    dev: int = field(compare=sys.platform != "darwin")
+    """A Mac gives the same disk another number when it starts anew, so there it is only written down."""
     ino: int
     target: str | None
     copy_id: str | None

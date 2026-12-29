@@ -74,8 +74,8 @@ size, time zone and clock still, let fonts and loading finish, and hide the curs
 Write the total seconds spent on capture to `$PICTURES/seconds` to leave them out of the timing comparison.
 
 The worker compares rows, ignoring places that changed between the two old runs. Pictures cannot call a model, request another run or
-change the verdict. Up to twelve pairs with the most changed rows come back with the answer. The private copies expire after 14 days.
-`harness ways last --json` gives the row ranges and counts, including `left_out`.
+change the verdict. Up to twelve pairs with the most changed rows come back with the answer. The private copies and the list of changed rows expire after three days.
+`harness ways last --json` gives the largest changed range and counts, including `left_out`.
 
 For a version with several changes, put the files the page uses in `Changing the currency.txt` beside its picture, one repository-relative
 path per line. The change page calls `ways_pictures.pairs(root, run, changes)` once with **all** the changes and their files. If exactly
