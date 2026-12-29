@@ -37,7 +37,7 @@ FIX: Final = "fix"
 VOID: Final = "void"
 STATES: Final = (OPEN, GO, FIX, VOID)
 ROUNDS: Final = 3
-ORIGINAL: Final = "waiting for the original reader on the required provider"
+ORIGINAL: Final = "waiting for the original reader or proof that it closed before assigning an independent reader"
 UNKNOWN: Final = "waiting for proof of which finding, writer and reader this repair belongs to"
 CAPTAIN: Final = "the captain checks this LOW repair, without starting another reader"
 GIVEN_UP: Final = "it was given up"
@@ -165,6 +165,8 @@ class Reading(NamedTuple):
     handed: float = 0.0
     ticket: str = ""
     also: tuple[str, ...] = ()
+    replacement: str = ""
+    receipt: str = ""
 
     def counted(self) -> str:
         return _counted(self.found)
@@ -403,6 +405,9 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             one = dict(row)
             one |= {name: json.loads(one[name]) for name in ("found", "target")}
             found["readings"].append(one)
+        from harness_core import review_replacement
+
+        review_replacement.verify(db, found["readings"])
         for row in db.execute("SELECT * FROM reading_plans ORDER BY at DESC LIMIT ?", (MOST,)):
             found["plans"].append({**dict(row), "target": json.loads(row["target"])})
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):
@@ -437,7 +442,7 @@ def reported(machine: str, row: Row, shift: float) -> Reading:
         "model": model,
     }
     whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
-    about: Row = {"ticket": ""} | row | whose | {"also": tuple(row.get("also", ()))}
+    about: Row = {"ticket": "", "replacement": "", "receipt": ""} | row | whose | {"also": tuple(row.get("also", ()))}
     return Reading(**{name: about[name] for name in Reading._fields})
 
 
@@ -731,6 +736,7 @@ def chosen(
     *,
     repair: Repair,
     returning: Mapping[Address, tuple[str, str]],
+    replace_closed: bool = False,
 ) -> Step:
     here, now = its.world.here, its.world.now
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
@@ -753,6 +759,10 @@ def chosen(
         if not old or old != latest or old.id != repair.successor["fix"]:
             return Step(UNKNOWN)
         named = repair.successor["target"]
+        old = None
+    elif old and replace_closed:
+        if old.reader in returning:
+            return Step(ORIGINAL)
         old = None
     elif old:
         if not (current := returning.get(old.reader)):
@@ -1376,7 +1386,7 @@ def _next(its: Known, one: Reading) -> str:
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"
     return (
         f"{one.unit} is read: FIX by {by} on {commit}, {one.counted() or 'nothing named'}, round {one.round} of {ROUNDS}: {found}. Do the steps of each,"
-        f" repair what really happens here, commit, and say {again}. The same reader then reads only what is new. What doesn't happen here gets"
+        f" repair what really happens here, commit, and say {again}. An open reader checks the repair. If it closed, a fresh independent reader gets the original orders, decisions and both revisions. What doesn't happen here gets"
         " no code: write what you counted into `--not-done`, and its reader decides. If that is all of it, ask your lead with `--word`."
     )
 

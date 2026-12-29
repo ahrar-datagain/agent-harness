@@ -6,7 +6,7 @@ import re
 import shlex
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from secrets import token_hex
 from typing import Final
@@ -35,7 +35,7 @@ from harness_core.readings import FIX, OURS, Hand, Known, Reading, Repair
 from harness_core.threads import Address
 
 WAIT: Final = "waiting for the exact appointment, closed FIX and current hand-in"
-USED: Final = "the single appointment has already been sent or its delivery is uncertain"
+USED: Final = "the independent review was already sent or delivery is uncertain"
 _T: Final = "orchestration_v2_projection_threads"
 _R: Final = "orchestration_v2_projection_runs"
 _I: Final = "orchestration_v2_projection_turn_items"
@@ -341,3 +341,51 @@ def claim(state: Path, said: Row, grant: Row) -> str:
     with readings.writing(state) as db:
         inserted = db.execute("INSERT OR IGNORE INTO reading_starts(source,tip,reading) VALUES(?,?,?)", (grant["source"], grant["tip"], grant["id"])).rowcount
     return "" if inserted else USED
+
+
+_Q: Final = "orchestration_v2_projection_runtime_requests"
+_B: Final = "orchestration_v2_projection_provider_threads"
+_SETTLED: Final = f"""
+    SELECT t.thread_id, r.run_id, (
+        SELECT c.command_id FROM {_C} c INDEXED BY idx_orch_command_receipts_aggregate
+        WHERE c.aggregate_kind = 'thread' AND c.aggregate_id = t.thread_id AND c.status = 'accepted'
+          AND c.command_type IN ('thread.settle','thread.auto-settle') ORDER BY c.result_sequence DESC LIMIT 1)
+    FROM json_each(?) k CROSS JOIN {_T} t ON t.thread_id = k.value
+    JOIN {_R} r ON r.run_id = (SELECT run_id FROM {_R} INDEXED BY {_R}_thread_ordinal_idx
+                                 WHERE thread_id = t.thread_id ORDER BY ordinal DESC LIMIT 1)
+    WHERE json_extract(t.payload_json, '$.settledOverride') = 'settled' AND r.status = 'completed'
+      AND json_extract(t.payload_json,'$.deletedAt') IS NULL AND json_extract(t.payload_json,'$.archivedAt') IS NULL
+      AND json_extract(t.payload_json,'$.handoff.state') IS NULL
+      AND NOT EXISTS (SELECT 1 FROM {_Q} q INDEXED BY {_Q}_thread_status_idx WHERE q.thread_id=t.thread_id AND q.status='pending')
+      AND NOT EXISTS (SELECT 1 FROM {_B} b INDEXED BY {_B}_thread_idx WHERE b.thread_id=t.thread_id
+                        AND json_array_length(json_extract(b.payload_json,'$.pendingBackgroundTasks')) > 0)
+      AND NOT EXISTS (SELECT 1 FROM {_R} x INDEXED BY {_R}_thread_status_idx WHERE x.thread_id=t.thread_id
+                        AND x.status IN ('queued','preparing','starting','waiting','running'))
+"""
+
+
+def closures(names: Collection[str]) -> dict[str, str]:
+    names = [name for name in names if name.startswith(OURS)]
+    if not names:
+        return {}
+    columns: dict[str, Mapping[str, str]] = {
+        _T: dict.fromkeys(("thread_id", "payload_json"), "TEXT"),
+        _R: dict.fromkeys(("thread_id", "run_id", "status"), "TEXT") | {"ordinal": "INTEGER"},
+        _Q: dict.fromkeys(("thread_id", "status"), "TEXT"),
+        _B: dict.fromkeys(("thread_id", "payload_json"), "TEXT"),
+        _C: dict.fromkeys(("aggregate_kind", "aggregate_id", "command_id", "status", "command_type"), "TEXT") | {"result_sequence": "INTEGER"},
+    }
+    indexes = {
+        _R + "_thread_ordinal_idx": ("thread_id", "ordinal"),
+        _R + "_thread_status_idx": ("thread_id", "status"),
+        _Q + "_thread_status_idx": ("thread_id", "status"),
+        _B + "_thread_idx": ("thread_id",),
+        "idx_orch_command_receipts_aggregate": ("aggregate_kind", "aggregate_id"),
+    }
+    forbidden = threads.moving() | {name for name, rest in threads.rests(names).items() if rest.at or rest.until > time.time()}
+    with t3_runs.table_reader(columns, indexes, functions=("json_extract", "json_array_length")) as db:
+        return {
+            name: neighbours_list.digest([run, receipt])
+            for name, run, receipt in db.execute(_SETTLED, (json.dumps(sorted(names)),))
+            if receipt and name not in forbidden
+        }

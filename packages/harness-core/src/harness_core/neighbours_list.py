@@ -55,6 +55,7 @@ NEW: Final = (
     "the before and after comparisons a reviewer gives for a change",
     "the share of the processor available to agents",
     "orders and findings behind a return to a linked reader",
+    "the original order for a fresh review after verified closure",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -489,6 +490,7 @@ def _readings(said: Any) -> Row:
                 "handed": _time(row.get("handed", 0)),
                 "also": _ids(row.get("also", [])),
                 "ticket": _texts(30)(row.get("ticket")),
+                "replacement": _id_or_none(row.get("replacement", "")),
                 "target": target_from(row.get("target", {})),
             },
         }

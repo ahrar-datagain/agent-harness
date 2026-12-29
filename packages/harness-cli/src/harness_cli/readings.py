@@ -49,7 +49,7 @@ type Said = tuple[Row, list[str]]
 
 NAMES: Final = 30
 ANYBODY: Final = ("stop", "go-on", "who-read")
-_DEFAULT: Final = "By default, each new hand-in with a commit gets an available reader under [review]. You have three minutes to assign one by hand first."
+_DEFAULT: Final = "By default, each new hand-in with a commit gets an available reader under [review]. You have three minutes to assign one by hand first. Repairs go back to the original open reader. When a completed review is confirmed closed, one fresh independent reader gets the orders, findings and both revisions automatically. A busy reader waits."
 
 
 def add(sub: Any) -> Mapping[str, Any]:
@@ -63,7 +63,7 @@ def add(sub: Any) -> Mapping[str, Any]:
         "--successor",
         nargs=4,
         metavar=("FIX", "SOURCE", "TIP", "CAPTAIN"),
-        help="project lead only, with one --unit and a named --reader. Appoint one independent review of the frozen repair after an explicitly closed FIX. Give both full commits.",
+        help="optional project lead appointment for one exact closed FIX with --unit and a named --reader. Give both full commits. Automatic replacement needs no appointment.",
     )
     stop = sub.add_parser(
         "stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more"

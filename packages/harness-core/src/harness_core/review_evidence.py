@@ -54,7 +54,7 @@ class Order(NamedTuple):
 
 
 def _marked(prompt: str, id_: str, order: Order) -> bool:
-    main = prompt.partition("\n## Your first order")[0]
+    main = prompt.partition("\n## Your first order")[0].partition("\n## Previous review")[0]
     commit = re.search(r"(?m)^The commit: ([a-f0-9]+)\. What is new: ", main)
     whole = re.search(r"The whole piece: ([a-f0-9]+)\.\.([a-f0-9]+)", main)
     return bool(
@@ -70,13 +70,15 @@ def _entry(weight: str, what: str, path: str, line: int) -> str:
     return digest([weight, threads.one_line(older.cut(what, 120)), path, line])
 
 
-def _matches(order: Order, id_: str, project: str, answer: str, wanted: Mapping[str, str]) -> list[str]:
+def agrees(order: Order, id_: str, answer: str) -> bool:
     votes = re.findall(r"VERDICT ([a-f0-9]{8}) (GO|FIX) ([a-f0-9]{40,64})", answer.replace("*", "").replace("`", ""))
     if votes != [(id_, order.state.upper(), order.tip)]:
-        return []
+        return False
     verdict = readings.verdict(answer, id_, order.tip)
-    if verdict.state != order.state or digest(verdict.found) != order.findings:
-        return []
+    return verdict.state == order.state and digest(verdict.found) == order.findings
+
+
+def _matches(order: Order, project: str, answer: str, wanted: Mapping[str, str]) -> list[str]:
     clean = pieces.prose(answer)
     found: list[str] = []
     for section in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH):
@@ -105,6 +107,7 @@ def answered(ask: Row) -> Row:
         rows = db.execute(_FINAL, (json.dumps(sorted(names)),)).fetchall()
     seen: set[str] = set()
     found: Row = {}
+    records: Row = {}
     last = ""
     for name, project, title, run, ordinal, status, start, prompt, message, answer in rows:
         prompt = prompt or ""
@@ -112,10 +115,13 @@ def answered(ask: Row) -> Row:
         id_ = last if again else readings.marked(prompt) if prompt.startswith("[reading ") else ""
         last = ""
         if id_ not in orders or (order := orders[id_]).thread != name:
+            if ask.get("history") and prompt.startswith("[reading ") and status == "completed":
+                return {}
             continue
         if not again:
             if id_ in seen:
                 found[id_] = []
+                records.pop(id_, None)
                 continue
             seen.add(id_)
             if readings.seconds(start) != order.began or not _marked(prompt, id_, order):
@@ -123,10 +129,16 @@ def answered(ask: Row) -> Row:
         previous = found.pop(id_, [])
         if status != "completed" or not answer or order.project and order.project != project:
             continue
-        matches = _matches(order, id_, threads.one_line(title, 80), answer, ask["wanted"])
+        last = id_
+        if ask.get("history"):
+            records.setdefault(id_, []).append([run, prompt, answer])
+        if not agrees(order, id_, answer):
+            continue
+        matches = _matches(order, threads.one_line(title, 80), answer, ask["wanted"])
         stamp = digest([project, run, ordinal, prompt, message, answer, previous])
         found[id_] = [[number, stamp] for number in matches]
-        last = id_
+    if ask.get("history"):
+        return {"request": digest(ask), "records": {key: records[key] for key in found if key in records}, "last": last}
     return {"request": digest(ask), "matches": {key: value for key, value in found.items() if value}}
 
 
@@ -211,3 +223,38 @@ def recover(
                     return {}
                 result[repo, number].append((existing[0] if existing else source)._replace(evidence=digest([stamp, reply, one])))
     return result
+
+
+def history(state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row]) -> str:
+    machine, thread = old.reader
+    sql = _ORDERS + " AND r.reader = ?3 ORDER BY r.at, r.id"
+    with migration_view.opened(readings.store(state)) as db:
+        if not db:
+            return ""
+        rows = db.execute(sql, (json.dumps([old.repo]), now - readings.KEPT_S, "\t".join(old.reader))).fetchall()
+    orders: dict[str, Order] = {}
+    for row in rows:
+        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, _, lead, unit, _ = row
+        if (
+            project != hand.about.get("project")
+            or not project
+            or ended > hand.about["said"]
+            or json.loads(raw).get("environmentId", machine) != machine
+            or id_ == old.id
+            and (writer, repo, base, tip, vote, unit, lead) != (old.writer[1], old.repo, old.base, old.tip, old.state, old.unit, "\t".join(old.lead))
+        ):
+            return ""
+        orders[id_] = Order(thread, tip, base, vote, began, ticket, unit, json.loads(raw).get("projectId", ""), digest(json.loads(found)))
+    if old.id not in orders or thread.removeprefix(readings.OURS) not in orders:
+        return ""
+    request = {"machine": machine, "repo": old.repo, "orders": orders, "wanted": {}, "history": True}
+    reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
+    if reply.get("request") != digest(request) or reply["records"].keys() != orders.keys() or reply["last"] != rows[-1][0]:
+        return ""
+    recorded: list[str] = []
+    for row in rows:
+        id_, writer, repo, base, tip, vote, reader = row[:7]
+        recorded.append(f"Reading {id_} by {reader} for {writer}, {vote.upper()} on {base}..{tip}")
+        for _, prompt, answer in reply["records"][id_]:
+            recorded.extend((readings.told_of(prompt), readings.told_of(answer)))
+    return "\n\n".join(recorded)
