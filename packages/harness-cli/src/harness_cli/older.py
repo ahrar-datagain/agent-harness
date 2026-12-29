@@ -101,7 +101,7 @@ def _answer(args: argparse.Namespace) -> Answer:
     if args.verb == "rule":
         return rule_tries.answer(args, older.open_(state, world), older.past(state, world))
     if args.verb == "add":
-        said = older_read.Said(me, now, "", args.file.read_text(encoding="utf-8-sig"), str(Path.cwd()), args.file.name)
+        said = older_read.Said(me, now, "", pieces.read_report(args.file), str(Path.cwd()), args.file.name)
         words, wrong = older_take.take(state, world, [said], now)
         _says(state, now, [word._replace(told=True) for word in words])
         ids = [word.id for word in words]
