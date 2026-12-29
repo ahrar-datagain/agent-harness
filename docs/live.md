@@ -14,12 +14,12 @@ harness live no LIVE-ID WHY
 
 ```toml
 [live]
-put    = "make deploy"                              # $COMMIT is what goes out, $LIVE what was there before, $PLACE only if it is for one place
+put    = "make deploy VERSION=$COMMIT"              # $COMMIT is what goes out, $LIVE what was there before, $PLACE only if it is for one place
 seen   = "curl -fsS https://example.org/version"    # prints the commit that is live, or a line NAME COMMIT for each place
 back   = "make rollback"                            # to $LIVE, in $PLACE only if that is set
 look   = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
 quick  = "make lint"                                # whatever takes seconds and has to be right before anything is sent
-check  = "make check"                               # whatever takes minutes and has to be right. It runs beside the main ways. With $COMMIT in it also before a piece comes onto the line
+check  = "make check VERSION=$COMMIT"               # whatever takes minutes and has to be right. It runs beside the main ways. With $COMMIT in it also before a piece comes onto the line
 yes    = "nobody"                                   # who says yes: nobody, the lead or a person. Without it: the lead
 read   = "each"                                     # each commit needs its reader's yes. "landed": what is on the line is read
 on     = "servername"                               # the machine that does it. Without it: the one with the commits of all

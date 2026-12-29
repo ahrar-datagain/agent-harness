@@ -1159,7 +1159,7 @@ be missing: then the harness does nothing there.
 
 ```toml
 [live]
-put  = "make deploy"                              # puts live what is on the main line
+put  = "make deploy VERSION=$COMMIT"              # puts this version live
 seen = "curl -fsS https://example.org/version"    # prints the commit that is live
 back = "make rollback"
 look = "make look"                                # says what is wrong there. The others: docs/live.md

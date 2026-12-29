@@ -18,7 +18,7 @@ _BEGIN = """\
 This project doesn't say how it goes live, so nothing goes out by itself. In its .harness.toml, for example:
 
 [live]
-put  = "make deploy"                              # $COMMIT is what goes out
+put  = "make deploy VERSION=$COMMIT"              # $COMMIT is what goes out
 seen = "curl -fsS https://example.org/version"    # prints the commit that is live
 back = "make rollback"                            # $LIVE is what was there before
 look = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
