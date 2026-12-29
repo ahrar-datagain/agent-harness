@@ -1,7 +1,3 @@
-"""What the ways of this repository share: an invented home with a small project in it, and the harness of this checkout in there.
-
-Each way is a program that does something from beginning to end and leaves in $OUT what came out. None of them says what is right."""
-
 import json
 import os
 import re
@@ -13,6 +9,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+ABOUT = "What the ways of this repository share: an invented home with a small project in it, and the harness of this checkout in there."
 
 HOME, OUT = Path(os.environ["HOME"]), Path(os.environ["OUT"])
 ROOT = Path(__file__).resolve().parent.parent

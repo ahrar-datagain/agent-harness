@@ -1,5 +1,3 @@
-"""Show or change which version of a model line is in use on this machine."""
-
 import argparse
 import json
 from collections.abc import Mapping, Sequence
@@ -65,7 +63,9 @@ _WHY = {
 
 def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="harness roster", description=__doc__, allow_abbrev=False
+        prog="harness roster",
+        description="Show or change which version of a model line is in use on this machine.",
+        allow_abbrev=False,
     )
     actions = parser.add_subparsers(dest="action", required=True)
     for name, text in _HELP.items():

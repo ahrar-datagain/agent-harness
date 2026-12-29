@@ -29,8 +29,8 @@ that was read, and how many files of your own were read on top of it.
 
 ## Everybody begins with the picture
 
-For a [project lead with captains](listener.md#what-is-asked-when), the picture shows who handles each subject, their current work and
-how to reach them. It comes again when the owner writes. The lead sends the wish to the captain of that subject.
+A [project lead with captains](listener.md#what-is-asked-when) skips the code map. Only when the owner writes does the lead see
+who handles each subject, their current work and how to reach them. The lead sends the wish to the captain of that subject.
 
 For everyone else the picture shows what the program consists of. Each part has its name, one sentence and the file it hangs on, [the ways through it](#the-ways-through-a-program)
 with the place where each one begins, and the two commands that say more. Claude, Codex and Gemini, typed by a person or sent by an agent, in T3 or in a terminal. Nobody has to ask for it.
@@ -158,16 +158,23 @@ nothing of it is in Git, nobody edits it, and two agents can't clash over it.
 - **Nobody draws it on purpose.** Whoever asks first after a new commit has it made, in a process of its own. It goes on from the map
   before, so only the changed files are read. There is no service and no timer.
 - **Nobody waits for it but the very first.** As long as a new one is being made, the one before answers.
-- **It's never old.** What your checkout has otherwise than the map, open files too, is read when you ask.
+- **Search includes your edits.** The harness reads the files that differ from the map when you ask.
 - **Nobody reads half of one.** It gets its name only when it is whole. If its maker is ended, the next who asks begins anew.
 - **One whose commit is gone is passed over.** That happens after a branch was written anew. The next one is made from it all the same,
   because it goes by the files.
 - **Your own changes cost only what they touch.** They go into a transaction on the map of all that is never ended. SQLite keeps those pages in
   memory, writes none of them, and refuses to end it. Before, each asker with one open file had the whole map in memory.
-- **The two that were used last stay.** The maps of a repository that is gone go too.
+- **A map stays for an hour after use.** Beyond that, the most recently used maps stay for up to a day within 512 MiB per repository.
+  The next build drops older maps and those of repositories that are gone.
 
-A checkout that differs from the main line in more than 150 files gets the map of the commit where it left the line, or of its own
-commit.
+When a checkout differs from the main line in more than 150 program files, the nearest saved map within 150 files answers.
+Only if none fits does the harness make a map of the commit where the checkout left the line, or of its own commit.
+The main line still gets its own map at each new commit.
+
+At the start of a turn the whole question has three seconds, including all repositories and retries. A build can finish in the background.
+For names in a message, the harness skips hits in changed files and looks for the names in their current text. Ties go by file path
+and line. If a definition has no description, “used by” lists callers from the saved map. Edits to callers and re-exports can take
+until the next map to appear there. `harness where` and an order that starts a piece both search with all the checkout's changes.
 
 On a machine with little else to do:
 

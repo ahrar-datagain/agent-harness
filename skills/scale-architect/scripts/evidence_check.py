@@ -1,5 +1,3 @@
-"""Review a workload or gate a release using independent policy, revision and evidence pins."""
-
 from __future__ import annotations
 
 import argparse
@@ -16,7 +14,6 @@ if __name__ == "__main__":
 from capacity_budget import calculate
 from workload_analysis import DIGEST, analyze, digest, emit, label, load, obj, require
 
-# Required observations depend on the actual path. New backends may share obligations.
 CHECKS = {
     "database": "actual_plan scoped_access",
     "write": "atomic_commit duplicate_write",
@@ -33,7 +30,6 @@ REV = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 
 
 def verify_sources(folder: Path, pins: set[str]) -> None:
-    """Read each file once. Names of files that stand in the evidence are never taken as paths."""
     directory = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         for pin in sorted(pins):
@@ -131,7 +127,9 @@ def evaluate(
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(
+        description="Review a workload or gate a release using independent policy, revision and evidence pins."
+    )
     cli.add_argument("stage", choices=("review", "release"))
     cli.add_argument("--policy", required=True, type=Path)
     cli.add_argument("--policy-sha256", required=True)
