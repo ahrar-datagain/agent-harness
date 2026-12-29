@@ -10,6 +10,7 @@ Audits (read-only by default; safe cleanup with --fix):
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -17,19 +18,26 @@ import stat
 import sys
 import time
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import (
+    disk,
+    disk_clean,
     files,
     fs,
+    live,
     parity,
     paths,
     processes,
     radar,
     receipts,
+    shared,
+    shared_send,
     t3_runs,
     telemetry,
+    threads,
     watchdog,
 )
 from harness_core.errors import HarnessError
@@ -295,6 +303,79 @@ def _recheck_registrations(ws: Path, repo: dict[str, Any]) -> None:
             parity.checked_checkout(Path(wt["path"]), main=root)
 
 
+def _confirmed(cfg: paths.HarnessPaths, root: Path) -> bool:
+    place = shared.place(cfg)
+    if not place or place.here:
+        return bool(place)
+    store = parity.store(root)
+    row = shared.kept(cfg, "sent.json").get(str(store), {})
+    said = row.get("said", {})
+    clear = (
+        all(said.get(k) == [] for k in ("damaged", "there")) and said.get("doubt") == ""
+    )
+    return clear and row.get("sign") == shared_send.sign(store)
+
+
+def finished(
+    root: Path, *, apply: bool = False, config: paths.HarnessPaths | None = None
+) -> dict[str, Any]:
+    cfg = config or paths.resolve()
+    if cfg.platform != "linux" or cfg.home / ".t3" != paths.t3_home():
+        return {}
+    if not (root / ".harness.toml").is_file() or not (line := live.plan(root).line):
+        return {}
+    snap = parity.leftovers_snapshot(cfg, root)
+    roots = [r["path"] for r in snap["repos"]]
+    if not parity.full_inventory(snap) or roots != [str(root)]:
+        return {"error": "inventory_incomplete"}
+    repo = snap["repos"][0]
+    lines = {f"refs/remotes/{line}", f"refs/remotes/origin/{line}"}
+    if repo["line"] not in lines or parity.history_cut(root):
+        return {"error": "unconfirmed_line"}
+    trees = [w for w in repo["worktrees"] if parity.task_folder(Path(w["path"]), cfg)]
+    repo["worktrees"] = trees
+    holds = t3_runs.checkout_holds(time.time() - 2 * disk.DAY)
+    for wt in trees:
+        path, branch = Path(wt["path"]), wt["branch"]
+        wt["hold"] = "no_matching_thread"
+        if not branch.startswith("t3/"):
+            wt["hold"] = "detached_or_protected"
+        elif path.is_dir() and (at := holds.get(str(path))) and at.keys() == {branch}:
+            wt["hold"] = at[branch]
+        if path.is_dir() and (not wt["hold"] or not apply):
+            retained = parity.cleanup_contents(path, parity.DEFAULT_REGENERABLE_DIRS)[1]
+            if retained:
+                wt["retained_paths"] = retained
+                wt["hold"] = wt["hold"] or "ignored_or_dirty_content"
+    wanted = [w for w in trees if not w["hold"] and w["merge_kind"] != "merged"]
+    if wanted and _confirmed(cfg, root):
+        for wt in wanted:
+            wt["copied"] = shared.goes("refs/heads/" + wt["branch"])
+    base = cfg.home / ".t3/worktrees"
+    used = disk_clean.in_use(cfg, str(base), Path("/proc"), time.time())
+    for wt in trees:
+        wt["hold"] = wt["hold"] or used.why(wt["path"], frozenset())
+    got = cleanup_worktrees_and_branches(
+        root, config=cfg, snapshot=snap, apply=apply, hourly=True
+    )
+    removed = got["removed_worktrees"]
+    if removed:
+        files.ensure_private_dir(disk.folder(cfg))
+        fd = files.open_private_append(disk.folder(cfg) / "worktrees.jsonl")
+        with os.fdopen(fd, "a") as log:
+            for wt in removed:
+                row = {k: wt[k] for k in ("path", "branch", "bytes", "oid")}
+                print(json.dumps(dict(day=time.strftime("%Y-%m-%d"), **row)), file=log)
+    keep = got["skipped_worktrees"]
+    return dict(remove=removed or got["preview"], keep=keep, issues=got["issues"])
+
+
+def hourly(config: paths.HarnessPaths) -> None:
+    for root in {Path(at) for _, at in threads.for_work()[0]}:
+        with suppress(OSError, ValueError, HarnessError, sqlite3.Error):
+            finished(root, apply=True, config=config)
+
+
 def cleanup_worktrees_and_branches(
     workspace: Path,
     *,
@@ -303,6 +384,7 @@ def cleanup_worktrees_and_branches(
     apply: bool = False,
     config: paths.HarnessPaths | None = None,
     snapshot: dict[str, Any] | None = None,
+    hourly: bool = False,
 ) -> dict[str, Any]:
     """Remove what the line has: checkouts and branches of which it holds every commit."""
     cfg = config or paths.resolve()
@@ -322,6 +404,8 @@ def cleanup_worktrees_and_branches(
         "skipped_folders": [],
     }
     folders: dict[Path, tuple[Path, fs.LinkFolder]] = {}
+    if hourly:
+        report["preview"] = list[dict[str, Any]]()
     report["issues"] = [
         i for i in snap["issues"] if i["code"] == "parity_unsafe_checkout"
     ]
@@ -338,7 +422,7 @@ def cleanup_worktrees_and_branches(
         report["issues"].append(exc.issue())
         return report
     unread, trees, branches = "", set[str](), set[str]()
-    if apply and os.path.lexists(t3 := paths.t3_home(home=cfg.home)):
+    if (apply or hourly) and os.path.lexists(t3 := paths.t3_home(home=cfg.home)):
         try:
             if not t3.samefile(paths.t3_home()):
                 raise HarnessError("t3_run_source_missing")
@@ -367,7 +451,7 @@ def cleanup_worktrees_and_branches(
             for b in candidates
             if b["merge_kind"] in {"merged", "advisory_patch_equivalent"}
         )
-        if not apply:
+        if not apply and not hourly:
             continue
         claims, _ = radar.active_claims(cfg, ws)
         unknown = any(not c.checkout for c in claims)
@@ -389,12 +473,15 @@ def cleanup_worktrees_and_branches(
             path = Path(wt["path"])
             reason = ""
             missing = wt["merge_kind"] == "prunable"
-            if hold:
+            if hourly and wt["hold"]:
+                reason = wt["hold"]
+            elif hold:
                 reason = hold
             elif (
                 wt["protected"]
                 or wt["locked"]
                 or not wt["branch"]
+                or (hourly and (missing or wt["branch"] in branches))
                 or wt["owners"]
                 or str(path if root == ws else path.parent) in claimed
                 or not trees.isdisjoint(map(os.path.realpath, (path, path.parent)))
@@ -408,8 +495,8 @@ def cleanup_worktrees_and_branches(
                 reason = "dirty_or_current_worktree"
             elif wt["branch"] in unjudged:
                 reason = "patch_unavailable"
-            elif not wt["safe_to_remove"]:
-                reason = "requires_line_ancestry"
+            elif not wt["safe_to_remove"] and not (hourly and wt.get("copied")):
+                reason = "unconfirmed_tip" if hourly else "requires_line_ancestry"
             else:
                 try:
                     contents: tuple[list[str], list[str]] = ([], [])
@@ -478,6 +565,14 @@ def cleanup_worktrees_and_branches(
                                     project.check_folder(
                                         path.parent.name, task_plan[1].directory
                                     )
+                        if hourly:
+                            size = disk_clean.inside(str(path), False, float("inf"), 0)
+                            if size.why:
+                                raise HarnessError("worktree_unreadable")
+                            wt["bytes"] = size.size
+                        if not apply:
+                            report["preview"].append(wt)
+                            continue
                         _remove_registered(
                             root,
                             path,
@@ -500,6 +595,9 @@ def cleanup_worktrees_and_branches(
                     )
             if reason:
                 report["skipped_worktrees"].append({**wt, "skip_reason": reason})
+        if hourly:
+            removed = {(w["branch"], w["oid"]) for w in report["removed_worktrees"]}
+            candidates = [b for b in candidates if (b["branch"], b["oid"]) in removed]
         if not candidates:
             continue
         occupied = {

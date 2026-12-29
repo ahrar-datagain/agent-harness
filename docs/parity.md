@@ -197,9 +197,18 @@ checkouts already contained in the cached line. Patch equivalence alone
 does not permit automatic deletion. Review retained content, claims and
 failed cleanup in the report before retrying.
 
-The checkout of a T3 thread stays with its branch while the thread is open, or while
-a turn of it runs or waits, also if nobody has claimed anything there. A settled or
-archived thread keeps nothing. If T3's list can't be read, nothing is removed.
+An open thread or a turn that runs or waits keeps its checkout and branch, even without a claim.
+If T3's list can't be read, nothing is removed.
+
+On Linux the hourly disk check also cleans up T3 checkouts for projects with a `line` in `[live]`.
+Every thread using the checkout must have been settled, archived or deleted for at least two days.
+A claim, a process using the folder, a Git operation, a missing branch or an uncertain check keeps it.
+So does any edit or extra file, including ignored files, except for disposable caches and installed packages.
+
+If the cached main line contains the tip, the branch goes with the checkout. Otherwise the folder can go
+only after [the shared machine](commits.md) has acknowledged the unchanged Git names. The branch stays
+so that a message to the thread brings its own work back. The hourly check leaves stashes and unrelated
+branches alone. Each removal goes into `disk/worktrees.jsonl` with the day, path, branch, commit and allocated bytes.
 
 Scratch cleanup requires both `harness gc --fix --scratch` and an unused,
 user-owned directory at least 12 hours old under the shared scratch root.

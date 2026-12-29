@@ -33,6 +33,8 @@ aside  = ["docs/", "tests/"]                        # what nobody meets. A versi
 `put` and `seen` are needed. Everything runs in the project's main checkout, only `quick` in a folder with just the files of the new version. If the project's own pipeline puts out each merge, `put` can
 wait for it, and `seen` still says whether it has arrived.
 
+With a `line`, Linux [removes a finished thread's T3 checkout](parity.md#what-cleaning-up-removes) after two days unless someone still uses it, Git is busy, work is unsaved or a check is uncertain.
+
 ## What happens then
 
 1. **Ready** is the newest commit of the main line in which everything has its [reader's yes](readings.md). Documents, colours and what stands in
