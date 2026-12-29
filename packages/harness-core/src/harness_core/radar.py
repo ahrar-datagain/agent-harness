@@ -1958,6 +1958,7 @@ def land_check(
         config,
         ws,
         grouped,
+        targets,
         include_sensors=include_sensors,
         ruleset=ruleset,
         scan=scan,
@@ -1974,7 +1975,7 @@ def land_check(
             from harness_core.strict_verification import StrictCheck
 
             coverage = StrictCheck(config, ws, existing, grouped, deleted=deleted)
-        fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
+        fp = comparison.fingerprint(comparison.candidate or receipts_mod.compute_tree_fingerprint(ws, targets))
         cached = receipts_mod.lookup_fresh_receipt(
             config,
             ws,

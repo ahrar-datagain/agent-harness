@@ -21,6 +21,7 @@ from harness_core import (
     paths,
     pulls_ask,
     readings,
+    rules_source,
     threads,
     waits,
     who_has,
@@ -28,6 +29,7 @@ from harness_core import (
     who_read,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import is_harness
 
 type Row = dict[str, Any]
 
@@ -96,6 +98,7 @@ class Piece(NamedTuple):
     why: str = ""
     kind: str = ""
     prior: Join | None = None
+    guides: bool = False
 
     @property
     def name(self) -> str:
@@ -173,6 +176,7 @@ class Lands:
         return on
 
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
+        ours = bool(some) and is_harness(self.root)
         found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line) if some else {}
         for one in some:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
@@ -225,6 +229,8 @@ class Lands:
                 )
                 kind = _ALONG if why else ""
             title = live.titled(new) or one.name
+            if ours and (one.prior or any(rules_source.budget(path) for x in new.values() for path in x.files)):
+                one = one._replace(guides=True)
             if not why and (prior := one.prior) and self._git("merge-base", one.tip, prior.back) == prior.back:
                 one = one._replace(prior=None)
                 if any(prior.back in older_git.reverts(x.text) for x in new.values()):
@@ -374,6 +380,11 @@ class Lands:
                 continue
             tree, *stuck = self._restore(at, one.prior.back, one.tip) if one.prior else self._merged(at, one.tip)
             if not stuck and (one.prior or not (stuck := self._undone(before, at, one.tip, tree))):
+                if one.guides and (growth := rules_source.growth(self.root, at, tree)):
+                    if at == line:
+                        why = " ".join(hit["message"] for hit in growth) + " " + growth[0]["next"]
+                        clashes.append(one._replace(kind=_RED, why=why.rstrip(".")))
+                    continue
                 at = self._commits(tree, at, one)
                 picked.append(one)
             elif at == line:
