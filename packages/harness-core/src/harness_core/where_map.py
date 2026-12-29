@@ -15,7 +15,7 @@ from typing import Final, NamedTuple, cast
 
 from harness_core import calm_git, reach, where_facts
 
-FORM: Final = 2
+FORM: Final = 3
 """Which form a map has. Raise it with every change of the tables or of what goes into them, so that no old map is read as a new one."""
 SAID: Final = 4000
 """So many commits of the past say in their own words what they have changed."""
@@ -58,7 +58,7 @@ _BY_NAME: Final = re.compile(r"\bgetattr\(\s*([\w$]+)\s*,\s*[\"'](\w+)[\"']")
 _CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
 _SIGNS: Final = re.compile(r"[_./-]")
 _REMARK: Final = ("#", "//", "*", "/*")
-_DOC_PYTHON: Final = re.compile(r'"""(.*?)(?:"""|\n\s*\n)', re.S)
+_DOC_PYTHON: Final = re.compile(r'\s*[rR]?"""(.*?)(?:"""|\n\s*\n)', re.S)
 _FIRST: Final = (
     re.compile(r'\A(?:#!.*\n)?\s*[rR]?"""(.*?)(?:\n\s*\n|""")', re.S),
     re.compile(
@@ -79,6 +79,25 @@ def _above(lines: Sequence[str], a: int) -> str:
     while k >= 0 and lines[k].strip().startswith(_REMARK):
         k -= 1
     return " ".join(line.strip(" \t#/*") for line in lines[k + 1 : a - 1])
+
+
+def _below(lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
+    """The description of a Python place: right below the head of a function or class, or right below a constant. One of a field
+    or of a function inside is not its own. `plain` has the same lines without texts and remarks."""
+    deep = 0
+    at, begins = b, ""
+    for n in range(a, b + 1):
+        line = plain[n - 1]
+        begins = begins or line.strip()
+        deep += sum(map(line.count, "([{")) - sum(map(line.count, ")]}"))
+        if deep or not begins:
+            continue
+        if not begins.startswith("@"):
+            at = n if begins.startswith(("def ", "class ", "async def ")) else b
+            break
+        begins = ""
+    found = _DOC_PYTHON.match("\n".join(lines[at : at + 60]))
+    return found[1] if found else ""
 
 
 def _says(text: str) -> str:
@@ -186,8 +205,8 @@ def _parse(path: str, text: str) -> _File:
         a, b = at[0]
         left.difference_update(*(range(n, m + 1) for n, m in at))
         body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
-        doc = _DOC_PYTHON.search(body) if python else None
-        said = " ".join(f"{_above(lines, a)} {doc[1] if doc else ''}".split())
+        below = _below(lines, whole.lines, a, b) if python else ""
+        said = " ".join(f"{_above(lines, a)} {below}".split())
         goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
         if "getattr(" in body:
             goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip
