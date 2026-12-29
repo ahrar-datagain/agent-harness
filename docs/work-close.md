@@ -164,9 +164,9 @@ it does not act on another open item of the same caller:
 
 - An open item is checked in place (`harness work verify <ID> --no-cache`). One that names no files is given them in the
   same command (`--files=<paths>`), which records them on the item. A closed item takes no `work verify`: its files are
-  checked on their own (`harness verify --no-cache --work <ID>`).
+  checked on their own (`harness verify-changed --no-cache --work <ID>`).
 - A command about a whole item names the item and not its files, of which there can be a thousand.
-  `harness verify --work <ID>` runs all of them, for any item, and records nothing on it. It refuses an item with a folder
+  `harness verify-changed --work <ID>` runs all of them, for any item, and records nothing on it. It refuses an item with a folder
   that no given file lies under. `harness consult --work-id <ID>` gives all of them to the reviewer.
 - The lines of a close are for the item as that close leaves it: closed where it passed, or where `--unverified-close`
   closed it anyway, and as it was where it was refused. An unverified close says what was not verified.
@@ -185,7 +185,7 @@ There are two levels, and every check uses the same one read of the item to deci
 
 - **No hand in the item.** None of a thread's IDs is recorded for anyone who acted on the item: its
   owner, whoever asked for `harness work verify` (also where the run came from the cache), made a run it
-  rests on, or handed it in. **Whoever only ran the checks has none**: a reviewer can run `harness verify --work <ID> --no-cache` to see for
+  rests on, or handed it in. **Whoever only ran the checks has none**: a reviewer can run `harness verify-changed --work <ID> --no-cache` to see for
   themselves. A hand-in looks at such a run and records nobody for it, and
   `harness work verify` attaches the item's own run before somebody else's where both count. An ID that cannot be read could be anybody's, so nobody
   with such an ID asks for a review (`work_caller_unidentified`) or passes one
@@ -198,41 +198,6 @@ There are two levels, and every check uses the same one read of the item to deci
 A pass is recorded for a tree, not for an item, so one pass can count for one item and not for
 another on the same tree. A reviewer on another thread of the owner's own model family is not an
 independent judge of that owner's item.
-
-`harness consult <paths>` asks the same question before it sends a code review out. The review is for
-the item named with `--work-id`, or for the caller's open item. A caller with several open items means
-the one whose files the paths cover, or else the one they have a part of. Where that is none of them
-or more than one, the command says so, the brief names no item, and nothing is said about
-an evaluation. An item that is named by `--work-id` is asked about with its
-own files where no path is given, and so is the newest open item with `--mode evaluate`.
-
-The review goes to a reviewer of a model family outside every family that produced the item, wherever
-the workspace allows one and an assignment can bind its verdict. None binds a reviewer of the caller's
-own family. Where there is no such reviewer, where a producer's family is unknown, or where
-`--prefer-provider` names a reviewer of a producer's family, the review goes where it would have gone
-without the item.
-
-The command then says whether the close will count a pass of that review, and `--json` carries the same
-under `item_evaluation` (`can_count`, `code`, `note`). A pass is not counted where the reviewer is of a
-producer's family, where the paths leave out a file of the item or the item names none, where the
-review is of screenshots, or where no assignment binds a
-verdict to the review. The last is so when the caller's own model is not known: name it with
-`--author-model`. A review of screenshots evaluates no item, so the item's producers do not decide who
-gets it.
-
-A review may be given more than the item's files, in the same repository or in others. Its pass does
-not count where the paths take in a file Git ignores, because the close does not judge that file with
-the item, and none counts for an item with a file in no repository. The command names the review to ask
-for.
-
-Three passes count at a certain close only, which `code` and `note` name while `can_count` stays true.
-For a closed item (`item_closed`) it is the item's next close. Where other uncommitted files lie beside
-the item's own (`other_files_uncommitted`) it is a close by commit, `harness work done <ID> --sha
-<commit>`: without `--sha` it judges the checkout with those files in it. The same goes for a review of
-something else than the commit the item was handed in with (`judged_as_handed_in`). `--sha` names the
-commit of one repository, so where that is so in two or more of the item's repositories a pass is not
-counted until all but one agree (`other_files_in_several_repositories`,
-`handed_in_in_several_repositories`).
 
 An owner that gave an item up is still one of its parties. When another thread takes an item over
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside

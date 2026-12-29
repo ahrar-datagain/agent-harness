@@ -41,6 +41,7 @@ from harness_core import (  # fmt: skip
     user_timer,
     vault_ask,
     vault_rules,
+    waits,
     who_hears,
 )
 from harness_core.errors import HarnessError
@@ -698,11 +699,21 @@ def _inside(here: str, token: str) -> None:
     def ask(method: str, path: str, data: object = None) -> Any:
         return call(here, method, path, data, token)
 
+    def ready() -> bool:
+        """A new one turns itself into the second version first, and refuses every question until then."""
+        try:
+            ask("POST", "vault/config", {"max_versions": 20, "cas_required": True})
+        except HarnessError as exc:
+            if exc.detail.get("status") != 400:
+                raise
+            return False
+        return True
+
     there = ask("GET", "sys/mounts")["data"]
     if "vault/" not in there:
         ask("POST", "sys/mounts/vault", {"type": "kv", "options": {"version": "2"}})
-        time.sleep(2)  # It turns itself into the second version just then.
-    ask("POST", "vault/config", {"max_versions": 20, "cas_required": True})
+    if not waits.until(ready, 30):
+        raise no("server_refused", status=400, asked="vault.config")
     lists: Row = {"mark": {"key": secrets.token_hex(32)}, "uses": {"uses": [], "at": time.time()}, "copy": {"at": 0, "on": ""}, "out": {"names": []}}  # fmt: skip
     lying = _keys(here, token, "vault/metadata/log")
     for name, row in lists.items():

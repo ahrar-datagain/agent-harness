@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 7443,
+        "bytes": 7396,
         "path": "SKILL.md",
-        "sha256": "482b51d459219b4f3aa698e1eb532e98a8333e1cd03dec8dfda4f7bf6773ab08"
+        "sha256": "0ee4cdf216f5e6fa92ea015c2b53820844dd947532b969a5870bb3c06eb68f0f"
       },
       {
         "bytes": 6212,
@@ -46,9 +46,9 @@
         "sha256": "3f60fc204ac11b7c6b9490d4d804be465b9914c677ff106c3117526e728f17ed"
       },
       {
-        "bytes": 10599,
+        "bytes": 10858,
         "path": "scripts/audit.py",
-        "sha256": "b3de9eea0cec4cfcbce85c363a8b78a84146e056445f23b7de04bd4b37678325"
+        "sha256": "fb059363c6b7f1491c087f50518e4ddf1aa4818aa8e3277634e4aaa588383326"
       }
     ],
     "council": [
@@ -258,43 +258,6 @@
         "bytes": 7673,
         "path": "scripts/workload_analysis.py",
         "sha256": "26a7c8b432ef1aef9c42e10f8652db16318962a36c28c07bef8fa291c01f7e84"
-      }
-    ],
-    "session-retro": [
-      {
-        "bytes": 4321,
-        "path": "SKILL.md",
-        "sha256": "96827594eb6321251d69ab8b04e5bac53b8ef460a68671f8a5d765e6e969f2ed"
-      },
-      {
-        "bytes": 3069,
-        "path": "assets/report.css",
-        "sha256": "389e7659f841d92522c689e14b764c75564fcbd04f97d5f07bc89b24833cbcad"
-      },
-      {
-        "bytes": 3211,
-        "path": "references/compare.md",
-        "sha256": "31995ac40497081c7d39fe124f6e8a15ae1a4346f61c30a159b52d597315ea61"
-      },
-      {
-        "bytes": 1720,
-        "path": "references/hosts/t3-code.md",
-        "sha256": "ffb5fe76d04b44b91341013e1e52f8d474ec0c7ae4cf6e695e6940d74d7a5b9c"
-      },
-      {
-        "bytes": 3626,
-        "path": "references/next-brief.md",
-        "sha256": "05511e280ee721e40f64cf97bac900c6df9beae002a09c3478310ccd27aad8d4"
-      },
-      {
-        "bytes": 3124,
-        "path": "references/report.md",
-        "sha256": "227cde23c8b982237728f8e9c4d9c45e793e849b07d190717ec66ce60ebec243"
-      },
-      {
-        "bytes": 13156,
-        "path": "scripts/report.py",
-        "sha256": "96f5896ec33db7e24af12fbcd078b45a05d37b65314339c75d219086d2be2a55"
       }
     ],
     "stakeholder-brief": [

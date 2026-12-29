@@ -11,7 +11,7 @@ the verifier uses `git cat-file --batch-check` with `%(objectmode)` and
 `-Z` to read file modes and object IDs from the recorded tree. If Git
 cannot read that format, the test result still stands, but it cannot
 prove the tree, and a [strict check](#strict-landing-and-submission) does not pass. Run `harness doctor` and check repository access, then rerun
-`harness verify --no-cache` on the same source paths.
+`harness verify-changed --no-cache` on the same source paths.
 
 ## When a result can be used again
 
@@ -50,7 +50,7 @@ binds the root `package-lock.json`, `pnpm-lock.yaml` and `yarn.lock`.
 
 ## Reading the verification proof
 
-The `verification_proof` object in `harness verify --json` and landing
+The `verification_proof` object in `harness verify-changed --json` and landing
 JSON gives the `code`, `paths`, `path_count`, `message` and `grade`.
 For a sample, `paths` contains up to three names and `path_count` gives
 the total. Only the command that runs the tests shows a sample of unrelated
@@ -293,7 +293,7 @@ uses this same selection.
 
 ### Finding gaps in the selection
 
-Run `harness verify --unmapped` to list Python and JavaScript/TypeScript
+Run `harness verify-changed --unmapped` to list Python and JavaScript/TypeScript
 sources for which the normal filename rules and mappings select no tests.
 The inventory includes new, nonignored files in each checkout. It excludes
 test files, declared test targets and pytest's `conftest.py`. It runs no tests

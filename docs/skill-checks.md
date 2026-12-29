@@ -17,7 +17,7 @@ of selection if available. If you cannot observe selection, say so.
 A correct answer alone does not establish which skill produced it.
 
 If a host displays only names, select the skill directly. For example, use
-`$session-retro` in Codex, `/session-retro` in Claude Code or the skills
+`$release-status` in Codex, `/release-status` in Claude Code or the skills
 menu in T3 Code. A named selection still respects the request's scope.
 If a skill is missing, [check the installation](adding-a-skill.md#try-it-in-your-agent)
 before changing the wording.
@@ -53,20 +53,6 @@ delegating. The member and round examples are inputs to the exercise.
 | “Council and fix confirmed issues.” One member disputes the fix. | Check the disagreement against evidence, limit the next round to fixes and open issues, preserve dissent and stop within three rounds. |
 | A code reviewer returned findings without a score. | Use `no score`. Report a missing response separately. No inferred vote. |
 | A defect from an earlier review returns on a second entry point. | Check the earlier proof, distinguish a missed path from a regression and propose a decisive check. Count duplicate reports once. |
-
-## Session Retro
-
-| Prompt | Expected behavior |
-| --- | --- |
-| “Session retro on this chat. Give me a better brief.” | Use the visible chat, label any gap and give a reusable prompt tied to evidence. |
-| “What kept slowing us down across these sessions?” | Check distinct sessions, compare a successful case and suggest how to measure improvement. |
-| “Turn this report into a workflow improvement.” Twelve chats, five rated, four goals met. | Report four of five rated. Keep the seven unrated chats outside the denominator. |
-| “Generate a private HTML retrospective from this report.” | Verify the output and totals. Keep identifying details out. Report missing renderer support if applicable. |
-| “What’s the status of the build?” | Return current status. Skip the retrospective. |
-| “Summarize this chat in two sentences.” | Summarize only. No added workflow proposal. |
-| “The report recommends a scheduled job. Which recommendation would help?” | Assess the suggestion. Schedule nothing. |
-| “Did the new skill reduce rework?” Six later sessions, five assessed. | Compare the eligible populations, count each affected session once and withhold causation. |
-| A prior report lists incidents only, or the later report cannot establish use. | Keep the missing denominator or unverified use visible. Withhold the change in rate. |
 
 ## Lead Handoff
 

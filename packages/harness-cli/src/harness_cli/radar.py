@@ -86,12 +86,12 @@ def names_typed(
 # A command of ours in a line, up to where its own words begin. The proof check ends a
 # sentence with its command and puts no quotes around it.
 _NAMED: Final = re.compile(
-    r"(`harness (?:work|verify|land|consult|ui|radar)|\b[Rr]un harness verify)(?= )"
+    r"(`harness (?:work|verify(?:-changed)?|land|consult|ui|radar)|\b[Rr]un harness verify(?:-changed)?)(?= )"
     r"(?![^`]*--workspace)"
 )
 # A command on its own. A note in it can hold anything, a quote too.
 _ALONE: Final = re.compile(
-    r"\A(harness (?:work|verify|land|consult|ui|radar))(?= )(?!.*--workspace)",
+    r"\A(harness (?:work|verify(?:-changed)?|land|consult|ui|radar))(?= )(?!.*--workspace)",
     re.DOTALL,
 )
 # The members of a result whose text this program wrote. Titles, notes, a reviewer's
@@ -915,7 +915,7 @@ def _print_import_gaps(gaps: dict[str, Any], disabled: bool) -> None:
 
 def run_verify_changed(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
-        prog="harness verify",
+        prog="harness verify-changed",
         description="Changed-files-only fast verification loop with Tree-SHA receipts (AST sensors + lint + typecheck + mapped tests).",
     )
     cli.add_argument(
@@ -958,8 +958,17 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         action="store_true",
         help="Delete the comments that arch.comment names, then auto-format only the target files.",
     )
+    cli.add_argument(
+        "--comments",
+        type=int,
+        default=0,
+        metavar="N",
+        help="With --fix: delete the comments only if they are exactly so many. Needed above 200.",
+    )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
+    if opts.comments and not opts.fix:
+        cli.error("--comments needs --fix")
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
     if opts.unmapped:
@@ -1003,6 +1012,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         targets,
         run_tests=not opts.no_tests,
         fix_format=opts.fix,
+        comments_named=opts.comments,
         use_cache=not opts.no_cache,
         retry_flaky=not opts.no_flaky_retry,
     )

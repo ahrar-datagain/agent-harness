@@ -2,123 +2,9 @@
 
 import os
 import re
-from typing import Any
 
 from . import shell
 
-# Agents must be able to inspect a problem, refresh the ticket and stop
-# their own test sessions even when the ticket service cannot be reached.
-INSPECT = frozenset(
-    {
-        "Read",
-        "Glob",
-        "Grep",
-        "LS",
-        "ToolSearch",
-        "TaskGet",
-        "TaskList",
-        "TaskOutput",
-        "TaskStop",
-        "AskUserQuestion",
-        "ExitPlanMode",
-        "EnterPlanMode",
-        "WebSearch",
-        "WebFetch",
-        "search_web",
-        "view_file",
-        "read_file",
-        "list_dir",
-        "list_directory",
-        "grep_search",
-        "search_text",
-        "find_by_name",
-        "view_file_outline",
-        "view_image",
-        "read_resource",
-        "list_resources",
-        "command_status",
-        "view_code_item",
-        "request_user_input",
-        "request_user_input_async",
-        "request_secret",
-        "ask_question",
-        "html_preview",
-        "html_render",
-        "update_plan",
-        "update_steps",
-        "list_agents",
-        "wait_agent",
-        "close_agent",
-        "wait",
-        "get_terminal_output",
-    }
-)
-MCP_READS = frozenset(
-    {
-        "whoami",
-        "search_tools",
-        "get_project",
-        "get_issue",
-        "get_issue_context",
-        "find_issue_artifacts",
-        "list_delivery",
-        "list_todos",
-        "list_deadline_reminders",
-        "search_delivery",
-        "list_milestones",
-        "list_issue_work",
-        "search_issues",
-        "list_issue_history",
-        "list_issue_comments",
-        "list_issue_links",
-        "list_issue_transitions",
-        "list_changes",
-        "get_decision",
-        "list_decisions",
-        "get_site",
-        "list_sites",
-        "search_sites",
-        "read_site",
-        "list_site_files",
-        "diff_site_versions",
-        "t3_thread_read",
-        "t3_thread_list",
-        "t3_thread_search",
-        "t3_thread_wait",
-        "t3_project_read",
-        "t3_project_list",
-        "t3_environment_links",
-        "pull_request_read",
-        "pull_request_list",
-        "ci_logs",
-        "read_file",
-        "read_text_file",
-        "list_directory",
-        "browser_close",
-        "preview_status",
-        "preview_open",
-        "preview_snapshot",
-        "preview_screenshot",
-        "preview_console",
-        "preview_close",
-        "device_list",
-        "device_open",
-        "device_screenshot",
-        "request_secret",
-    }
-)
-SHELL_TOOLS = frozenset(
-    {
-        "Bash",
-        "exec_command",
-        "run_command",
-        "execute_command",
-        "run_shell_command",
-        "shell",
-        "shell_command",
-        "terminal",
-    }
-)
 READ_PROGRAMS = frozenset(
     {
         "pwd",
@@ -162,23 +48,6 @@ READ_PROGRAMS = frozenset(
         "pgrep",
     }
 )
-TICKET_READS = frozenset(
-    {
-        "refresh",
-        "current",
-        "doctor",
-        "probe",
-        "projects",
-        "project",
-        "list",
-        "mine",
-        "view",
-        "history",
-        "comments",
-        "links",
-        "transitions",
-    }
-)
 GIT_READS = frozenset(
     {
         "status",
@@ -212,35 +81,15 @@ def read_program(words: list[str]) -> bool:
         return read_command(args[1])
     if name == "uv" and args[:2] == ["run", "--no-sync"] and len(args) > 2:
         return read_program(args[2:])
-    if name == "harness" and args[:1] == ["records"]:
-        return len(args) > 1 and args[1] in (
-            "status",
-            "list",
-            "resume",
-            "asset",
-            "files",
-        )
     if name == "harness":
-        # A caller-supplied executable isn't a read exception.
-        if args[:2] in (
-            ["tk", "brief"],
-            ["tk", "deadlines"],
-            ["tk", "artifacts"],
-            ["tk", "inbox"],
-            ["tk", "coverage"],
-            ["tk", "investigation"],
-        ):
-            return not any(x.startswith("--mcp-client") for x in args[2:])
         return (
             len(args) >= 2
             and (
-                (args[0] == "tk" and args[1] in TICKET_READS)
-                or (args[0] == "creds" and args[1] in ("has", "list", "status"))
+                (args[0] == "creds" and args[1] in ("has", "list", "status"))
                 or (args[0] == "vault" and args[1] in ("list", "read", "uses"))
                 or args[:2] == ["hooks", "status"]
-                or args[:3] == ["hooks", "ticket", "status"]
             )
-            or args in (["status"], ["vault"])
+            or args == ["vault"]
         )
     if program not in (
         name,
@@ -329,17 +178,3 @@ def read_command(command: object) -> bool:
         return bool(parts) and all(read_program(args) for args in parts)
     except ValueError, RecursionError:
         return False
-
-
-def read_only(name: str, fields: dict[str, Any]) -> bool:
-    if name in INSPECT:
-        return True
-    if name in SHELL_TOOLS:
-        return read_command(
-            fields.get("command") or fields.get("cmd") or fields.get("CommandLine")
-        )
-    if name == "write_stdin":
-        return fields.get("chars") == ""
-    if name.startswith("mcp__"):
-        return name.rsplit("__", 1)[-1] in MCP_READS
-    return False

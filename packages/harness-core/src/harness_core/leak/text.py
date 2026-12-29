@@ -49,9 +49,7 @@ alphanumerics. Every alphanumeric character belongs to exactly one token."""
 
 _ASCII_KEEP_LINES: Final = b"abcdefghijklmnopqrstuvwxyz0123456789\n"
 _ASCII_DROP_LINES: Final = bytes(b for b in range(128) if b not in _ASCII_KEEP_LINES)
-_ASCII_DROP_ALL: Final = _ASCII_DROP_LINES + b"\n"
 _DROP_LINES: Final = re.compile(r"[^\w\n]+|_+")
-_DROP_ALL: Final = re.compile(r"[\W_]+")
 _NEWLINE: Final = re.compile(r"\n")
 
 _BOMS: Final = (
@@ -114,18 +112,6 @@ def _source_columns(raw: str, normalized: str) -> Iterator[tuple[int, int]]:
         yield start, ends.get(last, last + 1)
 
 
-def fold(text: str) -> str:
-    """The normal form of a piece of text: NFKC, casefolded, alphanumerics only."""
-    if text.isascii():
-        return (
-            text.lower()
-            .encode("ascii")
-            .translate(None, _ASCII_DROP_ALL)
-            .decode("ascii")
-        )
-    return _DROP_ALL.sub("", _normalize(text).casefold())
-
-
 def glue(text: str) -> str:
     """The glued stream of a text: each line folded, lines kept apart by ``\\n``."""
     if text.isascii():
@@ -136,11 +122,6 @@ def glue(text: str) -> str:
             .decode("ascii")
         )
     return _DROP_LINES.sub("", _normalize(text).casefold())
-
-
-def token_count(text: str) -> int:
-    """How many tokens a text has (S10's ``<subtoken count>``)."""
-    return sum(1 for _ in TOKEN_RE.finditer(_normalize(text)))
 
 
 def _fold_char(c: str) -> str:

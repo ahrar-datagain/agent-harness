@@ -62,6 +62,10 @@ BAD: Final = frozenset({UNASKED, FAILS})
 ROOM: Final = "room"
 MOST: Final = 20
 KEPT_S: Final = 90 * 86_400
+LINES: Final = 40
+"""So many differences of one way are kept with a run. The rest is counted."""
+LONG: Final = 300
+"""So much of a name and of a reason is kept. What came out is shorter already (`ways_compare.CUT`)."""
 
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
@@ -606,6 +610,14 @@ def _store(config: paths.HarnessPaths, root: Path) -> Path:
     return config.state / "ways" / f"{inbox.identity(content.common(root))}.json"
 
 
+def _lines(way: Way) -> dict[str, Any]:
+    """Each difference with what was said of it. What nobody had asked for goes first, so what is left out is the rest."""
+    both = sorted(zip(way.differences, way.verdicts, strict=True), key=lambda x: x[1][0] in (MEANT, VERSION))  # fmt: skip
+    rows = [one._asdict() | {"is": is_, "why": why} for one, (is_, why) in both[:LINES]]
+    cut = [{k: v[: LONG - 1] + "…" if isinstance(v, str) and len(v) > LONG else v for k, v in row.items()} for row in rows]  # fmt: skip
+    return {"differences": cut, "left_out": len(both) - len(rows)}
+
+
 def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
     file = _store(config, root)
     files.ensure_private_dir(file.parent, base=config.state)
@@ -626,6 +638,7 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
                 "said": way.said,
                 "seconds": way.seconds,
                 "notes": way.notes,
+                **_lines(way),
             }
             for way in result.ways
         },  # fmt: skip
@@ -642,6 +655,19 @@ def rows(root: Path) -> list[dict[str, Any]]:
     config = paths.resolve()
     state = cast(dict[str, Any], files.read_state(_store(config, root), base=config.state))  # fmt: skip
     return state.get("runs", [])
+
+
+def difference(kept: Mapping[str, Any]) -> Difference:
+    return Difference(*(kept[name] for name in Difference._fields))
+
+
+def last(root: Path, new: str = "") -> dict[str, Any]:
+    """The last run, or the last one that had this version as the new one: with several at work, the last one is soon another's.
+    A way of an older run has no `differences`, and that isn't the same as none."""
+    new = _commit(root, new) or new
+    if found := next((row for row in reversed(rows(root)) if row["new"].startswith(new)), None):  # fmt: skip
+        return found
+    raise HarnessError("ways_no_run")
 
 
 def shown(result: Result) -> dict[str, Any]:

@@ -18,12 +18,11 @@ git("add", ".")
 git("commit", "-qm", "Orders")
 harness("3-keys", "leak", "scan", "--range", "origin/main..HEAD")
 harness("4-reach", "reach", "origin/main..HEAD")
-harness("5-routes", "routes")
 (SHOP / "src/wait.py").write_text(
     "def total(n: int) -> int:\n    # Wait a little, the other side is slow today.\n    return n  # noqa: RET504\n"
 )
-harness("6-comments", "verify-changed", "src/wait.py")
-harness("6-comments", "verify-changed", "--fix", "src/wait.py")
+harness("5-comments", "verify-changed", "src/wait.py")
+harness("5-comments", "verify-changed", "--fix", "src/wait.py")
 (SHOP / "src/nap.py").write_text("import time\n\n\ndef nap() -> None:\n    time.sleep(5)\n")  # fmt: skip
 git("add", "src/nap.py")
 git("commit", "-qm", "Wait for the other side")
@@ -33,7 +32,7 @@ RULE = SHOP.parent / "nap.yml"
 RULE.write_text(
     "id: no-fixed-wait\nlanguage: python\nmessage: A fixed wait hides what it waits for.\nnote: Wait for the thing itself.\nrule: {pattern: time.sleep($N)}\n"
 )
-harness("7-rule", "older", "rule", str(RULE))
-harness("7-rule", "older", "rule", str(RULE), "--looked", "0")
+harness("6-rule", "older", "rule", str(RULE))
+harness("6-rule", "older", "rule", str(RULE), "--looked", "0")
 (SHOP / "src/late.py").write_text("import time\n\ntime.sleep(3)\n")
-harness("7-rule", "verify-changed", "src/late.py")
+harness("6-rule", "verify-changed", "src/late.py")

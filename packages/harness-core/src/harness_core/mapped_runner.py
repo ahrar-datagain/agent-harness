@@ -465,7 +465,6 @@ def _run(
             "Runner did not report completion.\n" + output.decode(errors="replace"),
         )
     stream_complete = True
-    # Pytest exits 5 when the entire selection is empty after filtering.
     if child.returncode and not (name == "pytest-mapped" and child.returncode == 5):
         return result("failed")
     missing = set(tests) - progress.executed
@@ -475,7 +474,7 @@ def _run(
             f"No test ran for {min(missing) if missing else tests[0]}: "
             "no cases collected or all cases skipped or deselected. "
             "Check collection and filters, or rerun where the test is enabled. "
-            "Use harness verify --no-tests for checks without test proof. "
+            "Use harness verify-changed --no-tests for checks without test proof. "
             "That does not satisfy strict verification.",
         )
     return result("passed")

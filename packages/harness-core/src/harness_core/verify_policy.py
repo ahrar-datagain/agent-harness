@@ -11,7 +11,6 @@ from typing import Any, cast
 from harness_core import workspace_policy
 from harness_core.errors import HarnessError
 
-_FILE = ".harness.toml"
 _DEFAULTS = tomllib.loads(
     resources(__package__).joinpath("verify_defaults.toml").read_text(encoding="utf-8")
 )

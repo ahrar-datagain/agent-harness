@@ -943,9 +943,6 @@ def _tickets(said: Any) -> Row:
     return {}
 
 
-UNKNOWN: Final = "Not in a form that is known here: "
-
-
 def _older(said: Row) -> Row:
     from harness_core import older
 
