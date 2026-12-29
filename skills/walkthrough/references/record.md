@@ -68,10 +68,10 @@ def walk(browser, recorder):
     context = browser.new_context(no_viewport=True)
     page = context.new_page()
     # Use the approved fixture to open the signed-in start page here.
-    role = page.get_by_text("Processor", exact=True)
+    role = page.get_by_text("Reviewer", exact=True)
     role.wait_for(state="visible")
     with recorder.recording():
-        recorder.role(page, "Processor", role)
+        recorder.role(page, "Reviewer", role)
         recorder.step("Queue", screenshot=True)
         page.get_by_role("button", name="Open item").click()
         page.get_by_role("heading", name="Item details").wait_for()
