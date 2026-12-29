@@ -49,15 +49,16 @@ class Ask(NamedTuple):
     event: str
     payload: Row
     state: Path
-    # How long the step can have taken.
     spent: int
+    """How long the step can have taken."""
     deadline: float
     later: list[Callable[[], str]]
-    # Whether this conversation still has what it was told before. Only the front knows that.
     goes_on: bool = False
-    # Whoever asks waits for longer, or needn't wait any more. Only at events that have time for that.
+    """Whether this conversation still has what it was told before. Only the front knows that."""
     holds: Callable[[], bool] = lambda: False
+    """Whoever asks waits for longer. Only at events that have time for that."""
     ready: Callable[[], None] = lambda: None
+    """Whoever asks needn't wait any more."""
     cut: Callable[[str], object] = str
     """A look between two steps has run out of time at this part."""
 
@@ -93,7 +94,8 @@ def _joined(texts: Iterable[str]) -> str:
 
 
 def _places(ask: Ask) -> str | Row:
-    """Only before a launch or delegation: where it starts. No answer leaves the call alone."""
+    """Only before a launch or delegation: where it starts. No answer leaves the call alone. Gemini's engine may merge what it
+    gets back into the call, so what stood there as `auto` has to be replaced by this machine."""
     from harness_core import paths, places, waiting
 
     thread = os.environ.get("T3CODE_THREAD_ID", "")
@@ -116,8 +118,6 @@ def _places(ask: Ask) -> str | Row:
         if acp:
             updated = inside.pop("updatedInput")
             if direct:
-                # Even an engine merging overwrite into the input must replace
-                # target.environmentId = auto. T3 treats its own id as local.
                 from harness_core import threads
 
                 target = updated.get("target", {})
@@ -158,7 +158,7 @@ def _lessons(ask: Ask) -> str:
 def _picture(ask: Ask) -> str:
     """What the program consists of. It is handed over at each start and at each turn, and goes out once in a conversation (`said_once`):
     so also one that is there already gets it, and one that was cut down gets it again. At a step only whoever began before it was made
-    has something to get."""
+    has something to get. Gemini asks before each call of its model, so there the number of the call says what is a step."""
     from harness_core import neighbours, waiting, where_start
     from harness_core.memory import moments
 
@@ -167,7 +167,6 @@ def _picture(ask: Ask) -> str:
     if not (folder := moments.folder(ask.payload)):
         return ""
     who = str(ask.payload.get("session_id") or ask.payload.get("conversationId") or "")
-    # Gemini asks before each call of its model.
     step = "PostTool" in ask.event or ask.payload.get("invocationNum")
     with suppress(*neighbours.broken()):
         return (where_start.later if step else where_start.begins)(Path(folder), who)
@@ -243,11 +242,11 @@ def _written(ask: Ask) -> str:
 
 
 def _leads(ask: Ask) -> str:
-    """The rules for whoever leads others, to them alone. In the middle of a turn only as they begin their first helper."""
+    """The rules for whoever leads others, to them alone. In the middle of a turn only as they begin their first helper. Gemini
+    asks before each call of its model, and who leads is looked up once a turn, as for the others."""
     from harness_core import paths, rules_lead, waiting
 
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    # Gemini asks before each call of its model. Who leads is looked up once a turn, as for the others.
     if not me or waiting._helper(ask.payload) or ask.payload.get("invocationNum"):  # pyright: ignore[reportPrivateUsage]
         return ""
     step = "ToolUse" in ask.event or ask.event == "PostToolBatch"
@@ -392,14 +391,14 @@ def _tested(ask: Ask) -> str:
 
 def _begins(ask: Ask) -> str:
     """What a session should know at its start. Git has half of the time, so the rest is said also if it doesn't answer. Of one that
-    goes on only what is new gets out of here (`said_once`), and the migrations wait until it has one in hand."""
+    goes on only what is new gets out of here (`said_once`), and the migrations wait until it has one in hand. An installer that
+    ended too early has left something out, so that comes first. What a model has learned ends before the day on which it works,
+    and without the year it searches for what was new then."""
     from harness_core import installation, paths, radar
     from harness_core.leak import repository
 
     with suppress(Exception):
-        # An installer that ended too early has left something out.
         installation.finish(paths.resolve())
-    # What a model has learned ends before the day on which it works, and it searches for what was new then.
     year = f"In a web search, name the year: {time.gmtime().tm_year}."
     with repository.within(radar.START_S / 2):
         says = radar.acp_context if ask.provider == "antigravity" else radar.context
@@ -577,10 +576,10 @@ _TURN: Final = (
     ("others", _others),
     ("notices", _notices),
     ("picture", _picture),
-    # It takes longest and nobody waits for it, so nothing that is said stands behind it.
     ("where", _where),
     ("drawn", _drawn),
 )
+"""`where` takes longest and nobody waits for it, so nothing that is said stands behind it."""
 _BEGIN: Final = (
     ("leads", _leads),
     ("checks", _checks),
@@ -651,7 +650,6 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "PostToolUse": (("checks", _checks), _SAME, *_CHANGES),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
-        # It says nothing after a tool of T3, so what a call there is about comes with the next step.
         "PreToolUse": (
             ("places", _places),
             ("leads", _leads),
@@ -671,7 +669,8 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         )
     },
 }
-"""What is said at each event, the most important first. A new part goes in here, and what it needs of a project into `needs.NEEDS`."""
+"""What is said at each event, the most important first. A new part goes in here, and what it needs of a project into `needs.NEEDS`.
+Gemini says nothing after a tool of T3, so what a call there is about comes with the next step."""
 if without := {name for events in PARTS.values() for parts in events.values() for name, _ in parts} - needs.NEEDS.keys():  # fmt: skip
     raise RuntimeError(f"needs.NEEDS has no line for {', '.join(sorted(without))}")
 
@@ -720,7 +719,8 @@ def _names(event: str, payload: Row) -> None:
     """T3 runs all its Codex threads in one program, so nothing in its environment says which of them asks. T3 itself knows, and
     without that nobody would tell the thread what waits for it, or its lead that its turn has ended.
 
-    The end of a session is left alone: T3 ends one after each turn, and what the thread holds stays its own."""
+    The end of a session is left alone: T3 ends one after each turn, and what the thread holds stays its own. Without T3 it is a
+    Codex at a terminal."""
     from harness_core import t3_runs
     from harness_core.errors import HarnessError
 
@@ -728,7 +728,6 @@ def _names(event: str, payload: Row) -> None:
     if event == "SessionEnd" or os.environ.get("T3CODE_THREAD_ID") or not isinstance(session, str):  # fmt: skip
         return
     if session not in _NAMED:
-        # Without T3 it is a Codex at a terminal.
         with suppress(OSError, sqlite3.Error, HarnessError):
             if thread := t3_runs.thread_of("codex", session):
                 _NAMED[session] = thread
@@ -737,9 +736,9 @@ def _names(event: str, payload: Row) -> None:
 
 
 def _fits(name: str, ask: Ask) -> bool:
-    """Whether the project of this conversation has what the part needs, or this step has it in hand."""
+    """Whether the project of this conversation has what the part needs, or this step has it in hand. Gemini hears of a step
+    only with its next one, and that names no file any more."""
     if not needs.NEEDS.get(name) or ask.payload.get("invocationNum"):
-        # Gemini hears of a step only with its next one, and that names no file any more.
         return True
     folder = ask.payload.get("cwd") or (ask.payload.get("workspacePaths") or [""])[0]
     step = json.dumps([call.get("tool_input") for call in calls(ask)] + [ask.payload.get("toolCall")]) if "Tool" in ask.event else ""  # fmt: skip
@@ -814,6 +813,7 @@ def _work(line: socket.socket) -> None:
     from harness_core import files
 
     def says(row: Row | int) -> None:
+        """If the front has ended, nobody is left to hear it."""
         try:
             line.sendall(json.dumps(row).encode() + b"\n")
         except OSError:
@@ -841,12 +841,12 @@ def _work(line: socket.socket) -> None:
 
 
 def nurse(line: socket.socket) -> None:
-    """Loads everything once, and then only makes workers of itself. The front closes the line, and all of them end."""
+    """Loads everything once, and then only makes workers of itself. The front closes the line, and all of them end. Its workers
+    have no other parent, and nobody asks how they ended."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     load()
     gc.collect()
     gc.freeze()
-    # Its workers have no other parent, and nobody asks how they ended.
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     while True:
         said, given, _, _ = socket.recv_fds(line, 1, 1)
