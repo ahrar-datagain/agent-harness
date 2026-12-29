@@ -88,10 +88,8 @@ def said(state: Path, now: float) -> Said:
     words, unheard = who_read.heard(state, now)
     refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
     reads = readings.known(state, world, now, refused | {x.tip for x in world.lines if x.ready and x.tip})  # fmt: skip
-    there = {x.place for x in words}
-    verdicts = [who_read.verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX)]  # fmt: skip
     silent = {x.machine: (x.why, x.itself) for x in unheard} | {name: (why, True) for name, why in world.lost.items()}  # fmt: skip
-    return Said(world, reads, words + [x for x in verdicts if x.place not in there], silent)  # fmt: skip
+    return Said(world, reads, who_read.with_verdicts(words, reads), silent)
 
 
 def _some(names: Sequence[str]) -> str:

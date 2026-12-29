@@ -435,8 +435,8 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         name = f"{id_[:9]} {threads.one_line(one.title, 70)}"
         if state == who_read.NO:
             waits[f"{name}: a reader has said no."] = None
-        elif state == who_read.LOOK and not taken:
-            waits[f"{name}: it isn't clear whether its reader has said yes."] = None
+        elif state == who_read.LOOK and not by_hand:
+            waits[f"{name}: a reader has said no, and another one yes. `harness live go` sends it all the same."] = None  # fmt: skip
         elif state == who_read.NOBODY and not taken and not needs_nobody(how, one):
             waits[f"{name}: no reader yet." + (" Another machine has not been heard for a while." if missing else "")] = None  # fmt: skip
         else:
@@ -459,7 +459,7 @@ def _said(state: Path, root: Path, old: str, since: Collection[str], now: float)
     """What readers have said of each of these commits, and which machines can know more."""
     words, missing = who_read.known(state, now)
     reads = readings.known(state, desk.world(state, threads.machine()), now, {*since})
-    return who_read.answers(state, root, [*since], [old], words, now, lets_in=True, answered=reads.answered()), missing  # fmt: skip
+    return who_read.answers(state, root, [*since], [old], who_read.with_verdicts(words, reads), now, lets_in=True, answered=reads.answered()), missing  # fmt: skip
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
@@ -1000,11 +1000,12 @@ class Go:
         return {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name, at))}  # fmt: skip
 
     def _refused(self, one: Run) -> str:
-        """What a reader has said no to in this version by now. The checks take minutes, and the look at the machines most of one."""
+        """What a reader has said no to in this version by now. The checks take minutes, and the look at the machines most of one. A no against
+        a yes counts as well, but whoever has sent it by hand has seen the one that was there before."""
         who_read.hears(self.config.state, now := time.time())
         since = between(self.root, one.old, one.new)
         said, _ = _said(self.config.state, self.root, one.old, since, now)
-        no = [f"{x[:9]} {threads.one_line(since[x].title, 70)}" for x, its in said.items() if its.state == who_read.NO]  # fmt: skip
+        no = [f"{x[:9]} {threads.one_line(since[x].title, 70)}" for x, its in said.items() if its.state == who_read.NO or its.state == who_read.LOOK and not (self.by_hand and its.words[0].at < one.at)]  # fmt: skip
         return f"{no[-1]}" + (f", and {len(no) - 1} more" if len(no) > 1 else "") + "." if no else ""  # fmt: skip
 
     def _goes(self, one: Run, *, told: bool = False) -> None:
