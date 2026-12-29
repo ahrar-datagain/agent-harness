@@ -24,7 +24,9 @@ from harness_core import (
     parity,
     radar,
     receipts,
+    rules_source,
     sensors,
+    shared_prose,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
@@ -50,6 +52,7 @@ class Comparison:
     notes: list[str] = field(default_factory=list[str])
     leaks_now: list[Row] = field(default_factory=list[Row])
     unscanned: list[str] = field(default_factory=list[str])
+    candidate: receipts.TreeFingerprint | None = None
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
         available = Counter(key for key, _ in before)
@@ -563,13 +566,15 @@ def compare(
     tools: Tools,
     review_for: Callable[[Repository], Review],
     *,
+    targets: Sequence[str],
     include_sensors: bool = True,
     ruleset: Ruleset | None = None,
     local_rules: Callable[[Path], Ruleset] | None = None,
 ) -> Comparison:
     result = Comparison()
-    cfg = sensors.load_config(ws)
+    defaults = sensors.load_config(ws)
     for repo, files in sorted(grouped.items()):
+        cfg = defaults
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
         scanned = False
         try:
@@ -579,11 +584,20 @@ def compare(
             prior = _prior(repo, base, selected)
             if (repo / ".git").exists():
                 review = review_for(Repository.at(repo))
+                if shared_prose.RULE not in cfg.disabled_rules and review.repo.strict():
+                    cfg = replace(cfg, check_shared_prose=True)
                 own = Comparison()
                 _leaks(own, repo, prefix, files, prior, review)
                 result.new += own.new
                 result.older += own.older
                 result.leaks_now += [*own.new, *own.older]
+                if base and review.state.strict and any(map(rules_source.budget, files)) and review.repo.strict():
+                    result.candidate = result.candidate or receipts.compute_tree_fingerprint(ws, targets)
+                    tree = result.candidate.repo_trees[receipts.canonical_repo_key(repo, ws)]
+                    for hit in rules_source.growth(repo, base, tree):
+                        path = next((p for p in files if rules_source.budget(p) == hit["path"]), hit["path"])
+                        row = sensors.SensorFinding("arch.guide_growth", prefix + path, 1, hit["message"], hit["next"])
+                        result.new.append({**row.to_dict(), "category": "sensor"})
                 if ruleset and ruleset.hash != review.rules.hash:
                     extra = Comparison()
                     _leaks(
@@ -627,7 +641,7 @@ def compare(
                 source_prior = {
                     name: ref
                     for name, ref in prior.items()
-                    if name in marked or name in found or name.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"))
+                    if name in marked or name in found or cfg.shared_text(name) or name.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"))
                 }
                 _stage(parent, source_prior, repo)
                 aliases = {ref.path: name for name, ref in source_prior.items()}

@@ -28,7 +28,7 @@ from harness_core.ways_go import ASKED, UNASKED
 _BEGIN = """\
 This project names no ways yet. A way is one command that does what people do here every day, and leaves in $OUT what came out.
 Put three to twenty into .harness.toml: [ways], then for each NAME = "COMMAND". A program that has to run also needs start = "COMMAND".
-Then `harness ways run` compares what is live with HEAD. More: docs/ways.md of the harness."""
+Then `harness ways run` compares what is live with HEAD."""
 
 
 def _parser() -> argparse.ArgumentParser:

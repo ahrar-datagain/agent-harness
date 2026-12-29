@@ -705,13 +705,8 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
         out = "The program that writes the tickets reads it within a minute, and what follows from it happens by itself. There is nothing to send."
     elif desk.ours(ask):
         out = "The harness has said that itself. It says it again only if something about it changes."
-    elif held:
-        out = f"{ask.unit} {held}"
-    elif desk.state_of(world, to) in desk.WORKS:
-        out = f"{ask.unit} reads it at their next step."
     else:
-        call = desk.message(world, to, f'To "{ask.text}": {text}')
-        out = f"{ask.unit} rests. This brings it to them: {call}"
+        out = desk.answer_comes(world, ask, text)
     return {"ok": True, "id": ask.id, "to": list(to)}, [out]
 
 
@@ -746,11 +741,16 @@ def run(argv: Sequence[str]) -> int:
         "say", allow_abbrev=False, help="tell your lead what holds", usage=_SAY, epilog=f"Every other text has at most {desk.LETTERS} letters."
     )
     say.add_argument("text", nargs="?", default="", help="what holds now, in one sentence")
-    say.add_argument("--ready", action="store_true", help="it is handed in")
+    say.add_argument(
+        "--ready", action="store_true", help="Hand in the work. Start the commit title with the ticket key to put the hand-in and review on that ticket."
+    )
     say.add_argument("--unit", default="", help=f"if not the name of this thread (at most {_UNIT} letters)")
     for name, what in _CLAIMS.items():
         also = ("--unchecked",) if name == "not_done" else ()
-        say.add_argument(f"--{name.replace('_', '-')}", *also, default="", metavar="SENTENCE", help=f"{what} (at most {_MOST[name]})")
+        hint = f"{what} (at most {_MOST[name]})"
+        if name == "people":
+            hint += ". After a requested repair, `--ready --people nothing` keeps the title and `--people nothing` alone clears it."
+        say.add_argument(f"--{name.replace('_', '-')}", *also, default="", metavar="SENTENCE", help=hint)
     say.add_argument(
         "--before",
         default="",

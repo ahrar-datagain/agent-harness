@@ -28,7 +28,6 @@ from harness_core import (
     places,
     reading_order,
     readings,
-    stopped,
     t3_runs,
     threads,
     who_hears,
@@ -377,7 +376,7 @@ def look(config: paths.HarnessPaths, now: float | None = None) -> None:
         _Go(config, here, now).all()
     due = waits(state, now)
     if now + 60 <= due < float("inf"):
-        stopped.wakes_at(state, due)
+        neighbours.wakes_at(state, due)
 
 
 @dataclass
