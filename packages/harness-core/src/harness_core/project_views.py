@@ -177,7 +177,14 @@ def look(state: Path, world: desk.World, now: float) -> None:
     failed: Row = cast(Row, files.read_state(_folder(state) / "sent.json", default={})).get("failed") or {}  # fmt: skip
     if now < failed.get("again", 0):
         return
-    signs = _signs(world)
+    from harness_core import change_follow
+
+    links = (
+        ticket_writer.kept(state, change_follow.KEY)
+        .get(change_follow.KEY, {})
+        .get("urls", {})
+    )
+    signs = _digest([_signs(world), links])
     if before.get("signs") == signs and now - before.get("at", 0) < SLOW_S and not failed:  # fmt: skip
         return
     if not (failed or ticket_writer.writes(state, world)):
@@ -470,7 +477,7 @@ class _Run:
             self.said.append("It isn't the turn of this machine. The one that writes the tickets sends.")  # fmt: skip
             return
         direct = _takes_views()
-        key_of, its = _keys(state, _homes(state))
+        key_of, its = project_keys(state, _homes(state))
         on_page: dict[str, tuple[Project, Mapping[str, Row]]] = {}
         keys: set[str] = set()
         for drawn in projects(state):
@@ -493,7 +500,7 @@ class _Run:
             self.page(on_page)
 
 
-def _keys(state: Path, homes: Mapping[str, Path]) -> tuple[Callable[[Collection[str]], str], Mapping[str, set[str]]]:  # fmt: skip
+def project_keys(state: Path, homes: Mapping[str, Path]) -> tuple[Callable[[Collection[str]], str], Mapping[str, set[str]]]:  # fmt: skip
     """Which project in Colophon some repositories are: as somebody has said it for one of them, or else the one whose tickets are worked on
     there most. And all repositories of each project, also those that nobody can draw.
 
@@ -630,7 +637,7 @@ def _lacks(state: Path, now: float, before: Row) -> Row:
     if not ticket_writer.writes(state, world):
         return {}
     homes = _homes(state)
-    key_of, its = _keys(state, homes)
+    key_of, its = project_keys(state, homes)
     drawn: dict[str, Project] = {}
     for one in projects(state):
         drawn.setdefault(key_of(one.repos), one)

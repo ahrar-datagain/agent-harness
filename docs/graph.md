@@ -191,7 +191,22 @@ the publisher's state directory with that publisher. They hold the previous page
 and their addresses. A correction to the title leaves the address alone. A second
 send with the same files creates no version. A new send checks the sign-in gate.
 
-For the comparison a picture pair takes precedence. Otherwise the reviewer
+Only pictures attached by the writer appear on the page. A pair takes precedence.
+Otherwise the reviewer
 supplies up to four rows about the title, each with a label and the two results.
 In their absence a writer's two texts count only if neither exceeds four lines.
-The rest stays on the ticket. A missing example says so on the page.
+The page distinguishes a long comparison from a missing one. On a live ticket
+the full comparison is under what was done.
+
+Once the desk can carry reviewer rows, the machine writing the tickets checks
+new releases before its regular ticket update. It also uses the ticket writer's
+record of what went live under a different commit. The first check sets the start
+time. Earlier releases can still be shown by hand. Only changes with a sentence
+for people get a page. A release never waits for this work. An unsuccessful
+publication is tried again. Missing pictures do not start another run.
+
+A page that passed the sign-in check has one address. It goes on the ticket’s
+“Live since” line for that hand-in and in `live.before[].url` beside `says`.
+Without a confirmed address the sentence stays on its own. On a title correction,
+a saved example stays only if the writer's comparison is unchanged and it passes
+the current privacy check. Withdrawing the title takes down the page and its link.
