@@ -454,9 +454,8 @@ field gets a line in `NEW` there.
 What a machine says of itself has no gap, whichever version wrote it down there.
 
 They meet as soon as there is something new. During ordinary looks they also ask quiet peers after
-two minutes, respecting any longer rest the other machine requested. The verdict of a reader, a no written by hand, a stop, a *don't*
-and the end of either don't wait for the end of that rest: a busy machine asks for ten minutes, and that long a yes lay before its piece
-went on the main line. Reading a local offer uses the latest local sample without waiting for an exchange. This starts no extra scans when idle. On a quiet
+two minutes, respecting any longer rest the other machine requested. Reading a local offer uses the
+latest local sample without waiting for an exchange. This starts no extra scans when idle. On a quiet
 machine, a changed account reading or a T3 main thread crossing the busy threshold still triggers an update.
 A busy reading is renewed about once a minute until it clears or becomes unavailable. A new timestamp on
 an idle main thread does not start a repository scan. A machine that does not

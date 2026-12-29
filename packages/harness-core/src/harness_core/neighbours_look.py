@@ -83,7 +83,6 @@ from harness_core.neighbours_meet import (
     ALONE,
     ANSWER_S,
     ERRORS,
-    HURRY,
     LIFE_S,
     LIMIT_S,
     LINES,
@@ -1213,8 +1212,7 @@ def _say_all(
     it for empty. A whole part that is no more is said to be empty.
 
     Who runs or rests, how many GB are free, what was read and which step is ticked change all the time and go along with the next exchange.
-    That somebody waits for a person, a disk is too full or a text of ours is missed is a reason for one. What a reader has said, a stop and a
-    *don't* put a piece on the main line or hold it, so they don't even wait until the other one has rested (`HURRY`)."""
+    That somebody waits for a person, a disk is too full or a text of ours is missed is a reason for one."""
     here, now = work.seen.machine, work.now
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
@@ -1271,7 +1269,7 @@ def _say_all(
         }
 
     rows = {t.id: about(t) for t in work.seen.threads}
-    said: Row = {
+    said = {
         "threads": rows,
         "moved": {old: join(to) for old, (to, _) in work.seen.moved.items()},
         "heard": heard,
@@ -1317,10 +1315,6 @@ def _say_all(
     )
     if last_agent < last <= now:
         last_agent = last
-    asks = said.get("desk", {}).get("asks", ())
-    words = new.get(READ) or before.get(READ, (0, {}))[1]
-    hurry = digest([words.get("of"), said.get("readings", {}).get("stops"), [(x["id"], x["over"]) for x in asks if x["kind"] == desk.DONT]])  # fmt: skip
-    hurries = hurry != migration_view.kept(db, HURRY).get(HURRY)
     keep_all(
         db,
         now,
@@ -1328,11 +1322,10 @@ def _say_all(
             "ids": ids,
             "mark": mark,
             "last_agent": last_agent,
-            **({"news": now} if news or hurries else {}),
-            **({HURRY: hurry} if hurries else {}),
+            **({"news": now} if news else {}),
         },
     )
-    return news or hurries
+    return news
 
 
 def reader() -> None:
