@@ -102,6 +102,7 @@ _DATA: Final = re.compile(r"(^|/)(alembic/versions|migrations?|db/migrate)/")
 _YES: Final = re.compile(r"\W*(yes|ok|okay|go)\b", re.IGNORECASE)
 _NO: Final = re.compile(r"\W*(no|not|stop|wait)\b", re.IGNORECASE)
 _SAY_YES, _SAY_NO = "Yes, it may go live", "No, leave it as it is"
+_REFUSED: Final = "A reader has said no while it was looked at: "
 _WENT: Final = ("Went back", "COULD NOT GO BACK")
 _STEP: Final = re.compile(r"^([\w@.+-]+: )?STEP ")
 _NOT_GONE: Final = "Nobody could go one of its main ways, so nobody has seen it work"
@@ -446,7 +447,7 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     if not _in(root, old, tip):
         return Ready(waits=(f"What is live, {old[:9]}, isn't on the main line, so a new version would take something back.",))  # fmt: skip
     since = between(root, old, tip)
-    said, missing = _said(config.state, root, old, since, now)
+    said, missing = _said(config, root, old, since, now, tip, how)
     taken = by_hand or how.read == LANDED
     waits, good = dict[str, None](), set[str]()
     for id_, one in since.items():
@@ -460,7 +461,10 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
             waits[f"{name}: no reader yet." + (" Another machine has not been heard for a while." if missing else "")] = None  # fmt: skip
         else:
             good.add(id_)
-    commit = _newest(tip, since, good)
+    prior = [x for x in said.keys() - since.keys() if said[x].state == who_read.NO or not by_hand and said[x].state == who_read.LOOK]  # fmt: skip
+    for x in prior:
+        waits[f"{x[:9]} {threads.one_line(said[x].title, 70)}: a reader has said no."] = None  # fmt: skip
+    commit = "" if prior else _newest(tip, since, good)
     if commit and commit != tip:
         commit = ready(config, root, how, old, now, by_hand, commit).commit
     if commit and commit != tip and (whole := next((x for x in ("put", "check") if getattr(how, x) and not names_commit(getattr(how, x))), "")):  # fmt: skip
@@ -476,11 +480,26 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     return Ready(commit, len(since), tuple(waits), tuple(since))
 
 
-def _said(state: Path, root: Path, old: str, since: Collection[str], now: float) -> tuple[dict[str, who_read.Answer], list[str]]:  # fmt: skip
+def _said(config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, _Commit], now: float, tip: str, how: Plan) -> tuple[dict[str, who_read.Answer], list[str]]:  # fmt: skip
     """What readers have said of each of these commits, and which machines can know more."""
-    words, missing = who_read.known(state, now)
-    reads = readings.known(state, desk.world(state, threads.machine()), now, {*since})
-    return who_read.answers(state, root, [*since], [old], who_read.with_verdicts(words, reads), now, lets_in=True, answered=reads.answered()), missing  # fmt: skip
+    from harness_core import landing
+
+    its = landing.said(config.state, now, since)
+    missing = [why for why, _ in its.silent.values()]
+    words = its.verdicts() if how.line and not how.line.startswith(REMOTE) else its.words  # fmt: skip
+    answers = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=its.reads.answered())  # fmt: skip
+    if how.line and not how.line.startswith(REMOTE):
+        lands = landing.Lands(config, root)
+        pieces = lands.joins(tip)
+        answers |= lands.refused(its, tip, pieces)
+        removed = {x for piece in pieces if piece.back for x in piece.commits if x in since}  # fmt: skip
+        for join in removed:
+            for x in _under(join, since) - _under(since[join].parents[0], since):
+                answers[x] = who_read.Answer(who_read.YES, "taken off", [])
+        for x in lands.checked & answers.keys():
+            if answers[x].state == who_read.NOBODY:
+                answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
+    return answers, missing
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
@@ -531,7 +550,7 @@ def _run(root: Path, old: str, new: str, now: float) -> Run:
 def _tried(all_: Sequence[Run], commit: str) -> Run | None:
     """The last one, if it was this commit and didn't get out. It has been said why, and the same commit would say it again."""
     last = next((x for x in reversed(all_) if x.state != ASKS), None)
-    return last if last and last.new == commit and last.state == NOT_OUT else None
+    return last if last and last.new == commit and last.state == NOT_OUT and not last.why.startswith(_REFUSED) else None  # fmt: skip
 
 
 def needs_nobody(how: Plan, one: _Commit) -> bool:
@@ -1034,8 +1053,8 @@ class Go:
         a yes counts as well, but whoever has sent it by hand has seen the one that was there before."""
         who_read.hears(self.config.state, now := time.time())
         since = between(self.root, one.old, one.new)
-        said, _ = _said(self.config.state, self.root, one.old, since, now)
-        no = [f"{x[:9]} {threads.one_line(since[x].title, 70)}" for x, its in said.items() if its.state == who_read.NO or its.state == who_read.LOOK and not (self.by_hand and its.words[0].at < one.at)]  # fmt: skip
+        said, _ = _said(self.config, self.root, one.old, since, now, one.new, self.how)  # fmt: skip
+        no = [f"{x[:9]} {threads.one_line(its.title, 70)}" for x, its in said.items() if its.state == who_read.NO or its.state == who_read.LOOK and not (self.by_hand and its.words[0].at < one.at)]  # fmt: skip
         return f"{no[-1]}" + (f", and {len(no) - 1} more" if len(no) > 1 else "") + "." if no else ""  # fmt: skip
 
     def _goes(self, one: Run, *, told: bool = False) -> None:
@@ -1048,7 +1067,7 @@ class Go:
             return
         before = _looks(self.root, self.how, one, self._log(one))
         if no := self._refused(one):
-            self._stays(one, [f"A reader has said no while it was looked at: {no}"])
+            self._stays(one, [_REFUSED + no])
             return
         self._keeps(one, GOES)
         began = self.clock()
