@@ -118,11 +118,10 @@ _BEFORE: Final = Path("/tmp")
 """Where it was until 24 December 2026. What was killed there is still cleared."""
 _MEMORY: Final = Path("/dev/shm")
 """Many small databases are written several times as fast here. It counts in the memory of the run."""
-CODE: Final = (
+MODULES: Final = (
     "__init__",
     "_directories",
     "_room_worker",
-    "_verify_plugins/harness_results",
     "clock",
     "content",
     "disk",
@@ -149,6 +148,7 @@ CODE: Final = (
     "waits",
     "workplace",
 )
+CODE: Final = (*MODULES, "_verify_plugins/harness_results")
 """All of this harness that travels. What else lies in its folder is nobody's business there."""
 
 _START: Final = """

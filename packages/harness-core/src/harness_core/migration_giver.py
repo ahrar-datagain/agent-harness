@@ -32,8 +32,8 @@ LIMIT_S: float = 60
 LOOK_S: float = 20
 PAUSE_S: float = 2
 REFRESH_S: Final = 900
-# If it cannot be started, a shell that takes its commands from the input has to be gone too. The question would be next.
 _CALL: Final = 'exec "$HOME/.local/bin/harness" migration answer; exit 127'
+"""The `exit` also ends a shell that reads commands from its input: the question would be the next."""
 _ENDS: Final = {
     0: "its answer is not understood",
     255: "no connection",
@@ -80,7 +80,8 @@ def _ask(
     **more: Any,
 ) -> Row:
     """One question. All numbers that are known here go along, so what lies only here is taken there as well, and so does
-    the copy, for a list that was lost there. It is made anew from the answer."""
+    the copy, for a list that was lost there. It is made anew from the answer. It is tried twice, because a harness that is just
+    being replaced is there again a moment later."""
     name, home, main = giver(config), config.home.resolve(), main.resolve()
     there, limit = machines.reach(machines.load(config)[name]), limit or LIMIT_S
     try:
@@ -102,7 +103,6 @@ def _ask(
         asked["ids"] = sorted(radar.actor_ids(actor))
     data = json.dumps(asked).encode()
     until, code, err = time.monotonic() + limit, 0, b""
-    # A harness that is just being replaced is there again a moment later.
     for pause in (PAUSE_S, 0):
         with subprocess.Popen(
             [*there.reach, there.shell or _CALL],
@@ -138,7 +138,8 @@ def _here(config: paths.HarnessPaths, main: Path) -> dict[str, list[str]]:
 
 
 def _said(asked: Row, out: bytes) -> Row:
-    """The answer, if it has everything that belongs to it. Otherwise nothing: half an answer is none."""
+    """The answer, if it has everything that belongs to it. Otherwise nothing: half an answer is none. The parent is a name in
+    Alembic or nothing, and never a sentence."""
     with suppress(ValueError, LookupError, TypeError, AttributeError):
         said = json.loads(out.splitlines()[-1])
         if isinstance(said.get("no"), str):
@@ -151,7 +152,6 @@ def _said(asked: Row, out: bytes) -> Row:
             others = [_shaped(one, _OTHER) for one in _list(row["others"])]
             row["others"] = [*filter(None, others)]
             fits = _is_number(number) and number not in asked["known"][asked["folder"]]
-            # What it follows is a name in Alembic, or nothing, and never a sentence.
             fits = fits and bool(re.fullmatch(r"[\w.-]{0,80}", parent, re.ASCII))
         if fits:
             return {"row": row, "copy": _copy(said["copy"])}

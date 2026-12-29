@@ -64,9 +64,11 @@ _LINE_S: Final = 60.0
 _NOTICE_S: Final = 20.0
 # As long as the background may take to begin, and whoever has started it to let go.
 _HANDS_S: Final = 60.0
-_STORE_S: Final = 10.0  # As long as T3 may keep us from reading its store.
+_STORE_S: Final = 10.0
+"""As long as T3 may keep us from reading its store."""
 _PATIENCE_S: Final = 600.0
-LOOK_S: Final = 1.0  # Between two looks at a thread that is not at rest yet.
+LOOK_S: Final = 1.0
+"""Between two looks at a thread that isn't at rest yet."""
 _CARRY_S: Final = 1800.0
 SPARE: Final = 1 << 30
 GOES_ALONG: Final = " goes along as open work, and such files hold secrets"
@@ -122,9 +124,9 @@ _THERE: Final = Path(__file__).with_name("move_there.py").read_bytes()
 
 
 def here(config: paths.HarnessPaths) -> str:
-    """What people call this machine, for whoever arrives from it."""
+    """What people call this machine, for whoever arrives from it. The machine's own name often says nothing to anybody. What
+    the others call it, `neighbours` hears from them."""
     name = ""
-    # Its own name for itself often says nothing to anybody. What the others call it, `neighbours` hears from them.
     with suppress(ImportError, AttributeError):
         name = import_module("harness_core.neighbours").name_here(config.state)
     return name or os.uname().nodename
@@ -153,7 +155,7 @@ def ask(
     assert pipe is not None
 
     def feed() -> None:
-        # A line that breaks is seen by its answer, or by the lack of one.
+        """A line that breaks is seen by its answer, or by the lack of one."""
         with suppress(OSError, ValueError), pipe:
             if machine.shell:
                 pipe.write(f"{command}; exit 127\n".encode())
@@ -282,16 +284,17 @@ _ANSWERS: Final = f"""
       FROM {_MESSAGES} WHERE thread_id = ? AND role = 'assistant' AND streaming = 0
      ORDER BY message_id
 """
-# What somebody took back while it still waited, and what was then given to the running turn instead.
 _NEVER_BEGUN: Final = f"""
     SELECT m.message_id, m.created_at FROM {_MESSAGES} m JOIN {_RUNS} r ON r.run_id = m.run_id
      WHERE m.thread_id = ?1 AND r.thread_id = ?1 AND m.role = 'user' AND r.status = 'cancelled'
        AND CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.startedAt') IS NULL END
 """
+"""What somebody took back while it still waited."""
 _GIVEN: Final = f"""
     SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.messageId') END
       FROM {_ITEMS} WHERE thread_id = ? AND type = 'user_message'
 """
+"""What was then given to the running turn instead."""
 
 
 # Who gave a thread its work: another one here, or one of another machine.
@@ -316,7 +319,9 @@ def _store() -> Generator[Any]:
 
 
 def seen(thread: str) -> dict[str, Any]:
-    """The thread as T3 has it now, in one look."""
+    """The thread as T3 has it now, in one look. `inside` is a helper that its lead's own session runs: T3 shows it as a thread,
+    and nobody can write to it. `ever` is how many turns there have ever been: one more than before means that somebody has
+    written, also if that turn is over."""
     with _store() as db:
         about = db.execute(_ABOUT, (thread,)).fetchone()
         if about is None:
@@ -343,7 +348,6 @@ def seen(thread: str) -> dict[str, Any]:
         "archived": bool(about[2]),
         "settled": settled == "settled",
         "going": going or {},
-        # A helper that its lead's own session runs. T3 shows it as a thread, and nobody can write to it.
         "inside": relation == "subagent" and source == "provider",
         "helper": relation == "subagent",
         "fork": relation == "fork",
@@ -353,7 +357,6 @@ def seen(thread: str) -> dict[str, Any]:
         and origin.get("access") != "full-access"
         and origin.get("adopted") is not True,
         "turns": turns,
-        # How many there have ever been. One more than before means that somebody has written, also if that turn is over.
         "ever": ever,
         "helpers": [_task(one) for one in open_tasks if one.get("kind") == "subagent"],
         "commands": [_task(one) for one in open_tasks if one.get("kind") != "subagent"],
@@ -396,8 +399,9 @@ def lead_of(thread: str, state: Path | None = None) -> dict[str, Any]:
 
 def where_is(lead: Mapping[str, Any]) -> dict[str, Any]:
     """Where a lead is now that somebody has named with `lead_of`. This asks nothing about its helper, so it can be asked
-    after that one has gone too."""
-    # An older harness has not written down where it was at first.
+    after that one has gone too. An older harness hasn't written down where it was at first. T3 calls each entry that somebody
+    has deleted "Deleted thread", which is no name, so what is known before stays. Whoever has moved is there, whatever became
+    of the old entry here."""
     environment, thread = lead.get("first") or (lead["environment"], lead["thread"])
     lead = {**lead, "environment": environment, "thread": thread, "why": ""}
     if environment != move_t3.here():
@@ -407,9 +411,7 @@ def where_is(lead: Mapping[str, Any]) -> dict[str, Any]:
     if not found:
         return lead | {"why": move_rest.DELETED}
     going: dict[str, str] = json.loads(found[3]) if found[3] else {}
-    # T3 calls each entry that somebody has deleted "Deleted thread". That is no name, so what is known before stays.
     lead["title"] = lead["title"] if found[1] else found[0]
-    # Whoever has moved is there, whatever became of the old entry here.
     if going.get("state") == "departed":
         lead |= {"environment": going["environmentId"], "thread": going["threadId"]}
     elif found[1]:
@@ -543,10 +545,10 @@ def _folder(config: paths.HarnessPaths) -> Path:
 
 
 def save(config: paths.HarnessPaths, record: Record, stage: str = "") -> None:
+    """Whoever writes can have read the record before somebody called the move off. This one place keeps that, whoever it is."""
     if stage:
         record["stage"] = stage
     path = _folder(config) / f"{record['move']}.json"
-    # Whoever writes can have read it before somebody called the move off. This one place keeps that, whoever it is.
     if (read(path) or {}).get("off"):
         record["off"] = True
     files.atomic_write(path, json.dumps(record).encode())
@@ -936,6 +938,7 @@ def _searched(record: Record, folder: Path) -> list[str]:
     """Search the conversation and the notes for secrets, and return what in them could be the number of a commit.
 
     The record says which kind of secret was found where, and never the value. One file is read at a time.
+    Notes that are held back altogether aren't there afterwards, so nobody hears of a place for them.
     """
     said = conversation(record["thread"])
     record["secrets"] = [
@@ -953,7 +956,6 @@ def _searched(record: Record, folder: Path) -> list[str]:
                 kept[printable(str(path))] = why
             elif root in record["notes"] and root not in goes:
                 goes.append(root)
-    # Notes that are held back altogether are not there afterwards, so nobody hears of a place for them.
     record |= {"kept": kept, "noted": goes}
     return sorted(ids)
 
@@ -1043,7 +1045,8 @@ def _note(record: Record, here: str) -> dict[str, Any]:
 def send(
     config: paths.HarnessPaths, record: Record, have: Sequence[Mapping[str, Any]]
 ) -> None:
-    """Bring everything there under names that nobody uses. If it fails, nothing of it stays, here or there."""
+    """Bring everything there under names that nobody uses. If it fails, nothing of it stays, here or there. The stage `sending`
+    is saved first, because from then on something may lie there."""
     checkout = move_code.check(record)
     machine, _ = target(config, record["machine"])
     work = files.ensure_private_dir(
@@ -1075,7 +1078,6 @@ def send(
         note = _note(record, here(config))
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
-        # From here on something may lie there.
         move_code.check(record)
         save(config, record, "sending")
         told = ask(record["machine"], machine, job, _blocks(parts), seconds=_CARRY_S)
@@ -1137,7 +1139,7 @@ def _pack_notes(record: Record, into: Path) -> Path | None:
                 if printable(str(path)) in record["kept"]:
                     continue
                 inside = "" if path == root else f"/{path.relative_to(root)}"
-                with suppress(FileNotFoundError):  # Gone since we looked.
+                with suppress(FileNotFoundError):
                     tar.add(path, f"{name}{inside}", recursive=False)
         if not tar.getmembers():
             tar.addfile(tarfile.TarInfo("empty"), BytesIO())
@@ -1196,6 +1198,9 @@ def stays(config: paths.HarnessPaths, record: Record, why: str) -> None:
 def _leave(
     config: paths.HarnessPaths, record: Record, until: float, say: Say
 ) -> Record:
+    """If somebody writes to the thread in the last second, their turn comes first, and then it is tried again. A short one can
+    be over by now. The thread stayed because T3 said no, and only the record says that a person has called the move off. If its
+    stage is still `back`, something lies over there: the next try clears it, or whoever ends this move before that."""
     tries = 0
     while True:
         wait_for_rest(config, record, until, say)
@@ -1219,18 +1224,14 @@ def _leave(
         except Incomplete, CalledOff:
             raise
         except No:
-            # Somebody wrote to the thread in the last second. Their turn comes first, and then it is tried again. A short one
-            # can be over by now.
             now = seen(record["thread"])
             if time.monotonic() > until or not _busy(now) and now["ever"] == before:
                 raise
             say("The thread got a message in the meantime. That goes first.")
             with _alone(config, record):
-                # It stayed because T3 said no. Only this says that a person did.
                 if record_of(config, record["move"]).get("off"):
                     raise CalledOff("The move was called off.") from None
                 if record["stage"] != "back":
-                    # Else something still lies over there. The next try clears it, or whoever ends this move before that.
                     save(config, record, "asked")
 
 
@@ -1254,7 +1255,8 @@ def _may_leave(config: paths.HarnessPaths, record: Record) -> None:
 
 
 def _hold(config: paths.HarnessPaths, record: Record) -> None:
-    """Nothing may have changed since it was sent. Then hold everything still."""
+    """Nothing may have changed since it was sent. Then hold everything still. The conversation comes after the folders, because
+    those take the longest."""
     now = seen(record["thread"])
     if why := _busy(now):
         raise move_code.Again(f"the thread is needed again: {why}.")
@@ -1271,7 +1273,6 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     )
     if not all(map(move_code.same, record["repos"], rows)):
         raise move_code.Again("somebody worked in the folder while it was being sent.")
-    # After the folders, as those take the longest.
     if last_answer(record["thread"]) != record["last"]:
         raise move_code.Again("the thread has answered somebody in the meantime.")
     if taken_back(record["thread"], record["last"]) != record["withdrawn"]:
@@ -1287,7 +1288,9 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
 
 
 def _start(config: paths.HarnessPaths, record: Record) -> str:
-    """Ask T3, while a helper over there already waits for the folder. Returns what T3 said against it, if anything."""
+    """Ask T3, while a helper over there already waits for the folder. Returns what T3 said against it, if anything. If the line
+    to T3 breaks, the request is out already, and T3 notes a move within a second or two of taking it on. The helper is never
+    stopped while it could be at work: only once the thread has stayed, or it has had its time."""
     machine, _ = target(config, record["machine"])
     over, gone = threading.Event(), False
     job = {"do": "arrive", "move": record["move"], "wait": move_t3.START_S}
@@ -1310,14 +1313,12 @@ def _start(config: paths.HarnessPaths, record: Record) -> str:
         except move_t3.Changed as error:
             return f"{error}. Nothing was moved. With `--card` a person can move it."
         except move_t3.Lost:
-            # The request is out. T3 notes a move within a second or two of taking it on.
             until = time.monotonic() + _NOTICE_S
             while time.monotonic() < until and not _new_state(record):
                 time.sleep(LOOK_S)
             gone = _through(record["thread"], _PATIENCE_S)[0] == "departed"
             return "The line to T3 broke off, and T3 has not taken the move on."
         finally:
-            # Never stop the helper while it could be at work: only once the thread has stayed, or it has had its time.
             if gone and helper:
                 with suppress(No, TimeoutError):
                     helper.result(60)
@@ -1394,13 +1395,15 @@ def settle(
     answer: str = "",
     patience: float = _PATIENCE_S,
 ) -> Record:
-    """Ask T3 where the thread is, and bring both sides in line with that. Raises `No` if the thread has stayed."""
+    """Ask T3 where the thread is, and bring both sides in line with that. Raises `No` if the thread has stayed. The state is
+    read again once nobody else can change anything: the thread can have gone just before, and somebody else can have finished
+    the move or called it off. Until a person clicks, somebody can still type something, so that is set aside again, and what
+    fails is tried by the next look. Of a move that is over nothing is left: what is set aside for this thread belongs to a
+    later one."""
     _through(record["thread"], patience)
     with _alone(config, record):
-        # Only here nobody else changes anything. It can have gone just before.
         state, going = _state(record["thread"])
         now = record_of(config, record["move"])
-        # Somebody else can have done it, or called it off.
         if patience == 0 or now["stage"] == "done" or now.get("off"):
             record |= now
         if state == "departed":
@@ -1409,7 +1412,6 @@ def settle(
         if record["stage"] == "card" and ours:
             record["why"] = f"T3 could not move it: {going.get('lastError')}"
         if record["stage"] == "card" and state != "deleted":
-            # Until a person clicks, somebody can still type something. The next look tries again.
             _set_words_aside(config, record)
         waits = record["stage"] == "card" and state != "deleted"
         if state in ("pending", "departing") or waits or record["stage"] == "done":
@@ -1422,7 +1424,6 @@ def settle(
             with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
                 move_t3.clear(record["thread"], str(going.get("handoffId")))
         if record["stage"] != "stayed":
-            # Of one that is over nothing is left. What is set aside for this thread belongs to a later move of it.
             _return(config, record)
             record["why"] = why
             if record["stage"] != "back":
@@ -1433,14 +1434,14 @@ def settle(
 
 
 def _return(config: paths.HarnessPaths, record: Record) -> None:
-    """Both sides as they were. What can't be reached now is written down, and done by the next look."""
+    """Both sides as they were. What can't be reached now is written down, and done by the next look. What was set aside is
+    forgotten only once the other side has said that the thread isn't there."""
     _thaw(record, release=False)
     _sweep(config, record)
     if record["stage"] in ("sending", "sent", "leaving", "card", "back"):
         save(config, record, "back")
         if not _clear_there(config, record["machine"], record["move"]):
             return
-    # Not before the other side has said that the thread is not there.
     _forget_words(config, record)
     save(config, record, "asked")
 
@@ -1499,11 +1500,13 @@ def still_out(record: Mapping[str, Any]) -> str:
 def _went(
     config: paths.HarnessPaths, record: Record, going: Mapping[str, Any]
 ) -> Record:
-    """T3 says that the thread is there. Complete it there, and let go of it here."""
+    """T3 says that the thread is there. Complete it there, and let go of it here. If a person chose another machine, the one
+    that was made ready is cleared, now or by a later look. The stage `gone` is for whoever clears old folders: the thread is
+    gone, and these commits are the ones that were compared there. What stayed here is saved before the arrival, which can fail
+    or be cut off, so that the next status shows it."""
     if record["stage"] == "done":
         return record
     if going["environmentId"] != record["environment"] and "owes" not in record:
-        # A person chose another machine. The one we made ready is cleared, now or by a later look.
         record["owes"], record["machine"] = record["machine"], going["label"]
     record["there"] = going["threadId"]
     record["there_environment"] = going["environmentId"]
@@ -1511,7 +1514,6 @@ def _went(
     record.setdefault("gone_at", time.time())
     if record.get("lead"):
         record["untold"] = "nobody has tried yet"
-    # For whoever clears old folders: the thread is gone, and these commits are the ones that were compared there.
     save(config, record, "gone")
     _look_again(config, record)
 
@@ -1522,7 +1524,6 @@ def _went(
 
     record["newer"] = _thaw(record, release=True, remember=remember)
     if record.get("kind") == "one":
-        # Arrival can fail or be cut off. The next status must show what stayed.
         save(config, record)
     if going["environmentId"] == record["environment"]:
         machine, _ = target(config, record["machine"])
@@ -1562,6 +1563,7 @@ def tell_leads(
     and keeps neither the moves nor another lead from anything.
 
     `shown`: the command prints the new addresses, so a lead that runs it itself needs no message.
+    Somebody else can have told a lead since, so the record is read again, and T3 knows by now where that lead is.
     """
     reader = (move_t3.here(), _reader()) if shown else ()
     with (
@@ -1571,7 +1573,6 @@ def tell_leads(
         groups: dict[tuple[str, ...], list[Record]] = {}
         for one in moved:
             with suppress(*_FAILS):
-                # Somebody else can have told it since. T3 knows by now where its lead is.
                 one["untold"] = record_of(config, one["move"]).get("untold", "")
                 if one["untold"]:
                     lead = where_is(one["lead"])
@@ -1668,16 +1669,16 @@ def _pay(config: paths.HarnessPaths, record: Record) -> None:
 
 def _look_again(config: paths.HarnessPaths, record: Record) -> None:
     """Somebody can have typed something between the last look and the click. This is first of all after the click, because
-    the old entry can be deleted at any moment."""
+    the old entry can be deleted at any moment. If an earlier try has looked and couldn't finish something else, that holds. How
+    long nobody has looked is asked first, because the reading sets the time of the last look."""
 
     def look() -> bool:
         words.pack(config.state, record["thread"], here(config), time.time())
         return True
 
     if "unread" in record:
-        return  # An earlier try has looked, and could not finish something else.
+        return
     try:
-        # Before the reading, which sets the time of the last look.
         said = words.unseen(config.state, record["thread"], record["gone_at"])
         if read_back(record["thread"], look):
             said = ""
@@ -1746,14 +1747,15 @@ def _card(config: paths.HarnessPaths, record: Record) -> Record:
 
 
 def back(config: paths.HarnessPaths, move: str) -> Record:
-    """The person declined, or it is no longer wanted."""
+    """The person declined, or it is no longer wanted. Whoever held this until now can have made it ready since, or let the
+    thread go. So the record is read again, and held anew if it names another folder by now. Of one whose thread has stayed
+    nothing is left: what is set aside for the thread belongs to a later move of it."""
     while True:
         before = record_of(config, move)
         with _alone(config, before):
-            # Whoever held this until now can have made it ready since, or let the thread go.
             record = record_of(config, move)
             if record.get("folder") != before.get("folder"):
-                continue  # Now it is known which folder has to be held as well.
+                continue
             if record["stage"] == "done":
                 raise No("The thread is over there. Move it back from there.")
             state, _ = _state(record["thread"])
@@ -1761,7 +1763,6 @@ def back(config: paths.HarnessPaths, move: str) -> Record:
                 raise No(f"T3 says that the thread is on its way ({state}).")
             record["off"] = True
             if record["stage"] == "stayed":
-                # Nothing of it is left. What is set aside for this thread belongs to a later move of it.
                 save(config, record)
                 return record
             _return(config, record)
@@ -1793,7 +1794,8 @@ def bring_to_an_end(
     config: paths.HarnessPaths, threads: Sequence[str] = ()
 ) -> list[Record]:
     """Every move that was cut off goes forward or back, as T3 says. One that somebody is at is left to them. For the look, so
-    it never waits for long."""
+    it never waits for long. Before one goes on its record is read again, because whoever was at it until now has written down
+    more."""
     shown: list[Record] = []
     for record in records(config):
         if threads and record["thread"] not in threads:
@@ -1803,7 +1805,6 @@ def bring_to_an_end(
         )
         if waits or record["stage"] in ("asked", *move_rest.ON_ITS_WAY):
             with suppress(Taken), at_it(config, record["thread"]):
-                # Whoever was at it until now has written down more.
                 record = _further(config, record_of(config, record["move"]))
         shown.append(record)
     if untold := [
@@ -1863,7 +1864,8 @@ def hand_over(config: paths.HarnessPaths, record: Record, wait: float) -> None:
 
 
 def _apart(command: Sequence[str], unit: str, seconds: int, log: Path) -> bool:
-    """Run this outside of whoever asks: T3 ends everything that a turn has started. False if nobody here can do that."""
+    """Run this outside of whoever asks: T3 ends everything that a turn has started. False if nobody here can do that. After its
+    time only the command itself is ended: the look that goes on with what is left is started there, and stays."""
     if sys.platform == "darwin":
         with log.open("ab") as out:
             subprocess.Popen(
@@ -1887,7 +1889,6 @@ def _apart(command: Sequence[str], unit: str, seconds: int, log: Path) -> bool:
         "--collect",
         f"--unit={unit}",
         f"--property=RuntimeMaxSec={seconds}",
-        # The look that goes on with what is left is started there, and stays.
         "--property=KillMode=process",
         f"--property=StandardOutput=append:{log}",
         f"--property=StandardError=append:{log}",
@@ -1913,6 +1914,7 @@ def go(config: paths.HarnessPaths, move: str, wait: float, say: Say) -> Record:
 
 
 def _go(config: paths.HarnessPaths, move: str, wait: float, say: Say) -> Record:
+    """After `CalledOff` and `Incomplete` nobody has to be told, or nobody can be: the old address takes no message any more."""
     record = record_of(config, move)
     try:
         record = leave(config, record, time.monotonic() + wait, say)
@@ -1920,7 +1922,7 @@ def _go(config: paths.HarnessPaths, move: str, wait: float, say: Say) -> Record:
             tell_leads(config, [record])
         return record
     except CalledOff, Incomplete:
-        raise  # Nobody has to be told, or nobody can be: the old address takes no message any more.
+        raise
     except Exception as error:
         said = f"You asked to go to {record['machine']}. You are still here: {reason(error)}"
         until = time.monotonic() + _CARRY_S

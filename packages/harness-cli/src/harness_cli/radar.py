@@ -85,8 +85,7 @@ def names_typed(
     return [*map(typed, names or ())]
 
 
-# A command of ours in a line, up to where its own words begin. The proof check ends a
-# sentence with its command and puts no quotes around it.
+# A command of ours in a line, up to its own words. The proof check puts no quotes around it.
 _NAMED: Final = re.compile(
     r"(`harness (?:work|verify(?:-changed)?|land|consult|ui|radar)|\b[Rr]un harness verify(?:-changed)?)(?= )"
     r"(?![^`]*--workspace)"
@@ -96,8 +95,7 @@ _ALONE: Final = re.compile(
     r"\A(harness (?:work|verify(?:-changed)?|land|consult|ui|radar))(?= )(?!.*--workspace)",
     re.DOTALL,
 )
-# The members of a result whose text this program wrote. Titles, notes, a reviewer's
-# words and what a test printed are somebody else's, and stay as they are.
+# Members of a result that this program wrote. Titles, notes and what tests printed stay as is.
 _OUR_LINES: Final = frozenset(
     {
         *("reasons", "message", "hint", "fix", "warnings", "elsewhere", "not_closed"),

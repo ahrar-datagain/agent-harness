@@ -1,4 +1,4 @@
-"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key, an excuse in a comment and a mark that allows nothing are found. A loop over two names in the code passes."""
+"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key, an excuse in a comment, a mark that allows nothing and a file that another machine would lack are found. A loop over two names in the code passes."""
 
 from invented import SHOP, git, harness, shop
 
@@ -55,3 +55,8 @@ harness("6-rule", "older", "rule", str(RULE))
 harness("6-rule", "older", "rule", str(RULE), "--looked", "0")
 (SHOP / "src/late.py").write_text("import time\n\ntime.sleep(3)\n")
 harness("6-rule", "verify-changed", "src/late.py")
+(SHOP / ".harness.toml").write_text('[travels]\nthere = ["src/there.py:CODE"]\n')
+(SHOP / "src/there.py").write_text('CODE = ("there",)\n\n\ndef cost(n: int) -> int:\n    from prices import price\n\n    return price(n)\n')  # fmt: skip
+harness("7-travels", "verify-changed", "src/there.py")
+(SHOP / "src/there.py").write_text((SHOP / "src/there.py").read_text().replace('("there",)', '("there", "prices")'))  # fmt: skip
+harness("7-travels", "verify-changed", "src/there.py")

@@ -77,8 +77,8 @@ class Links:
     found: bundle.Reference | None = None
     store: bundle.Store | None = None
     retired: list[str] = field(default_factory=list[str])
-    # True where this repair took the write permission from the release's bundle.
     shut: bool = False
+    """Whether this repair took the write permission from the release's bundle."""
 
     def rows(
         self, *, repair: bool
@@ -103,6 +103,7 @@ class Links:
                     *report.retired,
                     *(() if repair else report.removed),
                 )
+                if os.path.lexists(self.homes[home].skills_dir / name)
             ]
         else:
             if self.root is None:
@@ -140,7 +141,8 @@ class Inspection:
 def first_problem(
     root: Path, problems: list[validation.Problem], scanner: Scanner
 ) -> str:
-    # A content error tells the author more than the accompanying stale manifest.
+    """A content error tells the author more than the stale manifest beside it. If the old inventory can't be decoded, the
+    finding holds all the same."""
     problem = next(
         (p for p in problems if p.code != "skill_manifest_mismatch"), problems[0]
     )
@@ -161,7 +163,6 @@ def first_problem(
             if changed:
                 problem = replace(problem, path=changed)
         except OSError, HarnessError:
-            # The validation finding still holds if the old inventory can't be decoded.
             pass
     return authoring.message(problem, scanner)
 
@@ -220,12 +221,12 @@ def _matches_release_copy(
 
     Read-only and bounded: the walk stops at the first entry the skill does not
     have, and a file is read only when its size already matches.
+    The system says where a link leads. That very folder is compared, reached again without following a link and read through
+    its handle.
     """
     if not expected_entries:
         return False
     try:
-        # The system says where it leads. What is compared is that very folder,
-        # reached again without following a link and read through its handle.
         seen = os.stat(dest_path)
         real = Path(os.path.realpath(dest_path, strict=True))
         with tree.directory(real, owned=True) as at:
@@ -328,7 +329,8 @@ def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
 
 
 def history_checks() -> list[Check]:
-    """The daily text and its timer, only where they are set up."""
+    """The daily text and its timer, only where they are set up. On a Mac something else starts the nightly run, and if it
+    doesn't come the text itself says so."""
     from harness_core import history_night
 
     found = history_night.health()
@@ -343,7 +345,6 @@ def history_checks() -> list[Check]:
         if found.state in ("good", "running", "stopped", "new")
         else "Run harness history status.",
     )
-    # On a Mac something else starts the nightly run. If it does not come, the text itself says so.
     if sys.platform == "darwin":
         return [text]
     try:
@@ -644,7 +645,8 @@ def run_sync_check() -> Check:
 
 
 def line_versions_check() -> Check | None:
-    """Tell when a person has to look after the model versions."""
+    """Tell when a person has to look after the model versions. One line with trouble does not keep the news about another one
+    back."""
     code = "t3.line_versions"
     if wrong := host.trouble(paths.resolve()):
         return Check("t3", "machine.settings", "you", wrong)
@@ -660,7 +662,6 @@ def line_versions_check() -> Check | None:
             wrong.append(f"{lasts.text} {version_trials.offer(lasts.ways)}".strip())
     wrong += version_trials.unread(look)
     if said := [*wrong, *version_news.lines(look)]:
-        # One line with trouble does not keep the news about another one back.
         return Check("t3", code, "you", " ".join(said), note=not wrong)
     tried = sum(len(line.tried(snapshot.listed(*key))) for key, line in look.lines())
     return Check(
@@ -1098,6 +1099,9 @@ def inspect(
     *,
     checkout_path: Path | None = None,
 ) -> Inspection:
+    """The machine decides where skills come from, and a managed one never uses a checkout. A failed write can look like a
+    missing link again, so `failures` counts only while that link still needs work. What is kept is somebody's, whatever the
+    machine has or lacks, and a place with a line of its own (`covered`) isn't named there once more."""
     result = Inspection()
     result.checks.append(git_version_check())
     if git_version.here():
@@ -1194,11 +1198,9 @@ def inspect(
         )
         return result
     result.checks.extend(agent_checks(homes, config.home))
-    # The machine decides where skills come from. A managed one never uses a checkout.
     found, store = bundle.source(config)
     managed = found.state != "unmanaged"
     scanner = verified[1] if verified is not None else None
-    # Places with a line of their own, which a repair settles.
     covered: set[Path | None] = set()
     if managed and found.manifest is None:
         refusal = authoring.release_blocked(found)
@@ -1255,8 +1257,6 @@ def inspect(
                     note=note,
                     release=managed,
                 )
-                # A failed write can look like a missing link again. Show the
-                # installer diagnosis only while the same link still needs work.
                 if failures and item.state == "fix":
                     item = failures.get(path, item)
                 if (
@@ -1296,7 +1296,6 @@ def inspect(
                     "Run uv run harness skills install --dry-run to check the folders.",
                 )
             )
-    # Whatever the machine has or lacks: what is kept is somebody's.
     everywhere = skill_homes(result.agents, absent=True)
     try:
         display = (scanner or _scanner()).display
@@ -1381,14 +1380,17 @@ def onboard(
 
 
 def line(item: Check) -> str:
+    """A hook that waits for a person holds up nothing here, but something is missing until somebody has approved it or switched
+    it on."""
     note = " (optional)" if item.note and item.state != "ok" else ""
     if note and item.state == "you" and item.code.startswith("hooks.") and (item.code.endswith(".codex.runtime") or item.code.startswith("hooks.handed.")):  # fmt: skip
-        # It holds up nothing here, but something is missing until somebody has approved it or switched it on.
         note = " (waits for a person)"
     return f"[{item.state}]{note} {item.message} {item.next}".rstrip()
 
 
 def run(command: str, argv: Sequence[str]) -> int:
+    """Never installs or repairs a blocking `PreToolUse` hook (the inbox), also not with `--fix` or `onboard`. A workspace in
+    doubt has its own line already, so its checks don't say it again."""
     usage = (
         f"Usage: uv run harness {command} [--json] [--checkout PATH] [--workspace PATH] [--pin-checkout]"
         + (" [--fix]" if command == "doctor" else "")
@@ -1477,7 +1479,6 @@ def run(command: str, argv: Sequence[str]) -> int:
                 "Pinned the harness checkout path for cross-folder doctor checks."
             )
     cfg = paths.resolve()
-    # Never install or repair blocking PreToolUse hooks (the inbox) during doctor --fix or onboard.
     inbox_checks, repaired = hooks.inspect(
         cfg,
         repair=False,
@@ -1544,7 +1545,6 @@ def run(command: str, argv: Sequence[str]) -> int:
                         shlex.join(["ls", "-la", "--", folder]),
                     )
                 )
-        # The doubt has its own line already.
         result.checks.extend(
             item
             for item in workspace_checks(workspace_path, cfg)

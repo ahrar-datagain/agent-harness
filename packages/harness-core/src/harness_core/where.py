@@ -727,10 +727,10 @@ def in_a_line(one: Place, letters: int = IN_A_LINE) -> str:
 
 
 def _near(one: Place, most: int) -> str:
+    """The nearest that use it and that it uses. In its own file the name is enough."""
     said = ""
     for how, rows in (("used by", one.used_by), ("uses", one.uses)):
         if rows:
-            # In its own file the name is enough.
             some = (f"{screen.name(name)} ({'' if path == one.path else _short(path)}:{a})" for path, name, a in rows[:most])  # fmt: skip
             said += f"\n    {how}: {', '.join(some)}"
     return said

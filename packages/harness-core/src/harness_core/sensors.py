@@ -10,6 +10,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.hardcoded_model_version: versioned model literals in harness packages.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 - arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
+- arch.travels_without: a file that also runs on another machine without the rest, and an import that isn't with it (`travels.py`).
 - arch.comment: a touched comment without a link, a tool or the map that needs it (`comments.py`, only in a change).
 - arch.idle_mark: a touched `harness: allow-` where nothing would go off (only in a change).
 
@@ -46,6 +47,7 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.conflict_marks",
     "arch.comment",
     "arch.idle_mark",
+    "arch.travels_without",
 )
 
 IDLE: Final = "arch.idle_mark"
@@ -180,6 +182,7 @@ class SensorConfig:
 
 
 CLASH: Final = "arch.conflict_marks"
+TRAVELS: Final = "arch.travels_without"
 
 
 def clash_finding(path: str, line: int) -> SensorFinding:
@@ -1020,5 +1023,11 @@ def scan_paths(
                 known=known,
             )
         )
+
+    if TRAVELS not in cfg.disabled_rules:
+        from harness_core import travels
+
+        gaps = travels.gaps(ws, {*rel_paths})
+        findings += [SensorFinding(TRAVELS, *gap) for gap in gaps]
 
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))

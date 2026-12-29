@@ -286,7 +286,7 @@ def _text(at: Path) -> str:
 
 def _named(folder: Path, names: Iterable[str], above: Iterable[str]) -> Iterator[tuple[str, str, list[str]]]:  # fmt: skip
     """Each file at the top of a package in which people name their own commands: how one is started, and what there is. The packages of
-    one repository often share a lock above them."""
+    one repository often share a lock above them. What npm writes into a new project says only that there is no test."""
     names, above = {*names}, {*above}
     if "package.json" in names:
         scripts: object = None
@@ -294,7 +294,6 @@ def _named(folder: Path, names: Iterable[str], above: Iterable[str]) -> Iterator
             scripts = json.loads(_text(folder / "package.json")).get("scripts")
         chosen = next((by for there in (names, above) for lock, by in (*_LOCKS, ("package-lock.json", "npm")) if lock in there), "npm")  # fmt: skip
         if isinstance(scripts, dict):
-            # What npm writes into a new project says only that there is no test.
             real = [str(k) for k, v in cast(dict[object, object], scripts).items() if "no test specified" not in str(v)]  # fmt: skip
             yield "package.json", f"{chosen} run ", real
     for one, starts, finds in (("Makefile", "make ", _TARGET), ("GNUmakefile", "make ", _TARGET), ("justfile", "just ", _TARGET), ("Taskfile.yml", "task ", _TASK), ("Taskfile.yaml", "task ", _TASK)):  # fmt: skip
@@ -303,14 +302,14 @@ def _named(folder: Path, names: Iterable[str], above: Iterable[str]) -> Iterator
 
 
 def _own(folder: Path, names: Iterable[str], above: Iterable[str]) -> dict[str, Way]:  # fmt: skip
-    """What the project itself calls testing, checking and building. A program that isn't on this machine is no help here."""
+    """What the project itself calls testing, checking and building. A program that isn't on this machine is no help here. Of
+    these commands only `npm test` goes without `run`."""
     out: dict[str, Way] = {}
     for file, starts, there in _named(folder, names, above):
         if not shutil.which(starts.split()[0]) and starts.split()[0] in ("task", "just"):  # fmt: skip
             continue
         for what, called in _CALLED.items():
             if what not in out and (name := next(filter({*there}.__contains__, called), "")):  # fmt: skip
-                # Only this one of npm goes without `run`.
                 command = "npm test" if (starts, name) == ("npm run ", "test") else f"{starts}{name}"  # fmt: skip
                 out[what] = Way(command, file)
     return out
@@ -466,15 +465,14 @@ def _how(way: Way) -> str:
 def told(root: Path, provider: str = "", asked: bool = False) -> str:
     """How this project is tested, checked and built, in one line for whoever begins there. Nothing if the project's own words to
     this agent say it already, or if there is no program. If a program is there and nothing says it, that is said. Whoever has
-    `asked` gets an answer in each case."""
+    `asked` gets an answer in each case. From a folder inside a repository the agent reads what stands at its top as well. Of
+    several parts only the first thing each is said: whoever works in one finds the rest beside it."""
     found, more = ways(root, below=asked)
-    # From a folder inside a repository they read what stands at its top as well.
     tops = dict.fromkeys([root, *(repo for repo in files(root) if root.is_relative_to(repo))])  # fmt: skip
     said = "\n".join(_reads(top, provider) for top in tops) if provider else ""
     lines: dict[str, list[str]] = {}
     for place, its in found.items():
         words = said + (_reads(root / place, provider) if provider and place else "")
-        # Of several parts only the first thing each: whoever works in one finds the rest beside it.
         says = [(what, way) for what in (TESTED, CHECKED, BUILT) if (way := its.get(what))]  # fmt: skip
         if not _in(says[0][1].command or says[0][1].by, words):
             how = ", ".join(f"{what} {_how(way)}" for what, way in (says if len(found) == 1 else says[:1]))  # fmt: skip

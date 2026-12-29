@@ -48,15 +48,15 @@ TABLES = frozenset(
         "copies",
         "pull_requests",
         "walks",
-        # How a project goes live, and what people do with it every day. Whoever uses one of them checks it.
         "live",
         "ways",
+        "travels",
     }
 )
+"""How a project goes live, and what people do with it every day. Whoever uses one checks it."""
 _UNREAD = {"land": "", "candidate": "", "handoff": "", "parity": "enforce"}
-# In doubt these have an answer of their own. Private names are checked (`allow_private_names`), and the notes are given to
-# nobody (`memory.stores`).
 ANSWERED = frozenset({"leak", "memory"})
+"""In doubt these answer for themselves: names are checked, and notes go to nobody (`memory.stores`)."""
 
 
 @dataclass(frozen=True)
@@ -65,8 +65,8 @@ class Location:
     path: Path | None
     shadowed: tuple[Path, ...]
     owners: tuple[Path, ...]
-    # The folder that leaves it in doubt whether this is what holds.
     doubt: Path | None = None
+    """The folder that leaves it in doubt whether this is what holds."""
 
 
 def shown(folder: Path) -> str:
@@ -207,12 +207,12 @@ def _repository(folder: Path) -> Path | None:
 
 
 def _leads_on(repo: Path) -> None:
-    """Its ``.git`` leads to a checkout that is there."""
+    """Its ``.git`` leads to a checkout that is there. One that was removed meanwhile is no trouble."""
     from harness_core import radar
 
     main = radar.repo_owner(repo)
     if main is None and not _is_there(repo, ".git"):
-        return  # It was removed meanwhile.
+        return
     if main is None or not (main == repo or (main / ".git").is_dir()):
         raise FileNotFoundError(errno.ENOENT, "no checkout", str(repo))
 
@@ -234,7 +234,9 @@ def _repositories(folder: Path) -> list[tuple[Path, OSError | None]]:
 
 def _says(folder: Path, owner: Path) -> tuple[bool, Path | None]:
     """What the repositories in a plain folder say to `_roots`, which asks whether it is a task folder: whether one of them
-    shows that ``owner`` is whose folder this is, and which of them does not answer."""
+    shows that ``owner`` is whose folder this is, and which of them does not answer. In a task folder a worktree has the name of
+    its main checkout, and any other one says that it is something else. What leads to something else than a worktree has
+    answered, also if that is gone, such as a copied submodule. One that was removed meanwhile isn't missing."""
     from harness_core import radar
 
     silent: list[Path] = []
@@ -247,12 +249,9 @@ def _says(folder: Path, owner: Path) -> tuple[bool, Path | None]:
         inside = []
     for repo, closed in inside:
         main = None if closed else radar.repo_owner(repo)
-        # In a task folder a worktree has the name of its main checkout. Any other one says that it is something else.
         linked = main is not None and main != repo and main.name == repo.name
         if main is None or linked and not (main / ".git").is_dir():
-            # What leads to something else than a worktree has answered, also if that is gone, such as a copied submodule.
             answers = main is None and not closed and radar.git_folder(repo)
-            # It can be removed meanwhile.
             if closed or not answers and _is_there(repo, ".git"):
                 silent.append(repo)
         else:
@@ -316,7 +315,9 @@ def _rules_doubt(
 def _roots(
     start: Path,
 ) -> tuple[tuple[Path, ...], tuple[Path, ...], list[Path]]:
-    """Return policy owners separately from mirrors that are diagnostic only, and the plain folders that were asked for them."""
+    """Return policy owners separately from mirrors that are diagnostic only, and the plain folders that were asked for them. A
+    plain subdirectory may belong to a linked task folder. Its mirror never becomes authoritative, even if the owner has no
+    policy at all."""
     from harness_core import radar
 
     if start.is_file():
@@ -327,8 +328,6 @@ def _roots(
         owner = radar.resolve_workspace(canonical)
         mirrors = (repo,) if repo != canonical else ()
         return tuple(dict.fromkeys((owner, canonical))), mirrors, []
-    # A plain subdirectory may belong to a linked task folder. Its mirror
-    # never becomes authoritative, even if the owner has no policy at all.
     asked: list[Path] = []
     for folder in (start, *start.parents):
         if _outermost(folder):
@@ -357,12 +356,13 @@ def _held(root: Path, name: str) -> Path:
     """The settings file that a folder has. T3 puts links to all that a project has into the folder of a thread, beside the
     checkouts of its repositories. If those all come from the project whose own file such a link leads to, it is that file.
     Any other link stays one, and `_opened` refuses it: otherwise a folder could take over what another project allows.
-    A checkout can say that it comes from anywhere, so the project has to name it as well."""
+    A checkout can say that it comes from anywhere, so the project has to name it as well. The checkouts are looked at only for
+    a link, and there is seldom one: a hook asks for the sensors' settings after every edit. In the folder of a thread a
+    checkout has the name of its main one."""
     path = root / name
     leads = Path(os.path.realpath(path))
     if leads == path:
         return path
-    # Only here. A hook asks for the sensors' settings after every edit, and seldom is there a link.
     from harness_core import parity, radar
 
     try:
@@ -372,7 +372,6 @@ def _held(root: Path, name: str) -> Path:
     projects: set[Path] = set()
     for repo, closed in inside:
         main = None if closed else radar.repo_owner(repo)
-        # In the folder of a thread a checkout has the name of its main one.
         if main is None or main == repo or main.name != repo.name:
             return path
         try:
@@ -390,8 +389,8 @@ def shadow_warning(shadowed: tuple[Path, ...]) -> str:
 
 
 def _shadowed(chosen: Path | None, candidate: Path) -> bool:
-    # T3 can expose the owner's file through a link in its task folder.
-    # Compare identity only. Never open a lower-priority file for parsing.
+    """T3 can expose the owner's file through a link in its task folder. So only the identity is compared, and a file of lower
+    priority is never opened for parsing. A broken or inaccessible one still needs the warning."""
     if not _present(candidate):
         return False
     if chosen is None:
@@ -399,7 +398,6 @@ def _shadowed(chosen: Path | None, candidate: Path) -> bool:
     try:
         return not candidate.samefile(chosen)
     except OSError:
-        # A broken or inaccessible alternative still needs the shadow warning.
         return True
 
 
@@ -416,6 +414,8 @@ def shadowed_members(workspace: Path, members: list[Path]) -> tuple[Path, ...]:
 
 
 def _located(workspace: Path) -> Location:
+    """The first TOML file owns the entire policy. Missing tables are never filled from a lower-priority checkout or its legacy
+    sidecars."""
     from harness_core import radar
 
     start = workspace.resolve()
@@ -427,8 +427,6 @@ def _located(workspace: Path) -> Location:
         in_doubt = _rules_doubt(start, roots, asked)
     files = tuple(filter(_present, (_held(root, _FILENAME) for root in roots)))
     path = files[0] if files else None
-    # The first TOML file owns the entire policy. Never fill missing tables
-    # from a lower-priority checkout or its legacy sidecars.
     alternatives = files[1:] + tuple(root / _FILENAME for root in mirrors)
     shadowed = tuple(p for p in alternatives if _shadowed(path, p))
     result = Location(
@@ -481,9 +479,9 @@ def _refused(path: Path, reason: str = "") -> HarnessError:
 @contextmanager
 def _opened(path: Path) -> Generator[BinaryIO]:
     """A settings file. All of them are opened here, and none through a link, whether the file is one or a folder above
-    it."""
+    it. Of links that lead round in a circle the path is as good as real. A link or FIFO that takes its place between finding
+    and opening is refused."""
     leads = Path(os.path.realpath(path))
-    # Of links that lead round in a circle the path is as good as real.
     if leads != path or path.is_symlink():
         _warn(
             f"{shown(path)} is a link to {shown(leads)}, and only the folder of a thread may link to settings, to those of "
@@ -491,7 +489,6 @@ def _opened(path: Path) -> Generator[BinaryIO]:
         )
         raise _refused(path, "link")
     try:
-        # Refuse a link or FIFO substituted between discovery and open.
         with open(path, "rb", opener=_open_policy) as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise _refused(path, "not_regular")
@@ -663,9 +660,8 @@ def unread(workspace: Path) -> list[str]:
 
 
 def section_key(workspace: Path, table: str, option: str) -> str:
-    """Identify the original table spelling in an alias-aware error."""
-    # A standalone reader has already passed the alias-aware preflight.
-    # Do not reopen the file just to build a diagnostic for a valid option.
+    """Identify the original table spelling in an alias-aware error. A standalone reader has already passed the alias-aware
+    preflight, so the file isn't opened again just to name a valid option."""
     if _invocation.get() is None:
         return f"{table}.{option}"
     path = discover_policy(workspace)

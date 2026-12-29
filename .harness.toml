@@ -66,6 +66,20 @@ aside = [
   ".harness.toml",
 ]
 
+[travels]
+# What runs on another machine without the rest of us. arch.travels_without looks whether it has all with it: docs/code-rules.md.
+trip = ["packages/harness-core/src/harness_core/trip.py:CODE"]
+ways = ["packages/harness-core/src/harness_core/ways_away.py:CODE"]
+move = ["packages/harness-core/src/harness_core/move_there.py"]
+version = ["packages/harness-core/src/harness_core/version_there.py"]
+room_worker = ["packages/harness-core/src/harness_core/_room_worker.py"]
+ways_worker = ["packages/harness-core/src/harness_core/_ways_worker.py"]
+
+[travels.stays]
+"user_timer.py: installation" = "only where a service is switched on, and that is at home"
+"move_there.py: words" = "only the installed harness tells a thread where it stood"
+"harness_results.py: pytest" = "it runs inside the project's own pytest"
+
 [neighbours]
 # Each worktree has its own record there. It isn't in Git. And whoever builds a piece adds what it taught to one list of the plan.
 ignore = [".lane/*", "docs/plan-background.md#Learned while building"]
