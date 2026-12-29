@@ -286,6 +286,8 @@ def changes(
 def _changes(
     repo: Path, pairs: Sequence[Pair]
 ) -> Generator[tuple[Pair, list[Row] | None]]:
+    """A pair that is broken hides none of the others, so a question that failed is cut in two. Without the tree itself Git goes
+    on with the next pair and says nothing of this one."""
     how = "diff-tree", "--stdin", "-r", "--raw", "--no-renames", "--no-abbrev", "-z"
     data = "".join(f"{a} {b}\n" for a, b in pairs).encode()
     try:
@@ -294,7 +296,6 @@ def _changes(
         if len(pairs) == 1:
             yield pairs[0], None
             return
-        # One that is broken hides none of the others.
         half = len(pairs) // 2
         yield from _changes(repo, pairs[:half])
         yield from _changes(repo, pairs[half:])
@@ -302,7 +303,6 @@ def _changes(
     for pair in pairs:
         head = " ".join(pair) + "\n"
         found = None
-        # Without the tree itself Git goes on with the next two and says nothing of these.
         if raw.startswith(head, at):
             found, at = _rows(raw, at + len(head))
         yield pair, found
@@ -427,7 +427,9 @@ def _walk(
 
 
 def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[str]]:
-    """Git can skip a folder or a tracked file and still exit successfully. Filters can also print ordinary progress."""
+    """Git can skip a folder or a tracked file and still exit successfully. Filters can also print ordinary progress. Of a
+    folder a file inside is asked about, because one called images.pdf can hold code. A line break in a name can split the
+    warning, so a part of a name rules nothing out. Of a tracked file Git can say just its name and the error of the system."""
     failed: set[str] = set()
     partial = False
     for line in warned:
@@ -436,16 +438,13 @@ def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[s
         if folder := re.fullmatch(
             r"warning: could not open directory '(.+/)': .+", line
         ):
-            # Ask about a file inside. A directory called images.pdf can contain code.
             path = folder[1] + "file.py"
         elif access := re.fullmatch(r"warning: unable to access '(.+)': .+", line):
             path = access[1]
         elif line.startswith(("warning:", "error:", "fatal:")):
-            # A newline in a name can split the warning. Do not rule out a partial name.
             partial = True
             continue
         else:
-            # For a tracked file Git can give just its name and the system error.
             failed.add(line.rpartition(": ")[0])
             continue
         if why_not(path, "", False) != NAMED:
@@ -515,7 +514,8 @@ def ownership(at: Path, paths: set[str]) -> tuple[hidden_files.IndexStamp, set[s
 
 def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
     """Even an untracked repository's gitfile can be opened by status. Keep private
-    directories out of that traversal. Independent repositories have their own scan."""
+    directories out of that traversal. Independent repositories have their own scan. Where the folder can't be listed Git may
+    still compare a tracked file by its name."""
     at = checkout.root
     try:
         with tree.directory(at) as folder, os.scandir(folder) as entries:
@@ -525,7 +525,6 @@ def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
                 if entry.is_dir(follow_symlinks=False) and private_part(entry.name)
             }
     except PermissionError:
-        # Git may still be able to compare a tracked file by name.
         checkout.incomplete("The folder could not be listed. Keep the originals")
         return []
     if not names:
@@ -672,6 +671,7 @@ def _open(checkout: Checkout) -> None:
 
 
 def _checkouts(repo: Path) -> list[Checkout]:
+    """Of a submodule Git names the folder in which it keeps it, and not the one with its files."""
     found: list[Checkout] = []
     how = "rev-parse", "--path-format=absolute", "--git-common-dir"
     store = Path(own_changes.ask(repo, *how).rstrip("\n")).resolve()
@@ -854,6 +854,8 @@ def read(
     def piece(
         kind: str, name: str, tip: str, checkout: Checkout | None = None
     ) -> Piece:
+        """Without a commit of its own it stands where the server is. What a stash keeps in commits beside the one with the
+        files is no work of its own."""
         if tip not in commits or tip in edge:
             below = "" if tip in broken else tip
             return Piece(kind, name, tip, below, below, 0, ("", ""), checkout=checkout)
@@ -960,11 +962,11 @@ def read(
 
 
 def _aside(repo: Path, commits: Mapping[str, Commit], stashes: Sequence[Piece]) -> None:
-    """What `git stash` keeps in commits beside the one with the files."""
+    """What `git stash` keeps in commits beside the one with the files. Its parents are the commit that it was made on, what was
+    staged, and what was in no commit."""
     staged: dict[str, tuple[Pair, Pair]] = {}
     loose: dict[str, Pair] = {}
     for one in stashes:
-        # The commit that it was made on, what was staged, and what was in no commit.
         parents = [*commits[one.tip].parents, "", ""]
         _, index, new, *_ = parents
         trees = [commits[oid].tree if oid in commits else "" for oid in parents]
