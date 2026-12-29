@@ -753,8 +753,9 @@ class _Go:
             _notes(self.state, hand, over=self.now, began=word.at, why="")
             return "it was read by somebody whom its lead has asked"
         world, about = self.its.world, _names(hand.unit)
+        known = {world.now(one.reader): one.unit for one in sorted(self.its.readings, key=lambda r: r.when)}
         for who, (title, _) in world.titles.items():
-            if about and about <= _names(title) and goes_on.reads(title) and world.states.get(who) in desk.WORKS:
+            if about and about <= _names(known.get(who, title)) and goes_on.reads(title) and world.states.get(who) in desk.WORKS:
                 return "somebody whom its lead has asked reads it"
         return ""
 
@@ -818,7 +819,9 @@ class _Go:
             "model": place.target["model"],
             "options": [{"id": key, "value": value} for key, value in place.target.get("options", {}).items()],
         }
-        new = move_t3.New(order, number, place.project, readings.title(id_, hand.unit, step), text, model, "", False, "")
+        writer = self.its.world.titles.get((self.here, hand.thread), ("", 0))[0]
+        title = readings.title(id_, hand.unit, step, writer)
+        new = move_t3.New(order, number, place.project, title, text, model, "", False, "")
         about: Row = {
             "also": also,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},

@@ -1251,8 +1251,27 @@ def held(world_: World, who: Address) -> str:
     return f"{when}, and reads it once they go on. So send nothing."
 
 
+ROLES: Final = {"writer", "reviewer", "captain", "lead"}
+
+
+def heading(title: str) -> str:
+    head, _, rest = title.partition(" · ")
+    role = head.casefold()
+    if role not in ROLES or not rest.strip():
+        return head
+    parts = rest.split(" · ")
+    if role == "reviewer" and " · round " in rest:
+        subject = rest.partition(" · round ")[0].split(" · ")
+        if len(subject) > 1 and threads.TICKET.fullmatch(subject[-1]):
+            subject.pop()
+        return next((part for part in subject if part.isupper()), subject[-1])
+    if role == "writer":
+        return next((part for part in parts if part.isupper()), parts[0])
+    return parts[0]
+
+
 def unit_of(title: str) -> str:
-    short = title.split(" · ")[0].split(", ")[0].split(": ")[0].strip()
+    short = heading(title).split(", ")[0].split(": ")[0].strip()
     return threads.one_line(short, 60)
 
 
@@ -2362,12 +2381,17 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     ]
     if not asks:
         return ""
-    known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
+    from harness_core import leading
+
+    known = {who: unit_of(title) for who, (title, _) in found.titles.items() if not leading.reads(who, title)}
     whose = dict[str, set[Address]]()
     for x in asks:
+        if x.unit.casefold() in ROLES:
+            whose[x.id] = {found.now(x.sender)}
+            continue
         near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}
         whose[x.id] = {who for who, unit in known.items() if unit == x.unit and near & {*found.repos.get(who, ())}}
-        if not whose[x.id] and known.get(found.now(x.sender), x.unit) != x.unit:
+        if not whose[x.id] and known.get(found.now(x.sender)) != x.unit:
             whose[x.id] = {found.now(x.lead)}
     if not (asks := [x for x in asks if whose[x.id]]):
         return ""

@@ -813,9 +813,30 @@ def not_read(piece: Piece, step: Step) -> str:
     return _UNREAD.format(commits=", ".join(oid[:12] for oid in new[:SHOWN]) + more) if new else ""
 
 
-def title(id_: str, unit: str, step: Step) -> str:
+def review_subject(unit: str, writer: str) -> str:
+    from harness_core import task_names
+
+    if unit.casefold() == "writer" and writer:
+        unit = desk.heading(writer)
+    ticket = threads.TICKET.match(unit)
+    name = unit[ticket.end() :].lstrip(" ·:,-") if ticket else unit
+    if task_names.leads(writer):
+        return " · ".join(filter(None, (name[:1].upper() + name[1:], ticket[0] if ticket else "")))
+    sentence = task_names.does(writer)
+    if sentence and task_names.plain(desk.unit_of(sentence)).casefold() == task_names.plain(desk.unit_of(name)).casefold():
+        sentence = ""
+    if sentence:
+        sentence = threads.one_line(sentence[0].upper() + sentence[1:], 72)
+        if ticket and not name:
+            return f"{ticket[0]}, {sentence}"
+    return " · ".join(filter(None, (sentence, name, ticket[0] if ticket else "")))
+
+
+def title(id_: str, unit: str, step: Step, writer: str = "") -> str:
+    subject = review_subject(unit, writer)
     effort = " ".join(str(x) for x in step.target.get("options", {}).values())
-    return f"reading {id_} · {unit}, round {step.round} · {step.target['model']} {effort}".strip()
+    model = f"{step.target['model']} {effort}".strip()
+    return f"REVIEWER · {subject} · round {step.round} · {model} · {id_}"
 
 
 NOTHING: Final = "it ended without a verdict"
