@@ -541,8 +541,8 @@ def reveal(
     _require(backend != "reference", "reference_only")
     secret = _backend_get(conf, backend, name)
 
-    # Touch last_used_at to extend the 90-day inactivity clock.
     def touch(raw: files.JSON) -> files.JSON:
+        """Its 90 days without use begin anew."""
         cur = _normalize_index(raw)
         if name in cur:
             cur[name]["last_used_at"] = now
@@ -560,7 +560,8 @@ _FRESH_S = 60
 @contextlib.contextmanager
 def _private_file(conf: paths.HarnessPaths, secret: bytes) -> Generator[Path]:
     """A file that only this user can read, for as long as one command runs. It is gone afterwards, whatever ends us:
-    after a signal by our own hand (`run_with`), after a kill by the guard, and after a power cut by the next `sweep`."""
+    after a signal by our own hand (`run_with`), after a kill by the guard, and after a power cut by the next `sweep`. Whoever
+    holds its lock is alive, however long the command takes."""
     path = _tmp(conf) / f".cred-{secrets.token_hex(12)}"
     with subprocess.Popen(
         ["/bin/sh", "-c", _GUARD, str(path)],
@@ -571,7 +572,6 @@ def _private_file(conf: paths.HarnessPaths, secret: bytes) -> Generator[Path]:
     ):
         try:
             files.atomic_write(path, secret, mode=files.FILE_MODE, durable=False)
-            # Whoever holds this lock is alive, however long the command takes.
             with path.open("rb") as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
                 yield path
@@ -611,9 +611,9 @@ def run_with(
     hide: Collection[str],
     limit: float,
 ) -> int:
-    """Give values to one command: in variables, and in files whose paths stand in variables. What it prints is masked."""
+    """Give values to one command: in variables, and in files whose paths stand in variables. What it prints is masked. Whoever
+    asks us to end from the first line on ends us only after the files are gone."""
     all_ = {**os.environ, **env}
-    # Whoever asks us to end from here on, ends us only after the files are gone.
     with stopping.listening() as stop, contextlib.ExitStack() as open_:
         for name, value in files_.items():
             all_[name] = str(open_.enter_context(_private_file(conf, value)))

@@ -275,7 +275,6 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         "threads": look(config, open_, keys, now),
         "keys": own,
         **pages,
-        # harness: allow-loop-io one small file for each thread that a ticket has started
         "orders": {one.id: text for one in open_ if (text := written(one))},
     }
     with suppress(HarnessError, sqlite3.Error, OSError):
@@ -378,7 +377,10 @@ type _Builds = dict[tuple[str, str], dict[str, set[str]]]
 
 
 def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
-    """The latest declarations, and the builds seen on each version across machines."""
+    """The latest declarations, and the builds seen on each version across machines. Another machine's last list may still name
+    the previous version of a pin, so the newest declaration counts. Two different ones of one moment leave no agreed version.
+    Moving one ticket can remove the only report of a conflicting build, so the disagreement is remembered as long as a pin
+    names that version of the site. What was added since this look stays."""
     builds: _Builds = {}
     pins: _Pins = {}
     active: set[tuple[str, str]] = set()
@@ -389,7 +391,6 @@ def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
                 key = page["site_id"], version
                 if page["shows"]:
                     active.add(key)
-                # Another machine's last list may still name the previous version of this pin.
                 for outcome, (_, _, when) in page["shows"].items():
                     pin = ticket, outcome, page["site_id"]
                     first = page.get("pins", {}).get(outcome, "")
@@ -397,11 +398,9 @@ def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
                     if not last or when + shift > last[0]:
                         pins[pin] = when + shift, first, version
                     elif when + shift == last[0] and (first, version) != last[1:]:
-                        pins[pin] = last[0], first, ""  # No agreed version.
+                        pins[pin] = last[0], first, ""
                 for repo, commit in page["ran"]:
                     builds.setdefault(key, {}).setdefault(repo, set()).add(commit)
-    # Moving one ticket can remove the only report of a conflicting build.
-    # Remember the disagreement only while a pin still names that site version.
     before = {tuple(row) for row in known.get(_CONFLICTS, {}).get("ran", ())}
     for site, version, repo, oid in before:
         if (site, version) in active:
@@ -415,7 +414,6 @@ def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
     }
     if conflicts != before:
         with migration_view.writing(state, store(state)) as db:
-            # Preserve additions made since this snapshot.
             last = migration_view.kept(db, _CONFLICTS).get(_CONFLICTS, {})
             added = {tuple(row) for row in last.get("ran", ())} - before
             neighbours_list.keep_all(
@@ -532,7 +530,8 @@ def published(
 
 
 def _of(kept: Row, thread: str) -> Of:
-    """Its own ticket, or else that of whoever gave it the work."""
+    """Its own ticket, or else that of whoever gave it the work. Whoever was given a piece that names no ticket has none: that
+    of its lead isn't its own either."""
     seen: set[str] = set()
     who = thread
     while who and who not in seen and (row := kept.get(who)):
@@ -540,7 +539,6 @@ def _of(kept: Row, thread: str) -> Of:
         if row.get("ticket"):
             return Of(row["ticket"], float(row["since"]), who != thread)
         if row.get("new"):
-            # It was given a piece that names no ticket, so that of its lead isn't its own either.
             break
         who = row.get("parent", "")
     return Of("", 0.0, False)

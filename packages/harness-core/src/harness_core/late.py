@@ -46,8 +46,8 @@ class Late(NamedTuple):
     code: str
     message: str
     step: str
-    # A question about a project in which no agent works needn't be asked.
     now: bool = True
+    """False for a question about a project in which no agent works."""
 
 
 def day(at: float) -> str:
@@ -56,13 +56,13 @@ def day(at: float) -> str:
 
 
 def found(config: paths.HarnessPaths) -> list[Late]:
+    """A file of ours can have anything in it. That costs only the line of the part that reads it."""
     from harness_core import used_up, versions
 
     out: list[Late] = []
     for part in (_timers, _cleaners, _exchange, _silent, _helpers, _t3_command, versions.late, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
-        # A file of ours can have anything in it. That costs only its own line.
         except (HarnessError, OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, subprocess.SubprocessError) as exc:  # fmt: skip
             out.append(Late(f"late.{part.__name__}", f"Nobody can say what is late here ({part.__name__}): {render(exc)}.", "See: harness doctor"))  # fmt: skip
     return out
@@ -70,17 +70,18 @@ def found(config: paths.HarnessPaths) -> list[Late]:
 
 def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:
     """Whether the `t3` in the path is another one than the T3 that runs, or doesn't start. The harness asks the right one all the
-    same (`move_there.t3_program`). But a person or an agent who types `t3` gets an error."""
+    same (`move_there.t3_program`). But a person or an agent who types `t3` gets an error. A link that leads nowhere counts as
+    typed, because whoever typed it before misses it. A T3 that was killed leaves its file behind, and one that is just starting
+    has not written its own yet, so the file alone proves nothing. T3 itself keeps only two programs up to date. The folder of
+    one version goes with the next update, so the step never names that."""
     from harness_core import move_there, processes
     from harness_core.everywhere import search_path
 
     where = search_path(config)
-    # A link that leads nowhere is no program, and whoever typed it before misses it.
     links = (Path(one, "t3") for one in where.split(os.pathsep))
     typed = shutil.which("t3", path=where) or next((str(one) for one in links if one.is_symlink()), "")  # fmt: skip
     home = paths.t3_home().expanduser()
     said = move_there.read(home / "userdata/server-runtime.json")
-    # A T3 that was killed leaves its file behind, and one that is just starting has not written its own yet.
     if not typed or not processes.alive(said.get("pid", 0)) or not move_there.t3_owns_store(home / "userdata"):  # fmt: skip
         return
     if not (is_ := threads.one_line(said.get("serverVersion"), 60)):
@@ -94,7 +95,6 @@ def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:
         has = ""
     if has == is_:
         return
-    # These two T3 keeps up to date itself. The folder of one version goes with the next update.
     own = next((str(one) for one in (home / "bin/t3", home / "wsl-runtime/current/t3") if os.access(one, os.X_OK)), "")  # fmt: skip
     what = f"gets version {has}" if has else "gets an error"
     step = f"Let {typed} start {own}, which T3 keeps up to date." if own and own != typed else f"T3's installer writes {typed} anew."  # fmt: skip
@@ -127,14 +127,14 @@ def _cleaners(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def _exchange(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """The notes that come from the place for all, and the commits that go there."""
+    """The notes that come from the place for all, and the commits that go there. Without the service commits are only tried
+    while an agent works, and then only a try that went wrong counts. One cause is one line. Of what stays here by a setting
+    there is one question for each project in which agents have worked lately."""
     if not (place := shared.place(config)) or place.here:
         return
     notes, rows = stores.copied(config), shared.kept(config, "sent.json")
     rows[shared_send.LINE] = {**rows.get(shared_send.LINE, {}), "name": "any project"}
-    # Without the service it is only tried while an agent works, and then only a try that went wrong counts.
     stays = (user_timer.folder() / "harness-commits.service").exists()
-    # By the reason, so that one cause is one line.
     lacks: defaultdict[str, list[tuple[float, str]]] = defaultdict(list)
     why, at = str(notes.get("why", "")), float(notes.get("at", 0))
     if at and now - at > HOUR_S and (why or stays):
@@ -149,7 +149,6 @@ def _exchange(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         kinds = " and ".join(one[1] for one in what)
         see = "memory status" if what[0][1] == "gives no notes" else "commits"
         yield Late(f"late.{see.split()[0]}", f"{place.name} {kinds} since {day(min(what)[0])}: {why}. What the one has, the other lacks.", f"See: harness {see}")  # fmt: skip
-    # Of what stays here by a setting, one question for each project in which agents have worked lately.
     lately: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for thread in said(config).get(threads.machine(), {}).get("threads", {}).values():
         for id_ in thread["repos"]:
@@ -171,13 +170,13 @@ def said(config: paths.HarnessPaths) -> dict[str, shared.Row]:
 
 
 def _silent(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """The machines that are silent."""
+    """The machines that are silent. One that sleeps is left out: a Mac, whose memory nobody can read, and one that wants new
+    work last."""
     here, all_ = threads.machine(), said(config)
     with neighbours.opened(config.state) as db:
         rows = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall() if db else []  # fmt: skip
     for id_, name, heard in rows:
         offer = all_.get(id_, {}).get("offer", {})
-        # A laptop and a PC sleep. The one is a Mac, whose memory nobody can read, and the other wants new work last.
         sleeps = not offer or offer["memory"] < 0 or offer["last"]
         if id_ != here and not sleeps and now - heard > HOUR_S:
             yield Late(f"{SILENT}{id_}", f"{name} has not been heard since {day(heard)}. What its threads say reaches nobody, and nothing reaches them.", f"Look whether it is on: ssh {name}")  # fmt: skip
@@ -185,7 +184,8 @@ def _silent(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 def _helpers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
     """The servers that only do runs. They tell nobody anything, and a run passes by one that is gone. So each is asked, and
-    said if it gives no answer in two looks one after the other. One that gets no runs by itself is asked only for its version."""
+    said if it gives no answer in two looks one after the other. One that gets no runs by itself is asked only for its version.
+    Somebody can have looked by hand a minute ago, so the first silence has to be most of an hour old."""
     from harness_core import versions
 
     rows = machines.only_helpers(config)
@@ -204,7 +204,6 @@ def _helpers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         text = json.dumps(new).encode()
         files.atomic_write(config.ensure_state_dir(config.state) / "helpers.json", text)
     for name, one in new.items():
-        # Somebody can have looked by hand a minute ago.
         if (
             rows[name].get(machines.ANY)
             and now - (since := one.get("silent", now)) > HOUR_S * 0.8

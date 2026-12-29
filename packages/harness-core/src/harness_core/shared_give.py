@@ -85,6 +85,7 @@ def _here_called(ref: str, me: str) -> str:
 
 
 def give(config: paths.HarnessPaths) -> int:
+    """Whoever only asks goes after the answer, and that is no failure."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(LIMIT_S)
     for name in [name for name in os.environ if name.startswith("GIT_")]:
@@ -101,7 +102,7 @@ def give(config: paths.HarnessPaths) -> int:
         shared.say(1, said)
         at = shared.hear(0).get("store")
     except shared.No, BrokenPipeError:
-        return 0  # Whoever only asks goes now.
+        return 0
     if isinstance(at, int) and 0 <= at < len(offers):
         store, commits = offers[at]
         with shared_git.offer(config, store, commits, 0, 1) as git:
@@ -159,6 +160,9 @@ def _existing(repo: Path, tips: dict[str, str], asked: Row) -> Row:
 def _answer(
     config: paths.HarnessPaths, said: Row, offers: list[tuple[Path, list[str]]]
 ) -> Row:
+    """`master` is only for a project without `main`, and a local `main` never says where a line stands. A name that Git leaves
+    out can have a commit too, so nobody may take the silence for a no. Where it isn't known who asks, only the repository goes
+    there, and no word on who works in it."""
     if said.get("v") not in (VERSION, LINES):
         raise shared.No("its harness has another version of this")
     asked = _question(said)
@@ -168,10 +172,8 @@ def _answer(
         lines: Row = {}
         for key, repo in here.items():
             try:
-                # harness: allow-loop-io one set of published names per repository
                 wanted = shared.line_names(repo)
                 names = shared.tracking(repo, *wanted, "refs/heads/main")
-                # Master is a fallback for a project without main. A local main never supplies a tip.
                 if "refs/remotes/origin/main" in names or "refs/heads/main" in names:
                     wanted.discard("refs/remotes/origin/master")
                 tips = {name: names[name] for name in wanted if names.get(name)}
@@ -193,11 +195,9 @@ def _answer(
     meant: dict[Path, dict[str, str]] = {}
     for ws, repos in of.items():
         for name, repo in repos:
-            # harness: allow-loop-io a few questions for each repository of that workspace
             meant[repo] = _meant(config, repo, who)
             ends = _chosen(config, repo, asked.words, meant[repo], found["many"])
             if who or ends.keys() != asked.words.keys():
-                # A name that Git leaves out can have it too, and nobody may take the silence for a no.
                 found["unread"] += _lost(repo)
             if not ends:
                 continue
@@ -216,7 +216,6 @@ def _answer(
     if who:
         sent(config, listings, meant)
     else:
-        # Only the repository goes there, and no word on who works in it.
         bare: Row = {"said": [], "made_on": "", "on": [], "under": ""}
         for _, one in listings:
             one["blocks"] = [{**block, **bare} for block in one["blocks"]]
@@ -254,7 +253,6 @@ def _here(
     index = shared.index(config, {str(row.get("first")) for row in asked.values()})
     for name, about in asked.items():
         try:
-            # harness: allow-loop-io one search for each repository of that workspace
             repo = shared.find(config, about, index)
         except shared.No as no:
             shut.append(str(no))
@@ -306,12 +304,12 @@ def _chosen(
     meant: Mapping[str, str],
     many: list[str],
 ) -> dict[str, str]:
-    """The commits that were asked for, by their full number, as far as a name that is meant for this caller has them."""
+    """The commits that were asked for, by their full number, as far as a name that is meant for this caller has them. The
+    commits that no such name has are not there, whatever else holds them."""
     me = neighbours.name_here(config.state)
     ends = {end: _here_called(end, me) for some in words.values() for end in some}
     known, twice = _numbers(repo, [end for end in ends if NUMBER.fullmatch(end)])
     known |= {end: meant[ref] for end, ref in ends.items() if ref in meant}
-    # The commits that no such name has are not there, whatever else holds them.
     out = shared_take.outside(repo, {*known.values()}, {*meant.values()})
     known = {end: commit for end, commit in known.items() if commit not in out}
     many += [w for w, some in words.items() if any(x in twice for x in some)]
@@ -377,7 +375,6 @@ def sent(
     only by the names that are `meant` for it."""
     people, me = _people(config), neighbours.name_here(config.state)
     for repo, one in listings:
-        # harness: allow-loop-io the repositories of one workspace
         _names(repo, one, people, me, None if meant is None else meant[repo])
 
 
@@ -392,6 +389,7 @@ def _names(
     machine's own names those count on which a thread works.
 
     What is published needs none of it. It is everybody's.
+    A snapshot of open work says itself who works there. A line of it can go on in the next one.
     """
     for block in one["blocks"]:
         ends = {end.rpartition("..")[2] for end in one["ends"].values()}
@@ -399,11 +397,9 @@ def _names(
         if not ends or one["line"] in block["on"]:
             continue
         commit = min(ends)
-        # A snapshot of open work says itself who works there. A line of it can go on in the next one.
         says = "%(trailers:key=Harness-Thread,valueonly,unfold,separator=%x2C)"
         form = f"--format=%(ahead-behind:{commit}) %(refname) {says}%00"
         where = (f"--contains={commit}", f"{shared.AREA}/", *shared.GOES)
-        # harness: allow-loop-io one question for each commit that somebody has asked for by its number
         listed = os.fsdecode(parity.read(repo, "for-each-ref", form, *where))
         rows: list[Row] = []
         for line in listed.split("\0"):

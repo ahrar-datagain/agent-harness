@@ -169,7 +169,6 @@ def _elsewhere(main: Path, refs: Mapping[str, str]) -> dict[Name, str]:
         now = {oid for name, oid in own.items() if not name.over and name.kind == HEADS}
         commits = {*old.values()}
         # What lies before a state lies in that state. Its own commit doesn't, so of two that are the same none goes.
-        # harness: allow-loop-io two questions for each machine, and there are few
         apart = shared_take.outside(
             main, commits, {*line, *now, *_parents(main, commits)}
         )

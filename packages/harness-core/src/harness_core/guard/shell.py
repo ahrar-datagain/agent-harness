@@ -44,11 +44,10 @@ def _ansi_escape(text: str, pos: int) -> tuple[str, int]:
     return chr(value), match.end()
 
 
-# Only fixed standard descriptors and the null device. No other file
-# redirection can be assumed to succeed without changing the checkout.
 _OUTPUT = re.compile(
     r"""(?:[12]?>&[12]|(?:[12]|&)?>>?[ \t]*(?:/dev/null|'/dev/null'|"/dev/null"))(?=$|[ \t\n;|&>])"""
 )
+"""Standard descriptors and the null device only. Any other may fail or change the checkout."""
 
 
 def _scan(
@@ -59,7 +58,9 @@ def _scan(
     array: bool = False,
     literal: bool = False,
 ) -> tuple[list[tuple[list[str], str]], int]:
-    """Keep operator positions separate from quoted words. Skip here-document data."""
+    """Keep operator positions separate from quoted words. Skip here-document data. Elements of an array are data, but
+    substitutions in them still run. A process substitution runs in a folder of its own and stands for one path. With `literal`
+    it ends at the first command: what follows may need advice, but can't keep that one from running."""
     commands: list[tuple[list[str], str]] = []
     args: list[str] = []
     docs: list[tuple[str, bool]] = []
@@ -134,12 +135,10 @@ def _scan(
         elif quote:
             word += c
         elif c == "(" and re.fullmatch(r"[a-zA-Z_]\w*\+?=", word):
-            # Array elements are data, but substitutions in them still execute.
             children, pos = _scan(text, pos, ")", array=True)
             commands.extend(children)
             word += "()"
         elif c in "<>" and text.startswith("(", pos):
-            # A process substitution runs in its own cwd and supplies one path.
             children, pos = _scan(text, pos + 1, ")")
             commands.extend([([], "("), *children, ([], ")")])
             word += c + "()"
@@ -183,8 +182,6 @@ def _scan(
                 pos += 1
             commands.append((args, c))
             if literal and args:
-                # Proof stops at this boundary. The tail may need advice
-                # but it cannot prevent an unconditional first invocation.
                 return commands, pos
             args = []
         else:
@@ -229,8 +226,6 @@ def _git(
     return cwd, args[i:]
 
 
-# For each wrapper, flags followed by options that consume a value. Unknown
-# modes (including command -v, ionice -p and env -S) have no known command.
 _WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "command": (("-p",), ()),
     "exec": (("-c", "-l"), ("-a",)),
@@ -252,10 +247,9 @@ _WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("-k", "--kill-after", "-s", "--signal"),
     ),
 }
+"""Its flags, then its options with a value. Other modes, such as `env -S`, have no known command."""
 
 
-# These can change the user, directory or arguments. They only identify a
-# candidate for advice. They supply no location for a command or a refusal.
 _ADVISORY_WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "sudo": (
         ("-n", "-E", "-H", "-k"),
@@ -264,11 +258,13 @@ _ADVISORY_WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "doas": (("-n",), ("-u",)),
     "xargs": (("-0", "-r", "-t"), ("-I", "-n", "-P", "-L", "-a", "-d")),
 }
+"""They can change user, folder and arguments, so they only lead to advice and never say a place."""
 
 
 def _unwrap(
     args: list[str], cwd: Path | None, *, locate: bool = True
 ) -> tuple[list[str], Path | None]:
+    """Of several short options in one word the first that takes a value gets the rest of the word."""
     i = 0
     while i < len(args):
         arg = args[i]
@@ -307,7 +303,6 @@ def _unwrap(
                 if opt in flags and not eq:
                     continue
             else:
-                # The first option taking a value consumes the rest of a cluster.
                 for j, char in enumerate(token[1:], 2):
                     opt = "-" + char
                     if opt not in flags:
@@ -437,7 +432,8 @@ _READ_OPTIONS = frozenset(
 
 
 def _inert(args: list[str]) -> bool:
-    """Only literal reads that leave the next command's checkout and shell alone."""
+    """Only literal reads that leave the next command's checkout and shell alone. An output file, an external command, a setting
+    on the line or an alias is none of them."""
     if args[0] in ("true", ":", "pwd", "echo", "ls"):
         return True
     if args[0] != "git":
@@ -447,8 +443,6 @@ def _inert(args: list[str]) -> bool:
         if word == "-C":
             next(words, None)
         elif word not in ("--no-pager", "--no-optional-locks", "--literal-pathspecs"):
-            # In particular, don't skip output files, external commands,
-            # configuration overrides or an arbitrary alias.
             if word not in ("status", "diff", "log", "show", "ls-files", "rev-parse"):
                 return False
             for arg in words:
@@ -463,7 +457,9 @@ def _inert(args: list[str]) -> bool:
 def first_git(
     text: str, folder: Path
 ) -> tuple[Path, list[str], bool, list[tuple[Path, str]]]:
-    """The first potentially changing literal Git call and the remaining commands in each shell's own directory."""
+    """The first potentially changing literal Git call and the remaining commands in each shell's own directory. What follows is
+    read too, because a quote or here-document without an end may prevent even the first call. A `cd` before it stays. A
+    wrapper, `git -C` or a child shell changes the folder only for what it runs."""
     pos = 0
     here = folder.resolve(strict=True)
     if not here.is_dir():
@@ -499,10 +495,7 @@ def first_git(
                 raise Unreadable
             continue
         if tail:
-            # An unterminated quote or heredoc may prevent even the first call.
             _scan(tail)
-        # A preceding cd persists. A wrapper, git -C or a child shell
-        # changes the directory only for the invocation it runs.
         remaining = [(here, tail)] if tail else []
         external = False
         while args:

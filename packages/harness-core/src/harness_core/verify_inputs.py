@@ -57,8 +57,8 @@ class _Incomplete(ValueError):
 
 
 def _status(repo: Path, targets: set[str]) -> tuple[bytes, dict[str, bytes]]:
-    # Expanding renames binds both the removed and the added path. Porcelain v2
-    # includes index identity even for a staged edit hidden by another local edit.
+    """With renames taken apart both the path that went and the one that came are bound. The second format also names what is in
+    the index, even if a further edit hides it. A deletion that is staged and a new file that isn't can have the same path."""
     rows = parity.read(
         repo,
         "status",
@@ -96,7 +96,6 @@ def _status(repo: Path, targets: set[str]) -> tuple[bytes, dict[str, bytes]]:
         if not name or Path(name).is_absolute() or ".." in Path(name).parts:
             raise ValueError("invalid Git path")
         if name not in targets:
-            # A staged deletion and an untracked replacement can share a path.
             changes[name] = changes.get(name, b"") + info + b"\0"
     if not head:
         raise ValueError("missing Git status header")

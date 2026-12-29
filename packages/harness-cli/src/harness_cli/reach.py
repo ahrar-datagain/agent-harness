@@ -42,11 +42,11 @@ def _repository(folder: Path) -> Path:
 
 
 def _start(repo: Path) -> str:
-    """Where the branch left the published line."""
+    """Where the branch left the published line. `deletion_base` also asks for rules that only matter to whoever lands or
+    deletes, so its reasons aren't passed on."""
     try:
         base, _ = parity.deletion_base(radar.canonical_workspace(repo), repo)
     except HarnessError:
-        # It also asks for rules that only matter to whoever lands or deletes.
         base = None
     if not base or base == "HEAD":
         raise HarnessError("reach_no_start")
@@ -343,6 +343,9 @@ def _seams(repo: Path, start: str, end: str, files: Sequence[Path], data: bool) 
 
 
 def run(argv: Sequence[str]) -> int:
+    """A project that it doesn't fit is no failure, but whoever wants data gets none, and so a 1.
+    A time limit ends it as Ctrl-C does, so that its folder and its server go with it.
+    More places than `reach.MANY` are no single piece of work: they lie on nearly every way, and nobody waits for a list that isn't shown."""
     parser = argparse.ArgumentParser(
         prog="harness reach", description=__doc__, allow_abbrev=False
     )
@@ -393,18 +396,14 @@ def run(argv: Sequence[str]) -> int:
                 )
             return _seams(repo, base, tip, args.pieces, args.json)
         if not needs.fits("harness reach", repo):
-            # Nothing has failed, but whoever wants data gets none.
             print(needs.lacks("harness reach", repo), file=sys.stderr if args.json else sys.stdout)  # fmt: skip
             return int(args.json)
         tip = tip or "HEAD"
         base = base or _start(repo)
         for number in (signal.SIGTERM, signal.SIGHUP) if args.users else ():
-            # A time limit ends it as Ctrl-C does, so that its folder and its server go with it.
             signal.signal(number, lambda n, _: sys.exit(128 + n))
-        # More of them than that are hardly one repair, and nobody waits for a list that isn't shown.
         most = 0 if args.top else reach.MANY
         found = users.look(repo, base, tip, most) if args.users else reach.look(repo, base, tip)  # fmt: skip
-        # A branch without a commit has none.
         asked_head = ("rev-parse", "--verify", "--quiet", "HEAD")
         head = calm_git.look(repo, *asked_head, missing=True).decode().strip()
         loose = _open_files(repo) if found.tip == head else 0
@@ -419,11 +418,9 @@ def run(argv: Sequence[str]) -> int:
         data = _users_data(found, top or users.SHOWN, top or users.UNSURE, loose)
         text = _users_text(found, top, loose)
     else:
-        # More places than that are no piece of work, and lie on nearly every way.
         places = [f"{one.path}:{one.name}" for one in found.changed]
         ways = [one.said for one in ways_found.lie_on(repo, places)] if len(places) <= reach.MANY else []  # fmt: skip
         data = {**_data(found, top or reach.SHOWN, loose), "ways": ways}
         text = _text(found, top, loose, ways)
-    # Plain letters only: a terminal would act on some of the signs that JSON leaves as they are.
     print(json.dumps(screen.data(data)) if args.json else text)
     return 0

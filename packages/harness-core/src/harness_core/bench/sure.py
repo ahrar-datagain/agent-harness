@@ -45,12 +45,12 @@ def shuffled[T](before: Sequence[T], now: Sequence[T], value: Callable[[Sequence
     if it has fallen. From 0.025 on it can be chance. Nothing if there is nothing to compare.
 
     Drawing the cases again (``drawn``) said "better" or "worse" of 14 days in random order in 13 to 16 of 100 cases, because one week has
-    so few of them. This is exact for any number: with fewer than four days on a side it is never sure."""
+    so few of them. This is exact for any number: with fewer than four days on a side it is never sure. The days as they were
+    are one of these orders too, whatever a sum of fractions makes of it."""
     old, new = value(before), value(now)
     if old is None or new is None:
         return None
     all_, places = [*before, *now], range(len(before) + len(now))
-    # The days as they were are one of these orders too, whatever a sum of fractions makes of it.
     seen, as_far, many = (new - old) * (1 - 1e-9), 0, 0
     for chosen in combinations(places, len(now)):
         one = value([all_[n] for n in chosen])
@@ -67,7 +67,7 @@ def signs(gains: Sequence[float]) -> float:
     says nothing, and whatever hangs together has to be one sum.
 
     Of 100 trials of a part that brought nothing, with the moments, threads and projects of our own, 2 to 3 came out as "better" like this. With each
-    moment for itself (``drawn``) it was 4 to 11."""
+    moment for itself (``drawn``) it was 4 to 11. It is never surer than so many draws can be."""
     sizes, whole = [abs(one) for one in gains if one], sum(gains)
     if not sizes or not whole:
         return 1.0
@@ -80,7 +80,6 @@ def signs(gains: Sequence[float]) -> float:
     else:
         dice, many = random.Random(len(sizes)), 5 * _DRAWS
         as_far = sum(sum(size if dice.random() < 0.5 else -size for size in sizes) >= seen for _ in range(many))  # fmt: skip
-        # Never surer than so many draws can be.
         as_far += 1
         many += 1
     return as_far / many if whole > 0 else -as_far / many
@@ -143,11 +142,11 @@ def always(one: Sums, other: Sums, matters: float) -> tuple[float, float]:
     """The interval of ``other``'s rate less ``one``'s, however often somebody looks and whenever they stop. ``share`` and ``shuffled``
     hold for one look: who looks every hour until something shows finds something in the end, also where nothing is.
 
-    It is narrowest for a difference that ``matters`` (a sequential test with a mixture, https://arxiv.org/abs/1512.04922)."""
+    It is narrowest for a difference that ``matters`` (a sequential test with a mixture, https://arxiv.org/abs/1512.04922).
+    Where nothing has differed yet nothing is known, and an interval without width would be sure of it."""
     wide, mix = one.wide + other.wide, matters * matters
     if not math.isfinite(wide) or not mix:
         return -math.inf, math.inf
-    # Where nothing has differed yet nothing is known, and an interval without width would be sure of it.
     wide = max(wide, 1e-12)
     half = math.sqrt(2 * wide * (wide + mix) / mix * (math.log(20) + math.log((wide + mix) / wide) / 2))  # fmt: skip
     middle = other.rate - one.rate

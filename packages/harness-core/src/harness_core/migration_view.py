@@ -142,7 +142,6 @@ def headers(
     with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
         for _, git in checkouts(folder)[:1]:
             with opened(store(state, git), wait=0.2) as db:
-                # harness: allow-loop-io one store at most, and one question for all blobs
                 rows = db.execute(asked, (READER, json.dumps([*oids]))) if db else ()
                 for oid, said in rows:
                     number, parents, *_, problem, _ = json.loads(said)

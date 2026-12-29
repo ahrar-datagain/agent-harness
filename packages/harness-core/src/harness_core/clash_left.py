@@ -22,11 +22,12 @@ _LOOKS_AT: Final = 8000
 
 
 def memory(repo: Path) -> str:
-    """A line where Git fills in earlier answers and nobody has said that it should. Nothing where somebody decided it."""
+    """A line where Git fills in earlier answers and nobody has said that it should. Nothing where somebody decided it. Only a
+    linked worktree has a `commondir`."""
     from harness_core import radar
 
     store = radar.git_folder(repo) or repo / ".git"
-    with contextlib.suppress(OSError):  # Only a linked worktree has it.
+    with contextlib.suppress(OSError):
         store /= (store / "commondir").read_text().strip()
     if not (store / "rr-cache").is_dir():
         return ""
@@ -44,7 +45,6 @@ def memories(repos: Sequence[Path]) -> list[str]:
     found: list[str] = []
     for repo in repos:
         with contextlib.suppress(HarnessError):
-            # harness: allow-loop-io one question for each repository
             if said := memory(repo):
                 found.append(said)
     return found

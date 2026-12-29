@@ -194,7 +194,8 @@ class Scanner:
         run: ArchiveRun | None,
     ) -> str:
         """Scan one object's bytes (``first`` already read, the rest from ``read``). Returns ``archive``, ``binary`` or
-        ``text``. The binary rule depends on the path, so the caller applies it from the kind returned."""
+        ``text``. The binary rule depends on the path, so the caller applies it from the kind returned. Text in UTF-16 or UTF-32
+        is decoded whole, so it takes its own size in memory."""
         if archive_kind(first) is not None:
             if run is not None:
                 run.nested(sink, suffix, first, read)
@@ -205,9 +206,7 @@ class Scanner:
             return "archive"
         codec = bom_codec(first)
         if codec is not None:
-            text = (first + read_all(read)).decode(
-                codec, "replace"
-            )  # UTF-16/32: decoded whole (memory = its size)
+            text = (first + read_all(read)).decode(codec, "replace")
             self.segments(
                 sink, suffix, segments(*str_reader(text)), substring=substring
             )
@@ -229,7 +228,8 @@ class Scanner:
         *,
         substring: bool,
     ) -> None:
-        """Printable ASCII runs long enough for a literal, matched like text. Hits: line 0, col = byte offset + 1."""
+        """Printable ASCII runs long enough for a literal, matched like text. Hits: line 0, col = byte offset + 1. Even one byte
+        at the end of what was read can begin a name."""
         buf = first
         base = 0
         cut_start = False
@@ -252,7 +252,6 @@ class Scanner:
                         break
                 runs.append((base + m.start(), m.group()))
             if not eof and keep == len(buf):
-                # Even one trailing byte can start a name in the next read.
                 tail = _PARTIAL_RUN.search(buf, max(0, len(buf) - MIN_ENTRY_CHARS + 1))
                 if tail:
                     keep = tail.start()
@@ -368,9 +367,9 @@ class Scanner:
         binary: bool = False,
         commit: str = "",
     ) -> None:
-        # A product archive with an unreadable member already requires a
-        # decision on every byte of the outer file. Keep concrete findings
-        # inside it. Missing objects and failed reads have no whole-file key.
+        """A product archive with something unreadable in it needs a decision on the whole file anyway. So only real findings
+        inside it are named. A missing object or a failed read has no whole file to decide on. What is allowed stays in the
+        sink, for the safe paths and for the cache, and isn't counted."""
         covered = (
             self.evidence is not None
             and self.rs.classes == PRODUCT
@@ -381,8 +380,6 @@ class Scanner:
             suffix, line, col, pid = item
             if covered and pid.startswith("scan."):
                 continue
-            # Keep matches in the sink for path redaction and clean-blob
-            # cache eligibility. Count them only once per emitted finding.
             if self.rs.allow_literal(pid):
                 continue
             hit = Hit(self.display(prefix + suffix), line, col, pid)
@@ -472,6 +469,7 @@ def regular_reader(path: str, flags: int) -> int:
 
 
 def _file(sc: Scanner, root: Path, rel: str, sink: Sink) -> None:
+    """A link is never followed. Its target is what Git would store."""
     full = root / rel
     try:
         st = os.lstat(full)
@@ -484,9 +482,7 @@ def _file(sc: Scanner, root: Path, rel: str, sink: Sink) -> None:
         except OSError:
             sink.add("", 0, 0, "scan.unreadable")
             return
-        sc.field(
-            sink, "", target, substring=True
-        )  # never followed; the target is what git would store
+        sc.field(sink, "", target, substring=True)
         return
     if not stat.S_ISREG(st.st_mode):
         sink.add("", 0, 0, "scan.not_regular")

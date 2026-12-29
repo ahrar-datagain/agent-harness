@@ -24,10 +24,10 @@ HIDDEN: Final = "(a name that can hold a secret)"
 MOST: Final = 1000
 """No name that Git or a file system takes is longer than a few hundred characters. Another machine can send any."""
 
-# A colour, a move of the cursor, a title of the window, a link or a message to the terminal: with all that belongs to it.
 _CODE: Final = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-~]"
 )
+"""A colour, a move of the cursor, a title, a link or a message to the terminal, with all of it."""
 _LONG_GAP: Final = re.compile(r"[^\S\n]{2,}")
 # These end the quotes that stand around a text of ours.
 _QUOTES: Final = str.maketrans('`"', "''")
@@ -97,16 +97,16 @@ def line(text: object, most: int = 300) -> str:
 
 @lru_cache(1 << 14)
 def _line(text: str, most: int) -> str:
-    """The same titles come again at each look."""
+    """The same titles come again at each look. A secret can appear only once the codes and the signs that nobody sees are out,
+    so it is looked for again. Half characters go last: spelled out, one ends in a letter, and a secret beside it would look
+    like a longer word."""
     said = _without_secrets(text)
-    # Without codes and signs that nobody sees, and with one gap at a time. Then a secret can be there that was none before.
     signs = (
         c for c in _CODE.sub("", said) if c.isprintable() or c.isspace() or _half(c)
     )
     flat = " ".join("".join(" " if c.isspace() else c for c in signs).split())
     if flat != said:
         said = _without_secrets(flat)
-    # Half characters go last. Spelled out, one ends in a letter, and a secret beside it would look like a longer word.
     said = "".join(c for c in _whole(said) if c.isprintable()).translate(_QUOTES)
     return said if len(said) <= most else said[: most - 1] + "…"
 
@@ -118,9 +118,9 @@ def rows(text: str) -> list[str]:
 
 
 def _secret(text: str) -> bool:
+    """Nobody writes about passwords in a name, so what only looks like one counts here too."""
     from harness_core import copies_allowed
 
-    # In a name nobody writes about passwords, so also what only looks like one counts.
     bare = _bare(text)
     return any(map(copies_allowed.in_words, {text, bare, " ".join(bare.split())}))
 
@@ -150,18 +150,18 @@ def command(words: LiteralString, *given: Given | Sequence[Given]) -> str:
 
     Its own words are written in the program. Everything else goes through a `{}` and is quoted there. Empty if no quoting
     makes it safe: there is something in it that nobody sees, a secret, a backtick, which would end the quotes around the
-    command, a word that would be taken for an option, or no word at all. Whoever gets nothing says it without a command."""
+    command, a word that would be taken for an option, or no word at all. Whoever gets nothing says it without a command. Only
+    our own words can say that no option comes any more, because a folder can be called `a -- b`. Several words for one `{}`
+    need a gap on both sides, and without any the command would be another one."""
     own = words.split("{}")
     if len(own) != len(given) + 1:
         raise TypeError(f"{len(own) - 1} places for {len(given)} values")
     said = own[0]
-    # Only our own words can say that no option comes any more. A folder can be called `a -- b`.
     options = " -- " not in said
     for after, one in zip(own[1:], given, strict=True):
         some = [one] if isinstance(one, (str, bytes, Path, int)) else one
         texts = [os.fsdecode(w) if isinstance(w, bytes) else str(w) for w in some]
         begins = not said or said.endswith(" ")
-        # Words of their own need a gap on both sides, and without any the command would be another one.
         if len(texts) != 1 and not (texts and begins and after[:1] in ("", " ")):
             return ""
         for n, text in enumerate(texts):

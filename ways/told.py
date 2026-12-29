@@ -1,5 +1,8 @@
 """What an agent hears from the harness: at the start, at a turn, after an edit, after a break and after a summary, as Claude, Codex and
-Gemini ask for it. The real listener answers, under an invented home."""
+Gemini ask for it. The real listener answers, under an invented home.
+
+What takes a moment, such as the picture of the program or what a message names, comes with one of the next steps, because nobody waits
+for it. No model answers here, so a part of the program is called after its folder, and this Colophon only keeps what is sent to it."""
 
 import http.client
 import json
@@ -37,7 +40,6 @@ conf.chmod(0o600)
 git("add", "--", "src/bills.py")
 git("commit", "-qm", "Bills")
 git("push", "-q", "origin", "HEAD:main")
-# Before anybody begins the parts of the program are known. No model answers here, so a part is called after its folder.
 harness("before", "where", "--parts")
 
 os.environ.clear()
@@ -86,14 +88,12 @@ try:
             break
         assert time.monotonic() < until and runs.poll() is None, errors.read_text()
         time.sleep(0.1)
-    # The first who comes has the picture made. It takes a moment, and nobody waits: they get it with one of the next steps.
     says = asks("claude", "SessionStart", "the-first", source="startup")
     until = time.monotonic() + 40
     while "What this program" not in says and time.monotonic() < until:
         time.sleep(0.5)
         says += "\n" + asks("claude", "PostToolBatch", "the-first", tool_calls=[{"tool_name": "Bash", "tool_input": {"command": "ls"}}])  # fmt: skip
     shows("claude", "who began before there was a picture", "\n".join(line for line in says.split("\n") if not line.startswith("now ")))  # fmt: skip
-    # Whoever was there before the harness could do this gets it with the next message.
     says = asks("claude", "UserPromptSubmit", "somebody-else", prompt="Go on")
     while "What this program" not in says and time.monotonic() < until:
         time.sleep(0.5)
@@ -127,7 +127,6 @@ try:
         excuse.unlink()
         shows(provider, "has written a comment that can't stay", next((one for one in says.split("\n\n") if "can't stay" in one), "nothing"))  # fmt: skip
         shows(provider, "the end of its turn", asks(provider, "Stop", talk, stop_hook_active=False, last_assistant_message="Done."))  # fmt: skip
-    # What a message names itself is looked up, whoever wrote it. It comes with one of the next steps.
     says = asks(
         "claude",
         "UserPromptSubmit",
@@ -145,7 +144,6 @@ try:
     shows("gemini", "first step", asks(provider, "PreInvocation", talk, invocationNum=0))  # fmt: skip
     shows("gemini", "writes a migration", asks(provider, "PostToolUse", talk, **write))
     shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))  # fmt: skip
-    # Somebody lands, and people look at the page of the project. This Colophon only keeps what is sent to it.
     page = HOME / "page"
     page.mkdir()
     (HOME / ".local/bin").mkdir(parents=True, exist_ok=True)

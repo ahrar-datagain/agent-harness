@@ -120,7 +120,6 @@ def cached_start(
     base = "origin/" + name
     reports, checks = _reports(config), list[tuple[float, bool]]()
     for repo in repos:
-        # harness: allow-loop-io one pair of names for each repository in this worktree
         tip, cached = origin_tip(repo, name)
         if cached:
             checks.append(

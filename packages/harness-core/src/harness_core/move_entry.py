@@ -37,7 +37,6 @@ def about(
         waits = move.still_out(one)
         read = partial(move_there.spoken, one["thread"], until)
         try:
-            # harness: allow-loop-io the one entry of each thread that a person is shown
             here = move.read_back(one["thread"], read)
             if here is None:
                 if read()["gone"] != "deleted":

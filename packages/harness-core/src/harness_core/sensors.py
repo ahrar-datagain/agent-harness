@@ -1,7 +1,7 @@
 """Fast architectural AST/static sensors with actionable remediation hints.
 
 Turns recurring engineering prose rules into <100ms mechanical backpressure:
-- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O inside for/while loops, but not the same question asked until a time limit.
+- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O once for each row of a loop (`loops.py` says which loops have none).
 - arch.silent_except: bare or broad except blocks that swallow failures silently.
 - arch.raw_thread_equality: comparing one actor ID where an alias may own the work.
 - arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
@@ -10,6 +10,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.hardcoded_model_version: versioned model literals in harness packages.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 - arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
+- arch.travels_without: a file that also runs on another machine without the rest, and an import that isn't with it (`travels.py`).
 - arch.comment: a touched comment without a link, a tool or the map that needs it (`comments.py`, only in a change).
 
 Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
@@ -24,13 +25,13 @@ import fnmatch
 import json
 import re
 import subprocess
-from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import clash_left, workspace_policy
+from harness_core import clash_left, loops, workspace_policy
+from harness_core.loops import last_name
 
 ALL_RULES: Final[tuple[str, ...]] = (
     "arch.n_plus_one_loop",
@@ -93,8 +94,6 @@ _IO_HTTP_METHODS: Final[frozenset[str]] = frozenset(
         "hset",
     }
 )
-_CLOCKS: Final = frozenset({"monotonic", "perf_counter", "time", "now"})
-_WAITS: Final = _CLOCKS | {"sleep", "wait"}
 _TENANT_VAR_RE: Final = re.compile(
     r"(?:^|_)(?:tenant|customer|client|subclient|org|organization|company|account)(?:_?(?:id|name|slug|code|key))?$",
     re.I,
@@ -120,12 +119,6 @@ _BROAD_GIT_RE: Final = re.compile(
 _TS_LOOP_RE: Final = re.compile(r"\b(?:for|while)\s*\(")
 _TS_IO_RE: Final = re.compile(
     r"\bawait\s+(?:fetch|axios\.\w+|prisma\.\w+\.\w+|db\.\w+|client\.\w+|redis\.\w+)\s*\("
-)
-_TS_WAIT_RE: Final = re.compile(
-    r"\b(?:setTimeout|sleep|delay|Date\.now|performance\.now)\s*\("
-)
-_TS_BOUND_RE: Final = re.compile(
-    r"\b(?:const|let|var)\s+([^=;]+)=|([\w$]+)\s*(?:[-+*/%|&?]{0,2}=(?![=>])|\+\+|--)"
 )
 
 
@@ -177,6 +170,7 @@ class SensorConfig:
 
 
 CLASH: Final = "arch.conflict_marks"
+TRAVELS: Final = "arch.travels_without"
 
 
 def clash_finding(path: str, line: int) -> SensorFinding:
@@ -266,48 +260,6 @@ def _is_io_call(node: ast.Call) -> str | None:
     return None
 
 
-def _names(node: ast.AST, how: type[ast.expr_context]) -> Counter[str]:
-    names = (n for n in ast.walk(node) if isinstance(n, ast.Name))
-    return Counter(n.id for n in names if isinstance(n.ctx, how))
-
-
-def _called(node: ast.AST) -> list[ast.Call]:
-    return [n for n in ast.walk(node) if isinstance(n, ast.Call)]
-
-
-def _by_the_clock(value: ast.expr) -> bool:
-    called = {_compare_names(call.func) for call in _called(value)}
-    return bool(called & _CLOCKS) and called <= _CLOCKS | {"int", "max", "min", "round"}
-
-
-def _asked_again(loop: ast.For | ast.AsyncFor | ast.While) -> Set[ast.Call]:
-    """The calls of a loop that ask the same thing in each round, until it is there or the time is over.
-
-    Such a loop waits, and nothing that it gives them changes from round to round but the time left.
-    """
-    calls = _called(loop)
-    over_rows = not isinstance(loop, ast.While) and not (
-        isinstance(loop.iter, ast.Call)
-        and _compare_names(loop.iter.func) in {"range", "count"}
-    )
-    if over_rows or not any(_compare_names(call.func) in _WAITS for call in calls):
-        return frozenset()
-    timed = Counter(
-        target.id
-        for n in ast.walk(loop)
-        if isinstance(n, (ast.Assign, ast.NamedExpr)) and _by_the_clock(n.value)
-        for target in (n.targets if isinstance(n, ast.Assign) else [n.target])
-        if isinstance(target, ast.Name)
-    )
-    moving = (_names(loop, ast.Store) - timed).keys()
-    again = {c for c in calls if _compare_names(c.func) not in {"commit", "flush"}}
-    for call in calls:
-        given = ast.Tuple([*call.args, *(word.value for word in call.keywords)])
-        if moving & (_names(given, ast.Load).keys() - _names(given, ast.Store).keys()):
-            again -= {call, *_called(call.func)}
-    return again
-
-
 def _is_silent_body(body: Sequence[ast.stmt]) -> bool:
     if not body:
         return True
@@ -342,14 +294,6 @@ def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
     return False
 
 
-def _compare_names(expr: ast.expr) -> str | None:
-    if isinstance(expr, ast.Name):
-        return expr.id
-    if isinstance(expr, ast.Attribute):
-        return expr.attr
-    return None
-
-
 def _raw_actor_id(expr: ast.expr) -> bool:
     if isinstance(expr, ast.Name):
         return expr.id == "self_thread"
@@ -357,8 +301,8 @@ def _raw_actor_id(expr: ast.expr) -> bool:
         return False
     receiver = expr.value
     if isinstance(receiver, ast.Call):
-        return _compare_names(receiver.func) == "current_actor"
-    return _compare_names(receiver) == "actor"
+        return last_name(receiver.func) == "current_actor"
+    return last_name(receiver) == "actor"
 
 
 def _scan_python(
@@ -397,7 +341,8 @@ def _scan_python(
         diagnostic = False
 
         def __init__(self) -> None:
-            self.loops: list[Set[ast.Call]] = []
+            self.loops: list[loops.Loop] = []
+            self.scope: ast.AST = tree
             self.reported_loop_lines: set[int] = set()
             self.reported_model_lines: set[int] = set()
 
@@ -427,12 +372,14 @@ def _scan_python(
             if not isinstance(node, ast.While):
                 self.visit(node.iter)
                 self.visit(node.target)
-            self.loops.append(_asked_again(node))
+            self.loops.append(node)
             if isinstance(node, ast.While):
                 self.visit(node.test)
-            for part in (*node.body, *node.orelse):
+            for part in node.body:
                 self.visit(part)
             self.loops.pop()
+            for part in node.orelse:
+                self.visit(part)
 
         visit_For = visit_AsyncFor = visit_While = _visit_loop
 
@@ -444,7 +391,7 @@ def _scan_python(
             for gen in generators:
                 self.visit(gen.iter)
                 self.visit(gen.target)
-                self.loops.append(frozenset())
+                self.loops.append(gen)
                 for cond in gen.ifs:
                     self.visit(cond)
             for node in inner:
@@ -465,17 +412,17 @@ def _scan_python(
             self._visit_comp(node.generators, (node.elt,))
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            prev, self.loops = self.loops, []
+            prev, self.loops, self.scope = (self.loops, self.scope), [], node
             self.generic_visit(node)
-            self.loops = prev
+            self.loops, self.scope = prev
 
         def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-            prev, self.loops = self.loops, []
+            prev, self.loops, self.scope = (self.loops, self.scope), [], node
             self.generic_visit(node)
-            self.loops = prev
+            self.loops, self.scope = prev
 
         def visit_Call(self, node: ast.Call) -> None:
-            if check_n1 and any(node not in again for again in self.loops):
+            if check_n1 and self.loops:
                 io_name = _is_io_call(node)
                 if (
                     io_name is not None
@@ -483,6 +430,7 @@ def _scan_python(
                     and not _has_inline_allow(
                         lines, node.lineno, "harness: allow-loop-io"
                     )
+                    and any(loops.per_row(one, node, self.scope) for one in self.loops)
                 ):
                     self.reported_loop_lines.add(node.lineno)
                     findings.append(
@@ -502,7 +450,7 @@ def _scan_python(
             func = node.func
             if (isinstance(func, ast.Name) and func.id == "print") or (
                 isinstance(func, ast.Attribute)
-                and _compare_names(func.value) in {"logger", "logging", "log"}
+                and last_name(func.value) in {"logger", "logging", "log"}
                 and func.attr
                 in {"debug", "info", "warning", "error", "exception", "critical"}
             ):
@@ -568,7 +516,7 @@ def _scan_python(
                 if len(cmp.ops) == 1 and isinstance(
                     cmp.ops[0], (ast.Eq, ast.NotEq, ast.In)
                 ):
-                    lhs_name = _compare_names(cmp.left)
+                    lhs_name = last_name(cmp.left)
                     if lhs_name and _TENANT_VAR_RE.search(lhs_name):
                         rhs = cmp.comparators[0]
                         literals: list[str] = []
@@ -606,25 +554,6 @@ def _scan_python(
     return findings
 
 
-def _ts_from(lines: Sequence[str], line: int, column: int) -> str:
-    return "\n".join([lines[line - 1][column:], *lines[line:]])
-
-
-def _ts_moving(rest: str) -> set[str] | None:
-    """What changes from round to round in a loop that waits. None for one over rows, or that doesn't wait."""
-    deep = end = 0
-    for end, sign in enumerate(rest, 1):
-        deep += (sign == "{") - (sign == "}")
-        if sign == "}" and not deep:
-            break
-    whole = rest[:end]
-    over_rows = re.search(r"\s(?:of|in)\s", whole.partition("{")[0])
-    if over_rows or not _TS_WAIT_RE.search(whole):
-        return None
-    bound = " ".join(made or again for made, again in _TS_BOUND_RE.findall(whole))
-    return {*re.findall(r"[\w$]+", bound)}
-
-
 def _scan_ts_js(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
     findings: list[SensorFinding] = []
     if "arch.n_plus_one_loop" in cfg.disabled_rules or (
@@ -632,21 +561,17 @@ def _scan_ts_js(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
     ):
         return findings
     lines = text.splitlines()
-    loop_braces: list[tuple[int, int, int]] = []
+    # Track simple brace-scoped loop nesting for awaited I/O calls.
+    loop_braces: list[int] = []
     depth = 0
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
         if stripped.startswith("//"):
             continue
-        if loop := _TS_LOOP_RE.search(line):
-            loop_braces.append((depth, idx, loop.start()))
-        if loop_braces and (asked := _TS_IO_RE.search(line)):
-            call = _ts_from(lines, idx, asked.start()).partition(";")[0]
-            given = {*re.findall(r"[\w$]+", call)}
-            loops = [_ts_moving(_ts_from(lines, *at)) for _, *at in loop_braces]
-            if any(
-                moving is None or moving & given for moving in loops
-            ) and not _has_inline_allow(lines, idx, "harness: allow-loop-io"):
+        if _TS_LOOP_RE.search(line):
+            loop_braces.append(depth)
+        if loop_braces and _TS_IO_RE.search(line):
+            if not _has_inline_allow(lines, idx, "harness: allow-loop-io"):
                 findings.append(
                     SensorFinding(
                         rule="arch.n_plus_one_loop",
@@ -660,7 +585,7 @@ def _scan_ts_js(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
                     )
                 )
         depth += line.count("{") - line.count("}")
-        while loop_braces and depth <= loop_braces[-1][0]:
+        while loop_braces and depth <= loop_braces[-1]:
             loop_braces.pop()
     return findings
 
@@ -1026,7 +951,8 @@ def scan_paths(
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Run all enabled architectural sensors on the specified workspace-relative paths."""
+    """Run all enabled architectural sensors on the specified workspace-relative paths. A file that can't be read is passed
+    over."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     findings: list[SensorFinding] = []
@@ -1048,7 +974,7 @@ def scan_paths(
             alembic_dirs.add(full.parent)
             touched_migrations.append(rel)
         if CLASH not in cfg.disabled_rules:
-            with contextlib.suppress(OSError):  # As with the text below.
+            with contextlib.suppress(OSError):
                 left = clash_left.clashes(full.read_bytes())
                 findings.extend(clash_finding(rel, line) for line, _ in left)
         suffix = full.suffix.lower()
@@ -1075,5 +1001,19 @@ def scan_paths(
                 known=known,
             )
         )
+
+    if TRAVELS not in cfg.disabled_rules:
+        from harness_core import travels
+
+        findings += [
+            SensorFinding(
+                TRAVELS,
+                gap.path,
+                gap.line,
+                gap.says,
+                f"Add it to the list that [travels] in {travels.SETTINGS} names. If this line never runs there, it goes into the function that needs it, and why into [travels.stays].",
+            )
+            for gap in travels.gaps(ws, {*rel_paths})
+        ]
 
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))

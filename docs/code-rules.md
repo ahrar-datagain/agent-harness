@@ -67,6 +67,28 @@ two readings or a second try. The rule leaves out the files that run without the
 
 Whoever hands in a repair with a line `Mends: ID` is asked once whether a program could have seen the fault. No answer is fine.
 
+## `arch.travels_without`
+
+Some files also run on another machine, without the rest of their program. What such a file imports has to be with it, or that machine
+answers nothing any more. `.harness.toml` names each group, by its files or by the list of names that the program itself sends:
+
+```toml
+[travels]
+trip = ["src/trip.py:CODE", "src/more.py"]
+
+[travels.stays]
+"timer.py: installation" = "only where a service is switched on, and that is at home"
+```
+
+- Red is an import that is neither Python's own nor in the group, also one inside a function. Only the changed files are looked at, and the whole
+  group if its list has changed.
+- `[travels.stays]` says in a few words why something isn't needed there. For a file of the project that only counts inside a function: at the top
+  of a file it breaks everything. A package from outside may stand at the top if it is there in another way.
+- The file of the checkout that is being checked counts, so a new name and its reason go out together with the code.
+- It doesn't see what is imported by a text (`import_module(name)`), nor files that aren't Python, such as a list of settings that is read there.
+
+In seven days the harness had this fault three times (25, 27 and 29 December 2026), twice until no command ran on another machine any more.
+
 ## `arch.comment`
 
 A comment may stay if a program can see one of these:
@@ -78,8 +100,8 @@ A comment may stay if a program can see one of these:
 3. It is one line of up to 100 characters at the top of the file or right above a definition, where `harness where` reads it for the map.
    For Go, CSS and shell, which the map doesn't have, the same places count.
 
-Everything else that is new or changed is red, and so are the old ones in the innermost function that the change is in. It never judges
-what a sentence means. Say it with a name or a type, link it, or delete it. `harness verify-changed --fix PATH` deletes what is red, and
+Everything else that is new or changed is red, and so are the old ones in the innermost function that the change is in. Whoever only takes
+comments out there has not changed it, so the others stay as they are. It never judges what a sentence means. Say it with a name or a type, link it, or delete it. `harness verify-changed --fix PATH` deletes what is red, and
 leaves a file as it is if its code would not be the same afterwards.
 
 It says how many comments it deleted from how many files, and prints the old ones with file, line and text, because nobody may have read

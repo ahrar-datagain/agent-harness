@@ -264,12 +264,6 @@ _LEFT: Final = f"""
      ORDER BY r.requested_at, r.ordinal
 """
 """What waits for a provider that its thread has left, and with what the thread works now."""
-# The providers whose own filter has stopped one of these threads.
-_FILTERED: Final = f"""
-    SELECT DISTINCT {_json("f", "providerInstanceId")}
-      FROM json_each(?) k CROSS JOIN {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx CROSS JOIN {_RUNS} f ON f.run_id = e.run_id
-     WHERE e.thread_id = k.value AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})
-"""
 _EMPTY: Final = f"""
     SELECT {_json("r", "providerInstanceId")} by, max(r.completed_at)
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_usage_limit_idx CROSS JOIN {_RUNS} r ON r.run_id = i.run_id
@@ -745,12 +739,6 @@ def room() -> Room:
     return Room(catalog, lines, empty)
 
 
-def filtered(names: Collection[str]) -> set[str]:
-    """The providers whose own filter has stopped one of these threads of this machine."""
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        return {str(by) for (by,) in db.execute(_FILTERED, (json.dumps([*names]),))}
-
-
 def step(
     stop: Stop,
     before: Collection[tuple[str, float]],
@@ -1112,7 +1100,6 @@ def _lets_go(state: Path, but: Collection[str]) -> None:
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]  # fmt: skip
     done: list[tuple[str]] = []
-    # harness: allow-loop-io as many as were started since the last look, five in a minute at most
     for run, held in rows:
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
             if held:
@@ -1202,7 +1189,6 @@ def look(state: Path, world: World, now: float) -> float:
             what = what._replace(why=kept_[0])
         todo.append((stop, what))
     news |= _note(state, of, todo, now)
-    # harness: allow-loop-io five in a minute at most, and none after LONG_S
     for stop, what in todo:
         if what.way and time.monotonic() - began < LONG_S:
             news |= _starts(state, stop, what.way, now, ours, what.why)
@@ -1263,7 +1249,6 @@ def closes(state: Path, world: World, now: float) -> None:
     orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}  # fmt: skip
     if not orders:
         return
-    # harness: allow-loop-io a few readers at most, and each of them once
     for stop in stops(orders).values():
         if stop.alone or stop.begins or orders[stop.thread] not in _order(stop):
             continue

@@ -242,15 +242,16 @@ def _programs(program: Program, repo: Path, commit: str) -> list[tuple[str, int]
 
 
 def _given(program: Program, i: int) -> list[tuple[int, str]]:
-    """What another file uses of the file whose loose code is `i`."""
+    """What another file uses of the file whose loose code is `i`. What begins with a capital there is a type."""
     path = program.places[i][0]
     mine = {j: name for j, (at, name, *_) in program.places.items() if at == path and j > 0}  # fmt: skip
     others = {j for k, some in program.to.items() if program.places[k][0] != path for j in some if j in mine}  # fmt: skip
-    # What begins with a capital there is a type.
     return [(j, mine[j]) for j in sorted(others) if mine[j][:1].islower()]
 
 
 def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
+    """Whoever starts a process of its own doesn't wait for it, so that is a door too. The name by which somebody calls a
+    command goes before one that it asks for itself, and a word that a command itself asks for is no way in of its own."""
     doors = _web(program, repo, commit)
     installed = _programs(program, repo, commit)
     rows: list[_Door] = []
@@ -262,7 +263,6 @@ def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
             if what == where_facts.TAKES:
                 doors.append(_Door(EVENT, label, i))
             if what == where_facts.AWAY and (to := _goes(program, i, label)):
-                # A process of its own: whoever starts it doesn't wait for it.
                 doors.append(_Door(JOB, label.rpartition(".")[0].rpartition(".")[2] + "." + program.places[to][1], to))  # fmt: skip
                 program.to[i].append(to)
             if what != where_facts.COMES:
@@ -282,12 +282,10 @@ def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
             else:
                 doors.append(_Door(kind, label or name, i))
         if len({door.place for door in given}) >= _ROWS or len(given) >= 2 * _ROWS:
-            # The name by which somebody calls it goes before one that it asks for itself.
             rows[:0] = given
             gives.add(i)
     known = {door.place for door in (*doors, *rows)}
     behind = {j for door in (*doors, *rows) for j in _reached(program, door.place, frozenset(), DEEP) if j != door.place}  # fmt: skip
-    # A word that a command itself asks for is no way in of its own.
     doors += [door for door in rows if door.place not in behind]
     prog = {i for _, i in installed}
     if len({name for name, _ in installed}) == 1:
@@ -298,9 +296,9 @@ def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
 
 
 def _left(program: Program, doors: list[_Door], behind: set[int]) -> list[_Door]:
-    """What nobody in the program calls, and what still does something with data: a worker that a service starts, or a library."""
+    """What nobody in the program calls, and what still does something with data: a worker that a service starts, or a library.
+    In a program that people come into by other doors it is mostly a leftover that only its tests call."""
     data = _data(program)
-    # In a program that people come into by other doors it is mostly a leftover that only its tests call.
     library = len(doors) < _LIBRARY
     for i, (path, name, *_) in program.places.items():
         if i in behind or program.users[i] or "." in name or name == "__all__":
@@ -355,7 +353,8 @@ class Repo(NamedTuple):
 
 def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
     """Every step with what it does, and the links that a call makes between two of them. A screen in one repository may ask a server in
-    another one."""
+    another one. Whoever waits for a message or is started by a name, as in `send_task("workers.pay")`, is found by that
+    name."""
     some: list[tuple[Repo, Program, dict[int, _Door]]] = []
     for repo in repos:
         program = load(repo.db)
@@ -370,7 +369,6 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
     addresses = routes.Addresses({(door.label.partition(" ")[2], door.label.partition(" ")[0]): key(repo, door) for repo, _, doors in some for door in doors.values() if door.kind == ROUTE})  # fmt: skip
     found: list[Step] = []
     links: list[Link] = []
-    # Who waits for a message or is started by a name: `send_task("workers.pay")`.
     waits: dict[str, str] = {}
     for repo, _, doors in some:
         for door in doors.values():

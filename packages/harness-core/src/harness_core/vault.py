@@ -98,7 +98,6 @@ def _here(conf: paths.HarnessPaths) -> Generator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
         for one in _HERE:
-            # harness: allow-loop-io two tables
             db.execute(one)
         yield db
         db.execute("COMMIT")
@@ -237,12 +236,12 @@ def typed_names(
 
 def _renamed(conf: paths.HarnessPaths, name: str, to: str) -> None:
     """No session stays on this machine that was signed in under the name of before. On every other one it ends at its next
-    use, because it is one of another value or of no name (`sign_in`)."""
+    use, because it is one of another value or of no name (`sign_in`). Whoever has used it can still say under both names
+    whether it worked."""
     if _file(conf).exists():
         with _here(conf) as db:
             if to:
                 db.execute("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", (to, name))  # fmt: skip
-                # Whoever has used it can still say under both names whether it worked.
                 both = """INSERT INTO commands SELECT thread, ?, ref, at FROM commands WHERE name = ?
                           ON CONFLICT DO UPDATE SET ref = excluded.ref, at = excluded.at WHERE excluded.at >= at"""
                 db.execute(both, (to, name))
@@ -251,11 +250,11 @@ def _renamed(conf: paths.HarnessPaths, name: str, to: str) -> None:
 
 
 def _session(conf: paths.HarnessPaths, name: str, *, over: bool = False) -> None:
+    """A sign-in that is just running looks by itself at its end, so nothing is lost if this one can't wait for it."""
     if not (conf.state / "sign-in").exists():
         return
     from harness_core import sign_in
 
-    # One that is just being signed in looks by itself at its end.
     with suppress(HarnessError):
         (sign_in.forget if over else sign_in.look_again)(conf, name, wait_s=BUSY_S)
 

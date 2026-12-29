@@ -73,11 +73,11 @@ def _ignored(c: str) -> bool:
 
 
 def _normalize(text: str) -> str:
-    """One literal normalization for loading, sealing, candidate search and verification."""
+    """One literal normalization for loading, sealing, candidate search and verification. U+02BC counts as a letter, so it
+    becomes a quote before anything is cut into words."""
     if text.isascii():
         return text
     clean = _NON_ASCII.sub(lambda m: "" if _ignored(m[0]) else m[0], text)
-    # U+02BC is a modifier letter, so make it a quote before tokenization.
     return unicodedata.normalize("NFKC", clean).replace("ʼ", "'")
 
 
@@ -150,8 +150,6 @@ def _punctuation(gap: str) -> str:
     )
 
 
-# Product treats adjacent letters in these scripts as possible word edges.
-# Block names include the extensions from this interpreter's Unicode tables.
 _UNSPACED: Final = (
     "CJK Unified Ideographs",
     "CJK Compatibility Ideographs",
@@ -166,6 +164,7 @@ _UNSPACED: Final = (
     "Khmer",
     "Myanmar",
 )
+"""In these scripts any letter can be the edge of a word. Extensions count as this Python knows them."""
 
 
 def _unspaced(c: str) -> bool:
@@ -220,12 +219,13 @@ class GluedLine:
     def build(
         cls, line: str, *, capture: set[str] | None = None, product: bool = False
     ) -> Self:
-        """Optionally capture an entry's own joins, including generic single separators."""
+        """Optionally capture an entry's own joins, including generic single separators. Strict scans and the counts of the
+        sealed format still go by `TOKEN_RE`. A sign above a letter, such as U+0345, can become a letter itself once the case is
+        gone."""
         raw = line
         line = _normalize(raw)
         first: set[int] = set()
         last: set[int] = set()
-        # Token counts in the sealed format and strict scans use the original grammar.
         if not product:
             for m in TOKEN_RE.finditer(line):
                 first.add(m.start())
@@ -253,7 +253,6 @@ class GluedLine:
                         ends.add(len(chars))
                     starts.add(len(chars))
                 previous = c
-            # A combining mark can casefold to a letter, e.g. U+0345.
             elif i in first or not c.isalnum():
                 starts.add(len(chars))
             for j, x in enumerate(f):
@@ -364,7 +363,8 @@ type Reader = Callable[[int], bytes]
 
 def segments(first: bytes, read: Reader) -> Iterator[Segment]:
     """Cut a byte stream (its first bytes already read into ``first``) into segments of complete lines of at most
-    `SEGMENT_BYTES`; a longer line becomes overlapping windows. Memory stays O(`SEGMENT_BYTES`)."""
+    `SEGMENT_BYTES`; a longer line becomes overlapping windows. Memory stays O(`SEGMENT_BYTES`). A window goes back two bytes
+    more than the longest literal, so that one has a neighbour on each side."""
     buf = first
     eof = False
     line = 1
@@ -391,7 +391,6 @@ def segments(first: bytes, read: Reader) -> Iterator[Segment]:
         else:
             cut = _char_boundary(buf, SEGMENT_BYTES)
             yield Segment(decode(buf[:cut]), line, col, continues=True)
-            # Even a maximum-width literal needs a neighbour at each edge.
             advance = _char_boundary(buf, cut - OVERLAP_BYTES - 2)
             if advance <= 0:
                 advance = cut

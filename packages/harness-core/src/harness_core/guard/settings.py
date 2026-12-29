@@ -154,8 +154,8 @@ class Change:
     refilling: bool = False
     removing: bool = False
     removal_applied: bool = False
-    # Somebody has begun to take it out, and that was cut off.
     leaving: bool = False
+    """Somebody has begun to take it out, and that was cut off."""
 
     @property
     def record(self) -> Path:
@@ -177,11 +177,11 @@ class Change:
         self.after = None if delete and not raw else raw
 
     def save(self) -> None:
+        """The live file can change again before the receipt is done. Until then the receipt names the step and its very stage.
+        An empty place that was proven to be ours stays ours until the exchange."""
         receipt = self.receipt
         draft = None
         if self.before != self.after:
-            # The live file can change again before we finish the receipt.
-            # Keep both the operation and its exact stage identity until then.
             phase = "planned"
             if self.removing:
                 phase = "removing"
@@ -196,18 +196,17 @@ class Change:
                 draft = ".draft-" + secrets.token_hex(16)
                 receipt["draft"] = draft
             if self.refilling:
-                # Until the exchange, the previously proven empty slot still belongs to us.
                 receipt["vacant"] = digest(self.before)
 
         def check() -> None:
+            """The receipt has digests and never settings. It is written before the exchange, or a hook that nobody owns could
+            stay."""
             self.check_unchanged()
-            # The receipt contains structural metadata and digests, never settings text.
-            # Persist it before exchange so an interruption never strands an unowned hook.
             if receipt and files.read_state(self.record) != receipt:
                 files.atomic_write(self.record, compact(receipt).encode())
 
         def finish() -> None:
-            # Still under the publisher lock. A concurrent add must not lose its proof.
+            """Still under the lock of the publisher, or an entry that is added at the same moment would lose its proof."""
             if _snapshot(self.path)[1] != self.after:
                 raise Edited
             if self.forget:
@@ -230,8 +229,8 @@ class Change:
 
 
 def _handlers(group: dict[str, files.JSON], event: str, container: str) -> files.JSON:
-    # Only what belongs to a tool has a group with a matcher there. Recognize the old grouped ACP form as well. A valid
-    # ownership receipt is still required before either form may be updated or removed.
+    """Only what belongs to a tool has groups with a matcher there. The older form with groups is known too. Neither of them may
+    be changed or taken out without a receipt."""
     if (
         container != "hooks"
         and event not in ("PreToolUse", "PostToolUse")
@@ -273,10 +272,10 @@ def _place(hooks: dict[str, files.JSON], groups: list[dict[str, files.JSON]]) ->
 
 
 def _opened(path: Path, state: Path) -> tuple[Change, str, int]:
-    """A whole file of settings, its text and where its JSON begins. An empty one counts as one without any setting."""
+    """A whole file of settings, its text and where its JSON begins. An empty one counts as one without any setting. One that
+    was cut off left its draft there, and nobody could write this file again before that is gone."""
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, forget=True)
-    # One that was cut off left its draft there. Nobody could write this file again before that is gone.
     record = files.read_state(change.record, default={})
     if isinstance(record, dict) and isinstance(stage := record.get("stage"), str):
         draft = record.get("draft")
@@ -361,12 +360,12 @@ def valid_group(
 def _validate(
     root: files.JSON, event: str, container: str
 ) -> list[dict[str, files.JSON]]:
+    """An entry with a name of ours is ours alone, so one that was edited or switched off stays as it is."""
     if not isinstance(root, dict):
         raise ValueError
     hooks = root.get(container, {})
     if not isinstance(hooks, dict):
         raise ValueError
-    # Named ACP entries are exclusively owned. Leave edited or disabled definitions alone.
     if (
         container != "hooks"
         and container in root
@@ -419,6 +418,13 @@ def plan(
     remove: bool = False,
     registration: Registration,
 ) -> Change:
+    """A file that is cut off says nothing about our command, also if all of it is still there. Nor does a broken neighbour. A
+    receipt without a phase is older than the phases. One that was cut off proves its exchange only by the digest of the file. A
+    place that was only proposed, or is empty, proves nothing. The digest proves an entry also at another place. Settings that
+    were copied from another machine have no record here, or an old one, so an entry that is to the letter what would be written
+    now gets a new one. What is around it stays if it's taken out. Codex ties its trust to the place too. A reminder follows the
+    group that is still ours to the letter, and an update asks for trust anew anyway. So nothing has to be taken out first,
+    which would move others. An older receipt names no draft. Its stage is compared with exactly what would be written now."""
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, removing=remove)
     event, container = registration.event, registration.container
@@ -438,8 +444,6 @@ def plan(
         if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
             raise ValueError
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
-        # A truncated document can still contain every byte of a managed
-        # entry. It cannot tell us that the command itself was edited.
         raise Invalid from exc
     except Invalid, Edited:
         raise
@@ -447,8 +451,6 @@ def plan(
         hooks: files.JSON = root.get(container)
         rows = hooks.get(event) if isinstance(hooks, dict) else None
         if isinstance(rows, list):
-            # A malformed sibling need not have changed our command. A
-            # readable change to our own group still needs review.
             marked = registration.indexes(rows)
             if marked:
                 if (
@@ -478,7 +480,6 @@ def plan(
     indexes = registration.indexes(groups)
     if len(indexes) > 1 or (container != "hooks" and len(indexes) != len(groups)):
         raise Edited
-    # Keep the existing ownership checks for receipts written before phases.
     phase = record.get("phase", "in_place")
     change.leaving = phase == "removing"
     if phase in ("planned", "updating", "removing"):
@@ -488,8 +489,6 @@ def plan(
             raise Edited
         if isinstance(stage, str):
             change.planned_stage = PlannedStage(stage, draft=draft)
-            # The last hook may already be gone when a removal resumes. Only
-            # the recorded after-image proves this is our completed exchange.
             change.removal_applied = (
                 phase == "removing"
                 and not indexes
@@ -497,13 +496,10 @@ def plan(
             )
         record["phase"] = "in_place"
         if indexes:
-            # Verify either side of an update below. A removal that never
-            # exchanged the file still owns the original entry.
             record.pop("vacant", None)
             if not remove:
                 change.receipt = record
         elif record.get("vacant") != digest(raw):
-            # Neither a proposed nor a vacated position identifies a hook.
             change.forget = remove
             record = {}
         elif remove:
@@ -532,8 +528,6 @@ def plan(
             and value == existing
             and proof not in (record.get("digest"), record.get("previous"))
         ):
-            # To the letter what would be written here now. Settings that somebody has copied to another machine have no record
-            # there, or an old one. Only that is made anew. All that is around it stays if the entry is taken out one day.
             record = {"digest": proof, "depth": 3, "slot": (slot := index)}
             change.receipt = record
         if (
@@ -553,20 +547,14 @@ def plan(
             or not isinstance(entries[0], dict)
         ):
             raise Edited
-        # An entry that asks the listener has an address instead.
         change.existing = str(entries[0].get("command") or entries[0]["url"])
         change.status = "current" if value == existing else "outdated"
         current = containers[-1][1][index]
         if not remove:
-            # The digest proves ownership even when a neighbour was inserted.
-            # Codex also ties trust to the position in the array.
             if codex and slot != index:
                 if digest(existing.encode()) != record.get("digest"):
                     change.status = "moved"
                     return change
-                # Opt-in reminders follow the group that is still byte for byte ours. Trust still comes from the live
-                # provider, and an update asks for it anew at any place. So nothing has to be taken out first, which
-                # would move others.
                 record = {**record, "slot": index}
                 if value == existing:
                     change.receipt = record
@@ -586,7 +574,6 @@ def plan(
             return change
         change.forget = True
         change.receipt = record
-        # Collapse an owned parent only while it still contains just this entry.
         level = 3
         key: str | int = index
         while level > original and len(containers[level - 1][1]) == 1:
@@ -615,7 +602,6 @@ def plan(
         return change
 
     if _occupied(record, len(groups)):
-        # The marker and import may both have been edited out of an installed command.
         raise Edited
     if remove:
         change.forget = change.forget or bool(record) and "vacant" not in record
@@ -654,8 +640,6 @@ def plan(
             at = next(reversed(members.values())).end if members else pos + 1
             change.splice(text, at, at, ("," if members else "") + value)
     if change.planned_stage and not change.planned_stage.draft:
-        # Older add receipts predate separate drafts. Verify a partial stage
-        # against the exact reconstructed candidate when available.
         change.planned_stage = PlannedStage(change.planned_stage.name, change.after)
         if remove:
             change.after = raw
@@ -677,7 +661,6 @@ def recovery_order(path: Path, changes: dict[str, Change]) -> tuple[str, ...]:
         return tuple(changes)
     for event, change in changes.items():
         if change.planned_stage:
-            # check_staging derives the temporary directory from the live settings path.
             check_staging(path, change.planned_stage)
             return (event, *(other for other in changes if other != event))
     raise Edited

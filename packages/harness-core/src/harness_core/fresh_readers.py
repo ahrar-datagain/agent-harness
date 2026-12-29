@@ -245,7 +245,7 @@ def _left_out(hand: Hand, no: set[str], barred: set[str], avoid: Mapping[tuple[s
         if who in about["wrote"]:
             how = f'has worked in a helper of its writer, "{threads.one_line(helped[who], 60)}"' if who in helped else "has written a part of it"  # fmt: skip
         elif who in barred:
-            how = "has failed at this piece before, or its own filter has stopped it"
+            how = "has failed at this commit, or its own filter has stopped it there, so only its lead can name it for that"  # fmt: skip
         elif who in no:
             how = "may have written a commit without a name under it, so only its lead can name it"  # fmt: skip
         elif ends_ := [until for (_, name), until in avoid.items() if name == who]:
@@ -359,7 +359,6 @@ def stands(state: Path, said: Row) -> Row:
     """How each of these readers of this machine stands with its order: `[thread, mark]`. One of which T3 knows nothing is missing."""
     found: Row = {}
     for thread, mark in said["readers"]:
-        # harness: allow-loop-io the readers of one machine that somebody waits for, a handful at most
         turns = _turns(str(thread), str(mark))
         at = next((n for n, turn in enumerate(turns) if turn[2]), None)
         if at is None:
@@ -489,7 +488,6 @@ class _Go:
         self.wakes(hands)
         for hand in hands:
             try:
-                # harness: allow-loop-io the hand-ins without a reader right now, a handful at most, and each has a machine of its own to ask
                 self.one(hand)
             except readings.broken() as exc:
                 said = getattr(exc, "said", "") or getattr(exc, "code", "") or type(exc).__name__  # fmt: skip
@@ -526,7 +524,6 @@ class _Go:
             for one in (self.its.of(hand.tip), self.own(hand)):
                 if one and _still(one) and one.began and one.reader[1]:
                     want[one.reader[0]][one.reader[1]] = readings.mark(one.id)
-        # harness: allow-loop-io one question for each machine that has a reader of ours, a handful at most
         for machine, its in want.items():
             try:
                 said = self.there(machine, {"do": "reader-stands", "readers": [*its.items()]})  # fmt: skip
@@ -560,7 +557,6 @@ class _Go:
         if not changed:
             return False
         for thread in {hand.thread for hand in hands}:
-            # harness: allow-loop-io the writers whose reader has ended just now, mostly one
             readings.look(self.state, (self.here, thread), self.now, spreads=False)
         return True
 
@@ -577,7 +573,6 @@ class _Go:
                 # They have moved, and the machine where they are now brings it to them.
                 heard_.append(one.id)
                 continue
-            # harness: allow-loop-io the verdicts that nobody has read yet, mostly one. The same key wakes nobody twice
             if self.tells(to, one, text):
                 heard_.append(one.id)
         if heard_:
@@ -751,7 +746,6 @@ class _Go:
         left: list[list[str]] = []
         for machine, thread, mark in hand.ends:
             try:
-                # harness: allow-loop-io the readers of one piece that were replaced, mostly one
                 self.there(machine, {"do": "reader-ends", "thread": thread, "mark": mark})  # fmt: skip
             except (*readings.broken(), move_t3.Changed, move_t3.Refused, move_t3.Lost):
                 if self.now - hand.at < 86_400:
@@ -819,7 +813,6 @@ class _Go:
         for x in world.asks:
             if x.sender == mine and x.unit == hand.unit and x.text.startswith(ASKS) and world.open(x):  # fmt: skip
                 with suppress(desk.No):
-                    # harness: allow-loop-io the one question of this hand-in
                     desk.close(self.state, world, mine, x.id, self.now)
 
     def at_work(self, one: Reading) -> tuple[str, str, float]:

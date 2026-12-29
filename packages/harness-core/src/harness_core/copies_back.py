@@ -58,13 +58,12 @@ _ALONE: Final = {
     "GIT_ALLOW_PROTOCOL": "",
     "GIT_NO_REPLACE_OBJECTS": "1",
 }
-# What somebody has set for their own checkouts. Of line ends only what the project says in `.gitattributes` counts, and what is
-# in a submodule is a piece of its own.
 _NOT_THEIRS: Final = {
     "core.autocrlf": "false",
     "core.eol": "lf",
     "submodule.recurse": "false",
 }
+"""Somebody's own settings. Line ends go by `.gitattributes`, and a submodule is a piece of its own."""
 _MODES: Final = ("100644", "100755", LINK, PART)
 _MOST: Final = 20
 
@@ -119,7 +118,8 @@ class _Copy:
             raise No(f"There is no copy in {root}.")
 
     def find(self, project: str, name: str) -> tuple[Path, Table]:
-        """The one piece with this name. `project` and `name` can be given as the list shows them, or by their end."""
+        """The one piece with this name. `project` and `name` can be given as the list shows them, or by their end. Of all
+        tables only the top is read, and then the one that was found is read whole."""
         projects = {project.rstrip("/"), copies.shown(Path(project).absolute())}
         found: list[tuple[Path, Table]] = []
         for part in ("pieces", "old"):
@@ -133,7 +133,6 @@ class _Copy:
         repos = {table.about["repository"] for _, table in found}
         if len(found) == 1:
             at, table = found[0]
-            # Only the top of it was read so far.
             return at, self.table(at) if self._text(at)[:3] != "old" else table
         if not found:
             text = f"No piece of a project {project} is called {name}. {copies_text.LIST} in {self.root} has the names."
@@ -158,12 +157,12 @@ class _Copy:
         )
 
     def _is(self, name: str, at: Path, table: Table) -> bool:
+        """A name can have had many old states in one week, and one text has them all. So one of those is also known by its
+        commit. A folder and an old state are known by their end, and any piece by its text."""
         its = copies_text.unquoted(table.about["name"])
-        # A name can have had many old states in one week, and one text has them all.
         if table.about["kind"] == OLD and _COMMIT.fullmatch(name):
             if table.about["commit"].startswith(name.lower()):
                 return True
-        # A folder and an old state are known by their end, and any piece by its text.
         end = table.about["kind"] in (FOLDER, OLD) and its.endswith(f"/{name}")
         return end or name in (its, table.about["name"], self._text(at))
 
@@ -189,9 +188,9 @@ class _Copy:
         return found[0]
 
     def lines(self, at: Path, table: Table) -> list[tuple[Path, Table]]:
-        """The tables of the common line below a piece, from the server up."""
+        """The tables of the common line below a piece, from the server up. The first part of the path says which kind of table
+        it is, and the last one is its name."""
         found: list[tuple[Path, Table]] = []
-        # The first part says which kind of table it is, and the last one is its name.
         place = Path(*at.relative_to(self.root).parts[1:-1])
         line, seen = table.about["line"], set[str]()
         while line:
@@ -262,7 +261,8 @@ _KEYS: Final = (
 
 
 def _tables(at: Path, raw: bytes, top: bool = False) -> list[Table]:
-    """The tables of a file, or with `top` only what stands above the files of its first one."""
+    """The tables of a file, or with `top` only what stands above the files of its first one. `copies` marks an old state of
+    which Git had lost a part with a file called `.`, and that becomes a word above the files."""
     found = copies_text.tables(raw)
     if not raw.startswith(b"form\t"):
         raise No(f"{at} is no table of a copy.")
@@ -274,7 +274,6 @@ def _tables(at: Path, raw: bytes, top: bool = False) -> list[Table]:
         for key in ("commit", "tree", "base", "line"):
             if one.about[key] and not OID.fullmatch(one.about[key]):
                 raise No(f"{at} has no number of Git where one belongs ({key}).")
-        # So `copies` marks an old state of which Git had lost a part.
         lost = [
             file for file in one.files if (file.path, file.why) == (".", copies.LOST)
         ]
@@ -291,9 +290,9 @@ def _tables(at: Path, raw: bytes, top: bool = False) -> list[Table]:
 
 
 def _sound(at: Path, file: File) -> None:
+    """A repository inside the folder has a stroke at its end, and nothing of it is here."""
     path = file.path
     if file.state == OUT and not file.oid:
-        # A repository inside the folder has a stroke at its end, and nothing of it is here.
         path = path.removesuffix("/")
     parts = path.split("/")
     if "\0" in path or any(
@@ -330,7 +329,8 @@ class _Layers:
         """Whether `meant` has the names of all files."""
 
     def lay(self, files: Iterable[File], from_: str) -> dict[str, _Stands | None]:
-        """Put this layer on top. The answer is what it changes: `None` for a file that goes away."""
+        """Put this layer on top. The answer is what it changes: `None` for a file that goes away. Where the name of a file was
+        hidden nobody knows which one it was, so whatever is there stays."""
         done: dict[str, _Stands | None] = {}
         for one in files:
             before = self.stands.get(one.path)
@@ -338,7 +338,6 @@ class _Layers:
             now: _Stands | None = _stands(one, from_)
             if one.state == OUT:
                 if one.why == SAID:
-                    # Nobody knows which file it was, so whatever is there stays.
                     self.left[one.path] = Left(one.path, NAMELESS, one.why)
                     self.sure = False
                     done[one.path] = before
@@ -384,6 +383,8 @@ class _Plan(NamedTuple):
 
 
 def _plan(copy: _Copy, at: Path, table: Table, git: _Git, long: bool) -> _Plan:
+    """A stash has its number for the files that were put aside, and other pieces for those of their commits. The general
+    warning is for older readers, and gives way to the names that it is about."""
     kind, base = table.about["kind"], table.about["base"]
     below = copy.lines(at, table)
     files: dict[str, list[File]] = defaultdict(list)
@@ -404,7 +405,6 @@ def _plan(copy: _Copy, at: Path, table: Table, git: _Git, long: bool) -> _Plan:
         _same_tree(git, base, layers, below[-1][1].about["tree"], below[-1][0], long)
     of_own = layers.lay(own, LAST)
     own_left = [one for path, one in layers.left.items() if path in of_own]
-    # A stash has its number for the files that were put aside, and other pieces for those of their commits.
     of_open = layers.lay(files[KEPT] if stash else [], LAST)
     lacks = table.about["lacks"]
     lost = lost or copies.LOST in lacks or copies_text.CUT_OFF in lacks
@@ -417,7 +417,6 @@ def _plan(copy: _Copy, at: Path, table: Table, git: _Git, long: bool) -> _Plan:
     left += layers.left.values()
     uncertain = [one.path for one in files[OPEN] if copies_text.unchecked(one)]
     if uncertain:
-        # Replace the general warning for older readers with the affected names.
         lacks = "; ".join(
             part for part in lacks.split("; ") if part != copies_text.UNCERTAIN
         )
@@ -511,12 +510,12 @@ class _Git:
         self.calm(clone, files=False)
 
     def calm(self, at: Path, *, files: bool) -> None:
-        """Look up in this folder what is set up. With `files` that is also what Git would start for the files in it."""
+        """Look up in this folder what is set up. With `files` that is also what Git would start for the files in it. `run_git`
+        has the rest, and who makes a commit here is always the same."""
         try:
             env = calm_git.environment(at, _NOT_THEIRS, files=files)
         except HarnessError as error:
             raise No(f"Git can't say what is set up in {at}: {error.code}.") from None
-        # `run_git` has the rest, and who makes a commit here is always the same.
         ours = {key: value for key, value in env.items() if key.startswith("GIT_")}
         for key in [*ours]:
             if key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_")):
@@ -545,7 +544,8 @@ def back(
     from_: Path | None = None,
     branch: str = "",
 ) -> Back:
-    """Bring this piece back into the new folder `to`."""
+    """Bring this piece back into the new folder `to`. Ctrl-C reaches Git too, and what it says then is not the reason, so it is
+    asked first whether somebody has stopped it."""
     copy = _Copy(from_.absolute() if from_ else copies.folder(config))
     at, table = copy.find(project, name)
     folder = _new(to, copy.root)
@@ -562,7 +562,6 @@ def back(
             made.away()
             if made.mine and os.path.lexists(folder):
                 raise Stays(f"{error} {folder} could not be taken away.") from error
-            # Ctrl-C reaches Git too, and what it says then is not the reason.
             stop.look()
             raise
     if copy.unread:
@@ -625,22 +624,21 @@ def _name(table: Table) -> str:
 
 def _free(git: _Git, branch: str, made: _Made | None = None) -> None:
     """Refuse a branch that somebody has. After it was made this is asked once more, because somebody else can have begun the
-    same one at that moment: whoever looks after he has written sees the other."""
+    same one at that moment: whoever looks after he has written sees the other. Git gives another name back for one such as
+    `@{-1}`. A branch without a commit has no name yet, and only the folder says that somebody works on it. A Mac takes `Work`
+    and `work` for the same."""
     say = "Name another one with --branch."
-    # Git gives another name back for one such as `@{-1}`.
     if git("check-ref-format", "--branch", branch, check=False) != branch:
         raise No(f"{branch!r} is no name for a branch. {say}")
     raw = git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")
     there = [
         one for one in raw.splitlines() if not (made and made.named) or one != branch
     ]
-    # One without a commit has no name yet. Only the folder says that somebody works on it.
     begins = "branch refs/heads/"
     for row in git("worktree", "list", "--porcelain", "-z").split("\0\0"):
         at, *about = row.split("\0")
         if made is None or at != f"worktree {made.folder}":
             there += [one[len(begins) :] for one in about if one.startswith(begins)]
-    # A Mac takes `Work` and `work` for the same.
     for one in there:
         two = sorted((one.casefold(), branch.casefold()), key=len)
         if two[0] == two[1] or two[1].startswith(f"{two[0]}/"):
@@ -683,9 +681,9 @@ class _Made:
         return self._git(*args, at=at, data=data, env=env)
 
     def all(self, copy: _Copy, at: Path, plan: _Plan) -> Back:
+        """Everything is looked at before the first thing is written."""
         layers = (plan.line, plan.own, plan.staged)
         wanted = [one for layer in layers for one in layer.values() if one]
-        # Everything is looked at before the first thing is written.
         found: dict[_Stands, Path] = {}
         for one in (*wanted, *filter(None, plan.open.values())):
             if one.mode != PART and one.from_ != SERVER and one not in found:
@@ -749,16 +747,16 @@ class _Made:
                 self.commit = self.git(*_OWN, "commit-tree", tree, *on, data=text)
 
     def _folder(self) -> None:
+        """A piece without a commit begins on an empty one, which no name leads to in the end. Other settings can count in the
+        new folder than in the clone, and they are known only once it is there."""
         self.look()
         self.folder.mkdir()
         self.mine = True
-        # A piece without a commit begins on an empty one, which no name leads to in the end.
         begin = self.commit or self.git(
             *(*_OWN, "commit-tree", self.git("mktree", data=""), "-m", "Nothing yet")
         )
         add = ("worktree", "add", "--quiet", "--detach", "--no-checkout")
         self.git(*add, str(self.folder), begin)
-        # Other settings can count in there than in the clone, and they are known only now.
         self._git.calm(self.folder, files=True)
         if not self.commit:
             ref = f"refs/heads/{self.branch}"
@@ -768,12 +766,12 @@ class _Made:
         self.git(*how, at=self.folder)
 
     def _by_program(self, plan: _Plan) -> list[str]:
-        """What is said of the files that a program of the clone would have written in another way, such as Git LFS."""
+        """What is said of the files that a program of the clone would have written in another way, such as Git LFS. Git also
+        names what we have switched off, with an empty value."""
         if not self.commit:
             return []
         asked = ("config", "-z", "--get-regexp", r"^filter\..*\.(smudge|process)$")
         said = self._git(*asked, at=self.folder, check=False).split("\0")
-        # It also says what we have switched off, and that is empty.
         rows = (one.partition("\n") for one in said)
         names = {key[7:].rpartition(".")[0] for key, _, value in rows if value}
         if not names:
@@ -797,9 +795,9 @@ class _Made:
         ]
 
     def _open(self, copy: _Copy, plan: _Plan) -> None:
-        """The files that were in no commit, as they lay in the folder. Git has no hand in it, so no setting changes them."""
+        """The files that were in no commit, as they lay in the folder. Git has no hand in it, so no setting changes them. The
+        deepest go first, because a file can take the place of a folder, and a folder that of a file."""
         these = _laid(plan)
-        # A file can take the place of a folder, and a folder that of a file.
         for path in sorted(these, key=lambda one: one.count("/"), reverse=True):
             self._clear(path)
         for path, one in these.items():
@@ -813,6 +811,7 @@ class _Made:
         return any((self.folder / one).is_symlink() for one in above if one.parts)
 
     def _clear(self, path: str) -> None:
+        """Git makes an empty folder for a repository inside this one, and only an empty one gives way."""
         if self._below_link(path):
             return
         at = self.folder / path
@@ -822,7 +821,6 @@ class _Made:
             return
         except (IsADirectoryError, PermissionError) as error:
             try:
-                # Git makes an empty one for a repository inside this one.
                 at.rmdir()
             except OSError:
                 raise No(f"A folder lies in the place of {path!r}.") from error
@@ -846,7 +844,9 @@ class _Made:
 
     def _as_it_should(self, copy: _Copy, plan: _Plan) -> tuple[list[Left], list[str]]:
         """Read all that lies there once more. Whatever went another way than it should, such as two names that this disk takes
-        for one, it does not count as back. The second answer is what is said of files that are as the project wants them."""
+        for one, it does not count as back. The second answer is what is said of files that are as the project wants them. Older
+        tables don't have the number of what is left of a file, so it is worked out here. Only files of a commit has Git
+        written, and only those can be as the project wants them."""
         how = ("--porcelain", "-z", "-uall", "--no-renames", "--ignore-submodules=all")
         said = self.git("status", *how, at=self.folder).split("\0")
         stands, laid = plan.layers.stands, _laid(plan)
@@ -859,11 +859,9 @@ class _Made:
             if one.mode == PART:
                 continue
             self.look()
-            # Older tables don't have the number of what is left of a file.
             its = one.is_ or number(copy.data(one, plan.long)[1], plan.long)
             found, bit = self._lies(path, one.mode, plan.long)
             if found != its:
-                # Only of a file of a commit has Git written what the project wants.
                 if not found or one.mode == LINK or path in laid:
                     odd.add(path)
                     continue
@@ -1028,11 +1026,11 @@ def told(left: Sequence[Left], most: int = _MOST) -> str:
 
 
 def summary(done: Back) -> str:
+    """What a table lacks as a whole has no path, so it isn't counted as a file."""
     where = f"in {done.folder}, on the branch {done.branch}"
     if not done.left:
         text = f"Everything is back, {where}.\n"
     else:
-        # What a table lacks as a whole has no path.
         n = len({one.path for one in done.left if one.path})
         what = copies_text.many(n, "file") if n else "the result"
         text = f"NOT EVERYTHING IS BACK. Check {what} {where}.\n\n"

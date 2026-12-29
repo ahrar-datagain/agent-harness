@@ -97,6 +97,7 @@ def _begin(command: str, source: str, env: dict[str, str], log: Path) -> subproc
 
 
 def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subprocess.Popen[bytes], str]:  # fmt: skip
+    """What a `start` that has ended with 0 has left running gets a moment to answer."""
     began, ended = time.monotonic(), 0.0
     child = _begin(job["start"], job["source"], env, Path(job["folder"], "log", "start"))  # fmt: skip
     while not _answers(port):
@@ -104,7 +105,6 @@ def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subproc
         if code := _ended(child):
             return child, f"the copy didn't start (it ended with {code})"
         if code == 0:
-            # What it has left running gets a moment to answer.
             ended = ended or now
             if now - ended > _END_S:
                 return child, f"nothing answered on $PORT within {_END_S} s after `start` had ended with 0. It has to stay in the foreground"  # fmt: skip

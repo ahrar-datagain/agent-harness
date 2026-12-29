@@ -118,8 +118,8 @@ class UiPolicy:
     route_specs: tuple[tuple[str, str], ...] = ()
     ignore_routes: tuple[str, ...] = ()
     source: str = "default"
-    # What the project has set and nothing reads any more.
     unread: tuple[str, ...] = ()
+    """What the project has set and nothing reads any more."""
 
     def route_specs_map(self) -> dict[str, str]:
         return dict(self.route_specs)
@@ -183,7 +183,7 @@ def validate_http_url(url: str, *, field: str = "url") -> str:
         if isinstance(ip, ipaddress.IPv6Address):
             if ip.ipv4_mapped is not None:
                 check_ips.append(ip.ipv4_mapped)
-            # RFC 2765 IPv4-translated IPv6 (::ffff:0:0:0/96) — matches JS guard parity.
+            # An IPv4 address can also be written like this: https://www.rfc-editor.org/rfc/rfc2765#section-2.1
             if ip in ipaddress.IPv6Network("::ffff:0:0:0/96"):
                 check_ips.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
         for cand_ip in check_ips:
@@ -305,43 +305,16 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
     )
 
 
+_NOT_JSON: Final = re.compile(
+    r"""("(?:\\.|[^"\\])*"?)|//[^\n]*|/\*.*?(?:\*/|\Z)|,(?=(?:\s|//[^\n]*|/\*(?>.*?\*/))*+[}\]])""",
+    re.DOTALL,
+)
+"""Comments, and a comma before `}` or `]`. A text is matched whole, so nothing in it counts."""
+
+
 def _strip_jsonc_comments(text: str) -> str:
-    # Strip // and /* */ comments outside string literals cleanly for tsconfig.json.
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_str = False
-    while i < n:
-        ch = text[i]
-        if in_str:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                i += 1
-            i += 2
-        else:
-            out.append(ch)
-            i += 1
-    cleaned = "".join(out)
-    # Remove trailing commas before } or ]
-    return re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    """A `tsconfig.json` as plain JSON."""
+    return _NOT_JSON.sub(lambda found: found[1] or "", text)
 
 
 def _read_tsconfig_text(repo: Path, rel_path: str, *, ref: str = "") -> str | None:
@@ -365,7 +338,8 @@ def _read_tsconfig_text(repo: Path, rel_path: str, *, ref: str = "") -> str | No
 
 
 def _load_ts_path_aliases(repo: Path, *, ref: str = "") -> list[tuple[str, str, str]]:
-    """Return `(tsconfig_dir_rel, prefix, target_prefix)` mappings from tsconfig.json files."""
+    """Return `(tsconfig_dir_rel, prefix, target_prefix)` mappings from tsconfig.json files. What Next.js projects usually mean
+    by `@/` comes last."""
     aliases: list[tuple[str, str, str]] = []
     candidates = (
         "tsconfig.json",
@@ -406,7 +380,6 @@ def _load_ts_path_aliases(repo: Path, *, ref: str = "") -> list[tuple[str, str, 
                 f"{cfg_dir}/{joined}".strip("/") if cfg_dir else joined.strip("/")
             )
             aliases.append((cfg_dir, p_clean, full_target))
-    # Default Next.js convention fallback `@/` -> `src/` or `apps/web/src/`
     aliases.extend(
         [
             ("apps/web", "@/", "apps/web/src/"),
@@ -929,7 +902,8 @@ def discover_design_specs(
 
 
 def probe_browser_runtime() -> dict[str, Any]:
-    """The Node, Playwright and Chrome or Chromium of this machine. Never a module out of a project."""
+    """The Node, Playwright and Chrome or Chromium of this machine. Never a module out of a project. Homebrew puts what `npm
+    install -g` installs into `/opt/homebrew/lib`."""
     node_bin = shutil.which("node") or ""
     pw_module = ""
     env_pw = os.environ.get("HARNESS_PLAYWRIGHT_MODULE", "").strip()
@@ -945,7 +919,6 @@ def probe_browser_runtime() -> dict[str, Any]:
             home / ".local/lib/node_modules/playwright",
             Path("/usr/local/lib/node_modules/playwright-core"),
             Path("/usr/lib/node_modules/playwright-core"),
-            # Where Homebrew puts what `npm install -g` installs.
             Path("/opt/homebrew/lib/node_modules/playwright-core"),
             Path("/opt/homebrew/lib/node_modules/playwright"),
             Path(
@@ -1049,7 +1022,6 @@ def _resolve_repo_for_capture(
         raise HarnessError("repo_not_found", detail={"repo": repo_filter})
     if among:
         repos = [r for r in repos if receipts.canonical_repo_key(r, ws) in among]
-    # Prefer a frontend repo (has package.json or app/ pages) when multi-repo
     for r in repos:
         if (r / "package.json").is_file() or (
             r / "apps" / "web" / "package.json"

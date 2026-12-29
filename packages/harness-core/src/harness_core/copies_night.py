@@ -26,7 +26,10 @@ def failed(state: dict[str, Any]) -> bool:
 
 
 def units() -> dict[str, str]:
-    """The timer and its service. They call the installed program, so an update needs no new files."""
+    """The timer and its service. They call the installed program, so an update needs no new files. The run may take six hours,
+    because a first one that is cut off begins again from nothing, and it reads some gigabytes for most of an hour. It isn't
+    tried again after 1, when nothing was copied, or 2, a wrong command: neither gets better by itself. Idle work on the disk
+    counts only with the schedulers bfq and mq-deadline."""
     config, chosen = paths.resolve(), history_state.settings()
     harness = config.home / ".local/bin/harness"
     at = datetime.combine(datetime.min, chosen.nightly) + _AFTER
@@ -35,11 +38,8 @@ def units() -> dict[str, str]:
         "# A held machine ends the run with 75: again after 20 minutes, three times.\n"
         "StartLimitIntervalSec=12h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
         f"ExecStart={quoted(str(harness))} copies write --gives-way\n{environment()}"
-        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
-        # A first run that is cut off begins again from nothing. It has read some gigabytes for the better part of an hour.
         "TimeoutStartSec=6h\n"
-        # 1 is a run that copied nothing, 2 a wrong command. Neither gets better by itself.
         "Restart=on-failure\nRestartSec=20min\nRestartPreventExitStatus=1 2\n"
     )
     timer = (

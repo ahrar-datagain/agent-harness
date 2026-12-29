@@ -202,8 +202,7 @@ the next time.
 ## The parts of a program
 
 A program groups the files by who uses whom, into 9 to 16 parts. A small model gives each one a name and a sentence, once. It
-gets the names of files and the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until
-the next commit.
+gets the names of files and the first words of their first comment, never code. Until it answers, a part can take its name from a folder.
 
 **No part swallows the program.** In the largest program one part had 41 % of the lines and half of all changes, and for most wishes the picture said no more than "in the large one". So of
 a part with more than a fourth of the lines the largest subjects become parts of their own, as long as there are at most 16. What a subject is, the links inside that part say. The one that the others hang on
@@ -234,7 +233,9 @@ the ancestry in every repository. The place keeps the last two versions each mac
 
 - When two ask at once, one reserves the work. The other can still answer from the code. The reservation expires
   if the maker stops. With no connection a machine works on its own and offers its copy on the next visit.
-- The usual background pass retries even at the same commit. Hooks still read one small local file.
+- If the model couldn't answer, everybody can use the picture immediately. Another machine can fill in the names at the same commit.
+  A machine that tried waits at least ten minutes before asking again. An answer that leaves out a name still counts as an answer.
+  The page refreshes the parts and ways when the names arrive or their format changes. Hooks still read one small local file.
   The commands and the page use the same names, numbers and steps. Activity and the week's changes are read locally.
 - Both machines must have the repositories. The sender's and receiver's `not_here` settings apply to each one.
   Only compatible versions exchange pictures. A machine running the older harness keeps using its own files.
