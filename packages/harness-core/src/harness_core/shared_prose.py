@@ -12,7 +12,14 @@ _POLICY: Final = re.compile(
     r"|(?:for|on|involving|check|verify|approve|process|reconcile)\s+"
     r"(?:(?:any|each|every|all|the)\s+)?(?:payments?(?!\s+required\b)|invoices?)"
     r"|(?:checks?|verify|calculate|recompute|reconcile)\s+(?:(?:the|all)\s+)?amounts"
-    r"(?!\s+of\b))\b",
+    r"(?!\s+of\b)"
+    r"|tenant\s+(?:management|fairness|isolation|(?:and\s+user\s+)?visibility)"
+    r"|idempoten(?:t|cy)\s+keys?\s+(?:with|including|must\s+include)\s+`?tenant_id"
+    r"|threads?\s+with\s+client\s+data|no\s+client\s+data\s+on\s+(?:a\s+)?page"
+    r"|show\s+(?:a|another)\s+client\s+what\s+is(?:n['’]t|\s+not)\s+theirs"
+    r"|(?:never|do\s+not)\s+(?:type|enter)\s+(?![^.!?;]{0,112}\b(?:without|unless|outside)\b)"
+    r"[^.!?;]{0,64}\b(?:card|bank)\b"
+    r"[^.!?;]{0,24}\b(?:numbers?|details?))\b",
     re.IGNORECASE,
 )
 

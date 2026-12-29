@@ -1043,7 +1043,8 @@ def scan_paths(
         if prose:
             from harness_core import markdown
 
-            plain = markdown.mask_code(text)
+            fields = re.sub(r"(?<!`)`([^\W_]+_\w+)`(?!`)", r"\1", text)
+            plain = markdown.mask_code(fields)
             findings.extend(_policy(rel, i) for i in set(shared_prose.lines(plain)))
         else:
             findings.extend(_scan(rel, text, cfg))
