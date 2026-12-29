@@ -1,0 +1,162 @@
+import json
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import asdict
+from secrets import token_hex
+from typing import Final
+
+from harness_core import desk, files, landing, live, live_setup, migration_view, neighbours, promotion, readings, who_hears, who_read, workspace_policy
+from harness_core.live_release import Project, Row, document, release, require
+from harness_core.promotion import Release, Visit
+
+STAGE, PRODUCTION = "staging", "production"
+type Check = Callable[[landing.Said], None]
+_STATE: Final = "stages.json"
+
+
+class Rollout(Project):
+    def __init__(self, go: live.Go) -> None:
+        super().__init__(go)
+        self.path = go.folder / _STATE
+        self.settings = self.policy()
+        self.data: Row = document(self.path.read_text()) if self.path.exists() else {}
+        self.part = f"live.staging.{go.folder.name}"
+
+    def save(self, **values: object) -> None:
+        self.data.update(values)
+        files.atomic_write(self.path, json.dumps(self.data, allow_nan=False).encode())
+
+    def alert(self, reason: str) -> None:
+        self.save(alert=reason)
+        who_hears.matter(self.config.state, self.part, "LIVE", reason, folder=self.go.root)
+        raise live.Unseen("live_stopped", reason)
+
+    def visit(self) -> Visit:
+        row = self.data["visit"]
+        return Visit(row["id"], release(row["release"], self.count), row["checked"], row["put"], row["seen"], row["ways_at"], row["healthy"])
+
+    def running(self) -> Release:
+        return release(self.data["history"][0]["release"], self.count)
+
+    def observe(self, target: str, wanted: Release, operation: str) -> str:
+        observed, actual, status, epoch = self.seen(target)
+        require((observed, actual, status) == (wanted, operation, "ok"), f"{target} does not report this exact operation and release.")
+        return epoch
+
+    def healthy(self, target: str, wanted: Release, operation: str, *, tasks: bool = False) -> str:
+        epoch = self.observe(target, wanted, operation)
+        env = {"RELEASE": json.dumps(asdict(wanted)), "TARGET": target, "OPERATION": operation}
+        if tasks:
+            for name, cmd in self.tasks.ways.items():
+                done = self.command(cmd, env | {"WAY": name})
+                require(done.code == 0 and document(done.text) == {"operation": operation, "passed": name}, f"{target} did not pass {name}.")
+        looked = live.call(self.how.look, self.go.root, env, live.LOOK_S, self.log)
+        require(looked.code == 0 and not looked.text.strip(), f"{target} health check failed.")
+        require(self.observe(target, wanted, operation) == epoch, f"{target} changed during the checks.")
+        return epoch
+
+    @contextmanager
+    def start(self, check: Check, intent: Row) -> Generator[None]:
+        state, facts = self.config.state, self.current()
+        check(facts)
+        with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state), neighbours.writing(state):
+            require(landing.said(state, time.time()).facts() == facts.facts(), "The reviews or holds changed. Check again.")
+            with workspace_policy.command_scope():
+                root = self.go.root
+                require(live.plan(root) == self.how and live_setup.permitted(self.config, root, self.how, facts.world), live_setup.WAIT)
+                require(self.settings == self.policy() and live.mine(self.config, self.how), "Deployment settings changed.")
+            self.save(pending=intent)
+            yield
+
+    def send(self, target: str, wanted: Release, operation: str, expect: str, check: Check, *, back: bool = False) -> None:
+        intent = dict(target=target, wanted=asdict(wanted), operation=operation, back=back, expect=expect, result="unknown")
+        env = {
+            "RELEASE": json.dumps(asdict(wanted)),
+            "OPERATION": operation,
+            "EXPECT": expect,
+            "TARGET": target,
+            "VISIT": "" if back else self.visit().id,
+            "EPOCH": self.data.get("epoch", ""),
+        }
+        command = self.how.back if back else self.how.put
+        said = live.call(command, self.go.root, env, self.how.limit_s, self.log, starting=self.start(check, intent))
+        intent["result"] = "ok" if said.code == 0 else "failed" if said.code is not None else "unknown"
+        self.save(pending=intent)
+        self.reconcile()
+
+    def reconcile(self) -> None:
+        intent = self.data["pending"]
+        target, operation = intent["target"], intent["operation"]
+        wanted = release(intent["wanted"], self.count)
+        observed, actual, status, epoch = self.seen(target)
+        result = promotion.recover(
+            wanted,
+            observed,
+            operation=operation,
+            observed_operation=actual,
+            complete=status == "ok" and actual == operation,
+            failed=intent["result"] == "failed" or status == "failed" and actual == operation,
+        )
+        if result == "stop":
+            self.alert(f"{target} command {operation} failed. Check the running release before continuing.")
+        require(result == "watch", f"Awaiting a definitive observation of {target} operation {operation}.")
+        if target == STAGE:
+            visit = self.visit()
+            require((visit.release, visit.id) == (wanted, operation), "Stale staging operation.")
+            self.save(pending=None, epoch=epoch, visit=asdict(Visit(operation, wanted, True, True, True)))
+        else:
+            self.arrived(intent)
+
+    def arrived(self, intent: Row) -> None:
+        self.alert(f"Check production operation {intent['operation']}.")
+
+    def baseline(self) -> None:
+        current, operation, status, _ = self.seen(PRODUCTION)
+        require(status == "ok", "Production is not confirmed.")
+        self.healthy(PRODUCTION, current, operation, tasks=True)
+        item = dict(release=asdict(current), operation=operation, at=time.time(), safe=False)
+        self.save(history=[item], policy=self.settings, correct=[])
+
+    def stage(self) -> None:
+        old = self.running()
+        full, safe = self.prepare(old.commits)
+        require(full.commits != old.commits, "That version already runs in production.")
+        _, previous, status, _ = self.seen(STAGE)
+        require(status == "ok", "Another staging operation has not finished.")
+        visit = Visit(token_hex(16), full, True)
+        self.save(visit=asdict(visit), safe=safe, epoch="", prediction="")
+
+        def check(facts: landing.Said) -> None:
+            require(self.manifest() == (full.name, full.commits, safe), "The proposed release changed.")
+            decision = self.votes(facts, old.commits, full.commits)
+            require(decision.approved and not decision.held, "Approval is missing, refused or on hold.")
+
+        self.send(STAGE, full, visit.id, previous, check)
+
+    def watch(self) -> None:
+        visit = self.visit()
+        require(visit.checked and visit.put and visit.seen, "Staging is incomplete.")
+        try:
+            epoch = self.healthy(STAGE, visit.release, visit.id, tasks=not visit.ways_at)
+            require(epoch == self.data["epoch"], "This staging visit was interrupted.")
+            decision = self.votes(self.current(), self.running().commits, visit.release.commits)
+            require(decision.approved and not decision.held, "A refusal, hold or missing verdict invalidated the visit.")
+        except BaseException:
+            self.save(visit=None, prediction="")
+            raise
+        observed = Visit(visit.id, visit.release, True, True, True, visit.ways_at or time.time(), True)
+        self.save(visit=asdict(observed))
+
+    def work(self) -> Row:
+        if self.data.get("alert"):
+            self.alert(self.data["alert"])
+        if not self.data:
+            self.baseline()
+        require(self.settings == self.data["policy"], "Settings changed. The prior operation needs review.")
+        if self.data.get("pending"):
+            self.reconcile()
+        if not self.data.get("visit") or not self.visit().put or self.manifest()[:2] != (self.visit().release.name, self.visit().release.commits):
+            self.stage()
+        self.watch()
+        return self.data

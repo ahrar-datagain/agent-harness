@@ -11,13 +11,13 @@ import threading
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import (
     calm_git,
@@ -43,6 +43,9 @@ from harness_core.leak import registration
 from harness_core.leak.repository import Repository
 from harness_core.run_service import Stop
 from harness_core.threads import Address
+
+if TYPE_CHECKING:
+    from harness_core import landing
 
 type Row = dict[str, Any]
 
@@ -219,14 +222,16 @@ def call(
     *,
     leaves: bool = False,
     stop: Stop | None = None,
+    starting: AbstractContextManager[None] | None = None,
 ) -> Said:
     env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}
     began = time.monotonic()
     with log.open("ab") as out:
         start = out.tell()
-        its = subprocess.Popen(
-            ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
-        )
+        with starting or nullcontext():
+            its = subprocess.Popen(
+                ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+            )
         if stop:
             stop.then(partial(_leave, its))
         code: int | None = None
@@ -444,17 +449,21 @@ def _said(
     answers = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=its.reads.answered())
     if how.line and not how.line.startswith(REMOTE):
         lands = landing.Lands(config, root)
-        pieces = lands.joins(tip)
-        answers |= lands.refused(its, tip, pieces)
-        removed = {x for piece in pieces if piece.back for x in piece.commits if x in since}
-        for join in removed:
-            for x in _under(join, since) - _under(since[join].parents[0], since):
-                answers[x] = who_read.Answer(who_read.YES, "taken off", [])
-        returned = {x.tip for x in pieces if x.commit in lands.checked and (read := its.reads.of(x.tip)) and read.state == readings.FIX}
-        for x in (lands.checked | returned) & answers.keys():
-            if answers[x].state == who_read.NOBODY:
-                answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
+        joined(lands, its, tip, since, answers)
     return answers, [why for why, _ in its.silent.values()]
+
+
+def joined(lands: landing.Lands, its: landing.Said, tip: str, since: Mapping[str, _Commit], answers: dict[str, who_read.Answer]) -> None:
+    pieces = lands.joins(tip)
+    answers |= lands.refused(its, tip, pieces)
+    removed = {x for piece in pieces if piece.back for x in piece.commits if x in since}
+    for join in removed:
+        for x in _under(join, since) - _under(since[join].parents[0], since):
+            answers[x] = who_read.Answer(who_read.YES, "taken off", [])
+    returned = {x.tip for x in pieces if x.commit in lands.checked and (read := its.reads.of(x.tip)) and read.state == readings.FIX}
+    for x in (lands.checked | returned) & answers.keys():
+        if answers[x].state == who_read.NOBODY:
+            answers[x] = who_read.Answer(who_read.YES, "checked reversal", [])
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:

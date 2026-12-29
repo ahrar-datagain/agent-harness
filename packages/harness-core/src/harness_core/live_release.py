@@ -18,7 +18,9 @@ def require(ok: object, reason: str) -> None:
 
 def strings(row: Row, key: str, count: int) -> Version:
     values: list[str] = row.get(key, [])
-    require(isinstance(row.get(key), list) and len(values) == count and all(type(x) is str and x for x in values), f"Expected {count} entries in {key}.")
+    require(
+        isinstance(row.get(key), (list, tuple)) and len(values) == count and all(type(x) is str and x for x in values), f"Expected {count} entries in {key}."
+    )
     return tuple(values)
 
 
@@ -73,11 +75,15 @@ class Project:
         approved, refused, held = True, False, bool(its.world.trouble or its.silent)
         for root, base, pin in zip(self.roots, bases, pins, strict=True):
             since = live.between(root, base, pin)
-            words = its.verdicts({pin})
-            answers = who_read.answers(state, root, [*since, base], [], words, now, lets_in=True, answered=its.reads.answered())
+            lands = landing.Lands(self.config, root)
+            lands.kept.setdefault("watch", own_changes.identity(root))
+            direct = set(calm_git.look(root, "rev-list", "--first-parent", pin, "--").decode().split())
+            words = its.verdicts(direct)
+            prior = {x.ids[0] for x in words if not x.yes and x.ids[0] in direct} - since.keys() - {base}
+            answers = who_read.answers(state, root, [*since, base, *prior], [], words, now, lets_in=True, answered=its.reads.answered())
+            live.joined(lands, its, pin, since, answers)
             refused |= any(x.state in (who_read.NO, who_read.LOOK) for x in answers.values())
             approved &= all(answers[x].state == who_read.YES or len(one.parents) == 2 and not one.files for x, one in since.items())
-            lands = landing.Lands(self.config, root)
             lines = [x for x in its.world.lines if x.tip in answers and x.ready]
             held |= bool(lands.held(its, landing.Piece(pin, lines)))
         return Decision(approved and not refused, held, refused)

@@ -85,13 +85,21 @@ def run(argv: Sequence[str]) -> int:
         print(f"This repository goes out through {how.via}.")
         return 1 if args.action else 0
     if how.staging:
-        from harness_core.live_release import Project
+        from harness_core import files, live_rollout
 
-        if args.action not in (None, "prepare") or not live.mine(config, how):
+        if args.action not in (None, "prepare", "go") or not live.mine(config, how):
             print("Use `harness live prepare` on the release machine.", file=sys.stderr)
             return 1
         try:
-            view = Project(live.Go(root, _me())).preview(bool(args.action))
+            go = live.Go(root, _me())
+            if args.action == "go":
+                if args.unseen or args.ahead or args.lands or args.by_itself:
+                    parser.error("staging requires a full release and a hand start")
+                with files.exclusive_lock(go.folder / "one.lock", timeout_s=0):
+                    view = live_rollout.Rollout(go).work()
+            else:
+                run = live_rollout.Rollout(go)
+                view = run.preview(bool(args.action)) | {"staging": run.data}
         except live.Unseen as exc:
             print(exc.said, file=sys.stderr)
             return 1
