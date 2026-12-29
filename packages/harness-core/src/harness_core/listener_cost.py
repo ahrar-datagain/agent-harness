@@ -49,6 +49,15 @@ def _thread() -> tuple[str, float]:
     )
 
 
+def used_ms(pid: int) -> float:
+    """What a program and those that it has waited for took of the processor. 0 where nobody can say it."""
+    try:
+        row = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()
+    except OSError:
+        return 0.0
+    return sum(map(int, row[11:15])) * 1000 / os.sysconf("SC_CLK_TCK")
+
+
 def t3_sample(state: Path) -> Row:
     """Only the listener saves samples. Remote room reports can read them without the full harness."""
     with suppress(OSError, HarnessError, ValueError):
