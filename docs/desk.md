@@ -97,6 +97,7 @@ harness desk take-over project    # you lead all of this project: said once
 harness desk take-over THREAD     # you lead in the place of that thread now
 harness desk mine                 # preview the writers you could take over
 harness desk mine --yes           # take responsibility for the selected writers
+harness desk mine ID --yes        # also of one whose thread is closed, if something of it still lies on a desk
 ```
 
 **You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then

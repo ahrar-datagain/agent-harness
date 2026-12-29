@@ -5,7 +5,7 @@ Nobody has to list them: T3 has in its record of the lead itself to whom they wr
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Final, NamedTuple
 from urllib.parse import unquote
@@ -29,12 +29,20 @@ class One(NamedTuple):
     last: float
 
 
+def _closed(world: desk.World) -> dict[Address, str]:
+    """Who is on no list any more and has something open on a desk all the same, and what that is about."""
+    lines = [line for line in world.latest() if line.ready and not world.dealt(line)]
+    asks = [ask for ask in world.asks if ask.kind in desk.KINDS and world.open(ask)]
+    left = {world.now(one.sender): one.unit for one in (*asks, *lines) if one.route != desk.ONCE and not one.sender[1].startswith(desk.NOTICED)}  # fmt: skip
+    return {who: unit for who, unit in left.items() if who not in world.titles}
+
+
 def _fits(
-    world: desk.World, names: Collection[str]
+    world: desk.World, names: Collection[str], called: Mapping[Address, str]
 ) -> tuple[set[Address], Callable[[Address], bool]]:
     """A thread ID selects just that thread, even when somebody else quotes it in their title."""
     ids = defaultdict[str, set[Address]](set)
-    for who in (*world.moves, *world.titles):
+    for who in (*world.moves, *called):
         ids[who[1]].add(threads.follow(world.moves, who))
     exact, words = set[Address](), list[str]()
     for name in names:
@@ -56,15 +64,14 @@ def _fits(
             words.append(name.casefold())
 
     def matches(who: Address) -> bool:
-        return who in exact or any(
-            word in world.titles[who][0].casefold() for word in words
-        )
+        return who in exact or any(word in called[who].casefold() for word in words)
 
     return exact, matches
 
 
 def found(world: desk.World, me: Address, names: Collection[str], but: Collection[str], *, state: Path | None = None, hinting: bool = False) -> dict[str, list[One]]:  # fmt: skip
-    """The open threads that somebody else leads. With `names` those that they fit, or else those that this one has written to."""
+    """The open threads that somebody else leads. With `names` those that they fit, also a closed one that has left something open, or else
+    those that this one has written to."""
     if any(not name.strip() for name in (*names, *but)):
         raise desk.No("desk_empty", "Give a word of the title or a thread ID.")
     if hinting and world.now(me) != me:
@@ -77,14 +84,16 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         wrote[to] = many + before[0], max(last, before[1])
     if hinting and sum(many >= SURE for many, _ in wrote.values()) < HINT:
         return {}
+    closed = _closed(world) if names else {}
+    called = {who: title for who, (title, _) in world.titles.items()} | closed
     lead = {
         who: who_hears.leads(world, who)
-        for who in world.states.keys() | world.rested.keys()
-        if who in world.titles
+        for who in world.states.keys() | world.rested.keys() | closed.keys()
+        if who in called
     }
     leads, above, up = set(lead.values()), {me}, who_hears.leads(world, me)
-    exact, chosen = _fits(world, names)
-    _, excluded = _fits(world, but)
+    exact, chosen = _fits(world, names, called)
+    _, excluded = _fits(world, but, called)
     leads.update(
         world.now(line.lead)
         for line in world.latest()
@@ -117,7 +126,7 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
             continue
         if (names and not chosen(who)) or excluded(who):
             continue
-        title, (many, last) = world.titles[who][0], wrote.get(who, (0, 0.0))
+        title, (many, last) = called[who], wrote.get(who, (0, 0.0))
         if who[1].startswith(readings.OURS) or goes_on.reads(title):
             kind = READS
         elif who in leads or (who not in exact and _LEADS.search(title)):

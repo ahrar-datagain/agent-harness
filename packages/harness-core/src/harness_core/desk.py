@@ -1761,12 +1761,13 @@ def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: 
     return found
 
 
-def take(state: Path, world_: World, lead: Address, names: Collection[str], now: float) -> list[Line]:  # fmt: skip
-    """These lines are dealt with. The next state of the unit comes back by itself."""
+def take(state: Path, world_: World, lead: Address, names: Collection[str], now: float) -> tuple[list[Line], list[str]]:  # fmt: skip
+    """These lines are dealt with, and which names no line has. The next state of the unit comes back by itself."""
     lines = [line for line in world_.latest(lead) if not world_.dealt(line)]
     found = [line for line in lines if line.unit in names or line.key in names]
-    if lost := set(names) - {line.unit for line in found} - {x.key for x in found}:
-        raise No("desk_no_line", f"No line on your desk is called {', '.join(sorted(lost))}. `harness desk` shows them.")  # fmt: skip
+    lost = sorted(set(names) - {line.unit for line in found} - {x.key for x in found})
+    if not found:
+        raise No("desk_no_line", f"No line on your desk is called {', '.join(lost)}. `harness desk` shows them.")  # fmt: skip
     rows = [(line.key, line.at, line.at, "", now) for line in found]
     rows += [
         (f"taken:{x.key}", x.at, x.at, "", now)
@@ -1774,7 +1775,7 @@ def take(state: Path, world_: World, lead: Address, names: Collection[str], now:
         if x.sender[1].startswith(NOTICED)
     ]
     _set(state, rows)
-    return found
+    return found, lost
 
 
 def seen(
@@ -1883,8 +1884,6 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
 
     if (heir := world_.now(lead)) != lead:
         raise No("desk_heir", heir_of(lead, heir))
-    # The preview and the write may straddle another assignment. Never acknowledge a stale choice
-    # or notify the wrong previous lead. No T3 reads while the transaction is open.
     selected = dict.fromkeys(threads.follow(world_.moves, who) for who in which)
     seen, heirs = set(world_.words), set(world_.heirs)
     above_: set[Address] = set()
@@ -1907,7 +1906,6 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
         if old_.startswith(LED):
             current = _assignment(old_, new_, at)
             writer = threads.follow(world_.moves, current.writer)
-            # A thread that appeared since this look can be the other end of a move.
             changed = current not in seen and (
                 writer in related
                 or writer not in world_.states
@@ -1930,10 +1928,10 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
     for who in selected:
         old = who_hears.leads(world_, who)
         if old and old != lead:
-            before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or who[1])
+            line = world_.last_line.get(who)
+            before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))  # fmt: skip
         rows.append((prefix + "\t".join(who), to + ("\t" + "\t".join(old) if old and old != lead else "")))  # fmt: skip
     called = unit_of(world_.titles.get(lead, ("", 0))[0]) or lead[1]
-    # One row per writer and lead. Repeating a choice keeps its predecessor. Taking it back replaces it.
     changed = db.execute(
         """INSERT INTO desk_heirs SELECT value ->> 0, value ->> 1, ? FROM json_each(?) WHERE true
            ON CONFLICT(old) DO UPDATE SET at = excluded.at,
