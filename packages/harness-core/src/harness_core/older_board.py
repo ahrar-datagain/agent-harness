@@ -4,8 +4,11 @@ What stands on the tickets is read. What machines have said since is put in one 
 version that was read. So two readers in one minute are no clash, and neither is a person who writes there at the same time: then all of it
 is thought through once more. A copy of the lines is kept only so that they aren't read each time. If it is lost, the tickets have everything.
 
-A fault goes to the ticket in which its like stands: the same function, or the same words about the same file. What fits nowhere waits in the
-collecting ticket of its project, where whoever takes it finds what belongs together."""
+A line gets its tick when a commit on the live line names its number, or when somebody has said why it is no fault. The program ticks none
+for another reason and opens none again. A fault that comes back after its repair is a new line with a number of its own.
+
+A fault goes to the ticket that has an open line about the same function. What fits nowhere waits in the collecting ticket of its project,
+where whoever takes it finds what belongs together."""
 
 import json
 import re
@@ -17,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
-from itertools import batched, count, islice, zip_longest
+from itertools import batched, chain, count, islice, zip_longest
 from typing import Any, Final
 
 from harness_core import (
@@ -26,31 +29,24 @@ from harness_core import (
     neighbours,
     neighbours_list,
     older,
-    older_git,
     older_told,
     pieces,
-    running,
     ticket_marks,
     ticket_of,
     ticket_shows,
     ticket_writer,
-    who_has,
     who_hears,
 )
 from harness_core.colophon_tickets import TicketCallError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import digest
 from harness_core.older import (
-    BACK,
     FOUND,
-    GONE,
     GROUP,
     LIVE,
-    MENDED,
     NO,
     NONE,
-    OVER,
-    READY,
+    OLD,
     WEIGHTS,
     Fault,
     Word,
@@ -71,17 +67,13 @@ _SUBJECT: Final = "Known faults that were there before the work in which somebod
 _OUTCOME: Final = "Every line is ticked, each because its repair is live or because it was no fault."  # fmt: skip
 _ABOUT: Final = (
     "Each line below is one known fault, with its place and the day on which it happens. Whoever works here repairs the cause once. A line is "
-    "ticked by itself when its repair is live, or when somebody has said why it is no fault."
+    "ticked by itself when a commit that names its number is live, or when somebody has said why it is no fault."
 )
 _LOOSE: Final = "These faults belong to no group yet. Whoever takes one looks here first for others with the same cause, and puts them into one ticket."  # fmt: skip
 _TITLE: Final = re.compile(rf"^(?:{'|'.join(WEIGHTS)}) (?:· |from a reading of )")
-_HOLDER: Final = re.compile(r"\n*^Who has it: .*$", re.M)
-_LINES: Final = re.compile(r"\n*^Each line below is one fault\. It is ticked when .*$", re.M)  # fmt: skip
-_LAST: Final = re.compile(r"\n*^---\n+The harness writes this text and those lines by itself, for the group [0-9a-f]+\. What you write beside it stays\.$", re.M)  # fmt: skip
-"""What the first version wrote below its group. Nobody keeps that up to date any more."""
 _HOUR, _DAY = 3600, 86_400
 TRIES: Final = 4
-_KEEPS: Final = ("id", "kind", "title", "note", "state", "origin", "human_required", "proof_required", "evidence", "due", "conversation")  # fmt: skip
+_KEEPS: Final = ("id", "kind", "title", "note", "state", "human_required", "proof_required", "evidence")  # fmt: skip
 
 
 @dataclass
@@ -103,6 +95,7 @@ class Ticket:
         its = [one for item in items if item["kind"] == "todo" and (one := older.read(item))]  # fmt: skip
         was = {one.id: one._replace(weight=one.weight or "MEDIUM") for one in its}
         now = was | {one.id: one._replace(weight=open_[one.id][0]) for one in its if not one.weight and one.id in open_}  # fmt: skip
+        now |= {id_: one._replace(how="", of="") for id_, one in now.items() if one.how == OLD and not one.done}  # fmt: skip
         return cls(key, row, {one["id"]: one for one in items}, {**now} if row["category"] == "done" else was, now)  # fmt: skip
 
     @property
@@ -137,13 +130,13 @@ class _Board:
         self.parts = older.parts(run.state, run.world)
         self.projects: list[str] = run.place.get("projects", [])
         self.there: dict[str, Ticket] = {}
+        self.on: dict[str, tuple[Ticket, str]] = {}
         self.new: dict[str, tuple[Fault, Word]] = {}
         self.hour = False
         self.last = digest(self.row)
         self.setups: dict[str, Row] = {}
         self.labels: dict[str, str] = {}
         self.names: Sequence[Mapping[str, str]] = ()
-        self.runs = running.All(self.state)
 
     def all(self) -> None:
         words = [(key, word) for part in self.parts.values() for key, word in older.told(part).items() if key not in self.row["had"]]  # fmt: skip
@@ -153,7 +146,6 @@ class _Board:
             if self.round(words):
                 break
         self.begins()
-        self.anew()
         self.ends()
         self.tells()
         self.row.pop("trouble", None)
@@ -241,6 +233,8 @@ class _Board:
             self.row["off"][key] = sorted({*self.row["off"].get(key, ()), *ids})
 
     def begins(self) -> None:
+        """What stands on the tickets now, and the line of each number: an open one, or else that of the newest ticket. Nothing can be written
+        in a closed ticket, so there the new name of a repository is only for whoever looks for it."""
         self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}  # fmt: skip
         names: dict[str, list[str]] = self.row["names"]
         for one in self.there.values():
@@ -248,19 +242,10 @@ class _Board:
                 if old.repo in names and (label := self.label(names[old.repo][0], old.repo)) != old.repo:  # fmt: skip
                     one.now[id_] = old._replace(repo=label)
                     if one.shut:
-                        # Nothing can be written there any more. It is only found again by the new name.
                         one.was[id_] = one.was[id_]._replace(repo=label)
-
-    def stands(self) -> dict[str, tuple[Ticket, Fault]]:
-        """The one line of each fault that counts, those of the newest tickets first. A fault gets a second line when it comes back after
-        its ticket has closed, because Colophon takes nothing in a closed one, and the old line says for good what held on that day. So an
-        open line counts first, then the one that knows of more repairs that didn't hold, then the one of the newer ticket."""
-        its: dict[str, tuple[Ticket, Fault]] = {}
-        for ticket in sorted(self.there.values(), key=lambda one: one.newest, reverse=True):  # fmt: skip
-            for one in ticket.now.values():
-                if one.id not in its or _knows(ticket, one) > _knows(*its[one.id]):
-                    its[one.id] = ticket, one
-        return its
+        lines = [(ticket, one) for ticket in self.there.values() for one in ticket.now.values()]  # fmt: skip
+        lines.sort(key=lambda at: (not (at[0].shut or at[1].done), at[0].newest))
+        self.on = {id_: (ticket, one.id) for ticket, one in lines for id_ in one.numbers}  # fmt: skip
 
     # ---- What has been said ----------------------------------------------------------------------------------------------
 
@@ -327,7 +312,7 @@ class _Board:
 
         its = (word.what, word.path, word.place, word.also, word.day, word.came)
         what, path, place, also, day, came = map(clean, its)
-        return Fault(word.id, word.weight, what, self.label(word.repo, word.name), path, word.line, place, also, day, came, self.piece(word), clean(word.known), READY if word.commit else "", word.commit[:12], by=self.by(word))  # fmt: skip
+        return Fault(word.id, word.weight, what, self.label(word.repo, word.name), path, word.line, place, also, day, came, self.piece(word), clean(word.known), by=self.by(word))  # fmt: skip
 
     def by(self, word: Word) -> str:
         """Who says it. A reader whose name may not go out is still one."""
@@ -379,150 +364,80 @@ class _Board:
     def takes(self, word: Word) -> set[str] | None:
         """Put one word in, and say which tickets it has changed. None if it has to wait: nobody knows its fault or its project yet, or only
         a newer version knows what it means."""
-        if word.kind not in (FOUND, NO, MENDED, GROUP, GONE):
-            return None
-        if word.kind == FOUND and not self.project(word):
-            return None
-        said = self.fault(word)
-        hit = self.find(word, said)
         if word.kind == FOUND:
-            return self.found(word, said, hit)
-        if not hit:
+            return self.found(word)
+        if word.kind not in (NO, GROUP):
+            return None
+        if word.id not in self.on:
             return set() if self.now - word.at > _DAY else None
-        ticket, old = hit
-        if word.kind == GROUP:
-            to = self.group(ticket.project, word.group, word.cause) if word.group else self.there.get(word.ticket)  # fmt: skip
-            if not to or to.shut or old.done:
-                return set()
-            if all(one.id != old.id for one in to.open()):
-                to.now[old.id] = old._replace(item="")
-            its = [one for one in self.there.values() if old.id in one.now and one is not to and not one.shut]  # fmt: skip
-            for one in its:
-                del one.now[old.id]
-                one.after.add(to.key)
-            return {to.key, *(one.key for one in its)}
+        ticket, id_ = self.on[word.id]
+        old = ticket.now[id_]
         if ticket.shut or old.done:
             return set()
-        if word.kind == MENDED:
-            new = old._replace(how=READY, of=word.commit[:12])
-        elif word.kind == NO:
-            new = old._replace(done=True, how=NONE, of=said.what)
-        elif self.has(word, ""):
-            new = old._replace(done=True, how=OVER, of=said.by)
-        elif word.base:
-            # That it is gone on a branch says nothing yet about the live version. It is gone when what was read is live.
-            new = old._replace(how=READY, of=word.base[:12])
-        else:
+        if word.kind == NO:
+            ticket.now[id_] = old._replace(done=True, how=NONE, of=self.fault(word).what)  # fmt: skip
+            return {ticket.key}
+        to = self.group(ticket.project, word.group, word.cause) if word.group else self.there.get(word.ticket)  # fmt: skip
+        if not to or to.shut:
             return set()
-        ticket.now[old.id] = new
-        return {ticket.key}
+        if all(one.id != id_ for one in to.open()):
+            to.now[id_] = old._replace(item="")
+        its = [one for one in self.there.values() if id_ in one.now and one is not to and not one.shut]  # fmt: skip
+        for one in its:
+            del one.now[id_]
+            one.after.add(to.key)
+        self.on |= dict.fromkeys(old.numbers, (to, id_))
+        return {to.key, *(one.key for one in its)}
 
-    def find(self, word: Word, one: Fault) -> tuple[Ticket, Fault] | None:
-        """Where the same fault stands already, by the line that counts. Its own number goes first, and an open ticket before a closed one.
-        Many projects have a file of the same name. So of a report that doesn't know its repository only what stands in its own project can
-        be the same."""
-        its = sorted(self.stands().values(), key=lambda at: (at[0].shut, at[0].key))
-        project = self.project(word)
-        mine = {project, *(key.rpartition("-")[0] for key in (word.ticket, one.piece))} - {""}  # fmt: skip
-        here = [(t, old) for t, old in its if t.project in mine or (old.repo and old.repo == one.repo)]  # fmt: skip
-        ids = {one.id, _other(project, one.id)}
-        exact = next(((t, old) for t, old in (here if word.kind == FOUND and not one.repo else its) if ids & _ids(old)), None)  # fmt: skip
-        return exact or next(((t, old) for t, old in here if older.same(old, one)), None)  # fmt: skip
-
-    def numbered(self, project: str, one: Fault, old: Fault | None) -> Fault:
-        """The same report with the number under which it is noted. One that stands in another project already is another fault, made from the
-        same words. A repair names it, and would tick both."""
-        mine, its = _other(project, one.id), _ids(old) if old else set[str]()
-        if mine in its or (one.id not in its and any(one.id in _ids(x) for t in self.there.values() if t.project != project for x in t.now.values())):  # fmt: skip
-            return one._replace(id=mine)
-        return one
-
-    def found(self, word: Word, one: Fault, hit: tuple[Ticket, Fault] | None) -> set[str] | None:  # fmt: skip
-        if project := self.project(word):
-            one = self.numbered(project, one, hit[1] if hit else None)
-        if hit:
-            ticket, old = hit
-            new = self.again(word, one, old)
-            if not new:
-                return None
-            if new == old or (ticket.shut and new.done):
-                return set()
-            if not ticket.shut:
-                ticket.now[old.id] = new
-                return {ticket.key}
-            # Colophon takes nothing in a closed ticket. So it goes on as a new line where its like stands now.
-            one = new._replace(item="")
-        if not project:
+    def found(self, word: Word) -> set[str] | None:
+        """One that stands open gets no second line, however often it is reported, and one that was no fault stays none. The number of a line
+        that is over is used up, so what is found again gets the next one, and so does the same number of another project."""
+        if not (project := self.project(word)):
             return None
+        one = self.fault(word)
+        for n in count():
+            one = one._replace(id=digest([word.id, n])[:8] if n else word.id)
+            if one.id not in self.on:
+                break
+            ticket, id_ = self.on[one.id]
+            old = ticket.now[id_]
+            if ticket.project != project and (not old.repo or old.repo != one.repo):
+                continue
+            if old.how == NONE:
+                return set()
+            if not old.done and not ticket.shut:
+                return self.again(ticket, old, one)
+        for ticket in self.there.values():
+            if ticket.project == project and not ticket.shut and (old := next((old for old in ticket.open() if older.same(old, one)), None)):  # fmt: skip
+                return self.again(ticket, old, one)
         ticket = self.there.get(word.ticket) or self.there.get(one.piece)
         if not ticket or ticket.shut:
             ticket = self.group(project, word.group, word.cause) if word.group else self.like(project, one)  # fmt: skip
         ticket.now[one.id] = one
+        self.on[one.id] = ticket, one.id
         if not word.told:
             self.new[one.id] = one, word
         return {ticket.key}
 
-    def again(self, word: Word, one: Fault, old: Fault) -> Fault | None:
-        """A fault that stands there already, with what this word adds to it. The words that are there stay, and so does a tick from
-        anybody but this program. None if it has to wait, because nobody can say yet whether its reader has seen the repair."""
-        adds = {name: value for name in ("also", "day", "came", "known", "piece") if (value := getattr(one, name)) and not getattr(old, name)}  # fmt: skip
-        if not old.path or (not old.repo and older.one_file(old, one) and (one.repo or len(one.path) > len(old.path))):  # fmt: skip
-            adds |= {name: value for name in ("repo", "path", "line", "place") if (value := getattr(one, name))}  # fmt: skip
-        if one.id not in _ids(old) and len(old.ids) < 100:
-            adds["ids"] = f"{old.ids}, {one.id}".strip(", ")
-        new = old._replace(**adds)
-        # A page that somebody passes on is no second reader of it: written in the same minute, with the same name.
-        page = ", ".join(one.by.rsplit(", ", 2)[1:])
-        if one.by in old.by or (".md" in page and page in old.by):
-            return new
-        if WEIGHTS.index(one.weight) < WEIGHTS.index(old.weight):
-            new = new._replace(weight=one.weight)
-        other = one.by.partition(",")[0] not in old.by
-        if other and len(old.by) < 400:
-            new = new._replace(by=f"{old.by}, again {one.by}")
-        if not old.done or old.how not in (LIVE, OVER):
-            return new
-        # Who has read a version without the repair can't know of it. What nobody can say after a day costs a look, and not a lost fault.
-        had = self.has(word, old.of) if old.how == LIVE else other
-        if had is None and word.base and self.now - word.at < _DAY:
-            return None
-        return new if had is False else _opens(new, f"found again by {one.by}")
-
-    def has(self, word: Word, commit: str) -> bool | None:
-        """Whether the version that a reader has read has this commit, or without one, whether it runs. None as long as nobody can say it,
-        because one of the two isn't here."""
-        runs = self.runs.of(word.repo)
-        if not runs or not word.base:
-            return None
-        try:
-            base, full = who_has.commits_of(runs.repo, [word.base, commit or word.base])
-            pair = (base, full) if commit else (runs.tip, base)
-            return bool(older_git.contains(runs.repo, {pair})) if all(pair) else None
-        except BROKEN:
-            return None
+    def again(self, ticket: Ticket, old: Fault, one: Fault) -> set[str]:
+        """The line of a fault that somebody has reported once more: with the other number too, and as grave as the graver of the two."""
+        ids = ", ".join(dict.fromkeys((*old.numbers[1:], *({one.id} - {old.id}))))
+        ticket.now[old.id] = old._replace(ids=ids, weight=min(old.weight, one.weight, key=WEIGHTS.index))  # fmt: skip
+        self.on[one.id] = ticket, old.id
+        return {ticket.key}
 
     # ---- Where it belongs ------------------------------------------------------------------------------------------------
 
     def like(self, project: str, one: Fault) -> Ticket:
-        """The ticket with an open line at the same function, or with the most words in common about the same file. On 231 faults that people
-        had put together by hand the function was right for 37 of 45. With no line to go by a program would only guess."""
-        its = [ticket for ticket in self.there.values() if ticket.row["group"] and not ticket.shut and ticket.project == project]  # fmt: skip
-        its.sort(key=lambda ticket: (bool(_REST.match(ticket.row["summary"])), ticket.key))  # fmt: skip
-        if near := next((ticket for ticket in its if any(older.near(old, one) for old in ticket.open())), None):  # fmt: skip
-            return near
-        said = {*pieces.words(one.what)}
-        many = Counter[str]()
-        for ticket in its:
-            same = [old for old in ticket.open() if one.path and old.path == one.path and old.repo in (one.repo, "")]  # fmt: skip
-            many[ticket.key] = max((len(said & {*pieces.words(old.what)}) for old in same), default=0)  # fmt: skip
-        first, second = [*many.most_common(2), ("", 0), ("", 0)][:2]
-        if first[1] >= 2 and first[1] >= 1.3 * second[1]:
-            return self.there[first[0]]
-        rest = [ticket for ticket in its if _REST.match(ticket.row["summary"])]
-        room = [ticket for ticket in rest if len(ticket.open()) < MOST]
-        fits = max(room, key=lambda ticket: any(old.path == one.path for old in ticket.open()), default=None)  # fmt: skip
-        many_ = sum(bool(_REST.match(ticket.row["summary"])) for ticket in self.there.values() if ticket.project == project)  # fmt: skip
-        return fits or self.group(project, f"{REST}, part {many_ + 1}" if many_ else REST, "")  # fmt: skip
+        """The ticket with an open line about the same function, or a collecting ticket with room. On 231 faults that people had put together
+        by hand the function was right for 37 of 45. With no line to go by a program would only guess."""
+        mine = [ticket for ticket in self.there.values() if ticket.row["group"] and ticket.project == project]  # fmt: skip
+        rest = {ticket.key for ticket in mine if _REST.match(ticket.row["summary"])}
+        its = sorted((ticket for ticket in mine if not ticket.shut), key=lambda ticket: (ticket.key in rest, ticket.key))  # fmt: skip
+        at = one.repo, one.path, one.place
+        near = (ticket for ticket in its if one.place and any((old.repo, old.path, old.place) == at for old in ticket.open()))  # fmt: skip
+        room = (ticket for ticket in its if ticket.key in rest and len(ticket.open()) < MOST)  # fmt: skip
+        return next(chain(near, room), None) or self.group(project, f"{REST}, part {len(rest) + 1}" if rest else REST, "")  # fmt: skip
 
     def group(self, project: str, name: str, cause: str) -> Ticket:  # fmt: skip
         """The open ticket with this name, or a new one. Its number is made of the name, so that a try whose answer got lost is found."""
@@ -538,51 +453,15 @@ class _Board:
                 return self.there[ref]
         raise AssertionError
 
-    # ---- What Git says ---------------------------------------------------------------------------------------------------
-
     def mends(self) -> None:
-        """A tick for each fault whose repair is live, whoever made it and whichever machine has seen it."""
-        of: dict[str, tuple[str, int]] = {}
-        back, away = set[str](), set[str]()
-        for part in self.parts.values():
-            for id_, (commit, live) in part.get("mends", {}).items():
-                if commit and (live or id_ not in of):
-                    of[id_] = commit[:12], live
-            back |= {commit[:12] for commit in part.get("back", ())}
-            away |= {commit[:12] for commit in part.get("away", ())}
-        stands = self.stands()
-        for ticket in [*self.there.values()]:
-            for id_, one in [*ticket.now.items()]:
-                its = [of[name] for name in (id_, *one.ids.split(", ")) if name in of and of[name][0] not in one.past]  # fmt: skip
-                commit, live = max(its, key=lambda one: one[1], default=("", 0))
-                new, counts = one, stands[id_][0] is ticket
-                if one.done and one.how == LIVE and counts and (one.of in back or self.undone(one)):  # fmt: skip
-                    new = _opens(one, f"its repair {one.of} was taken back")
-                elif (
-                    one.done and one.how == LIVE and one.of in away and not ticket.shut
-                ):
-                    # The version went back for another reason. It comes again with the next one.
-                    new = one._replace(done=False, how=READY)
-                elif not one.done and one.how in (LIVE, NONE, OVER):
-                    new = _opens(one, "somebody has opened it again")
-                elif one.done or not commit:
-                    pass
-                elif live:
-                    new = one._replace(done=True, how=LIVE, of=commit)
-                elif one.how != READY or (self.hour and one.of != commit):
-                    new = one._replace(how=READY, of=commit)
-                if new != one and not ticket.shut:
-                    ticket.now[id_] = new
-                elif new != one and not new.done and counts:
-                    self.like(ticket.project, one).now[id_] = new._replace(item="")
-
-    def undone(self, one: Fault) -> bool:
-        """Whether the repair came in under another number and was taken back. The machines only tell what was taken back by its own."""
-        runs = self.runs.of(self.row["names"].get(one.repo, ("",))[0])
-        try:
-            return bool(runs and runs.tip and running.took_out(runs, one.path) and running.taken_back(runs.repo, one.of, runs.tip))  # fmt: skip
-        except (*BROKEN, OSError):
-            return False
+        """A tick for each open line that a live commit names, whichever machine has seen it. If a person opens the line again, the same
+        commit doesn't tick it once more."""
+        live: Row = {id_: commit[:12] for part in self.parts.values() for id_, commit in part.get("live", {}).items()}  # fmt: skip
+        for ticket in self.there.values():
+            for one in () if ticket.shut else ticket.open():
+                commit = next((live[id_] for id_ in one.numbers if id_ in live), one.of)
+                if commit != one.of:
+                    ticket.now[one.id] = one._replace(done=True, how=LIVE, of=commit)
 
     # ---- Write it --------------------------------------------------------------------------------------------------------
 
@@ -598,9 +477,6 @@ class _Board:
             off = self.row["off"].get(one.key, ())
             number = new.item or next(x for n in count() if (x := older.line_id(id_, n)) not in off)  # fmt: skip
             item = one.items.get(number, {})
-            if old and new.repo and not old.repo:
-                # The first version wrote a day and an agent to each line. Nobody would keep them up to date.
-                row |= {name: None for name in ("due", "conversation") if item.get(name)}  # fmt: skip
             if differs := {name: value for name, value in row.items() if item.get(name) != value}:  # fmt: skip
                 found.append({"id": number, "kind": "todo", **differs})
         gone = (old for id_, old in one.was.items() if id_ not in one.now)
@@ -676,26 +552,6 @@ class _Board:
             _, _, _, above, me = fits(True)[0]
             parent = self.make(older.line_id(f"subject:{project}"), ["--project", project, "--type", above, f"--summary={_SUBJECT}", f"--description={_LOOSE}", *["--assignee", "me"] * me])  # fmt: skip
         return type_, assignee, parent
-
-    def anew(self) -> None:
-        """Once for each ticket of the first version, a few with each look: its text said who has it, and nobody would keep that up to
-        date."""
-        old = [one for one in self.there.values() if one.row["group"] and not one.shut and not self.lines(one.key).get("anew")]  # fmt: skip
-        for one in old[:5]:
-            mine = self.lines(one.key)
-            row = self.call(["issue", "view", one.key, "--json"])
-            if row["version"] != mine["version"]:
-                self.reads(self.named([one.key]))
-                continue
-            text = str(row.get("description") or "")
-            new = _LAST.sub("", _LINES.sub(f"\n\n{_ABOUT}", _HOLDER.sub("", text))).strip()  # fmt: skip
-            if new != text:
-                row = self.call(["issue", "edit", one.key, "--set", f"description={new}", "--if-version", str(row["version"]), "--json"])  # fmt: skip
-                mine["version"] = self.row["tickets"][one.key]["version"] = row[
-                    "version"
-                ]
-            mine["anew"] = True
-            self.run.save(_name(one.key))
 
     # ---- When all are gone, and who has them -----------------------------------------------------------------------------
 
@@ -780,7 +636,8 @@ class _Board:
                 del told[project]
 
     def notes(self) -> None:
-        """What every machine has to know: which of its words stand there, which faults are open and which are over, and who has each ticket."""
+        """What every machine has to know: which of its words stand there, which faults are open and which are over, and who has each ticket.
+        In a project in which nobody keeps the tickets in step with the work, who has one is written here."""
         out = {key for part in self.parts.values() for key in part.get("out", {})}
         row = self.row
         row["had"] = {key: at for key, at in row["had"].items() if key in out or self.now - at < _DAY}  # fmt: skip
@@ -788,12 +645,11 @@ class _Board:
             if word.name and word.repo:
                 self.label(word.repo, word.name, self.project(word))
         open_ = [(ticket, one) for ticket in self.there.values() if not ticket.shut for one in ticket.open()]  # fmt: skip
-        row["open"] = {one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, one.of if one.how == READY else "", one.ids] for ticket, one in open_}  # fmt: skip
+        row["open"] = {one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, "", one.ids] for ticket, one in open_}  # fmt: skip
         row["past"] = self.over()
         row["who"] = {key: [*who[-1]] for key in {ticket.key for ticket, _ in open_} if (who := self.who.get(key))}  # fmt: skip
         alone: Collection[str] = self.run.place.get("alone", ())
         for key, who in row["who"].items():
-            # Elsewhere the one who keeps the tickets in step with the work writes this.
             if key.rpartition("-")[0] in alone and self.row["tickets"][key]["group"]:
                 self.holds(key, (who[0], who[1]))
 
@@ -801,9 +657,10 @@ class _Board:
         """What became of the faults that are over, the newest tickets first. Each project has the same room, so a large one doesn't push a
         small one out."""
         by = defaultdict[str, Row](dict)
-        for ticket, one in self.stands().values():
-            if one.done:
-                by[ticket.project][one.id] = [ticket.key, one.how, older.cut(one.of, 120), one.ids]  # fmt: skip
+        for ticket in sorted(self.there.values(), key=lambda one: one.newest, reverse=True):  # fmt: skip
+            for one in ticket.now.values():
+                if one.done:
+                    by[ticket.project].setdefault(one.id, [ticket.key, one.how, older.cut(one.of, 120), one.ids])  # fmt: skip
         in_turn = (one for each in zip_longest(*(its.items() for its in by.values())) for one in each if one)  # fmt: skip
         return dict(islice(in_turn, older.MOST_PAST))
 
@@ -826,24 +683,3 @@ class _Board:
 
 def _name(key: str) -> str:
     return f"{FAULTS} {key}"
-
-
-def _knows(ticket: Ticket, one: Fault) -> tuple[bool, int]:
-    """How much of its fault a line knows. `past` only grows from one line to the next."""
-    return not (ticket.shut or one.done), len(one.past)
-
-
-def _other(project: str, id_: str) -> str:
-    """The number of a fault whose own one stands in another project already. Without a repository both are made from the same words."""
-    return digest([project, id_])[:8]
-
-
-def _ids(one: Fault) -> set[str]:
-    """Every number that this fault has."""
-    return {one.id, *one.ids.split(", ")} - {""}
-
-
-def _opens(one: Fault, why: str) -> Fault:
-    """The same line, open again. A commit that didn't hold ticks it no second time."""
-    past = f"{one.past}, {one.of}".strip(", ") if one.how == LIVE else one.past
-    return one._replace(done=False, how=BACK, of=why, past=past)

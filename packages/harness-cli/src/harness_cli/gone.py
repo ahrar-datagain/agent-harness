@@ -37,6 +37,8 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     ("older", "back"): "`harness older back` is gone: tell your lead that you don't take them. If they belong elsewhere: "
     "`harness older group ID --to KEY`.",
     ("older", "mender"): "`harness older mender` is gone: whoever works on a ticket has its faults.",
+    ("older", "mended"): "`harness older mended` is gone: a fault is over when a live commit names it on a line of its own, `Mends: ID`. "
+    "If the repair has no such line, an empty commit after it can have it.",
     ("older", "ticket"): "`harness older ticket` is gone: `harness older group ID --to KEY` puts a fault into a ticket.",
     ("ui", "specs"): "`harness ui specs` is gone: `harness ui routes --specs` names the design pages of what a change "
     "touches.",

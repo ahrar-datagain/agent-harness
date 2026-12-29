@@ -139,7 +139,6 @@ def _became(one: older.Past) -> str:
     said = {
         older.LIVE: f"its repair {one.of} is live",
         older.NONE: f"it counts as none: {one.of}",
-        older.OVER: f"it is gone, says {one.of}",
     }.get(one.how, "somebody has ticked it on the ticket")
     return said if said.endswith((".", "…", "!", "?")) else said + "."
 

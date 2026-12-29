@@ -1,4 +1,4 @@
-"""Known faults by ticket, and what only a person or an agent can say of one: that it is none, that it is repaired, or where it belongs."""
+"""Known faults by ticket, and what only a person or an agent can say of one: that it is none, or where it belongs."""
 
 import argparse
 import json
@@ -6,6 +6,7 @@ import os
 import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -14,22 +15,23 @@ from harness_core import (
     in_hand,
     neighbours,
     older,
+    older_git,
     older_read,
     older_take,
     older_told,
     paths,
+    running,
     threads,
-    who_has,
 )
+from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
-from harness_core.older import GROUP, MENDED, NO, WEIGHTS, Open, Word
+from harness_core.older import GROUP, NO, WEIGHTS, Open, Word
 
 from . import pieces, rule_tries
 
 type Answer = tuple[Row, list[str]]
 _USAGE = """harness older ABC-12                      the open faults of a ticket, with their numbers
        harness older 1a2b3c4d                    one of them, or what became of it
-       harness older mended 1a2b3c4d --commit COMMIT
        harness older no 1a2b3c4d "WHY IT IS NO FAULT"
        harness older rule RULE.yml               whether a rule would have seen the mistake that your commit repairs
        harness older [--json]                    all that is open"""
@@ -42,17 +44,15 @@ def _list(state: Path, world: desk.World) -> Answer:
     by: defaultdict[str, list[Open]] = defaultdict(list)
     for one in sorted(its, key=lambda one: WEIGHTS.index(one.weight)):
         by[one.ticket].append(one)
-    alone, wait = older.alone(its, who.keys()), sum(bool(one.commit) for one in its)
+    alone = older.alone(its, who.keys())
     out = [f"{len(its)} open, {sum(one.weight == 'CRITICAL' for one in its)} critical"]
     if its:
-        out[0] += f", {wait} of them only wait for their repair to go live. Nobody works on {len(alone)} ticket{'s' * (len(alone) != 1)} with a grave one"  # fmt: skip
+        out[0] += f". Nobody works on {len(alone)} ticket{'s' * (len(alone) != 1)} with a grave one"  # fmt: skip
     for key in sorted(by.keys() - {""}, key=lambda key: (WEIGHTS.index(by[key][0].weight), key)):  # fmt: skip
         title = world.titles.get(threads.follow(world.moves, (who[key][0], who[key][1])), ("a thread",))[0] if key in who else ""  # fmt: skip
         has = f"{threads.one_line(title, 60)} works on it" if title else "nobody works on it" if key in alone else "nothing grave left to repair"  # fmt: skip
-        ready = sum(bool(one.commit) for one in by[key])
-        waits = " (repaired, not live yet)" if ready == len(by[key]) else f" ({ready} repaired, not live yet)" * bool(ready)  # fmt: skip
         first = alone.get(key, by[key])[0].what
-        out.append(f"{key}: {older.many(by[key])}{waits}, {has}. First: {first}")
+        out.append(f"{key}: {older.many(by[key])}, {has}. First: {first}")
     if by[""]:
         out += ["Not on a ticket yet, or their project has none:", *map(older_told.line, by[""])]  # fmt: skip
     if by.keys() - {""}:
@@ -68,9 +68,21 @@ def _show(state: Path, world: desk.World, what: str) -> Answer:
         if not found:
             raise desk.No("older_none", "\n".join(rows))
         return {"faults": [], "is": rows}, rows
+    its = _ahead(state, its)
     its.sort(key=lambda one: (WEIGHTS.index(one.weight), one.path, one.line))
     rows = [f"{older_told.line(one)} ({one.path}, {one.ticket or 'on no ticket yet'})" for one in its]  # fmt: skip
     return {"faults": [one._asdict() for one in its]}, rows
+
+
+def _ahead(state: Path, its: Sequence[Open]) -> list[Open]:
+    """The same ones, each with the commit here that names it and isn't live yet."""
+    roots, of = older.repositories(state), dict[str, str]()
+    for repo in {one.repo for one in its} & roots.keys():
+        with suppress(HarnessError, OSError, ValueError):
+            runs = running.of(state, roots[repo])
+            # harness: allow-loop-io once for each repository of these faults, mostly one
+            of |= older_git.ahead(roots[repo], runs.tip or runs.line, time.time())
+    return [one._replace(commit=next((of[id_] for id_ in one.numbers if id_ in of), "")) for one in its]  # fmt: skip
 
 
 def _known(state: Path, world: desk.World, ids: Sequence[str]) -> list[Open]:
@@ -109,14 +121,6 @@ def _answer(args: argparse.Namespace) -> Answer:
         [one] = _known(state, world, [args.id])
         _says(state, now, [about(NO, one, what=f"{args.why} (said by {name})")])
         return {"id": one.id}, [f"{one.id} counts as no fault, for everybody. Its line says why."]  # fmt: skip
-    if args.verb == "mended":
-        [one] = _known(state, world, [args.id])
-        root = older.repositories(state).get(one.repo)
-        [commit] = who_has.commits_of(root, [args.commit]) if root else [args.commit]
-        if not commit or not older.COMMIT.fullmatch(commit):
-            raise desk.No("older_no_commit", f"Its repository here has no commit {args.commit}. `harness radar who --commit {args.commit} --get` brings it.")  # fmt: skip
-        _says(state, now, [about(MENDED, one, commit=commit)])
-        return {"id": one.id, "commit": commit}, [f"{one.id} is ticked by itself when {commit[:12]} is live."]  # fmt: skip
     if args.verb == "group":
         its = _known(state, world, args.ids)
         key = pieces.ticket_key(args.to) if args.to else ""
@@ -141,7 +145,7 @@ def _reason(text: str) -> str:
 
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="harness older", description=__doc__, allow_abbrev=False)  # fmt: skip
-    verbs = ("add", "group", "mended", "no", "rule")
+    verbs = ("add", "group", "no", "rule")
     first = next((word for word in argv if not word.startswith("-")), "")
     parser.add_argument("--json", action="store_true")
     if first not in verbs:
@@ -154,7 +158,6 @@ def run(argv: Sequence[str]) -> int:
         said: dict[str, tuple[str, Callable[[argparse.ArgumentParser], object]]] = {
             "add": ("Take in a report of a reader from a file.", lambda one: one.add_argument("file", type=Path)),
             "no": ("Say why one is no fault, for everybody.", lambda one: (one.add_argument("id"), one.add_argument("why", type=_reason))),
-            "mended": ("Name the repair of one whose commit has no line `Mends: ID`.", lambda one: (one.add_argument("id"), one.add_argument("--commit", required=True))),
             "group": ("Put faults with one cause into one ticket.", _group),
             "rule": ("Try a rule for code on a repair, and take it if it holds.", rule_tries.arguments),
         }  # fmt: skip
