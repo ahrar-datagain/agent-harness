@@ -162,7 +162,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                 also=one.also[:600],
                 day=one.day[:1200],
                 came=one.came,
-                piece="" if one.piece is None else one.piece or (reading.unit if reading else "") or older.NAMELESS,
+                piece="" if one.piece is None else one.piece or (reading and (reading.ticket or reading.unit)) or older.NAMELESS,
                 known=one.known[:600],
                 base=one.base or seen,
                 by=f"{name} ({one.source})" if one.source else name,
