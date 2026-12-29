@@ -864,7 +864,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             "workspace.check_setup",
             "you" if unknown else "ok",
             how,
-            "Write it into the project's AGENTS.md or CLAUDE.md, and every agent knows it." if unknown else "",
+            "If the project has tests, add a test target to Makefile or a test script to package.json." if unknown else "",
             unknown,
         )
     )
