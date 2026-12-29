@@ -23,7 +23,7 @@ def _parts(found: dict[str, Any], working: Sequence[dict[str, Any]]) -> str:
         said += [f"    In it: {', '.join(part['within'])}"] if part["within"] else []
         said += [f"    At work: {screen.line(one['title'], 90)} ({screen.line(one['state'])})" for one in working if part["id"] in one["parts"]]  # fmt: skip
     if why := found["named"].get("why_not"):
-        said.append(f"\nNo model has named the parts that are called after a folder ({why}). It's tried again with the next commit.")  # fmt: skip
+        said.append(f"\nSome names come from folders for now ({why}). The model will be asked again.")  # fmt: skip
     return "\n".join(said)
 
 
