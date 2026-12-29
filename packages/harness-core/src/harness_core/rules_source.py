@@ -185,26 +185,23 @@ def _rule(lines: list[str], at: int, end: int, part: str, common: Mapping[str, s
     return Rule(name, part, text, {**note, **rest}, (at, end))
 
 
+_HEADER: Final = "Written for this machine from one source by `harness rules`. Never change this file."
 _STARTS: Final = "first for every eligible new thread and helper. Give a reason for exceptions. Leave all existing threads alone."  # fmt: skip
 _OLD_STARTS: Final = (
     _STARTS + " A reviewer’s provider must have written none of the piece."
 )
 
 
-def starting(config: paths.HarnessPaths) -> str:
-    choice = start_provider.read(config, time.time())
-    if not choice.until:
-        return ""
-    from harness_core import goes_on
-
-    return f"- **{choice.project} only.** Before {choice.until.isoformat()}, choose {goes_on.NAMES[choice.provider]} {_STARTS}"  # fmt: skip
-
-
 def current(config: paths.HarnessPaths | None, text: str) -> str:
-    """Refresh a cached choice before delivery. Without a configuration, drop it on handover."""
+    if config is None:
+        text = re.sub(
+            r"(?m)^Written for `[^\n]+` from one source by `harness rules`\. Never change this file\.",
+            _HEADER,
+            text,
+            count=1,
+        )
     if _STARTS not in text:
         return text
-    start = starting(config) if config else ""
     lines = text.split("\n")
     for i, line in enumerate(lines):
         if (
@@ -212,30 +209,25 @@ def current(config: paths.HarnessPaths | None, text: str) -> str:
             and " only.** Before " in line
             and line.endswith((_STARTS, _OLD_STARTS))
         ):
-            if start:
-                lines[i] = start
-            else:
+            del lines[i]
+            if i < len(lines) and not lines[i]:
                 del lines[i]
-                if i < len(lines) and not lines[i]:
-                    del lines[i]
             break
     return "\n".join(lines)
 
 
-def written(source: Source, reader: str, machine: str, leads: Path, start: str) -> str:
+def written(source: Source, reader: str, machine: str, leads: Path) -> str:
     """What this provider reads on this machine, or whoever leads. Empty if there is nothing for them."""
     mine = [one for one in source.rules if reader in one.readers and one.here(machine)]
     if not mine:
-        return start + "\n" if start else ""
+        return ""
     if reader == LEADS:
         head = ["# The rules for whoever leads others", "", "They come on top of the general rules, which you have read already."]  # fmt: skip
     else:
-        head = [f"# {source.title}", "", f"Written for `{machine}` from one source by `harness rules`. Never change this file."]  # fmt: skip
+        head = [f"# {source.title}", "", _HEADER]
         if any(LEADS in one.readers and one.here(machine) for one in source.rules):
             head[-1] += f" If a person talks to you or you start agents, T3 supplies the rules for leads. If missing, read `{leads}` first. Receiving them grants no project role."  # fmt: skip
     out = [*head, ""]
-    if start:
-        out.extend((start, ""))
     at = ""
     for one in mine:
         if one.part != at:
@@ -460,6 +452,9 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+HEADER_DIGEST: Final = digest(_HEADER.encode())
+
+
 def received(config: paths.HarnessPaths, here: Mapping[str, Any]) -> Path | None:
     if not here.get("from") or here.get("own"):
         return None
@@ -475,11 +470,12 @@ def again(row: Mapping[str, Any], now: float) -> bool:
 @dataclass(frozen=True)
 class Watch:
     source: tuple[int, int] | None
-    start: str
+    start: start_provider.Preference | None
 
 
 def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
-    now = Watch(stamp(config), starting(config))
+    source = stamp(config)
+    now = Watch(source, start_provider.read(config, time.time()) if source else None)
     if now == was and not full:
         return now
     here = said(config, "here")
@@ -491,7 +487,7 @@ def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
             or not copy.lstat().st_size
         ):
             return now
-    refresh = now != was or here.get("start_digest") != digest(now.start.encode())
+    refresh = now != was or here.get("header_digest") != HEADER_DIGEST
     if now.source and (refresh or full and _behind(config)):
         migration_view.away("from harness_cli.rules_bring import due; due()")
     elif refresh:

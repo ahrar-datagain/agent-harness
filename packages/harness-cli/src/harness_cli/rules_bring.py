@@ -93,19 +93,15 @@ def own(config: paths.HarnessPaths) -> bool:
     return bool(rules_source.said(config, "here").get("own"))
 
 
-def targets(
-    config: paths.HarnessPaths, one: Source, name: str, start: str
-) -> dict[Path, str]:
+def targets(config: paths.HarnessPaths, one: Source, name: str) -> dict[Path, str]:
     shown = leads_shown(config)
     out = {
-        rules_source.leads_file(config): rules_source.written(
-            one, LEADS, name, shown, start
-        )
+        rules_source.leads_file(config): rules_source.written(one, LEADS, name, shown)
     }
     for agent in locations(config.home):
         if agent.instructions.parent.is_dir():
             of = _KINDS.get(agent.provider, rules_source.ANTIGRAVITY)
-            out[agent.instructions] = rules_source.written(one, of, name, shown, start)
+            out[agent.instructions] = rules_source.written(one, of, name, shown)
     ours = rules_source.said(config, "here").get("rules", [])
     return {file: text for file, text in out.items() if text or str(file) in ours}
 
@@ -138,7 +134,6 @@ def _taken(config: paths.HarnessPaths, one: Source) -> None:
 
 
 def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[Source, str] | None, wrong: Mapping[str, str] | None = None) -> list[str]:  # fmt: skip
-    """Write settings before rendering the rules that depend on them, including on first arrival."""
     here, changed = rules_source.said(config, "here"), list[str]()
     was: Row = here.get("wrong", {})
     of_these = dict(was if wrong is None else wrong)
@@ -161,22 +156,21 @@ def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[So
 
     for file, text in along.items():
         put(file, text)
-    start = rules_source.starting(config) if found else ""
-    of_rules = targets(config, *found, start) if found else {}
+    of_rules = targets(config, *found) if found else {}
     for file, text in of_rules.items():
         put(file, text)
     rules = sorted(map(str, of_rules))
-    start_digest = _sha(start.encode())
     if (
         changed
         or was != of_these
         or here.get("rules") != rules
         or seen.differs(here)
-        or here.get("start_digest") != start_digest
+        or here.get("header_digest") != rules_source.HEADER_DIGEST
     ):
         here = rules_source.said(config, "here")
         here.pop("has_start", None)
-        _note(config, "here", {**here, **seen.all(), "rules": rules, "wrong": of_these, "start_digest": start_digest})  # fmt: skip
+        here.pop("start_digest", None)
+        _note(config, "here", {**here, **seen.all(), "rules": rules, "wrong": of_these, "header_digest": rules_source.HEADER_DIGEST})  # fmt: skip
     return changed
 
 
@@ -551,7 +545,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     first = [one("first", f"What stood in {_shown(config, at)} until {day(when)} lies in {_shown(config, copy)}{'' if here.get('own') else ', because since then it is written for all machines'}.", "", note=True) for at, copy in here.get("first", {}).items() if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)]  # fmt: skip
     if not found:
         return [Check("rules", "rules.own", "ok", f"The general rules here are this machine's own, so nobody writes them ({machines.OWN_RULES} in host.toml on {here.get('from')})."), *first] if here.get("own") else []  # fmt: skip
-    unread = _unread(targets(config, *found, rules_source.starting(config)))
+    unread = _unread(targets(config, *found))
     rules = here.get("rules", [])
     out = [one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items()]  # fmt: skip
     if warning := start_provider.read(config, now).warning:
