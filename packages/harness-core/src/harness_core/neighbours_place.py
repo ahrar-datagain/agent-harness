@@ -690,7 +690,9 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
             excluded[machine] = "by the settings here it gets nothing of this project"
     model = threads.about(more["by"])[1] if more["by"] else None
     wish = start_provider.read(config, now)
-    active = wish.covers(ids) and not start_provider.fixed({"title": plain["what"]})
+    active = wish.covers(ids) and not start_provider.fixed(
+        {"title": plain["what"]}, wish.provider
+    )
     answer = place(
         all_,
         here,

@@ -105,7 +105,7 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         )
 
 
-def fixed(call: Row) -> bool:
+def fixed(call: Row, provider: str) -> bool:
     from harness_core import goes_on
 
     title = str(call.get("title", ""))
@@ -118,12 +118,17 @@ def fixed(call: Row) -> bool:
         or task.startswith("# Cross-Provider ")
         or goes_on.reads(task.partition("\n")[0])
         or task.lstrip().startswith("[reading ")
-        or re.search(
-            r"(?im)(?:^|(?<=[.!?])[ \t])[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?"
-            r"(?:provider reason:[ \t]*\S|(?:the )?(?:user|owner) (?:explicitly )?"
-            r"(?:chose|requested|asked for|requires) (?:claude(?: code)?|codex|gemini)"
-            r"(?: only| for this (?:task|thread|helper))?[ \t]*(?:[.!?](?=\s|$)|$))",
-            title + "\n" + task,
+        or any(
+            not match["choice"]
+            or match["choice"].lower().removesuffix(" code")
+            != goes_on.NAMES[provider].lower()
+            for match in re.finditer(
+                r"(?im)(?:^|(?<=[.!?])[ \t])[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?"
+                r"(?:provider reason:[ \t]*\S|(?:the )?(?:user|owner) (?:explicitly )?"
+                r"(?:chose|requested|asked for|requires) (?P<choice>claude(?: code)?|codex|gemini)"
+                r"(?: only| for this (?:task|thread|helper))?[ \t]*(?:[.!?](?=\s|$)|$))",
+                title + "\n" + task,
+            )
         )
     )
 
@@ -143,10 +148,13 @@ def requested(call: Row, helper: bool, inherited: str = "") -> Row:
     )
     if not instance and not raw.get("model") and not raw.get("options"):
         return {}
+    options: object = raw.get("options") or {}
+    if isinstance(options, list):
+        options = {one["id"]: one["value"] for one in cast(list[Row], options)}
     return {
         "providerInstanceId": instance or inherited,
         "model": raw.get("model") or "",
-        "options": raw.get("options") or {},
+        "options": options,
     }
 
 

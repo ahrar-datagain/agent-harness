@@ -112,7 +112,7 @@ def decide(
     if tool == BULK:
         answer = _direct(config, wish, tool, call, thread, now)
     else:
-        if wish.provider and start_provider.fixed(call):
+        if wish.provider and start_provider.fixed(call, wish.provider):
             wish = start_provider.Preference()
         answer = _decide(config, payload, tool, call, thread, now, deadline, wish)
     notice = wish.warning
@@ -221,7 +221,9 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
 
         def change(one: Row) -> Row:
             nonlocal warning
-            if (tool == BULK and start_provider.fixed(one)) or one.get("scratch"):
+            if (tool == BULK and start_provider.fixed(one, wish.provider)) or one.get(
+                "scratch"
+            ):
                 return one
             helper = tool != LAUNCH
             dest = one.get("target", {}) if helper else one
