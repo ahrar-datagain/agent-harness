@@ -33,8 +33,7 @@ _READS: Final = 123, 127
 """From here to there are the five places in the shared file of a store where SQLite locks as long as a read lasts (`WAL_READ_LOCK` in its `wal.c`)."""
 
 
-def _thread() -> tuple[str, float]:
-    """The main task only. /proc/PID/stat would include every worker thread."""
+def t3_proc() -> Path:
     runtime = paths.t3_home() / "userdata/server-runtime.json"
     pid = json.loads(runtime.read_bytes())["pid"]
     if type(pid) is not int or pid <= 0:
@@ -43,8 +42,13 @@ def _thread() -> tuple[str, float]:
     cmd = (proc / "cmdline").read_bytes().split(b"\0")
     if Path(os.fsdecode(cmd[0])).name != "t3" or b"serve" not in cmd:
         raise ValueError("not the T3 server")
-    row = (proc / "task" / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()
-    return f"{pid}:{int(row[19])}", (int(row[11]) + int(row[12])) / os.sysconf(
+    return proc
+
+
+def _thread() -> tuple[str, float]:
+    proc = t3_proc()
+    row = (proc / "task" / proc.name / "stat").read_bytes().rpartition(b")")[2].split()
+    return f"{proc.name}:{int(row[19])}", (int(row[11]) + int(row[12])) / os.sysconf(
         "SC_CLK_TCK"
     )
 

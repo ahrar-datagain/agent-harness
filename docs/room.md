@@ -24,6 +24,8 @@ CPU is the percentage used across the whole machine, including processors
 outside the set reserved for runs. RAM and disk show available GiB. I/O is
 the percentage of the last minute in which at least one task waited for I/O.
 CPU and memory waits can also decide the state where the kernel measures them.
+On Linux, the table and automatic placement use the first available CPU wait
+reading from the agents’ cgroup, T3’s own cgroup or the whole machine, in that order.
 A question mark means unknown. An `empty` reading needs CPU use and core count,
 RAM, free disk and I/O wait. On systems without I/O wait accounting, both
 disk rates must be known instead. They measure throughput and never supply

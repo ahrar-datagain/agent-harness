@@ -1,10 +1,3 @@
-"""Whole-host readings independent of run permissions. Missing counters stay absent.
-
-The CLI table needs CPU, memory, space and I/O measurements. Where wait
-accounting is unavailable, the disk rates still have to be known. A shared boot
-identity groups distinct logins to one kernel.
-"""
-
 import hashlib
 import json
 import os
@@ -23,6 +16,32 @@ STALE: Final = 300
 _GIB: Final = 1 << 30
 _STATE: Final = "machine.json"
 _MISSING: Final = (OSError, ValueError, LookupError, TypeError, OverflowError)
+
+
+def _wait(path: Path) -> float | None:
+    with suppress(*_MISSING):
+        line = path.read_text().splitlines()[0]
+        if line.startswith("some "):
+            value = float(line.split("avg60=", 1)[1].split()[0])
+            if 0 <= value <= 100:
+                return value
+    return None
+
+
+def cpu_wait() -> float | None:
+    if sys.platform != "linux":
+        return None
+    with suppress(*_MISSING, HarnessError):
+        for line in (listener_cost.t3_proc() / "cgroup").read_text().splitlines():
+            if not line.startswith("0::/") or "/.." in line:
+                continue
+            server = Path(line[3:])
+            agents = server.parent / "app-t3code.slice/app-t3code-agents.slice"
+            for group in (agents, server):
+                pressure = _wait(Path(f"/sys/fs/cgroup{group}/cpu.pressure"))
+                if pressure is not None:
+                    return pressure
+    return _wait(Path("/proc/pressure/cpu"))
 
 
 def _linux(home: Path, row: Row, ticks: Row) -> None:
@@ -44,15 +63,13 @@ def _linux(home: Path, row: Row, ticks: Row) -> None:
                     "memory_free_gb" if key == b"MemAvailable" else "memory_total_gb"
                 )
                 row[field] = round(int(rest.split()[0]) / (1 << 20), 2)
-    for which, field in (
-        ("cpu", "cpu_wait"),
-        ("memory", "memory_wait"),
-        ("io", "disk_wait"),
+    for field, wait in (
+        ("cpu_wait", cpu_wait()),
+        ("memory_wait", _wait(proc / "pressure/memory")),
+        ("disk_wait", _wait(proc / "pressure/io")),
     ):
-        with suppress(*_MISSING):
-            line = (proc / "pressure" / which).read_text().splitlines()[0]
-            if line.startswith("some "):
-                row[field] = float(line.split("avg60=", 1)[1].split()[0])
+        if wait is not None:
+            row[field] = wait
     with suppress(*_MISSING):
         dev = home.stat().st_dev
         device = f"{os.major(dev)}:{os.minor(dev)}"
