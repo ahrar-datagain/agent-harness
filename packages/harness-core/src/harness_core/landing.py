@@ -46,9 +46,12 @@ _TRIES: Final = 5
 ON_WAY_S: Final = 3600
 _PAUSE_S, _MERGED = 30, 200
 _RED, _CLASH, _ALONG = "red", "clash", "along"
+_GITHUB_RED: Final = "github-red"
+_RETURNED: Final = (_CLASH, _RED, _GITHUB_RED)
 _ANEW: Final = "commit, and hand it in once more"
 _DOES: Final = {
     _RED: f"Repair it, {_ANEW}",
+    _GITHUB_RED: f"If the checks pass on a rerun, it goes by itself. Otherwise repair it, {_ANEW}",
     _CLASH: f"Merge the main line into your branch, {_ANEW}",
     _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}",
 }
@@ -251,7 +254,7 @@ class Lands:
         there = [x for tip in found.keys() - open_ - self.out.keys() for x in found[tip]]
         desk.landed(self.state, [x for x in there if approved(world, x.tip)], world.at)
         self.replaced.clear()
-        returned = {tip for tip, (_, why) in self.kept.get("back", {}).items() if why in (_CLASH, _RED)}
+        returned = {tip for tip, (_, why) in self.kept.get("back", {}).items() if why in _RETURNED}
         returned.update(self.kept.get("replaced", ()))
         yes = (r for r in its.reads.readings if r.state == readings.GO and r.handed >= since and r.tip in open_)
         earlier_yes = {(world.now(r.writer), r.unit, world.now(r.lead)): r for r in sorted(yes, key=lambda r: r.handed)}
@@ -620,7 +623,7 @@ class Lands:
         return next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")
 
     def _returns(self, one: Piece) -> None:
-        if one.tip in self.earlier and one.kind in (_CLASH, _RED):
+        if one.tip in self.earlier and one.kind in _RETURNED:
             self.replaced.add(one.tip)
             self.keeps(replaced=sorted(self.replaced))
             return
@@ -692,10 +695,13 @@ class Pulls(Lands):
             if found is None:
                 why = "GitHub doesn't answer"
             elif not pull or pull["state"] != "OPEN":
-                if now >= self.again.get(one.tip, 0):
+                if self.kept.get("back", {}).get(one.tip) == [_at(one), _GITHUB_RED]:
+                    why = "its pull request is no longer open at this commit"
+                elif now >= self.again.get(one.tip, 0):
                     waiting.append(one)
                     continue
-                why = "it waits for GitHub to open its pull request"
+                else:
+                    why = "it waits for GitHub to open its pull request"
             elif pull["mergeable"] == "CONFLICTING":
                 why, kind = "its pull request clashes with today's main line", _CLASH
             else:
@@ -703,7 +709,7 @@ class Pulls(Lands):
                 if done:
                     return one.tip, [one], later
                 if red:
-                    why, kind = f"red at GitHub: {_some(red)}", _RED
+                    why, kind = f"red at GitHub: {_some(red)}", _GITHUB_RED
                 self.at_work |= not red
             later.append(one._replace(why=why, kind=kind))
         if waiting:
@@ -740,6 +746,10 @@ class Pulls(Lands):
         if done:
             numbers = self.kept.get("numbers", {}) | {new: self.pulls[new]["number"]}
             self.keeps(numbers=dict([*numbers.items()][-_MERGED:]))
+            back = cast(Row, self.kept.get("back", {}))
+            if new in back and back[new][1] == _GITHUB_RED and who_hears.matter(self.state, f"{desk.LANDS}{new}", "", ""):
+                del back[new]
+                self.keeps(back=back)
         return done, "" if done else "GitHub doesn't merge its pull request"
 
 
