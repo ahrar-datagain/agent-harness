@@ -11,14 +11,22 @@ MODEL, gives = ("Promotion.tla", "Answers.tla", "Answers.cfg"), tuple
 ANEW = 'java -cp "${TLA_JAR:-$HOME/.local/share/tla2tools.jar}" tlc2.TLC -metadir "$AT" -config Answers.cfg Answers.tla'
 
 
-def all_answers(rows):
-    return Counter(row[0] for row in rows) == {"votes": 16, "parts": 16, "send": 4608, "recover": 36, "back": 73, "predict": 168}
+def complete(rows):
+    questions = {json.dumps(row[:-3] if row[0] == "predict" else row[:-1]) for row in rows}
+    return len(questions) == len(rows) and Counter(row[0] for row in rows) == {
+        "votes": 16,
+        "parts": 16,
+        "send": 4608,
+        "recover": 36,
+        "back": 73,
+        "predict": 168,
+    }
 
 
 def read(lines):
     rows = {json.loads(line) for line in lines if line.startswith('"<<')}
     answers = [json.loads(line.replace("<<", "[").replace(">>", "]").replace("TRUE", "true").replace("FALSE", "false")) for line in rows]
-    return sorted(answers) if all_answers(answers) else []
+    return sorted(answers)
 
 
 def release(n):
@@ -80,8 +88,6 @@ def merge_votes(home):
 
 
 def ask(rows):
-    if not all_answers(rows):
-        raise ValueError("Incomplete staging answers")
     with TemporaryDirectory() as home:
         yield from compare(rows, merge_votes(Path(home)))
 
