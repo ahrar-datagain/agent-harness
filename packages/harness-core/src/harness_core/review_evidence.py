@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path, PurePosixPath
@@ -86,6 +87,23 @@ def agrees(order: Order, id_: str, answer: str) -> bool:
     return verdict.state == order.state and recorded(verdict.found, order.findings)
 
 
+def _root(path: str) -> bool:
+    if not path:
+        return False
+    root = PurePosixPath(path)
+    return root.anchor == "/" and path != "/" and ".." not in root.parts and str(root) == path
+
+
+def _local(prompt: str, tip: str, folder: str) -> str:
+    if not _root(folder):
+        return ""
+    quoted = shlex.quote(folder)
+    lines = [line for line in prompt.partition("\nTHE WRITER CLAIMS")[0].splitlines() if line.startswith("It lies ")]
+    if len(lines) == 1 and lines[0].startswith(f"It lies in the folder {quoted}. ") and lines[0].endswith(f"git -C {quoted} show {tip}:<path>"):
+        return folder
+    return ""
+
+
 def relative(path: str, roots: Collection[str]) -> str | None:
     if not path:
         return path
@@ -94,7 +112,7 @@ def relative(path: str, roots: Collection[str]) -> str | None:
         return None
     if not file.is_absolute():
         return path
-    paths = {str(file.relative_to(root)) for root in roots if root and root != "/" and file.is_relative_to(root)}
+    paths = {str(file.relative_to(root)) for root in roots if _root(root) and file.is_relative_to(root) and file != PurePosixPath(root)}
     return paths.pop() if len(paths) == 1 else None
 
 
@@ -129,7 +147,7 @@ def answered(ask: Row) -> Row:
     seen: set[str] = set()
     found: Row = {}
     records: Row = {}
-    last = ""
+    last = local = ""
     for name, project, title, root, checkout, run, ordinal, status, start, prompt, message, answer in rows:
         prompt = prompt or ""
         again = prompt.startswith(who_hears.OURS) and prompt.endswith("Write it again in its form, under the same heading.")
@@ -147,6 +165,8 @@ def answered(ask: Row) -> Row:
             seen.add(id_)
             if readings.seconds(start) != order.began or not _marked(prompt, id_, order):
                 continue
+            issuer, folder = ask.get("folders", {}).get(id_, ("", ""))
+            local = _local(prompt, order.tip, folder) if issuer == project else ""
         previous = found.pop(id_, [])
         if status != "completed" or not answer or order.project and order.project != project:
             continue
@@ -155,8 +175,8 @@ def answered(ask: Row) -> Row:
             records.setdefault(id_, []).append([run, prompt, answer])
         if not agrees(order, id_, answer):
             continue
-        matches = _matches(order, threads.one_line(title, 80), answer, ask["wanted"], (root, checkout))
-        stamp = digest([project, root, checkout, run, ordinal, prompt, message, answer, previous])
+        matches = _matches(order, threads.one_line(title, 80), answer, ask["wanted"], (root, checkout, local))
+        stamp = digest([project, root, checkout, local, run, ordinal, prompt, message, answer, previous])
         found[id_] = [[number, stamp] for number in matches]
     if ask.get("history"):
         return {"request": digest(ask), "records": {key: records[key] for key in found if key in records}, "last": last}
@@ -165,7 +185,7 @@ def answered(ask: Row) -> Row:
 
 _ORDERS: Final = """
     SELECT r.id, r.thread, r.repo, r.base, r.tip, r.state, r.reader, r.began, r.ended, r.target, r.found,
-           h.about ->> '$.project', h.about ->> '$.ticket', h.at, h.about ->> '$.said', h.lead, h.unit, r.at
+           h.about ->> '$.project', h.about ->> '$.ticket', h.at, h.about ->> '$.said', h.lead, h.unit, r.at, h.about ->> '$.piece.folder'
       FROM json_each(?) k CROSS JOIN readings r ON r.repo = k.value AND r.at >= ?2 AND r.state IN ('go','fix')
       JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip AND h.unit = r.unit AND h.lead = r.lead
      WHERE json_valid(h.about) AND h.about ->> '$.piece.repo' = r.repo AND h.about ->> '$.piece.tip' = r.tip
@@ -212,8 +232,9 @@ def recover(
         rows = db.execute(_ORDERS, (json.dumps(sorted(repos)), world.at - readings.KEPT_S)).fetchall()
     by: defaultdict[Key, dict[str, Order]] = defaultdict(dict)
     originals: Row = {}
+    folders: Row = {}
     for row in rows:
-        id_, writer, repo, base, tip, vote, reader, began, _, raw, found, project, ticket, _, _, _, unit, _ = row
+        id_, writer, repo, base, tip, vote, reader, began, _, raw, found, project, ticket, _, _, _, unit, _, folder = row
         if (repo, project) not in projects:
             continue
         machine, thread = neighbours.address(reader)
@@ -221,11 +242,15 @@ def recover(
         if not machine or not thread.startswith(readings.OURS) or not target or target.get("environmentId", machine) != machine:
             continue
         by[machine, repo][id_] = Order(thread, tip, base, vote, began, ticket, "" if ticket else unit, target.get("projectId", ""), digest(json.loads(found)))
+        if machine == world.here and folder:
+            folders[id_] = (project, folder)
         originals[id_] = repo, writer, reader, tip, project, digest(row)
     result: defaultdict[Key, list[Source]] = defaultdict(list)
     for (machine, scope), orders in by.items():
         needed = {number: mark for number, mark in wanted.items() if (scope, number) in requested}
         request = {"machine": machine, "repo": scope, "orders": orders, "wanted": needed}
+        if machine == world.here:
+            request["folders"] = {key: folders[key] for key in orders if key in folders}
         proof = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
         if proof.get("request") != digest(request):
             return {}
@@ -255,7 +280,7 @@ def history(state: Path, old: readings.Reading, hand: readings.Hand, now: float,
         rows = db.execute(sql, (json.dumps([old.repo]), now - readings.KEPT_S, "\t".join(old.reader))).fetchall()
     orders: dict[str, Order] = {}
     for row in rows:
-        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, _, lead, unit, _ = row
+        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, _, lead, unit, _, _ = row
         if (
             project != hand.about.get("project")
             or not project
