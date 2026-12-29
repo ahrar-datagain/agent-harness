@@ -39,15 +39,16 @@ def arguments(one: argparse.ArgumentParser) -> None:
     one.add_argument("--wrong", nargs="+", default=[], metavar="PATH:LINE", help="Which of them are no mistake.")  # fmt: skip
 
 
-def answer(args: argparse.Namespace, faults: Sequence[older.Open]) -> Said:
+def answer(args: argparse.Namespace, faults: Sequence[older.Open], past: Sequence[older.Past]) -> Said:  # fmt: skip
     raw = calm_git.look(Path.cwd(), "rev-parse", "--show-toplevel")
     repo = Path(os.fsdecode(raw).rstrip("\n"))
-    named = next((one for one in faults if args.repair in one.numbers), None)
-    if named and not named.commit:
+    known = {number: one.of if one.how == older.LIVE else "" for one in past for number in one.numbers}  # fmt: skip
+    known |= {number: one.commit for one in faults for number in one.numbers}
+    if not (its := known.get(args.repair, args.repair)):
         raise rule_proof.Refused(f"Nobody has named the repair of {args.repair} yet. Say its commit instead.")  # fmt: skip
-    [commit] = who_has.commits_of(repo, [named.commit if named else args.repair])
+    [commit] = who_has.commits_of(repo, [its])
     if not commit:
-        raise rule_proof.Refused(f"This repository has no commit {named.commit if named else args.repair}.")  # fmt: skip
+        raise rule_proof.Refused(f"This repository has no commit {its}.")  # fmt: skip
     message = parity.read(repo, "show", "-s", "--format=%B", commit, "--")
     numbers = {args.repair, *older_git.mended(message.decode(errors="replace"))}
     places = {(one.path, one.place) for one in faults if one.path and not numbers.isdisjoint(one.numbers)}  # fmt: skip

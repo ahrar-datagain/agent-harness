@@ -193,6 +193,8 @@ class Ask:
     purpose: Purpose = "check"
     wait: float = 3600.0
     label: str = ""
+    anyway: bool = False
+    """Start also where the processors or the disk are busy or somebody holds the pause. Memory and disk space have to be free all the same."""
 
 
 def exactly(value: Any, like: Any) -> bool:
@@ -434,7 +436,14 @@ class UserServices:
         return [run for unit, row in rows.items() if (run := _run(unit, row, now))]
 
     def start(self, unit: str, ask: Ask, folder: Path) -> subprocess.Popen[bytes]:
-        """`folder` is the run's own. There it finds nothing and leaves its record."""
+        """`folder` is the run's own. There it finds nothing and leaves its record.
+
+        A user's manager accepts AllowedCPUs= and does nothing with it, so the processors are set by affinity. The supervisor makes a
+        group for its steps in the service, and with Delegate= the manager leaves that alone. A service is a group of its own, and
+        niceness counts only inside a group, so a run for a release, or one that starts anyway, has the weight of any other service and
+        gets its cores also where other runs want them. The supervisor keeps the limit of the run and its caller gives up first. What
+        the manager has of both is the last stop behind them.
+        """
         size = ask.size
         note = {
             "v": 1,
@@ -445,24 +454,18 @@ class UserServices:
             "label": ask.label,
         }
         settings: dict[str, object] = {
-            # AllowedCPUs= is accepted and does nothing: a user's manager has no say over that controller.
             "CPUAffinity": ",".join(map(str, sorted(self.cpus))),
             "KillMode": "control-group",
-            # The supervisor makes a group for its steps in there, and the manager leaves it alone.
             "Delegate": "yes",
             "OOMPolicy": "kill",
             "MemoryMax": size.memory,
             "MemorySwapMax": 0,
             "CPUQuota": f"{size.cores * 100}%",
-            # A service is a group of its own, and niceness counts only inside a group. One for a release has the weight
-            # of any other service. So it gets its cores also where other runs want the same ones.
-            "CPUWeight": 100 if ask.purpose == "release" else "idle",
+            "CPUWeight": 100 if ask.purpose == "release" or ask.anyway else "idle",
             "Nice": 19,
             "WatchdogSec": SILENCE_S,
             "WatchdogSignal": "SIGKILL",
-            # The supervisor keeps the limit. This is the last stop behind it.
             "RuntimeMaxSec": math.ceil(ask.work.longest) + SILENCE_S + 3 * STOP_S,
-            # The caller gives up first, and says why. This one is for a caller that is gone.
             "TimeoutStartSec": math.ceil(START_S) + STOP_S,
             "TimeoutStopSec": STOP_S,
             "TimeoutAbortSec": STOP_S,

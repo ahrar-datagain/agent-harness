@@ -54,8 +54,8 @@ class Comparison:
     leaks_now: list[Row] = field(default_factory=list[Row])
     # The repositories in which nobody could look for that.
     unscanned: list[str] = field(default_factory=list[str])
-    comments: dict[Path, dict[str, list[code_rules.Hit]]] = field(
-        default_factory=dict[Path, dict[str, list[code_rules.Hit]]]
+    comments: dict[Path, dict[str, list[comments.Red]]] = field(
+        default_factory=dict[Path, dict[str, list[comments.Red]]]
     )
     """What `--fix` may take out, by repository and file."""
 
@@ -306,6 +306,11 @@ def _sensor_rows(
         )
 
 
+def _bare(text: str) -> str:
+    """Without line ends and indentation, so that it doesn't hang on how the lines were compared."""
+    return "\n".join(line.strip() for line in text.split("\n"))
+
+
 def _rule_rows(
     result: Comparison,
     repo: Path,
@@ -320,6 +325,7 @@ def _rule_rows(
         data = (repo / path).read_bytes()
         was = before[path].read_bytes().decode("utf-8", "replace") if path in before else None  # fmt: skip
         where = code_rules.change(was, data.decode("utf-8", "replace"))
+        stood = _bare(was or "")
         for hit in (
             *code_rules.faults(hits, where),
             *comments.faults(path, data, hits, where),
@@ -331,7 +337,9 @@ def _rule_rows(
             )
             result.new.append({**row.to_dict(), "category": "sensor"})
             if hit.rule == comments.RULE:
-                result.comments.setdefault(repo, {}).setdefault(path, []).append(hit)
+                old = _bare(hit.text) in stood
+                some = result.comments.setdefault(repo, {}).setdefault(path, [])
+                some.append(comments.Red(hit, old))
 
 
 REAL: Final = ("--select=E9,F63,F7,F82",)
