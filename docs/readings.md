@@ -147,11 +147,14 @@ day. Every finding was judged by its steps: does it happen with what is really t
 
 | | The order before | This one |
 | --- | --- | --- |
-| Five that had a yes and broke something afterwards | seen in none | seen in all five, in four of them by both |
+| Five that had a yes and broke something afterwards | seen in one, as due the same day | seen in all five, in four of them by both |
 | Five that had come back 43 times | 6 h 17 min of reading | 7 of 10 readers say yes at once. The other three name a real fault that all 43 had let through |
 | Three whose no was right | no | no for two of them, by both. The third goes live, and both name its fault as due the same day |
-| Made up, over all 52 readings of the trial | not counted | Codex 8 of 85 findings, Gemini 23 of 116 |
+| Made up | 38 of 69 findings: Codex 26 of 34, Gemini 12 of 28, Claude none of 7 | Codex 8 of 85, Gemini 23 of 116 |
 | One reading | 9 min | Codex 9 min, Gemini 20 min |
+
+The findings of both are judged by one rule. For the order before it is the last reading of each of the same thirteen commits, for this one all 52
+readings of the trial. What couldn't be settled of the older ones counts as real.
 
 The text changed while it was tried, because of made-up findings that had come through:
 
