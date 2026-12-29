@@ -88,7 +88,7 @@ _PROBLEMS: Final = (
     TypeError,
     subprocess.SubprocessError,
 )
-"""TypeError is a value of a kind that nobody expected. One such row must not end the look at the others."""
+"""TypeError: a value of a kind nobody expected. One such row must not end the look at the others."""
 
 
 class Found(NamedTuple):

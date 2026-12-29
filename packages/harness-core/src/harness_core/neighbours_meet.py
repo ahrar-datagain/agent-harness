@@ -491,17 +491,14 @@ class Teller:
 
     def _visit(self, name: str, row: Mapping[str, Any], news: str) -> None:
         """Meet one machine and write down how it went. Afterwards `back` is set: something may have happened here meanwhile
-        that this machine does not know yet."""
-        from harness_core import live
-
+        that the other one doesn't know yet."""
         about: Row = {"id": "", "rest": 0.0}
-        problem, began = "", time.time()
+        problem, began, new = "", time.time(), False
         try:
             about, new = self._talk(name, row)
             problem = about["problem"]
             if new:
                 self.new.set()
-                live.hears(self.state, time.time())
         except _Myself:
             with neighbours.writing(self.state) as db:
                 _called(db, name, True)
@@ -519,6 +516,10 @@ class Teller:
             line = name, began, about["rest"], news, problem, about["id"]
             db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
         self.back.set()
+        if new and not touched():
+            from harness_core import live
+
+            live.hears(self.state, time.time())
 
     def _talk(self, name: str, row: Mapping[str, Any]) -> tuple[Row, bool]:
         """A line that is open may have ended since. Then this is a new beginning, and no fault of anybody."""

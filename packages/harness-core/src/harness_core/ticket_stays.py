@@ -123,7 +123,6 @@ def stay(waits: float = 0) -> None:
 
 
 def _stays(config: paths.HarnessPaths) -> None:
-    """What a person has just done can have a next step, and that isn't kept waiting."""
     began, last = time.monotonic(), 0.0
     if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):  # fmt: skip
         rests(ELSEWHERE_S)

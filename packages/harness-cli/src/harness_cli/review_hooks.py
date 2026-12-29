@@ -105,7 +105,7 @@ def native(event: str) -> str:
 
 
 def _command(argv: list[str]) -> str:
-    # Only the fixed bootstrap may contain newlines, never a path or option.
+    """Only the fixed start of the shell check may contain newlines, never a path or option."""
     for i, word in enumerate(argv):
         if not word.isprintable() and not (i == 5 and word == loss_rollback.start()):
             raise ValueError
@@ -115,6 +115,10 @@ def _command(argv: list[str]) -> str:
 def entry(
     feature: Feature, event: str, root: Path, is_codex: bool, acp: bool = False
 ) -> settings.Registration:
+    """The hook that takes the file of a card away from whoever is to get no value is told its provider, because Codex gives its
+    hooks no sign of itself. What runs after every step ends in the shell nearly always, before Python starts (`gate`). ACP
+    takes a bare command for lifecycle events and a matcher group for tools. Each provider puts something of its own before the
+    name of T3's tool. Codex has two waiting hooks for one event, so each is known by the whole of its name."""
     marker = f"{marker_name(feature)}-{event}"
     module = _MODULES[feature]
     load = f"from {module} import hook"
@@ -140,10 +144,7 @@ def entry(
             raise ValueError
         argv.extend((loss.VERSION, provider))
     if feature == "waiting" and event == "PostToolUse":
-        # Whose hook it is. It takes the file of a card away from whoever is to get no value, and nothing else tells it who
-        # that is: Codex gives its hooks no sign of itself.
         argv.append(provider)
-    # Whatever runs after every step ends in the shell nearly always, before Python starts.
     gate = waiting.gate(root) if event in ("PostToolBatch", waiting.STEP) else ""
     command = f"# {marker}\n{gate}exec " + _command(argv)
     handler: dict[str, Any] = {
@@ -153,7 +154,6 @@ def entry(
     }
     if is_codex and feature == "radar":
         handler["statusMessage"] = f"Agent Harness radar ({event})"
-    # ACP uses direct command arrays for lifecycle events, matcher groups for tools.
     spec: dict[str, Any] = (
         handler
         if acp and event not in ("PreToolUse", "PostToolUse")
@@ -166,13 +166,11 @@ def entry(
         if feature == "loss":
             spec["matcher"] = f"^{loss.TOOLS[provider]}$"
         if feature == "waiting":
-            # Each provider puts something of its own before the name of T3's tool.
             sends = waiting.SENDS if acp or is_codex else ()
             tools = (*sends, waiting.CARD, waiting.CALLS)
             spec["matcher"] = f"^.*({'|'.join(tools)})$"
     return settings.Registration(
         native(event),
-        # Codex has two of these for one event, so each is known by the whole of its name.
         (marker,) if feature == "waiting" else (marker_name(feature), load),
         spec,
         marker if acp else "hooks",
@@ -221,10 +219,10 @@ def bind(
 
 
 def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str, ...]:
+    """Claude asks the listener for all else (`harness_cli.listener`)."""
     if feature == "loss":
         return (loss.EVENT,)
     if not acp and not is_codex and feature in ("scale", "radar", "handed"):
-        # Claude asks the listener for all else (`harness_cli.listener`).
         return () if feature == "handed" else ("SessionStart",)
     if feature == "waiting":
         if is_codex:
@@ -273,7 +271,9 @@ def for_home(
     approved_stay: bool = False,
 ) -> bool:
     """`approved_stay`: what a person has approved in Codex keeps its words, and Codex isn't asked. Only what isn't there yet
-    comes, behind all that is."""
+    comes, behind all that is. A foreign edit in any group is refused before the first change. The shell check has one event,
+    and what was seen of it first is what is saved, so that an edit made in between is noticed. `approved_stay` only reads back
+    our entry there: the final inspection checks neighbours, the adapter and approval in their own right."""
     if action != "remove" and by_listener(path, feature):
         print("The listener answers for it, see harness listener. Nothing else is entered here.")  # fmt: skip
         return True
@@ -292,7 +292,6 @@ def for_home(
         spec = bind(build(event, root, is_codex, acp), runtime)
         return settings.plan(path, root / event, remove=remove, registration=spec)
 
-    # Refuse a foreign edit in any group before making the first change.
     changes = {ev: plan(ev) for ev in order}
     order = recovery_order(path, changes)
     if not remove and any(c.disabled or c.status == "moved" for c in changes.values()):
@@ -323,8 +322,6 @@ def for_home(
             return False
     if action in ("add", "remove"):
         for ev in order:
-            # Loss has one event. Keep the preflight snapshot across receipt
-            # preparation, including any disable or personal edit in between.
             change = changes[ev] if feature == "loss" else plan(ev)
             if (
                 change.before != change.after
@@ -339,8 +336,6 @@ def for_home(
         return True
     if feature == "loss":
         if approved_stay:
-            # The installer reads back our entry here. The final inspection
-            # checks neighbours, the adapter and approval in their own right.
             if _registered(plan(events[0])) and not shut_off(path):
                 return True
             print("Shell check missing, disabled, interrupted or from another version.")
@@ -525,7 +520,8 @@ class CodexHooks(NamedTuple):
 
 
 def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
-    """Only Codex knows what a person has approved. It is asked about a copy, so nothing there is touched."""
+    """Only Codex knows what a person has approved. It is asked about a copy, so nothing there is touched. Whatever is wrong
+    with one entry, also one of somebody else, Codex then reads none of the file."""
     try:
         said = codex.of_a_copy(home, config.state / "codex-asked", timeout=ANSWER_S)
         rows = dict[str, tuple[str, bool]]()
@@ -549,7 +545,6 @@ def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
                 and row.get("key") == f"{row.get('sourcePath')}:{place}"
             ):
                 shell.append((place, str(row.get("matcher")), str(row.get("command"))))
-        # Whatever is wrong with one entry, also one of somebody else, it then reads none of the file.
         wrong = [str(x) for x in said.get("warnings", []) if "failed to parse" in str(x)]  # fmt: skip
         wrong += [str(x["message"]) for x in said.get("errors", [])]
     except codex.NotHere as exc:
@@ -591,7 +586,8 @@ class _RepeatedTimeout(TimeoutError):
 
 
 def _answers(spec: settings.Registration, acp: bool) -> bool | None:
-    """Require the exact refusal for an invented loss. Only a successful retry proves slowness."""
+    """Require the exact refusal for an invented loss. Only a successful retry proves slowness. The provider's alarm of three
+    seconds would cut the second try short too, so only this private child gets more time."""
     from harness_core import content, inbox
     from harness_core.guard import discard
 
@@ -624,8 +620,6 @@ def _answers(spec: settings.Registration, acp: bool) -> bool | None:
         argv = _argv(handler["command"])
         for attempt, limit_s in enumerate((handler["timeout"], ANSWER_S)):
             if attempt:
-                # The provider's three-second alarm would cut the longer
-                # diagnostic short too. Only this private child gets more time.
                 argv[5] = (
                     "import sys; sys.path.append(sys.argv[1]); "
                     "from harness_core import loss; "
@@ -658,12 +652,11 @@ def _answers(spec: settings.Registration, acp: bool) -> bool | None:
 
 
 def _reaches_shell(group: dict[str, Any], provider: str) -> bool:
-    """Only exclude provably unrelated tool names. Unfamiliar matchers still need inspection."""
+    """Only exclude provably unrelated tool names. Unfamiliar matchers still need inspection. The providers' patterns differ.
+    Literal alternatives with a group, anchors or `.*` at the end are common to all three."""
     pattern = group.get("matcher")
     if not isinstance(pattern, str) or not pattern:
         return True
-    # Provider regex dialects differ. Literal alternatives with optional
-    # grouping, anchors or a trailing .* are common to all three.
     if not re.fullmatch(
         r"\^?(?:\((?:\?:)?)?(?:[\w-]+(?:\.\*)?\|)*[\w-]+(?:\.\*)?\)?\$?", pattern
     ):
@@ -707,7 +700,9 @@ def loss_check(
     target: hooks.Destination,
     says: Callable[[], CodexHooks],
 ) -> Check:
-    """The only blocking exception. Neither a marker, an old command nor a trusted neighbour proves coverage."""
+    """The only blocking exception. Neither a marker, an old command nor a trusted neighbour proves coverage. Beside it only the
+    entries of our own listener are accepted, exactly as they are, also in the split form of Codex. They are never rewritten,
+    and no comment says that one is safe."""
     from . import listener as routes
 
     provider, path, label = target
@@ -750,8 +745,6 @@ def loss_check(
                 f"{label} shell check missing, disabled, interrupted or from another version.",
                 show,
             )
-        # Accept exactly the existing advisory T3 routes, including the split
-        # Codex form. Never rewrite them or infer safety from a comment.
         allowed: list[dict[str, Any]] = []
         if provider == "claude":
             if address := listener.address(config.state):
@@ -903,7 +896,8 @@ def _for_a_person(
     says: CodexHooks,
 ) -> Check:
     """All entries of one family where a person has to approve each: what stands there, whether it runs, and what an agent
-    misses if it doesn't. It can wait only for what a person alone can change. What is broken counts."""
+    misses if it doesn't. It can wait only for what a person alone can change. What is broken counts. What a person has approved
+    is looked up only for entries that would start."""
     gone = [ev for ev, (change, _) in entries.items() if not change.existing]
     there = {ev: pair for ev, pair in entries.items() if ev not in gone}
     cut = [ev for ev, (change, _) in entries.items() if change.planned_stage]
@@ -912,7 +906,6 @@ def _for_a_person(
     never_there = not there and not cut
     rows: Mapping[str, tuple[str, bool]] | None = says.rows if there else {}
     seen = {ev: (rows or {}).get(place(*pair)) for ev, pair in there.items()}
-    # All that follows is about those that would start.
     asks = rows is not None and not says.off and not says.why
     unseen = [ev for ev in there if asks and not seen[ev] and ev not in dead]
     new = [ev for ev, row in seen.items() if asks and row and row[0] and ev not in dead]
@@ -1000,6 +993,9 @@ def _runtime_check(
     repair: bool,
     says: Callable[[], CodexHooks],
 ) -> tuple[Check, bool]:
+    """The waiting messages come and go with the radar. Only the families of `_BESIDE` can be new where the radar is, and an
+    entry of theirs somewhere else is no new one. If somebody was taking one out, nothing is repaired, because that would bring
+    it back. Of an entry that somebody has copied from another machine only our own record is missing."""
     from . import compact
 
     binary, path, label = target
@@ -1008,7 +1004,6 @@ def _runtime_check(
     code = f"hooks.{family}.{binary}.runtime"
     name = f"{label} {family}"
     cli = '"$HOME/.local/bin/harness" '
-    # The waiting messages come and go with the radar.
     of = {"waiting": "radar hooks", "radar": "radar hooks", "handed": "handed hooks"}
     command = cli + of.get(family, family)
     fix = cli + "doctor --fix" if acp else command + " add --agent " + binary
@@ -1048,7 +1043,6 @@ def _runtime_check(
 
         plans = {ev: plan(ev) for ev in events}
         absent = not any(c.existing or c.planned_stage for c in plans.values())
-        # Only these can be new where the radar is. An entry of theirs somewhere else is no new one.
         astray = family in _BESIDE and marker_name(family).encode() in (
             plans[events[0]].before or b""
         )
@@ -1059,7 +1053,6 @@ def _runtime_check(
         leaving = any(c.leaving for c in plans.values())
         gone = [ev for ev, c in plans.items() if not c.existing]
         if family == "handed" and leaving:
-            # Somebody was taking it out, and a repair would bring it back.
             text = f"{name}: taking it out was cut off."
             if gone:
                 text += f" Not there: {', '.join(gone)}."
@@ -1079,7 +1072,6 @@ def _runtime_check(
         problems = [
             ev for ev, c in plans.items() if c.status != "current" or c.planned_stage
         ]
-        # Of an entry that somebody has copied from another machine only our own record is missing.
         if repair and any(problems or (c.receipt for c in plans.values())):
             with redirect_stdout(io.StringIO()):
                 if family == "compact":
@@ -1141,7 +1133,8 @@ def _knows_whose(command: str, wanted: settings.Registration) -> bool:
 
 def _codex_elsewhere(config: paths.HarnessPaths, looked: Path) -> list[str]:
     """What else runs Codex here, in a folder that nobody has looked into. T3 can give each account one of its own, and an
-    approval counts only for the path of the file that it was given for."""
+    approval counts only for the path of the file that it was given for. `providers` is how T3 wrote it before it knew more than
+    one account. A project can switch on an account that is off for all others."""
 
     def same(folder: str) -> bool:
         path = Path(folder)
@@ -1155,9 +1148,7 @@ def _codex_elsewhere(config: paths.HarnessPaths, looked: Path) -> list[str]:
         return out
     try:
         said = cast(dict[str, dict[str, Any]], json.loads(file.read_text("utf-8")))
-        # How T3 wrote it before it knew more than one account.
         rows = {name: {"driver": name, "config": row} for name, row in said.get("providers", {}).items()}  # fmt: skip
-        # A project can switch on an account that is off for all others.
         again = {name for one in said.get("projectSettingsOverrides", {}).values() for name, row in one.get("providerInstances", {}).items() if row.get("enabled")}  # fmt: skip
         for name, row in [*rows.items(), *said.get("providerInstances", {}).items()]:
             conf = cast(dict[str, Any], row.get("config") or {})
@@ -1219,8 +1210,8 @@ def _cards(
 ) -> Check:
     """Whether an agent in `never` of vault.toml really gets no value out of a card that it opens. A person has said so, and
     only one hook sees to it. So this counts, also where only a person can put it right. Of Codex it says that all is well
-    only if Codex itself has said so, for each folder in which it can run here."""
-    # Several profiles of T3 can have Antigravity, and each has a line of its own.
+    only if Codex itself has said so, for each folder in which it can run here. Several profiles of T3 can have Antigravity, and
+    each has a line of its own."""
     which = [target.provider, *target.name.split("T3 Antigravity ")[1:]]
     check = partial(Check, "agents", f"vault.never.{'.'.join(which)}")
     why, name = _card_stays(config, target, says), target.name

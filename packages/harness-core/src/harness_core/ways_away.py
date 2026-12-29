@@ -24,7 +24,7 @@ from harness_core.room import WHY
 from harness_core.run_service import Purpose, Size, Stop
 from harness_core.ways_go import Task, Way
 
-CODE: Final = (*(one for one in trip.CODE if "/" not in one), "_ways_worker", "ways_compare", "ways_go", "ways_read")  # fmt: skip
+CODE: Final = (*trip.MODULES, "_ways_worker", "ways_compare", "ways_go", "ways_read")  # fmt: skip
 _NONE: Final = frozenset({"machines_not_set", "room_run_inside_a_run", "room_group_unknown"})  # fmt: skip
 """Here nobody goes to another machine at all, so that it doesn't is no news."""
 _WHY: Final = {**WHY, "machine_lacks": "no other machine has what `needs` names"}

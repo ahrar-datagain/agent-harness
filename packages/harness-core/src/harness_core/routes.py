@@ -1587,7 +1587,7 @@ def _extract_ts_schemas(rel: str, text: str) -> dict[str, _PySchemaDef]:
 
 
 _SCHEMA_STEPS: Final = 3
-"""So far from a model to its base and nested ones, without parsing files that have nothing to do with it."""
+"""So far from a model to its base and nested ones. Files that have nothing to do with it stay unread."""
 
 
 def _build_schema_index(

@@ -95,20 +95,19 @@ INDEXES = (
 _ADDED = ("attempt", "answered", "version", "clean_of", "broke", "broke_of")
 _LONGER = "lower(i.configured_model||'-'||i.effort)"
 """Antigravity puts the effort of a run at the end of its name. No other addition is known."""
-# The one that was asked for, if that alone answered, or if it failed and T3 shows that nobody did.
 _VERSION = f"""CASE WHEN i.answered IN ('[]',json_array(lower(i.configured_model)))
   THEN lower(i.configured_model)
   WHEN i.answered=json_array({_LONGER}) AND i.instance IN (SELECT key FROM json_each(?1))
   THEN CASE WHEN EXISTS(SELECT 1 FROM json_each(?1) k,json_each(k.value) own
       WHERE k.key=i.instance AND own.value={_LONGER})
     THEN '' ELSE lower(i.configured_model) END END"""
-"""Empty for good if T3 lists a model that is called so itself. Open without a list, till the next read."""
+"""The one asked for, if it alone or nobody answered. Empty if T3 has another so called, else open."""
 _SETTLED = """CASE WHEN (runs.answered,runs.configured_model,runs.effort)
     IS (excluded.answered,excluded.configured_model,excluded.effort)
   THEN coalesce(runs.version,excluded.version) ELSE excluded.version END"""
 """It is settled when the run is read in. Reading an unchanged run again changes nothing."""
-# What a judgment was about. It counts only while all of that is as it was.
 CLEAN_OF = "coalesce(attempt,'')||' '||answered||' '||clean||' '||coalesce(kind,'')"
+"""What a judgment was about. It counts only while all of that is as it was."""
 BROKE_OF = "coalesce(attempt,'')||' '||answered||' '||verdict||' '||cause||' '||broke"
 """Writing one judgment never touches the other. An older harness that overwrites one leaves its text."""
 _RULE = re.compile(r"[a-z][a-z0-9_]{1,39}")
