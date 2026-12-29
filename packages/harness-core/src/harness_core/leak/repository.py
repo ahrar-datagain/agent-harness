@@ -164,6 +164,10 @@ def overlooked(
         raise
 
 
+def is_harness(root: Path) -> bool:
+    return all((root / p).exists() for p in ("packages/harness-cli/pyproject.toml", "packages/harness-core/pyproject.toml", "skills/manifest.json"))
+
+
 @dataclass(frozen=True)
 class Repository:
     root: Path
@@ -214,14 +218,7 @@ class Repository:
         return result
 
     def strict(self) -> bool:
-        return all(
-            (self.root / p).exists()
-            for p in (
-                "packages/harness-cli/pyproject.toml",
-                "packages/harness-core/pyproject.toml",
-                "skills/manifest.json",
-            )
-        )
+        return is_harness(self.root)
 
     def tree_paths(self) -> list[str]:
         tracked = self.run("ls-files", "--stage", "-z")
