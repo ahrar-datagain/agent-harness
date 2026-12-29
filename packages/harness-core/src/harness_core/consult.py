@@ -584,7 +584,7 @@ def pick_reviewer_target(
 
             snapshot = snapshot or catalog.Catalog()
             ready = snapshot.ready()
-            opposite = [
+            available = [
                 m
                 for m in verified_opposite
                 if m.providerInstanceId in ready
@@ -599,11 +599,11 @@ def pick_reviewer_target(
                     0,
                 )
             ]
-            if not opposite:
-                raise HarnessError("consult_no_eligible_target")
-            chosen = next(
-                (m for m in opposite if m.providerInstanceId == provider), None
-            )
+            if available:
+                opposite = available
+                chosen = next(
+                    (m for m in available if m.providerInstanceId == provider), None
+                )
 
     if chosen is None and opposite:
         pref_order = _OPPOSITE_PREFERENCE.get(author, ())

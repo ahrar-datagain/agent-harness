@@ -42,6 +42,13 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         from harness_core import limits_read
 
         data = tomllib.loads(raw.decode())
+        projects = data.get("repos")
+        if isinstance(projects, dict) and (
+            "provider" in projects or "until" in projects
+        ):
+            return Preference(
+                warning="Ignoring invalid starts.toml. Put provider and until above [repos]."
+            )
         provider, until = data.pop("provider"), data.pop("until")
         if "repo" in data and "repos" not in data:
             data["repos"] = {data.pop("repo"): data.pop("project", "")}
@@ -56,14 +63,16 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         ):
             raise ValueError
         names: list[str] = []
-        for repo, label in cast(Row, projects).items():
+        for number, (repo, label) in enumerate(cast(Row, projects).items(), 1):
             if (
                 not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", repo)
                 or not isinstance(label, str)
                 or not label.isprintable()
                 or label != label.strip()
             ):
-                raise ValueError
+                return Preference(
+                    warning=f"Ignoring invalid starts.toml. Check entry {number} in [repos]. Use a full Git root ID and a plain display name."
+                )
             names.append(label or repo)
         if now >= until.timestamp():
             return Preference()
@@ -102,8 +111,8 @@ def fixed(call: Row) -> bool:
         or task.lstrip().startswith("[reading ")
         or re.search(r"(?im)^\s*provider reason:[ \t]*\S", task)
         or re.search(
-            r"(?i)\b(?:user|owner) (?:explicitly )?(?:chose|requested|asked for|requires) (?:claude|codex|gemini)\b",
-            title + " " + task,
+            r"(?im)^(?:the )?(?:user|owner) (?:explicitly )?(?:chose|requested|asked for|requires) (?:claude|codex|gemini)(?: only| for this (?:task|thread|helper))?[.! ]*$",
+            title + "\n" + task,
         )
     )
 

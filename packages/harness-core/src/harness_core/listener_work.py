@@ -107,7 +107,7 @@ def _places(ask: Ask) -> str | Row:
         name, args = waiting.asked(payload)
         if acp and name == f"mcp_t3-code_{places.DELEGATE}":
             name, direct = places.DELEGATE, True
-        if name not in (places.LAUNCH, places.DELEGATE):
+        if name not in (places.LAUNCH, places.DELEGATE, places.BULK):
             return ""
         payload = {**payload, "tool_name": name, "tool_input": args}
     answer = places.decide(paths.resolve(), payload, thread, time.time(), ask.deadline)

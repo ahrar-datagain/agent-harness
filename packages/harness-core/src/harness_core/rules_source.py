@@ -17,7 +17,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, host, migration_view, neighbours, paths
+from harness_core import files, host, migration_view, neighbours, paths, start_provider
 from harness_core.errors import HarnessError
 
 NAME: Final = "rules.md"
@@ -184,11 +184,45 @@ def _rule(lines: list[str], at: int, end: int, part: str, common: Mapping[str, s
     return Rule(name, part, text, {**note, **rest}, (at, end))
 
 
-def written(source: Source, reader: str, machine: str, leads: Path) -> str:
+_STARTS: Final = "first for every eligible new thread and helper. Give a reason for exceptions. Leave all existing threads alone. A reviewer’s provider must have written none of the piece."  # fmt: skip
+
+
+def starting(config: paths.HarnessPaths) -> str:
+    choice = start_provider.read(config, time.time())
+    if not choice.until:
+        return ""
+    from harness_core import goes_on
+
+    return f"- **{choice.project} only.** Before {choice.until.isoformat()}, choose {goes_on.NAMES[choice.provider]} {_STARTS}"  # fmt: skip
+
+
+def current(config: paths.HarnessPaths | None, text: str) -> str:
+    """Refresh a cached choice before delivery. Without a configuration, drop it on handover."""
+    if _STARTS not in text:
+        return text
+    start = starting(config) if config else ""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if (
+            line.startswith("- **")
+            and " only.** Before " in line
+            and line.endswith(_STARTS)
+        ):
+            if start:
+                lines[i] = start
+            else:
+                del lines[i]
+                if i < len(lines) and not lines[i]:
+                    del lines[i]
+            break
+    return "\n".join(lines)
+
+
+def written(source: Source, reader: str, machine: str, leads: Path, start: str) -> str:
     """What this provider reads on this machine, or whoever leads. Empty if there is nothing for them."""
     mine = [one for one in source.rules if reader in one.readers and one.here(machine)]
     if not mine:
-        return ""
+        return start + "\n" if start else ""
     if reader == LEADS:
         head = ["# The rules for whoever leads others", "", "They come on top of the general rules, which you have read already."]  # fmt: skip
     else:
@@ -196,6 +230,8 @@ def written(source: Source, reader: str, machine: str, leads: Path) -> str:
         if any(LEADS in one.readers and one.here(machine) for one in source.rules):
             head[-1] += f" If a person talks to you or you start agents, T3 supplies the rules for leads. If missing, read `{leads}` first. Receiving them grants no project role."  # fmt: skip
     out = [*head, ""]
+    if start:
+        out.extend((start, ""))
     at = ""
     for one in mine:
         if one.part != at:
@@ -422,12 +458,19 @@ def again(row: Mapping[str, Any], now: float) -> bool:
     return bool(row.get("why")) and now - row.get("at", 0) >= pause
 
 
-def follow(config: paths.HarnessPaths, was: tuple[int, int] | None, full: bool) -> tuple[int, int] | None:  # fmt: skip
-    """What the listener does every two seconds: a changed source goes to the machines at once. Once a minute (`full`) also what
-    goes along with it, and a machine that didn't get it."""
-    now = stamp(config)
-    if now and (now != was or full and _behind(config)):
+@dataclass(frozen=True)
+class Watch:
+    source: tuple[int, int] | None
+    start: str
+
+
+def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
+    """Each listener sees its own deadline, including on the first look after a restart."""
+    now = Watch(stamp(config), starting(config))
+    if now.source and (now != was or full and _behind(config)):
         migration_view.away("from harness_cli.rules_bring import due; due()")
+    elif now != was and (config.state / "rules" / NAME).is_file():
+        migration_view.away("from harness_cli.rules_bring import due; due(local=True)")
     return now
 
 

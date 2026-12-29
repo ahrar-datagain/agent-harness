@@ -75,7 +75,10 @@ Write the total seconds spent on capture to `$PICTURES/seconds` to leave them ou
 
 The worker compares rows, ignoring places that changed between the two old runs. Pictures cannot call a model, request another run or
 change the verdict. Up to twelve pairs with the most changed rows come back with the answer. The private copies and the list of changed rows expire after three days.
-`harness ways last --json` gives the largest changed range and counts, including `left_out`.
+`harness ways last --json` gives the largest changed range and counts, including `left_out`. A named way that left no pictures has
+a note instead of a count. The files lie beside the run record in `ways/pictures/PROJECT-RUN/` under the harness state directory.
+PROJECT is the record filename without `.json`, RUN is `pictures.id`. Each pair has `ID-before.png`, `ID-now.png` and `ID.json`.
+The latter lists all changed stretches as the first and past-last row before, then the first and past-last row now, counting from zero.
 
 For a version with several changes, put the files the page uses in `Changing the currency.txt` beside its picture, one repository-relative
 path per line. The change page calls `ways_pictures.pairs(root, run, changes)` once with **all** the changes and their files. If exactly

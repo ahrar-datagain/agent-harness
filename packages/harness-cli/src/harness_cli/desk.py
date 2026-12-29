@@ -13,7 +13,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
-from harness_cli import board as board_cli
 from harness_cli import graph, reach, readings, rule_tries, words
 from harness_core import (
     board,
@@ -67,7 +66,6 @@ As a lead:
   harness desk mine                 preview the threads you could take over. Add --yes to take the listed threads
   harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
   harness desk plan --reader any [--unit UNIT]   who reads what is ready: whoever has room, or a TARGET. One begins by itself for whoever says "ready"
-  harness desk board                what people see of all pieces, and its page on Colophon
   harness desk stop NAME ...        drop a piece: it leaves every desk and the page, and nobody reads it. `go-on` takes that back
   harness desk stop                 no reader begins any more. `go-on` lifts it. Both also work without a thread
 
@@ -82,7 +80,6 @@ type Does = Callable[[argparse.Namespace, Path, Address, float], Said]
 MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
     readings.add,
     words.add,
-    board_cli.add,
     graph.add,
 )  # fmt: skip
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
@@ -331,15 +328,13 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     other = noticed and board.describe(state, mine, unit, people, now)
     if not text and not asks:
         desk.spread(state, now)
-        out = [f"So people read it on the board of your lead: {people}"] if noticed else []  # fmt: skip
+        out = [f"Saved the sentence for people: {people}"] if noticed else []
         if people and not noticed:
-            out.append(
-                "No title for this change on the project page. The description on your lead’s board stays as it was."
-            )
+            out.append("No title for this change on the project page.")
         out += [board.OTHER] if other else []
         out += [added, *cut] if comes else []
         return {"ok": True, "unit": unit, "people": people}, out
-    naming = world if given and text and who_hears.names(world, mine, given) else None
+    naming = world if given and text and who_hears.names(world, mine, given) and (opts.ready or not who_hears.answers(world, mine, given)) else None  # fmt: skip
     uncertain = (
         not naming and (not given or text) and who_hears.uncertain(world, mine, given)
     )
@@ -436,8 +431,6 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out.append(answer["warning"])
     elif given and text and not naming:
         out.append("Only this report goes there. Your lead stays the same.")
-    if text and not opts.ready and (hint := board.wanted(world, lead, unit, mine, state)):  # fmt: skip
-        out.append(hint)
     named = f" --unit {shlex.quote(unit)}" if opts.unit else ""
     if opts.ready and tip and noticed and (question := _question(state, tip, people, named, now)):  # fmt: skip
         answer["people_question"] = question
@@ -859,7 +852,6 @@ def run(argv: Sequence[str]) -> int:
             "let-go-on",
             "take",
             *readings.ANYBODY,
-            *board_cli.ANYBODY,
             *graph.ANYBODY,
         )
         mine = _anybody() if anybody else desk.me()
