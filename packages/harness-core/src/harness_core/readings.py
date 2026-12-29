@@ -222,6 +222,9 @@ class Known:
         its = (one for one in self.readings if one.unit == plan.joined and self.world.now(one.lead) == lead)
         return plan.joined, max(its, key=lambda one: one.when, default=None)
 
+    def queued(self, writer: Address, tip: str) -> bool:
+        return (threads.follow(self.world.moves, writer), tip) in self.repositories
+
     def why_waits(self, writer: Address, tip: str) -> str:
         mine = threads.follow(self.world.moves, writer), tip
         return self.waits.get(mine) or self.waits.get(((writer[0], ""), tip), "")
@@ -1039,7 +1042,7 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         plan = its.plan(lead, line.unit)
         if plan and not plan.target:
             return "nobody has to read it"
-        return "no reader has begun yet"
+        return "no reader has begun yet" if plan or its.queued(line.sender, line.tip) else ""
     if one.state == OPEN and one.began:
         instead = f", {one.why}" if one.why else ""
         return f"being read by {_short(one.model)} for {since(now - one.when)}, round {one.round} of {ROUNDS}{instead}"
@@ -1063,7 +1066,7 @@ def broken() -> tuple[type[Exception], ...]:
 def _comes(its: Known, line: desk.Line) -> bool:
     lead = its.world.now(line.lead)
     plan = its.plan(lead, line.unit)
-    pending = bool(plan.target) if plan else (threads.follow(its.world.moves, line.sender), line.tip) in its.repositories
+    pending = bool(plan.target) if plan else its.queued(line.sender, line.tip)
     return pending and not its.stopped(lead, line.unit)
 
 

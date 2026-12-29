@@ -701,6 +701,9 @@ class Look:
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")
+            elif not (plan or read or stop or self.reads.queued(who.address, hand.tip)) and (who.address, hand.tip) not in self.unconfirmed:
+                one.state, one.next, one.by = WAITS, "is taken in", self.called(whom)
+                one.why = "it is handed in"
             elif joined and not stop:
                 one.state, one.next, one.by = WAITS, f"is read with {joined}", "the harness"
             else:
