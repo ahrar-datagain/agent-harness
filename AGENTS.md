@@ -54,10 +54,6 @@ The map writes these from the code in the background. A change to the code it re
 **Look there before you write a helper.** Much of it is the one place for its rule, including text from outside, credentials, Git in somebody's
 checkout, who hears of a thread and timers.
 
-- `packages/harness-core/` is the library, `packages/harness-cli/` the commands, and the other packages are smaller parts.
-- `ways/` has the main ways.
-- `skills/` has the skills for all providers.
-
 ## Deep Docs (Load On Demand)
 
 - Readiness, cleanup and how a change gets onto the line: [docs/parity.md](docs/parity.md)

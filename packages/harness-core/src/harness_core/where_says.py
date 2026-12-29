@@ -8,6 +8,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import nullcontext
 from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
@@ -29,6 +30,13 @@ SYSTEM: Final = 'Describe each numbered piece of code independently for a progra
 _STORE: Final = """
 CREATE TABLE IF NOT EXISTS sentence(key TEXT PRIMARY KEY, line TEXT, pending INT) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS seen(path TEXT, name TEXT, last INT, PRIMARY KEY(path,name)) WITHOUT ROWID;
+"""
+_DUE: Final = """
+SELECT value->>0, value->>1, unixepoch() FROM json_each(?)
+WHERE NOT EXISTS (
+    SELECT 1 FROM seen WHERE path = value->>0 AND name = value->>1
+    AND last >= unixepoch('now','start of day')
+)
 """
 
 
@@ -67,26 +75,39 @@ def _files(subjects: Names, db: sqlite3.Connection) -> dict[str, str]:
     return {p: f"File {screen.name(p)}\n" + "\n".join(f"{n} {known.get(k, '')}".rstrip() for n, k in some.items()) for p, some in names.items()}  # fmt: skip
 
 
+def _note(at: Path, reader: sqlite3.Connection | None, subjects: Names) -> None:
+    pairs = (json.dumps(list(subjects)),)
+    if reader is not None and not reader.execute(_DUE + " LIMIT 1", pairs).fetchone():
+        return
+    with files.connection(at, 0, write=True) as db:
+        if not files.has_schema(db):
+            files.share_sqlite(db)
+            db.executescript(_STORE)
+        db.execute("INSERT OR REPLACE INTO seen(path,name,last) " + _DUE, pairs)
+
+
 def lookup(at: Path, subjects: Names, *, note: bool = False) -> Names:
     if not subjects:
         return {}
+    result: Names = {}
     try:
-        with files.connection(at, 0, write=note) as db:
+        with files.connection(at, 0.02) if at.exists() else nullcontext(None) as db:
+            if db is not None:
+                sources = _files(subjects, db)
+                keys = {
+                    (p, n): k if n else key(sources[p])
+                    for (p, n), k in subjects.items()
+                }
+                found = _known(db, keys.values())
+                result = {name: found[k] for name, k in keys.items() if k in found}
             if note:
-                db.executescript(_STORE)
-                db.execute("INSERT OR REPLACE INTO seen(path,name,last) SELECT value->>0,value->>1,unixepoch() FROM json_each(?)", (json.dumps(list(subjects)),))  # fmt: skip
-            sources = _files(subjects, db)
-            keys = {
-                (p, n): k if n else key(sources[p]) for (p, n), k in subjects.items()
-            }
-            found = _known(db, keys.values())
-            return {name: found[k] for name, k in keys.items() if k in found}
+                _note(at, db, subjects)
     except (OSError, sqlite3.Error, HarnessError) as exc:
-        if at.exists():
+        if not files.busy(exc):
             logging.getLogger(__name__).warning(
-                "Cannot read map sentences (%s)", type(exc).__name__
+                "Cannot access map sentences (%s)", type(exc).__name__
             )
-        return {}
+    return result
 
 
 def _save(at: Path, lines: dict[str, str], pending: bool) -> None:
