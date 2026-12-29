@@ -252,6 +252,9 @@ def make(
             change_pictures.from_way(row, pictures)
         if shots := row.get("shots"):
             if not _safe(shots, pictures, pattern, rules):
+                row["omitted"] = (
+                    "The pictures did not pass the check for private text or machine names."
+                )
                 print(
                     f"{c[:12]}: check the picture for private text and machine names. Tell the writer and lead.",
                     file=sys.stderr,

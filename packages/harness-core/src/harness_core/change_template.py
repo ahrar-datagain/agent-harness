@@ -252,6 +252,7 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
     def clean(value: str) -> str:
         value = mask(names, aliases, value)
         if value and leak.scan_text(rules, value).hits:
+            row["omitted"] = "Text with a private name or key was left out."
             print(
                 f"{row['tip'][:12]}: a private name or key was left off the page. Tell its writer and lead.",
                 file=sys.stderr,

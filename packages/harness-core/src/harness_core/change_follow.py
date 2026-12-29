@@ -3,6 +3,7 @@
 import re
 import sqlite3
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 from harness_core import (
@@ -20,6 +21,7 @@ from harness_core import (
     who_hears,
 )
 from harness_core.neighbours import Row
+from harness_core.threads import Address
 from harness_core.walk_folder import Stop
 
 KEY = "\tchanges"
@@ -84,12 +86,13 @@ def _one(
             published[m[2]] = address
     return {
         tip: dict(
-            url=published[tip[:7]],
+            url=published.get(tip[:7], ""),
+            omitted=row.get("omitted", ""),
             shown="" if row.get("retry") else neighbours_list.digest(row["shown"]),
             at=row["at"],
         )
         for tip, row in chosen.items()
-        if tip[:7] in published
+        if tip[:7] in published or row.get("omitted")
     }
 
 
@@ -151,11 +154,24 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
     found = {
         "since": saved["since"],
         "pages": published,
-        "urls": {c[: board.SHORT]: r["url"] for c, r in published.items()},
+        "urls": {c[: board.SHORT]: r["url"] for c, r in published.items() if r["url"]},
         "stamps": stamps,
     }
     if found != saved:
         ticket_writer.keeps(state, {KEY: found}, now)
+    lines = defaultdict[Address, dict[str, tuple[str, float]]](dict)
+    by_tip = {
+        tip[: board.SHORT]: row for tip, row in published.items() if row.get("omitted")
+    }
+    for writer, _, tip in all_shown:
+        if row := by_tip.get(tip):
+            for to in (world.now(writer), who_hears.leads(world, writer)):
+                if to:
+                    lines[to]["PAGE " + tip] = (
+                        f"{row['omitted']} Check what was shown for {tip} and give a safe example.",
+                        row["at"],
+                    )
+    desk.tell_each(state, world, now, desk.NOTICED + "changes:", lines)
 
 
 def before_tickets(config: paths.HarnessPaths, now: float) -> None:
