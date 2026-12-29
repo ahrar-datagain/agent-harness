@@ -30,7 +30,6 @@ from harness_core import (
     radar,
     t3_runs,
     threads,
-    used_up,
     version_news,
     version_trials,
     versions,
@@ -132,7 +131,6 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     its start: it is about the harness, a machine or the settings of a project, and not about their work."""
     everywhere.put_right(config)
     rules_bring.put_right(config)
-    # New versions of models are judged here. What came of it stands in the doctor's answer.
     radar.model_reminders(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
     with redirect_stdout(said), redirect_stderr(io.StringIO()):
@@ -140,17 +138,14 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     here, since = threads.machine(), time.time() - late.WEEK_S
     open_ = late.said(config).get(here, {}).get("threads", {})
     used = _used([id_ for id_, one in open_.items() if one["last"] > since])
-    # The daily text of what was said is one for the whole machine. The doctor looks at it only for a folder.
     kept = [asdict(one) | {"section": MACHINES} for one in onboarding.history_checks()]
     for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):  # fmt: skip
         code, step = str(one["code"]), str(one["next"])
         news = code == _MODELS and one["note"]
         if one["state"] not in ("you", "fix") or one["note"] and not news or one["section"] in ("checkout", "workspace"):  # fmt: skip
             continue
-        # The vault says that itself, on its own machine and only after an hour.
         if code == "t3.vault":
             continue
-        # Nobody misses what belongs to a provider, or to T3, where no open thread has worked with it in the last week.
         of = {_OF[part] for part in code.split(".") if part in _OF}
         if not (of & used if of else used or one["section"] != "t3"):
             continue
@@ -160,14 +155,12 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         if news:
             yield from _found(config, at)
             continue
-        if code.startswith((used_up.ACCOUNT, versions.BEHIND)):
-            # Every machine knows it, and it isn't about that one. Whoever leads the harness acts on it, so theirs says it.
+        if code.startswith(versions.BEHIND):
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
                 yield Line(code, "", f"{one['message']} {step}")
             continue
         if code.startswith(late.SILENT):
-            # One machine is enough to say it: that where it is read, and not the silent one.
             found = {who_hears.leads_part(config.state, about): about for about in ("", MACHINES)}  # fmt: skip
             read = {whom[0]: about for whom, about in found.items() if whom and whom[0] != code.removeprefix(late.SILENT)}  # fmt: skip
             if not read or (last := [*read][-1]) != here:

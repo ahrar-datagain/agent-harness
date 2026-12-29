@@ -198,20 +198,16 @@ card could be read there. That a project stays on a machine by a setting is
 asked once, if agents work on it there. What this machine lacks of [what holds on every machine](everywhere.md) is there as
 well. What nobody has to do anything about, and what belongs to a provider that nobody uses
 there, is not said. It goes to whoever leads the harness. **Whoever leads its machines runs `harness desk take-over machines`
-once** and gets it instead, but for accounts, sign-ins and what only an installation puts right.
+once** and gets it instead, but for sign-ins and what only an installation puts right.
 
 **What will soon be used up is said before it stops somebody,** as one line that stays the same until it is over:
 
-- **The week of an account,** once 80 % of it is used or it ends within three hours, by the pace of the last hour, and only if
-  that is before the next week begins. Machines with the same account say it together. It is said twice at most: once more if
-  it ends within three hours and the first line had said later than that. The line goes with the week or with the last machine that
-  has the account. If one that it names has switched, it names those that are left. 80 % alone is too late: on 25 December 2026 a whole week went in nine hours. Its five hours are
-  not said, because threads [go on by themselves](#an-empty-account).
-  It is there to plan with. The owner switches accounts themselves, so nobody asks them to.
 - **The disk,** as `harness disk` says it, once it is full within five days.
 - **The file watchers** that Linux gives one user, from 80 % on and until it is less than 60 %.
 - **An AGENTS.md of which Codex or Gemini reads only a part.** They leave out the rest and tell nobody. One machine says it: the
   first by name of those on which an agent worked on the project in the last week.
+
+An account that is used up has no line of its own. Its owner takes care of it, and a lead hears of a thread that stands still because of it: [an empty account](#an-empty-account).
 
 **A machine or account that doesn't get the versions of the harness says so too,** once, until it has caught up: its name, its
 version, since when, and why the next one was refused, in the words of whoever did that. It goes to whoever leads the harness. More
