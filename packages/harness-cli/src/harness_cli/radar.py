@@ -663,7 +663,7 @@ def _print_deleted(report: dict[str, Any]) -> None:
     old = report["deleted_old_comments"]
     if not old:
         return
-    print("  Old comments that are gone now. Read them. What the code can't say goes into a name, or into one line with a link:")  # fmt: skip
+    print("  Old comments that are gone now. Read them. Does one say why? Then move that into a name, into the sentence at the top of the function, or behind a link:")  # fmt: skip
     room, ws = 30, Path(report["workspace"])
     for n, one in enumerate(old):
         text = str(one["text"]).split("\n")

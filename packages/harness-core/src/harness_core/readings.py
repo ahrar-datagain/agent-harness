@@ -285,6 +285,14 @@ class Known:
         its = [one for one in its if one.unit in (unit, "")]
         return max(its, key=lambda one: (one.unit != "", one.when), default=None)
 
+    def read_with(self, lead: Address, unit: str, own: Reading | None) -> tuple[str, Reading | None]:  # fmt: skip
+        """The piece with which this one is read, and the last reading of that. A reader of its own goes before, unless it broke off."""
+        plan = self.plan(lead, unit)
+        if not plan or not plan.joined or own and own.state != VOID:
+            return "", None
+        its = (one for one in self.readings if one.unit == plan.joined and self.world.now(one.lead) == lead)  # fmt: skip
+        return plan.joined, max(its, key=lambda one: one.when, default=None)
+
     def why_waits(self, writer: Address, tip: str) -> str:
         """Why no reader is at this hand-in of theirs. Somebody else's of the same commit can wait for another reason. An older harness on the
         machine where it was handed in doesn't say whose it is."""
@@ -1286,15 +1294,14 @@ def note(its: Known, line: desk.Line, now: float) -> str:
     one = its.of(line.tip)
     if (waits := its.why_waits(line.sender, line.tip)) and (not one or one.state == VOID or not one.began):  # fmt: skip
         return waits
-    if not one:
+    joined, last = its.read_with(lead, line.unit, one)
+    if not one or joined:
         if its.stopped(lead, line.unit):
             return "no reader, because it is stopped"
-        plan = its.plan(lead, line.unit)
-        if plan and plan.joined:
-            its_ = [x for x in its.readings if x.unit == plan.joined and its.world.now(x.lead) == lead]  # fmt: skip
-            last = max(its_, key=lambda x: x.when, default=None)
+        if joined:
             state_ = f", last {last.state.upper()} on {last.tip[:12]}" if last and last.state != VOID else ""  # fmt: skip
-            return f"is read with {plan.joined}{state_}"
+            return f"is read with {joined}{state_}"
+        plan = its.plan(lead, line.unit)
         if plan and not plan.target:
             return "nobody has to read it"
         return "no reader has begun yet" if plan else ""
@@ -1458,7 +1465,7 @@ def _next(its: Known, one: Reading) -> str:
         return f"{said} Send it now as well: {wakes}"
     if one.state == GO:
         return f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own. Your lead has it on the desk.{'' if one.why else ' There is nothing to send.'}"
-    again = "`harness desk say --ready` with its five sentences once more"
+    again = f"`harness desk say --ready --unit {shlex.quote(one.unit)}` with its five sentences once more"
     if one.state == VOID and one.why.startswith(TAKEN):
         return f"{one.unit}, {commit}: {one.why}. Its verdict comes to you by itself, and there is nothing for you to do."
     if one.state == VOID and one.why == NEEDLESS:
