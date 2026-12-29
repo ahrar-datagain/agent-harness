@@ -10,7 +10,7 @@ from itertools import batched
 from pathlib import Path
 from typing import NamedTuple
 
-from harness_core import migration_view, neighbours, older, older_git, older_read, older_take, own_changes, parity, readings
+from harness_core import desk, migration_view, neighbours, older, older_git, older_read, older_take, own_changes, parity, readings, threads, who_hears
 from harness_core.neighbours_list import digest
 from harness_core.readings import CAPTAIN, FIX, GO, UNKNOWN, Hand, Known, Reading, Repair
 
@@ -137,6 +137,29 @@ def separate(state: Path, its: Known) -> set[Key]:
     return found - {(word.repo, word.id) for word in pending if word.piece}
 
 
+def submitted(its: Known, hand: Hand) -> bool:
+    world = its.world
+    writer, lead = (world.here, hand.thread), hand.lead
+    line = world.newest.get((writer, hand.unit))
+    return bool(
+        line
+        and line.ready
+        and line.sender == writer
+        and line.lead == lead
+        and line.tip == hand.tip
+        and not world.dealt(line)
+        and desk.repo_of(world, line) == hand.about["piece"]["repo"]
+        and who_hears.leads(world, writer) == lead
+        and world.now(writer) == writer
+        and world.now(lead) == lead
+        and writer in world.states
+        and world.states[writer] not in threads.BY_HAND
+        and writer not in world.done
+        and writer not in world.moving
+        and writer not in world.queue_held
+    )
+
+
 def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, list[Source]], independent: set[Key]) -> Repair:
     if marks is None:
         return Repair(why=UNKNOWN)
@@ -185,5 +208,7 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
             if not owner or one.ended > owner.ended:
                 owner = one
             check.append(f"{source.weight} {number} from {source.reading} on {source.tip}: {source.what}")
+    if verified and not submitted(its, hand):
+        return Repair(why=UNKNOWN)
     proof = digest([hand.thread, hand.tip, hand.unit, hand.lead, hand.about, verified]) if verified else ""
     return Repair(owner, "" if owner or other else CAPTAIN, tuple(check), evidence=proof)

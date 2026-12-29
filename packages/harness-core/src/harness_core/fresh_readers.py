@@ -501,8 +501,6 @@ class _Go:
     def there(self, machine: str, ask: Row) -> Row:
         place = "" if machine == self.here else self.names.get(machine)
         if place is None:
-            if "evidence" in ask:
-                return {}
             return places_linked.read(self.config, machine, ask)
         if place and ask["do"] == "reader-begins":
             try:

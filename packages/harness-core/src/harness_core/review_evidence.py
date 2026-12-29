@@ -177,7 +177,7 @@ def recover(
         if db is None:
             return {}
         rows = db.execute(_ORDERS, (json.dumps(sorted(repos)), world.at - readings.KEPT_S)).fetchall()
-    by: defaultdict[str, dict[str, Order]] = defaultdict(dict)
+    by: defaultdict[Key, dict[str, Order]] = defaultdict(dict)
     originals: Row = {}
     for row in rows:
         id_, writer, repo, base, tip, vote, reader, began, _, raw, found, project, ticket, _, _, _, unit, _ = row
@@ -187,11 +187,12 @@ def recover(
         target = json.loads(raw)
         if not machine or not thread.startswith(readings.OURS) or not target or target.get("environmentId", machine) != machine:
             continue
-        by[machine][id_] = Order(thread, tip, base, vote, began, ticket, unit, target.get("projectId", ""), digest(json.loads(found)))
+        by[machine, repo][id_] = Order(thread, tip, base, vote, began, ticket, "" if ticket else unit, target.get("projectId", ""), digest(json.loads(found)))
         originals[id_] = repo, writer, reader, tip, project, digest(row)
     result: defaultdict[Key, list[Source]] = defaultdict(list)
-    for machine, orders in by.items():
-        request = {"machine": machine, "orders": orders, "wanted": wanted}
+    for (machine, scope), orders in by.items():
+        needed = {number: mark for number, mark in wanted.items() if (scope, number) in requested}
+        request = {"machine": machine, "repo": scope, "orders": orders, "wanted": needed}
         proof = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
         if proof.get("request") != digest(request):
             return {}
@@ -200,7 +201,7 @@ def recover(
                 return {}
             repo, writer, reader, tip, project, stamp = originals[id_]
             for number, reply in answers:
-                if number not in wanted or not reply or requested.get((repo, number)) != {project}:
+                if number not in needed or not reply or requested.get((repo, number)) != {project}:
                     return {}
                 one = board[number]
                 what = f"{one.path}:{one.line} {one.what}"
