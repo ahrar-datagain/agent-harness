@@ -379,8 +379,8 @@ def by_itself(state: Path, repos: Collection[str]) -> dict[str, Row]:
 
 def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[str, str]:  # fmt: skip
     """Which of these have their yes and go onto the line by themselves, by their keys, and where each is, in words. Their lead has nothing to
-    do with them."""
-    yes = {x: desk.repo_of(world, x) for x in lines if x.ready and world.verdicts.get(x.tip) == readings.GO}  # fmt: skip
+    do with them. What is over isn't on its way any more."""
+    yes = {x: desk.repo_of(world, x) for x in lines if x.ready and not world.dealt(x) and world.verdicts.get(x.tip) == readings.GO}  # fmt: skip
     mains = by_itself(state, {*yes.values()}) if yes else {}
     back = {x.sender[1] for x in world.asks if x.sender[1].startswith(desk.LANDS) and world.open(x)}  # fmt: skip
     found = dict[str, str]()
