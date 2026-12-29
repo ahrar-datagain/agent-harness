@@ -323,6 +323,8 @@ def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
                 "branch": "",
                 "allow_busy": True,
             }
+            if ask.get("goes_on") and not ask.get("successor") and (prior := ask.get("prior")) and prior.get("thread") == ask["new"]["thread"]:
+                transfer["prior"] = prior
             check(machine)
             places_trip.go(config, name, machines.reach(peer), transfer, stores, places_files.Parcel([], [], [], {}, {}), places_trip.TRIP_S)
         check(machine)

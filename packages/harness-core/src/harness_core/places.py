@@ -822,6 +822,10 @@ class _Choice(NamedTuple):
     owner: bool = False
 
 
+def _account_limit(reading: bool, continuing: bool) -> int:
+    return READER_LIMIT if reading and not continuing else FULL
+
+
 def _reserve(
     config: paths.HarnessPaths,
     all_: World,
@@ -832,6 +836,7 @@ def _reserve(
     *,
     request: Row | None = None,
     reading: bool = False,
+    continuing: bool = False,
     confirming: bool = False,
     helper: bool = False,
     allow_busy: bool = False,
@@ -866,7 +871,7 @@ def _reserve(
                 continue
             target = one.target
             amount = used(said, target["providerInstanceId"], target["model"], now)
-            if amount is None or amount >= (READER_LIMIT if reading else FULL):
+            if amount is None or amount >= _account_limit(reading, continuing):
                 continue
             if not _room(said, ratings[where], pending[where]):
                 continue
@@ -968,6 +973,7 @@ def admit(
     *,
     reservation: str,
     reading: bool = False,
+    continuing: bool = False,
     expected: str = "",
     native: str = "",
     physical: object = None,
@@ -1034,7 +1040,7 @@ def admit(
         target["providerInstanceId"],
         target["model"],
         now,
-        READER_LIMIT if reading else FULL,
+        _account_limit(reading, continuing),
     ):
         raise Stays(why)
     _reserve(
@@ -1045,6 +1051,7 @@ def admit(
         now,
         reservation,
         reading=reading,
+        continuing=continuing,
         confirming=True,
         helper=helper,
         allow_busy=allow_busy,
@@ -1052,9 +1059,9 @@ def admit(
     )
 
 
-def still(config: paths.HarnessPaths, target: Row, now: float, *, reservation: str) -> str:
+def still(config: paths.HarnessPaths, target: Row, now: float, *, reservation: str, continuing: bool = False) -> str:
     try:
-        admit(config, target, now, reservation=reservation, reading=True, allow_busy=True)
+        admit(config, target, now, reservation=reservation, reading=True, continuing=continuing, allow_busy=True)
     except Stays as no:
         return str(no)
     except (KeyError, TypeError, *neighbours.broken()):
@@ -1168,6 +1175,7 @@ def reader(
     avoid: Mapping[tuple[str, str], float],
     now: float,
     project: str = "",
+    continuing: bool = False,
 ) -> Place:
     from harness_core import catalog
 
@@ -1232,6 +1240,8 @@ def reader(
                     and prefer.get("environmentId", machine) == machine
                     and prefer.get("projectId", matched["id"]) == matched["id"]
                 )
+                if continuing and not named:
+                    continue
                 lines = row.get("lines", ("default", catalog.model_line(model)))
                 fits = [spec for spec in models if spec[0] == instance and (spec[1] == model or spec[2] in lines)]
                 if not fits or not all(spec[3] for spec in fits):
@@ -1266,7 +1276,7 @@ def reader(
         if not chosen:
             return unavailable
         key = places_trip.key(now)
-        choice = _reserve(config, all_, here, chosen, now, key, reading=True, allow_busy=True)
+        choice = _reserve(config, all_, here, chosen, now, key, reading=True, continuing=continuing, allow_busy=True)
         return Place(choice.machine, choice.project, choice.target, reservation=key)
     except Stays:
         return unavailable

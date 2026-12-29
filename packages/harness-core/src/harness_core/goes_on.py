@@ -695,11 +695,13 @@ class Room:
     lines: list[str]
     empty: dict[str, float] = field(default_factory=dict[str, float])
 
-    def has(self, way: Way) -> bool:
-        from harness_core import roster_advice
+    def has(self, way: Way, *, review_return: bool = False) -> bool:
+        from harness_core import places, roster_advice
 
         since = self.empty.get(way.instance, 0.0)
-        return way.instance in self.catalog.ready() and roster_advice.has_room(self.catalog, way.instance, way.model, ROOM, since)
+        return way.instance in self.catalog.ready() and roster_advice.has_room(
+            self.catalog, way.instance, way.model, places.FULL if review_return else ROOM, since
+        )
 
     def others(self, stop: Stop) -> list[Way]:
         choices = self.beside(stop.now.instance, stop.effort)
@@ -793,8 +795,9 @@ def selections(
     prepared: bool = False,
     paused: Collection[str] = (),
     releasing: bool = False,
+    review_return: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    if not names:
+    if not names or review_return and (not completed or auto_settled or prepared):
         return {}
     try:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
@@ -821,7 +824,7 @@ def selections(
             if (completed or settled == "settled") and (status != "completed" or queued):
                 continue
             model = json.loads(raw)
-            if (not only or only == model["instanceId"]) and free.has(_way(model, model["instanceId"])):
+            if (not only or only == model["instanceId"]) and free.has(_way(model, model["instanceId"]), review_return=review_return):
                 found[name] = model
         return found
     except ODD:

@@ -710,6 +710,9 @@ def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair
         or its.world.now(old.reader) != old.reader
         or old.reader == mine
         or not old.reader[1].startswith(OURS)
+        or old.state not in (GO, FIX)
+        or not old.began
+        or not old.ended
     ):
         return Repair(why=ORIGINAL)
     if old and its.stopped(its.world.now(old.lead), old.unit):
@@ -723,7 +726,7 @@ def chosen(
     lead: Address,
     unit: str,
     piece: Piece,
-    place: Callable[[Row, set[str]], Place],
+    place: Callable[[Row, set[str], Reading | None], Place],
     *,
     repair: Repair,
     returning: Mapping[Address, tuple[str, str]],
@@ -757,7 +760,7 @@ def chosen(
         named = {**old.target, "environmentId": old.reader[0]}
         if (named.get("providerInstanceId"), named.get("model")) != current:
             named = {"environmentId": old.reader[0], "providerInstanceId": provider, "model": model}
-    got = place(named, failed)
+    got = place(named, failed, old)
     if not got.machine:
         return Step(got.why, place=got)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}
