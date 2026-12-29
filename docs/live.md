@@ -64,7 +64,9 @@ ready goes out without waiting for one that came later.
 - It is worse, and somebody has sent another one to some places: `back` runs only for the places that still have this one. If it doesn't know `$PLACE`, the lead decides.
 - It runs nowhere any more: nothing is taken back. If the version before it is there again, this one counts as gone back and waits for its repair.
 
-A place that was away gets nothing either if the others have another version by then.
+A place that was away gets what is live as soon as it answers. But nothing goes there by itself if somebody has sent something by hand meanwhile, to this place
+or to another one. The lead hears that once, and the next version goes to all places again. By hand counts, at a place that nobody could see, what the
+version doesn't contain, and what is older than what was seen there last.
 
 **It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
 Then the lead is asked at once. The same if nobody can say whether it is worse.

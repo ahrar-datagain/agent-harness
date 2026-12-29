@@ -283,6 +283,11 @@ def _commit(root: Path, name: str) -> str:
     return ""
 
 
+def _in(root: Path, old: str, new: str) -> bool:
+    """Whether a version has all of another one. What this repository doesn't have is in none."""
+    return bool(_commit(root, old)) and calm_git.look(root, "merge-base", old, new, missing=True).decode().strip() == old  # fmt: skip
+
+
 class Seen(NamedTuple):
     # The one place of a project that has no names for its places is called "".
     places: dict[str, str]
@@ -424,7 +429,7 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         return Ready()
     if not _commit(root, old):
         return Ready(waits=(f"What is live, {old[:9]}, isn't in this repository. Fetch it first.",))  # fmt: skip
-    if calm_git.look(root, "merge-base", old, tip, missing=True).decode().strip() != old:  # fmt: skip
+    if not _in(root, old, tip):
         return Ready(waits=(f"What is live, {old[:9]}, isn't on the main line, so a new version would take something back.",))  # fmt: skip
     since = between(root, old, tip)
     words, missing = who_read.known(config.state, now)
@@ -989,10 +994,17 @@ class Go:
     def _env(self, one: Run, place: str = "") -> dict[str, str]:
         return {"COMMIT": one.new, "LIVE": one.old, "PLACE": place}
 
-    @staticmethod
-    def _by_hand(one: Run, now: Seen) -> dict[str, str]:
-        """The places to which somebody has sent another version since this one was looked at first. It stays there."""
-        return {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name, at))}  # fmt: skip
+    def _by_hand(self, one: Run, now: Seen) -> dict[str, str]:
+        """The places to which somebody has sent another version since this one was looked at first. It stays there. Of a place that was away
+        then, nobody knows what it had. It is from somebody if it isn't in this version, or older than what was seen there last."""
+        found = {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name))}  # fmt: skip
+        if found.keys() <= one.was.keys():
+            return found
+        last = dict[str, str]()
+        for x in runs(self.config, self.root):
+            last |= x.was | x.places if x.id != one.id else {}
+        # harness: allow-loop-io the few places that were away
+        return {name: at for name, at in found.items() if name in one.was or not _in(self.root, at, one.new) or last.get(name, at) != at and _in(self.root, at, last[name])}  # fmt: skip
 
     def _goes(self, one: Run, *, told: bool = False) -> None:
         """`told`: that nobody could look at it has been said already."""
@@ -1166,16 +1178,23 @@ class Go:
 
     def _come_back(self, now: Seen) -> None:
         """Each place that was away and answers now gets what is live. One that was away while a version went back gives it back as well. If
-        somebody has sent another version to the others by hand meanwhile, it is theirs to say what this place gets."""
+        somebody has sent another version by hand meanwhile, to this place or to another one, nothing goes there by itself, and that is
+        said once. The next version goes to all of them."""
         for one, place in _owed(self.how, runs(self.config, self.root)):
             if place not in now.places:
                 continue
             forward = one.state == LIVE
             command, want = (self.how.put, one.new) if forward else (self.how.back, one.old)  # fmt: skip
             one = next(x for x in runs(self.config, self.root) if x.id == one.id)
-            others = {at for name, at in now.places.items() if name not in one.missed}
-            by_hand = bool(others) and want not in others
-            if forward and not by_hand and now.places[place] != want or not forward and now.places[place] == one.new:  # fmt: skip
+            others = {name: at for name, at in now.places.items() if name not in one.missed}  # fmt: skip
+            hand = self._by_hand(one, now) if forward else {}
+            if forward and others and want not in others.values():
+                hand = others | hand
+            if hand and now.places[place] != want:
+                its = "that" if place in hand else f"another one to {', '.join(hand)}"
+                said = f"{self.root.name}: {place} was away, answers again and has {now.places[place][:9]}, not {want[:9]}. Somebody has sent {its} by hand, so {place} stays as it is until the next version goes out."  # fmt: skip
+                who_hears.matter(self.config.state, f"{self._part(one)}.{place}", "LIVE", threads.one_line(said, desk.LETTERS), folder=self.root)  # fmt: skip
+            elif forward and now.places[place] != want or not forward and now.places[place] == one.new:  # fmt: skip
                 before = _looks(self.root, self.how, one, self._log(one))
                 # harness: allow-loop-io once for each place that was away
                 said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
