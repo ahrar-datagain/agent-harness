@@ -157,7 +157,6 @@ def _lessons(ask: Ask) -> str:
 
 
 def _captains(ask: Ask) -> str:
-    """The named project lead's routes, from the same local snapshot as the desk."""
     from harness_core import desk, neighbours, task_names, threads, waiting, who_hears
     from harness_core.memory import moments
 
@@ -166,8 +165,9 @@ def _captains(ask: Ask) -> str:
         return ""
     if not (folder := moments.folder(ask.payload)) or not (here := threads.machine()):
         return ""
-    world = desk.glimpse(ask.state, here)
     mine = here, me
+    if not (world := desk.for_prompt(ask.state, mine)):
+        return ""
     repos = world.roots.get(os.path.normpath(folder))
     if (
         not repos
@@ -187,15 +187,16 @@ def _captains(ask: Ask) -> str:
         name = threads.one_line(subject)
         title = world.titles[who][0]
         state = world.states[who]
-        work = task_names.does(title)
-        if work.casefold() == name.casefold():
-            work = task_names.does(title.partition("·")[2])
+        work = task_names.does(title.partition("·")[2])
         report = world.last_line.get(who)
-        if report and report.text and threads.follow(world.moves, report.sender) == who and not world.dealt(report):  # fmt: skip
-            work = threads.one_line(report.text)
-        doing = f" — {work}" if work else ""
+        description = f" — {work}" if work else ""
+        doing = ""
+        if report and not report.ready and report.text and threads.follow(world.moves, report.sender) == who and not world.dealt(report):  # fmt: skip
+            doing = f" Latest report “{threads.one_line(report.text)}”"
         destination = neighbours.send(*who, state, forward=True)
-        lines.append(f"- {name}{doing} ({threads.one_line(state)}). {destination}")
+        lines.append(
+            f"- {name}{description} ({threads.one_line(state)}).{doing} {destination}"
+        )
     return "\n".join(lines)
 
 
@@ -730,11 +731,15 @@ if without := {name for events in PARTS.values() for parts in events.values() fo
 
 def load() -> None:
     """Everything of ours, once. A new release writes over these files, and nothing may be read from them after that."""
-    from harness_core import paths, stays
+    from harness_core import neighbours, neighbours_list, paths, stays
     from harness_core.memory import moments
 
     stays.load()
-    moments.warm(paths.resolve())
+    config = paths.resolve()
+    moments.warm(config)
+    if neighbours.store(config.state).is_file():
+        with unsaid.noted("captains"), neighbours.writing(config.state, 0.1) as db:
+            neighbours_list.keep_roles(db, time.time())
 
 
 def _forgets() -> list[Callable[[], None]]:

@@ -24,9 +24,14 @@ The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules eve
 
 **When the owner writes to a project lead with captains,** the answer starts with who handles each subject, what they are doing and
 the T3 call that reaches each one. The lead passes the request to the right captain at once. The captain investigates and directs the writers.
-The same list comes at a session start. It uses the [desk](desk.md) on this machine, including what the other machines last reported.
-The hook checks the thread and the repositories of its folder together. It never guesses a lead from who started the most threads.
+The same list comes at a session start. The subject description stays visible beside an open report. A completed hand-in drops out.
+The hook checks the thread and the repositories of its folder together. It uses the same current assignments as the [desk](desk.md).
 The list replaces the code map, file suggestions, test commands and advice about scaling the requested change. Checks after edits still run.
+
+Each machine keeps a short local copy of the roles when it accepts a thread list, including its own. The listener fills in missing
+copies at startup. A prompt first checks whether the thread could lead a project. Only then does it read the current roles, moves
+and assignments. A version mismatch, a refused list or an expired address cannot send the lead to an old thread.
+The listener discards late addresses and looks again at the next prompt.
 
 If the desk cannot confirm any captain for this lead and project, the usual [program map](where.md#everybody-begins-with-the-picture)
 applies. It comes at a start or, if still being made, with a later step. An order to change something also brings the writer

@@ -366,7 +366,12 @@ class Front:
                         asked.looked.set()
                     if "said" not in row:
                         continue
-                    if late and asked.who[0] and row["said"] and row["part"] != "clock":
+                    if (
+                        late
+                        and asked.who[0]
+                        and row["said"]
+                        and row["part"] not in ("clock", "captains")
+                    ):
                         self.late[asked.who].append(
                             (time.time(), row["part"], row["said"])
                         )
@@ -475,6 +480,10 @@ class Front:
                     self.routed.add(asked.who)
                 else:
                     self.routed.discard(asked.who)
+            if routed is not None or asked.event in (
+                "SessionStart",
+                "UserPromptSubmit",
+            ):
                 late = [one for one in late if one[1] != "captains"]
             if asked.who in self.routed:
                 late = [

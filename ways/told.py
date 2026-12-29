@@ -147,6 +147,8 @@ try:
     shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))  # fmt: skip
     neighbours_look.look(paths.resolve(), asked=())
     harness("before", "desk", "take-over", "project", me="mcp:lead")
+    harness("before", "desk", "say", "Checking dispatch times.", me="mcp:orders")
+    neighbours_look.look(paths.resolve(), asked=())
     for provider in ("claude", "codex", "antigravity"):
         shows(provider, "the project lead starts", asks(provider, "SessionStart", "lead", source="startup"))  # fmt: skip
         for prompt in (

@@ -938,6 +938,8 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     )
     if text(refused) != before:
         keep(db, now, refused={machine: of for machine, of in refused.items() if of})
+    if received := [machine for machine, name, *_ in better if name == THREADS]:
+        keep_roles(db, now, received)
     return bool(better) or text(refused) != before
 
 
@@ -1000,7 +1002,53 @@ def say(
            DO UPDATE SET number = ?3, at = ?4, said = ?5""",
         rows,
     )
+    if THREADS in said:
+        keep_roles(db, now)
     return {name for _, name, *_ in rows}
+
+
+def keep_roles(db: Any, now: float, received: Sequence[str] = ()) -> None:
+    from harness_core import desk
+
+    missing = """SELECT p.machine, p.number, p.said FROM parts p
+        LEFT JOIN kept k ON k.name = 'leaders:' || p.machine
+        WHERE p.name = 'threads' AND ((k.said ->> 'number') IS NOT p.number
+            OR p.machine IN (SELECT value FROM json_each(?)))"""
+    changes: Row = {}
+    for machine, number, raw in db.execute(missing, (json.dumps(received),)).fetchall():
+        one, why = _known(THREADS, raw)
+        if why:
+            continue
+        roles = {
+            key: one[key]
+            for key in ("made", "threads", "moved", "moving", "trouble", "unread")
+        }
+        roles["number"] = number
+        roles["heard"] = {}
+        roles["waits"] = {"held": one["waits"].get("held", ())}
+        own = one["desk"]
+        targets = {
+            *one["moved"].values(),
+            *(
+                to
+                for old, to, _ in own.get("heirs", ())
+                if not old.startswith(desk.LED)
+            ),
+        }
+        changes["leaders:" + machine] = {"number": number, "to": sorted(targets)}
+        lines = [
+            line for line in own.get("lines", ()) if line["thread"] in one["threads"]
+        ]
+        keys = {desk.key(line["thread"], line["unit"]) for line in lines}
+        roles["desk"] = {
+            "led": own.get("led", {}),
+            "heirs": own.get("heirs", ()),
+            "lines": lines,
+            "marks": {k: v for k, v in own.get("marks", {}).items() if k in keys},
+        }
+        changes["roles:" + machine] = roles
+    if changes:
+        keep_all(db, now, changes)
 
 
 @lru_cache(4096)
