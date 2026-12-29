@@ -52,6 +52,15 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
 
 **Keep the owner's own sentence at the top of your `PIECE.md`.** The reader holds your piece against it.
 
+If the request or the writer’s first order names a mockup for a screen change, attach the two pictures together before handing it in.
+
+```sh
+harness ui attach --route /orders --image orders.png --spec-image approved.png
+```
+
+The reader gets the paths on the writer’s machine from the latest attachment for that repository and Git tree.
+If either picture is missing, the writer gets a reminder and the hand-in goes through. A page address alone has no saved image.
+
 The reader gets everything that your branch has made itself, from its first commit on. What others have made in between comes
 along, because nobody can tell for sure that somebody has read it.
 

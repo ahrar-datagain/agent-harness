@@ -208,3 +208,25 @@ harness("subject", "desk", me=lead)
 number = re.search(r"harness desk answer (\w+)", question)
 harness("subject", "desk", "answer", number[1] if number else "none", "Yes, on every label.", me=dispatch)  # fmt: skip
 harness("subject", "desk", me="mcp:labels")
+
+(SHOP / "orders.html").write_text("<h1>Orders</h1><button>Export CSV</button>")
+git("add", "--", "orders.html")
+git("commit", "-qm", "Export the orders")
+harness(
+    "orders",
+    "desk",
+    "say",
+    "The orders have an export button.",
+    "--ready",
+    "--asked",
+    "Build the orders page like the approved mockup.",
+    "--seen",
+    "Export CSV above the list.",
+    "--not-done",
+    "nothing",
+    "--different",
+    "nothing",
+    "--people",
+    "You can download your orders.",
+    me=helper,
+)
