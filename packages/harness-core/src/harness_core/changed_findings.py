@@ -27,6 +27,7 @@ from harness_core import (
     radar,
     receipts,
     sensors,
+    shared_prose,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
@@ -641,8 +642,9 @@ def compare(
     local_rules: Callable[[Path], Ruleset] | None = None,
 ) -> Comparison:
     result = Comparison()
-    cfg = sensors.load_config(ws)
+    defaults = sensors.load_config(ws)
     for repo, files in sorted(grouped.items()):
+        cfg = defaults
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
         scanned = False
         try:
@@ -654,6 +656,8 @@ def compare(
             prior = _prior(repo, base, selected)
             if (repo / ".git").exists():
                 review = review_for(Repository.at(repo))
+                if shared_prose.RULE not in cfg.disabled_rules and review.repo.strict():
+                    cfg = replace(cfg, check_shared_prose=True)
                 own = Comparison()
                 _leaks(own, repo, prefix, files, prior, review)
                 result.new += own.new
@@ -710,6 +714,7 @@ def compare(
                     for name, ref in prior.items()
                     if name in marked
                     or name in found
+                    or cfg.shared_text(name)
                     or name.endswith(
                         (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
                     )

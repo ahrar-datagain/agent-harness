@@ -131,7 +131,7 @@ def _taken(config: paths.HarnessPaths, one: Source) -> None:
     copy = _folder(config) / rules_source.NAME
     if raw := host.read(copy):
         with suppress(Wrong):
-            rules_source.vanished(config, rules_source.read(raw.decode()), one)
+            rules_source.vanished(config, rules_source.parse(raw.decode()), one)
     if raw != one.raw.encode():
         config.ensure_state_dir(copy.parent)
         files.atomic_write(copy, one.raw.encode())

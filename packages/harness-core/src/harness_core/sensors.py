@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import clash_left, loops, workspace_policy
+from harness_core import clash_left, loops, shared_prose, workspace_policy
 from harness_core.loops import last_name
 
 ALL_RULES: Final[tuple[str, ...]] = (
@@ -48,6 +48,7 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.comment",
     "arch.idle_mark",
     "arch.travels_without",
+    shared_prose.RULE,
 )
 
 IDLE: Final = "arch.idle_mark"
@@ -174,6 +175,14 @@ class SensorConfig:
     disabled_rules: frozenset[str] = frozenset()
     ignore_globs: tuple[str, ...] = ()
     check_tests: bool = False
+    check_shared_prose: bool = False
+
+    def shared_text(self, path: str) -> bool:
+        return self.check_shared_prose and (
+            path == "team/rules.md"
+            or path.startswith("skills/")
+            and path.lower().endswith((".md", ".txt"))
+        )
 
     def without(self, rule: str) -> SensorConfig:
         return replace(self, disabled_rules=self.disabled_rules | {rule})
@@ -193,6 +202,12 @@ def clash_finding(path: str, line: int) -> SensorFinding:
         line,
         "The marks of a clash that nobody has solved are still in this file.",
         f"Solve it and take the marks out. If they belong there, name the file in ignore_globs of {CONFIG}.",
+    )
+
+
+def _policy(path: str, line: int) -> SensorFinding:
+    return SensorFinding(
+        shared_prose.RULE, path, line, shared_prose.MESSAGE, shared_prose.FIX
     )
 
 
@@ -331,6 +346,13 @@ def _scan_python(
         return findings
 
     in_test = _is_test_path(rel)
+    check_prose = (
+        cfg.check_shared_prose
+        and not in_test
+        and (
+            rel.startswith("skills/") or rel.startswith("packages/") and "/src/" in rel
+        )
+    )
     check_model = (
         "arch.hardcoded_model_version" not in cfg.disabled_rules
         and not in_test
@@ -365,6 +387,10 @@ def _scan_python(
                 self.generic_visit(node)
 
         def visit_Constant(self, node: ast.Constant) -> None:
+            if check_prose and isinstance(node.value, str):
+                for offset in set(shared_prose.lines(node.value)):
+                    line = min(node.lineno + offset - 1, node.end_lineno or node.lineno)
+                    findings.append(_policy(rel, line))
             if (
                 check_model
                 and isinstance(node.value, str)
@@ -1007,13 +1033,20 @@ def scan_paths(
             with contextlib.suppress(OSError):
                 left = clash_left.clashes(full.read_bytes())
                 findings.extend(clash_finding(rel, line) for line, _ in left)
-        if full.suffix.lower() not in (".py", ".sh", ".bash"):
+        prose = cfg.shared_text(rel)
+        if not prose and full.suffix.lower() not in (".py", ".sh", ".bash"):
             continue
         try:
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        findings.extend(_scan(rel, text, cfg))
+        if prose:
+            from harness_core import markdown
+
+            plain = markdown.mask_code(text)
+            findings.extend(_policy(rel, i) for i in set(shared_prose.lines(plain)))
+        else:
+            findings.extend(_scan(rel, text, cfg))
 
     if alembic_dirs:
         findings.extend(
