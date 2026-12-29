@@ -58,6 +58,10 @@ def exports(places: Mapping[str, str]) -> str:
     )
 
 
+def _describable(subjects: Names) -> Names:
+    return {subject: source for subject, source in subjects.items() if source != "{}"}
+
+
 def _known(db: sqlite3.Connection, keys: Iterable[str]) -> dict[str, str]:
     return dict(db.execute("SELECT key,line FROM sentence WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(keys)),)))  # fmt: skip
 
@@ -82,6 +86,7 @@ def _note(at: Path, reader: sqlite3.Connection | None, subjects: Names) -> None:
 
 
 def lookup(at: Path, subjects: Names, *, note: bool = False) -> Names:
+    subjects = _describable(subjects)
     if not subjects:
         return {}
     result: Names = {}
@@ -216,7 +221,7 @@ def _wanted(
     with files.connection(one.sentences, 1) as db:
         for k in _known(db, order):
             del order[k]
-    return order, files_, pending
+    return order, _describable(files_), pending
 
 
 def _bodies(one: where.Map, missing: dict[str, int]) -> dict[str, str]:

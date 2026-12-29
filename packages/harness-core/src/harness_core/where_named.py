@@ -67,7 +67,7 @@ def _changed(one: where.Map, names: Sequence[str], ends: set[str]) -> Iterator[t
             return False
         if not of or _is(f"{of}.{last}", "", path):
             return True
-        return of in text and (f"{of}.{last}" in text or bool(re.search(rf"\bclass +{re.escape(of)}\b", text)))  # fmt: skip
+        return of in text and bool(re.search(rf"\bclass +{re.escape(of)}\b", text))
 
     for path, text in one.changed.items():
         file = path.rpartition("/")[2] in ends

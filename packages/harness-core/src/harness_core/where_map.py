@@ -9,13 +9,13 @@ import re
 import sqlite3
 import sys
 import threading
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
-from harness_core import calm_git, reach, where_facts, where_says
+from harness_core import calm_git, reach, screen, where_facts, where_says
 
-FORM: Final = 7
+FORM: Final = 8
 """Which form a map has. Raise it with every change of the tables or of what goes into them, so that no old map is read as a new one."""
 SAID: Final = 4000
 """So many commits of the past say in their own words what they have changed."""
@@ -94,9 +94,29 @@ def _body(lines: list[str], ranges: list[reach.Lines]) -> str:
     return "\n".join(line for n, m in ranges for line in lines[n - 1 : m] if line)
 
 
+def _bodies(
+    path: str, lines: list[str], whole: reach.File
+) -> Iterator[tuple[reach.Place, list[reach.Lines], str, str]]:
+    methods: dict[str, list[reach.Lines]] = {}
+    python = path.lower().endswith((".py", ".pyi"))
+    if python:
+        for place, ranges in whole.places:
+            if owner := place.name.rpartition(".")[0]:
+                methods.setdefault(owner, []).extend(ranges)
+    for place, ranges in whole.places:
+        body = source = _body(lines, ranges)
+        if python and (
+            body.startswith("class ") or body.startswith("@") and "\nclass " in body
+        ):
+            if members := methods.get(place.name):
+                source = _body(lines, sorted([*ranges, *members]))
+            source = f"{screen.name(path)}\n{source}"
+        yield place, ranges, body, where_says.redacted(source)
+
+
 def sources(path: str, text: str) -> dict[str, tuple[int, str]]:
     lines, whole = _read(path, text)
-    return {place.name: (ranges[0][0], where_says.redacted(_body(lines, ranges))) for place, ranges in whole.places}  # fmt: skip
+    return {place.name: (ranges[0][0], source) for place, ranges, _, source in _bodies(path, lines, whole)}  # fmt: skip
 
 
 def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
@@ -184,11 +204,10 @@ def _parse(path: str, text: str) -> _File:
     own = {one.name for one, _ in whole.places}
     mine = stands.keys() | {name.rpartition(".")[2] for name in own}
     short = {name for name in (*own, *stands) if len(name) < 4}
-    for one, at in whole.places:
+    for one, at, body, code in _bodies(path, lines, whole):
         a, b = at[0]
         left.difference_update(*(range(n, m + 1) for n, m in at))
-        body = _body(lines, at)
-        source = where_says.key(where_says.redacted(body))
+        source = where_says.key(code)
         goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
         if "getattr(" in body:
             goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip

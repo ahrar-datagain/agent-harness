@@ -379,7 +379,7 @@ def _answer(
         found = read(key)
         claim = folder / "making.json"
         draft = found if unfinished(found) else {}
-        if draft and not asked.get("waiting"):
+        if draft and (not asked.get("waiting") or asked.get("draft") == digest(draft)):
             found = {}
         if (
             not found
@@ -409,7 +409,7 @@ def _answer(
                     "row": _content(incoming),
                 }
                 files.atomic_write(at, _pack(data))
-            if draft and found:
+            if draft:
                 claims = cast(Row, files.read_state(claim))
                 if claims.get(key, {}).get("by") == who:
                     del claims[key]
