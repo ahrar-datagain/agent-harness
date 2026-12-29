@@ -313,12 +313,15 @@ class Look:
         state, last = self.how(address), max(world.last.get(address, 0.0), seen)  # fmt: skip
         since = world.asked.get(address) or world.began.get(address) or last
         requested = since if state in threads.REQUESTED else 0
+        shift, rest = self.rests.get(address, (0.0, None))
+        interrupted = state in threads.BY_HAND or bool(
+            state in desk.ENDED and rest and rest["at"]
+        )
         stopped = 0.0
-        if state in threads.BY_HAND and address in self.rests:
-            shift, rest = self.rests[address]
+        if interrupted and rest and rest["at"]:
             if rest["by"] == threads.PERSON or neighbours.address(rest["by"])[1]:
                 stopped = rest["at"] + shift
-        hangs = state == "failed" or state in threads.BY_HAND and not stopped
+        hangs = state == "failed" or interrupted and not stopped
         how = HANGS if hangs else ALIVE if state == threads.RUNNING else QUIET
         if not last:
             last = max((line.when for (one, _), line in self.lines.items() if one == address), default=0.0)  # fmt: skip
@@ -1179,7 +1182,7 @@ def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mappin
     graph = Graph(project or next((name for name, _ in named.most_common(1)), ""), world.at)  # fmt: skip
     units = its.units()
     if page:
-        units = [unit for unit in units if not unit.who.stopped or world.at - unit.who.stopped <= 86_400]  # fmt: skip
+        units = [unit for unit in units if not (unit.now and unit.who.stopped and world.at - unit.who.stopped > 86_400)]  # fmt: skip
     quiet = [unit for unit in units if unit.now and unit.rests and world.at - unit.who.last > OLD_S]  # fmt: skip
     graph.silent = [unit.who for unit in quiet]
     graph.units = [unit for unit in units if unit not in quiet]

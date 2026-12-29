@@ -104,7 +104,9 @@ for it says nowhere whose it is.
 | stuck | Its last turn ended with an error, its account is empty, or it has said so itself |
 
 - **alive, quiet, stuck** describes the conversation. A running turn is alive. A requested turn stays quiet until it starts, with the request time in `who.now`. A failed turn or an interruption with no known stopper is stuck. A question on one piece leaves the writer's other pieces alone.
-- **When a person or an identified agent stops a thread**, it is quiet. After a day its piece leaves the project page. It stays on the graph for agents so its lead can write to it or settle its thread.
+- **When a person or an identified agent stops a thread**, it is quiet even if its last turn had already finished successfully.
+  After a day its current piece leaves the project page. Open hand-ins stay visible. The graph for agents keeps the stopped piece
+  so its lead can write to the thread or settle it.
 - **When a piece leaves the graph:** a lead has taken it or [dropped it](desk.md#as-a-lead), or its commit is on the live line, also if a lead
   has put it together anew. Then at least half of the lines that
   its own commits added stand there. Of 40 hand-ins of one day those that had landed had 63 % and more, all others 9 % and less.

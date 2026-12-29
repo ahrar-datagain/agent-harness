@@ -652,7 +652,7 @@ def _lacks(state: Path, now: float, before: Row) -> Row:
             map_, work = cast(Row, page.get("map") or {}), cast(Row, page.get("work") or {})  # fmt: skip
             commits: list[str] = [*map_.get("commits", {}).values()]
             has = {homes[repo]: known for repo in repos if (known := own_changes.here(homes[repo], commits))}  # fmt: skip
-            units = work_graph.look(state, one.name if one else "", repos, None, world).units  # fmt: skip
+            units = work_graph.look(state, one.name if one else "", repos, None, world, page=True).units  # fmt: skip
             draws = bool(one) or any(not unit.closed for unit in units) and (where_start.said(folder) or "").startswith(where_start.BEGINS)  # fmt: skip
             old = {"map": _map_is_old(has) if map_ else draws, "work": _work_is_old(work, units) if work else draws}  # fmt: skip
         except (*_BROKEN, AttributeError, sqlite3.Error):
