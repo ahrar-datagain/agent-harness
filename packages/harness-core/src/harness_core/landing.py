@@ -56,7 +56,7 @@ class Said(NamedTuple):
         world, reads = self.world, self.reads
         return (
             {x.id for x in world.asks if x.kind == desk.DONT and world.open(x)},
-            {(x.key, x.sender, x.tip, world.mark(x.key).over < x.at) for x in world.latest() if x.ready},
+            {(x.key, x.sender, x.tip, bool(world.dealt(x))) for x in world.latest() if x.ready},
             {(x.id, x.state) for x in reads.readings},
             {(x.who, x.unit, x.stops) for x in reads.stops},
             {(x.lead, x.unit, bool(x.target), x.joined) for x in reads.plans},
@@ -116,7 +116,7 @@ class Lands:
         """What is handed in, not dealt with, and not on the line yet, the oldest first. What lay there before this program began stays
         with its lead, until somebody hands it in once more."""
         world, since = its.world, self.kept.get("since", time.time())
-        lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and world.mark(x.key).over < x.at]  # fmt: skip
+        lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and not world.dealt(x)]  # fmt: skip
         lines.sort(key=lambda x: x.when)
         found = dict[str, list[desk.Line]]()
         for tip, one in zip(who_has.commits_of(self.root, [x.tip for x in lines]), lines, strict=True):  # fmt: skip
@@ -161,7 +161,7 @@ class Lands:
                 unread = [x[:9] for x, its_ in answers.items() if its_.state == who_read.NOBODY and not nobody and not live.needs_nobody(self.how, new[x])]  # fmt: skip
                 why = f"a reader has said no to {_some(no)} in it" if no else f"no reader has said yes to {_some(unread)}, which it brings along" if unread else ""  # fmt: skip
                 kind = _ALONG if why else ""
-            found.append(one._replace(title=new[one.tip].title, why=why, kind=kind))
+            found.append(one._replace(title=live.titled(new), why=why, kind=kind))
         return found
 
     def all(self) -> None:

@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -396,6 +397,12 @@ def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
     return found
 
 
+def titled(its: Mapping[str, _Commit]) -> str:
+    """What the newest of these says it does. A merge only says what was joined, so it counts only if there is nothing else."""
+    titles = [x.title for x in its.values() if len(x.parents) < 2] or [x.title for x in its.values()]  # fmt: skip
+    return titles[-1] if titles else ""
+
+
 def _aside(how: Plan, file: str) -> bool:
     return any(fnmatchcase(file, f"{one}*" if one.endswith("/") else one) for one in how.aside)  # fmt: skip
 
@@ -499,8 +506,8 @@ def coming(config: paths.HarnessPaths, root: Path, how: Plan, now: float) -> Run
 
 
 def _run(root: Path, old: str, new: str, now: float) -> Run:
-    title = calm_git.look(root, "log", "-1", "--format=%s", new).decode(errors="replace").strip()  # fmt: skip
-    return Run(token_hex(3), old, new, now, title=threads.one_line(title, 100), commits=len(between(root, old, new)))  # fmt: skip
+    its = between(root, old, new)
+    return Run(token_hex(3), old, new, now, title=threads.one_line(titled(its), 100), commits=len(its))  # fmt: skip
 
 
 def _tried(all_: Sequence[Run], commit: str) -> Run | None:
@@ -1290,6 +1297,29 @@ def look(state: Path, world: desk.World, now: float) -> None:
                     landing.due(config, root, now)
 
 
+_heard: Final = set[str]()
+
+
+def hears(state: Path, now: float) -> None:
+    """Another machine has just brought something. A yes among it puts its piece on the main line right away, because a look takes a minute and
+    more, and begins only every other one. Each process asks once for each yes. What goes wrong here the next look does."""
+    from harness_core import landing, neighbours_list, older, readings
+
+    with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
+        with neighbours.opened(state) as db:
+            said = neighbours_list.parts(db, neighbours_list.THREADS) if db else []
+        rows = (x for one in said for x in one.said.get("readings", {}).get("readings", ()))  # fmt: skip
+        yes = {x["id"] for x in rows if x["state"] == readings.GO}
+        if yes <= _heard:
+            return
+        _heard.update(yes)
+        config = paths.resolve()
+        for root in {*older.repositories(state).values()}:
+            if (how := _goes_live(root)) and mine(config, how):
+                # harness: allow-loop-io the few projects that go live by themselves, once for each yes
+                landing.due(config, root, now)
+
+
 def _goes_live(root: Path) -> Plan | None:
     """How this project goes live by itself, if it says that."""
     file = root / ".harness.toml"
@@ -1443,7 +1473,9 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         log.unlink(missing_ok=True)
     old = its.commit
     since = next((one for one in reversed(all_) if one.new == old and one.seen_at), None)  # fmt: skip
-    title = calm_git.look(root, "log", "-1", "--format=%s", old, missing=True).decode(errors="replace").strip() if _commit(root, old) else ""  # fmt: skip
+    title = since.title if since else ""
+    if not title and _commit(root, old):
+        title = calm_git.look(root, "log", "-1", "--format=%s", old).decode(errors="replace").strip()  # fmt: skip
     found = ready(config, root, how, old, now)
     found = found._replace(waits=(*landing.Lands(config, root).kept.get("waits", ()), *found.waits))  # fmt: skip
     going = next((one for one in reversed(all_) if one.state in OPEN), None)
