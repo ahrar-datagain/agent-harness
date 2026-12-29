@@ -1253,6 +1253,70 @@ def glimpse(state: Path, here: str) -> World:
     )
 
 
+def for_prompt(state: Path, mine: Address) -> World | None:
+    """Read the small part of each current list that identifies subject desks. Check declarations made here even before the next list."""
+    me = "\t".join(mine)
+    with migration_view.opened(store(state), 0) as local:
+        heirs = (
+            local.execute("SELECT old, new, at FROM desk_heirs").fetchall()
+            if local
+            and local.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='desk_heirs'"
+            ).fetchone()
+            else []
+        )
+    found = World(mine[0], time.time())
+    versions: dict[str, int] = {}
+    with neighbours.opened(state, 0) as db:
+        if db is None:
+            return None
+        heads = db.execute("""SELECT p.machine, p.number, p.at, h.said, m.heard
+            FROM parts p LEFT JOIN kept h ON h.name = 'leaders:' || p.machine
+            LEFT JOIN machines m ON m.id = p.machine WHERE p.name = 'threads'""").fetchall()
+        possible = any(new == me for _, new, _ in heirs)
+        for machine, number, at, raw, heard in heads:
+            header: Row = json.loads(raw) if raw else {}
+            if header.get("number") != number or header.get("at") != at:
+                return None
+            possible |= me in header["to"]
+            versions[machine] = number
+            found.told[machine] = "", at
+            found.listed[machine] = heard or at
+        if not possible:
+            return None
+        names = ["roles:" + machine for machine in found.told]
+        kept = migration_view.kept(db, "refused", *names)
+    for machine, (_, at) in found.told.items():
+        one = kept.get("roles:" + machine)
+        if (
+            not one
+            or one["number"] != versions[machine]
+            or one["at"] != at
+            or "threads" in kept.get("refused", {}).get(machine, {})
+        ):
+            return None
+        heard = found.listed[machine]
+        candidates = set(one["candidates"])
+        if machine == found.here:
+            candidates.add(mine[1])
+        one["threads"] = {
+            name: one["threads"][name] for name in candidates if name in one["threads"]
+        }
+        _part(found, machine, at, one)
+        if machine == found.here:
+            _add(found, machine, {**one["desk"], "heirs": heirs}, at - one["made"])
+        else:
+            found.listed[machine] = heard
+    found.moves = found.moved.copy()
+    for line in found.lines:
+        who = found.now(line.sender)
+        if not line.note and (
+            who not in found.last_line or line.said > found.last_line[who].said
+        ):
+            found.last_line[who] = line
+    return found
+
+
 def _led_by(world: World) -> None:
     """Whoever leads those of whom something was seen. If nobody knows who gave them their work, whoever hears it is told so."""
     from harness_core import who_hears

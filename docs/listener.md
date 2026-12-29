@@ -22,10 +22,20 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
-At a start, or with the next message if there was none yet, everybody gets [what the program consists of](where.md#everybody-begins-with-the-picture). Whoever
-begins before that is made gets it with a later step.
-At a prompt with an order from another agent, whoever is to change something also gets [the places it is about](where.md#beside-an-order-it-stands-by-itself),
-one step later. With any other message, typed or sent, come the files and names from the code that it names itself.
+**When the owner writes to a project lead with captains,** the answer starts with who handles each subject, what they are doing and
+the T3 call that reaches each one. The lead passes the request to the right captain at once. The captain investigates and directs the writers.
+The same list comes at a session start. The subject description stays visible beside an open report. A completed hand-in drops out.
+The hook checks the thread and the repositories of its folder together. It uses the same current assignments as the [desk](desk.md).
+The list replaces the code map, file suggestions, test commands and advice about scaling the requested change. Checks after edits still run.
+
+Each machine keeps a short local copy of the roles when it accepts a thread list, including its own. The listener fills in missing
+copies at startup. A prompt first checks whether the thread could lead a project. Only then does it read the current roles, moves
+and assignments. A version mismatch, a refused list or an expired address cannot send the lead to an old thread.
+The listener discards late addresses and looks again at the next prompt.
+
+If the desk cannot confirm any captain for this lead and project, the usual [program map](where.md#everybody-begins-with-the-picture)
+applies. It comes at a start or, if still being made, with a later step. An order to change something also brings the writer
+[the places it is about](where.md#beside-an-order-it-stands-by-itself). Other messages can bring the code they name.
 
 ## Where a hook has to be a program
 
@@ -83,6 +93,7 @@ times on two machines. Each part had decided by itself whether it speaks, and no
 | How something stands, and [no count of what isn't yours](#what-an-agent-hears) | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else, but none and some are: "0 red", "1 red" and "0 red" again are said each time |
 | What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
 | What everybody is to know once | `picture`, in `said_once.WHOLE` | Once, as one piece, whatever it says by then |
+| Who handles each subject | `captains` | At a start and on each owner prompt. A new turn replaces any remaining addresses from the previous one |
 | The time | `clock` | At the start of a turn, and after five minutes |
 
 It begins anew with a new conversation and after a summary. After a resume it goes on, so the brief says only what has changed.
@@ -209,7 +220,8 @@ Register a function in `listener_work.PARTS` for each relevant provider. Put urg
 Give its text a line in `texts.py`: what it is for, and what would show that it helps.
 Use the requesting agent's environment (`PASSES`) and keep per-session state outside the worker.
 New events need a deadline in `listener.LIMITS` (HTTP) or `ASKS` (Bash). List replaced entries in `harness_cli.listener.GONE`.
-A normal step waits up to 12 ms and a prompt up to 20 ms. Late text follows at the same agent's next step. Whether somebody else has the edited file open is
+A normal step waits up to 12 ms and a prompt up to 20 ms. If the desk is still looking up the captains at that point, the prompt
+allows up to 100 ms in total so the lead can forward the request immediately. Late text follows at the same agent's next step. Whether somebody else has the edited file open is
 asked right after the clock: that takes up to 10 ms, and the messages 30. Stuck workers are replaced after ten seconds.
 Claude's `Stop` waits until a part has said that it needs more time (`Ask.holds`) or that nobody has to wait (`Ask.ready`), mostly a few
 milliseconds and at most 0.25 seconds. Five of them can be held for up to 20 seconds each. Others go on. Their waiting is counted apart,

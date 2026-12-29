@@ -38,7 +38,8 @@ and be noted as passed.
 | --- | --- | --- |
 | The numbers of migrations between two steps, `harness migration` | migrations of Alembic | `alembic/versions/*.py`, `migrations/versions/*.py` or `alembic.ini`. Others (Django, Rails, plain SQL) are recognised, and `harness migration` says that they aren't counted here |
 | The places that an order is about, `harness where`, `harness reach` | Python, TypeScript or JavaScript | the endings of the files |
-| [What the program consists of](where.md#everybody-begins-with-the-picture), at the first step | a program, in any language | the endings of the files. Of one that is in none of these three languages it says in one line that there is no map |
+| [Who handles each subject](listener.md#what-is-asked-when) | a named project lead with captains | the desk and the repositories of the current workspace, in any language |
+| [What the program consists of](where.md#everybody-begins-with-the-picture), for someone who gets no captain list | a program, in any language | the endings of the files. Of one that is in none of these three languages it says in one line that there is no map |
 | The form of Python files (ruff) | the project uses ruff | a file for it, or its name in what the project needs and starts. Without that only what can't run is said: a broken sentence, a name that is nowhere |
 | pyright, eslint, oxlint in `verify-changed` | the project uses it | the same. One that only this machine has says nothing. pyright also needs a `pyproject.toml` at the top, else it would look at everything there is |
 | Checks after each edit | a line for the project | `[listener.checks]` of `host.toml` |
