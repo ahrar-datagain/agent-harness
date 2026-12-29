@@ -170,23 +170,34 @@ def _typed(words: str) -> str | None:
 
 
 def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None) -> int:  # fmt: skip
-    """A rule that is there stays in its part. If the model thinks of another part, that is only said."""
-    with rules_source.turn(config):
+    names, why = cast(list[str], args.replaces or []), ""
+    machine = [one.strip() for one in (args.on or "").split(",") if one.strip()]
+
+    def checked() -> Source:
         source = rules_source.load(config)
-        assert source
-        names, why = cast(list[str], args.replaces or []), ""
+        if source is None:
+            raise Wrong("the source of the rules is no longer here")
         for name in names:
             if not source.get(name):
                 raise Wrong(f"no rule is called {name!r}. harness rules why WORDS names them")  # fmt: skip
         if args.part and args.part not in source.parts:
             raise Wrong(f"no part is called {args.part!r}. There are: {', '.join(source.parts)}")  # fmt: skip
-        machine = [one.strip() for one in (args.on or "").split(",") if one.strip()]
         known = {rules_source.me(config), *machines.load(config)}
         if odd := {*machine} - known if machine != [ALL] else set[str]():
             raise Wrong(f"no machine is called {min(odd)!r}. There are: {', '.join(sorted(known))}. {ALL} stands alone")  # fmt: skip
-        got: dict[str, Any] = {}
-        if not (args.rule and (args.part or names)):
-            got, why = _sorted(source, args.words)
+        return source
+
+    got: dict[str, Any] = {}
+    asked = None
+    if not (args.rule and (args.part or names)):
+        asked = checked()
+        got, why = _sorted(asked, args.words)
+    with rules_source.turn(config):
+        source = checked()
+        if asked and source.raw != asked.raw:
+            raise Wrong(
+                "the rules changed while the model was sorting. Nothing was written. Run the command again"
+            )
         text = args.rule or got.get("rule") or args.words
         names = names or got.get("replaces", [])
         old = [rule for name in names if (rule := source.get(name))]

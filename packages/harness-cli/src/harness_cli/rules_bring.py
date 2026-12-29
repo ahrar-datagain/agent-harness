@@ -96,9 +96,10 @@ def own(config: paths.HarnessPaths) -> bool:
     return bool(rules_source.said(config, "here").get("own"))
 
 
-def targets(config: paths.HarnessPaths, one: Source, name: str) -> dict[Path, str]:
-    """Each file that an agent of this machine reads, and what stands in it. Only for providers that are set up here."""
-    shown, start = leads_shown(config), rules_source.starting(config)
+def targets(
+    config: paths.HarnessPaths, one: Source, name: str, start: str
+) -> dict[Path, str]:
+    shown = leads_shown(config)
     out = {
         rules_source.leads_file(config): rules_source.written(
             one, LEADS, name, shown, start
@@ -163,12 +164,19 @@ def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[So
 
     for file, text in along.items():
         put(file, text)
-    of_rules = targets(config, *found) if found else {}
+    start = rules_source.starting(config) if found else ""
+    of_rules = targets(config, *found, start) if found else {}
     for file, text in of_rules.items():
         put(file, text)
     rules = sorted(map(str, of_rules))
-    if changed or was != of_these or here.get("rules") != rules or seen.differs(here):
-        _note(config, "here", {**rules_source.said(config, "here"), **seen.all(), "rules": rules, "wrong": of_these})  # fmt: skip
+    if (
+        changed
+        or was != of_these
+        or here.get("rules") != rules
+        or seen.differs(here)
+        or here.get("has_start") != bool(start)
+    ):
+        _note(config, "here", {**rules_source.said(config, "here"), **seen.all(), "rules": rules, "wrong": of_these, "has_start": bool(start)})  # fmt: skip
     return changed
 
 
@@ -543,7 +551,8 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     first = [one("first", f"What stood in {_shown(config, at)} until {day(when)} lies in {_shown(config, copy)}{'' if here.get('own') else ', because since then it is written for all machines'}.", "", note=True) for at, copy in here.get("first", {}).items() if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)]  # fmt: skip
     if not found:
         return [Check("rules", "rules.own", "ok", f"The general rules here are this machine's own, so nobody writes them ({machines.OWN_RULES} in host.toml on {here.get('from')})."), *first] if here.get("own") else []  # fmt: skip
-    unread, rules = _unread(targets(config, *found)), here.get("rules", [])
+    unread = _unread(targets(config, *found, rules_source.starting(config)))
+    rules = here.get("rules", [])
     out = [one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items()]  # fmt: skip
     if warning := start_provider.read(config, now).warning:
         out.append(one("starts", warning, f"Correct {config.config / 'starts.toml'}."))
