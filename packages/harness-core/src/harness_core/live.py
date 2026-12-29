@@ -449,8 +449,8 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     commit = _newest(tip, since, good)
     if commit and commit != tip:
         commit = ready(config, root, how, old, now, by_hand, commit).commit
-    if commit and commit != tip and not _GIVEN.search(how.put):
-        waits["`put` doesn't say $COMMIT, so it takes all that is on the main line, and that isn't ready as a whole."] = None  # fmt: skip
+    if commit and commit != tip and (whole := next((x for x in ("put", "check") if getattr(how, x) and not _GIVEN.search(getattr(how, x))), "")):  # fmt: skip
+        waits[f"`{whole}` doesn't say $COMMIT, so it means all that is on the main line, and that isn't ready as a whole."] = None  # fmt: skip
         commit = ""
     if not by_hand and (last := _barred(config, root, old, commit or tip, since)):
         what = "is worse and still live" if last.new == old else "went back, and it is in what comes next"  # fmt: skip
