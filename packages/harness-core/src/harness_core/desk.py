@@ -1152,7 +1152,7 @@ def _led_by(world: World) -> None:
 
     kept: list[Ask] = []
     for ask in world.asks:
-        if ask.kind in (LIMIT, WENT) and ask.lead != NOBODY:
+        if ask.kind in (LIMIT, WENT, STOPPED) and ask.lead != NOBODY:
             if who_hears.also(world, ask.lead, ask.sender):
                 kept.append(ask)
             continue
