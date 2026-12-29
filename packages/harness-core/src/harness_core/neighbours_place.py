@@ -640,7 +640,7 @@ def _way(one: Row) -> str:
 def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     """The thread that asks is no neighbour of what it begins. A repository that can't be read is named in `lacks`. What was
     asked gets one line each, because a terminal shows it as it is."""
-    from harness_core import places, radar, threads
+    from harness_core import places, radar, start_provider, threads
 
     now = time.time()
     ws = radar.canonical_workspace(radar.resolve_workspace(folder))
@@ -689,17 +689,29 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         if any(not machines.permits(shut, store) for store in stores):
             excluded[machine] = "by the settings here it gets nothing of this project"
     model = threads.about(more["by"])[1] if more["by"] else None
-    return place(
+    wish = start_provider.read(config, now)
+    active = wish.covers(ids) and not start_provider.fixed({"title": plain["what"]})
+    answer = place(
         all_,
         here,
         ids,
         plain | more,
         now,
         silent,
-        model=model,
+        model=None if active else model,
         excluded=excluded,
         pending=pending.values(),
     )
+    if active and (start := answer["start"]):
+        offer_ = all_.offers.get(start["environmentId"], {})
+        project = project_of(offer_, ids)
+        if (
+            project
+            and wish.covers(project["repos"])
+            and (target := places.writer(offer_, wish.provider, now))
+        ):
+            start["modelSelection"] = start_provider.model(target)
+    return answer
 
 
 def _plain(text: str) -> str:
@@ -775,7 +787,8 @@ def render(answer: Row, now: float) -> str:
             if held and held[0]["environment"] == at:
                 where += ", where the first one is"
         own = "As a thread of its own" if held else "To begin it"
-        out.append(f"{own}, {where}: `t3_thread_launch` with a model of your choice")
+        model = "" if start.get("modelSelection") else " with a model of your choice"
+        out.append(f"{own}, {where}: `t3_thread_launch`{model}")
         out.append(json.dumps(start, indent=2, ensure_ascii=False))
         if "baseRef" not in start["workspaceStrategy"]:
             out.append(

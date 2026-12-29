@@ -5,8 +5,8 @@ one line. Eight summaries and 960 messages later they had to ask: "did you forge
 from the owner and lost its memory 56 times. A summary mostly keeps the words, never the pictures, and never which of them
 are done.
 
-So a lead writes down what became of them, in one short command. Nothing is copied: a word is known by its thread and its
-time, and its text is read from T3.
+With captains, the project lead forwards the owner's words immediately to the responsible captain, then records the handoff.
+Without captains the lead handles the request directly. The record points to the original words in T3 by thread and time.
 
 ## "What is open?"
 
@@ -71,8 +71,8 @@ harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no ma
 
 ### When you give it to somebody
 
-Writing "Given to X" in `--said` records your words. **Use `--to` to see whether X has begun a turn.** A message can wait
-in the queue indefinitely. The note itself sends nothing.
+**Send the message first.** Then use `--to` to see whether the recipient has begun a turn.
+Writing "Given to X" in `--said` records your words. The note itself sends nothing.
 
 - The list shows "X has it, begun at 12:31" or "Given to X, not begun since 12:28" with the reason. A turn that began up
   to ten minutes before the note counts, since the note can follow the message. A first turn cancelled before it started
@@ -88,7 +88,7 @@ in the queue indefinitely. The note itself sends nothing.
   line and checks again within five minutes, sooner if a deadline comes first. If it can read a start but cannot save
   it, `desk open` still shows the start and says so.
 
-Nobody enrols. A lead is a thread to which both the owner and other agents write. An ordinary conversation hears nothing.
+Reminders go to threads that hear from both the owner and other agents. Receiving one grants no project role.
 
 ## When you give the owner a time
 

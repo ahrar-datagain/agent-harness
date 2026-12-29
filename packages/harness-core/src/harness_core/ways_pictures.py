@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 from harness_core import files, paths, ways_go
 from harness_core.errors import HarnessError
 
-KEPT_S = 14 * 86400
+KEPT_S = 3 * 86400
 type Row = dict[str, Any]
 
 
@@ -42,11 +42,13 @@ def keep(back: Path, store: Path, record: Row) -> None:
             if row in best:
                 for name in ways_go.picture_names(row):
                     (back / name).rename(dest / name)
+                (dest / f"{row['id']}.json").write_text(json.dumps(row.pop("rows")))
         record.update(items=best, left_out=sum(counts.values()) - len(best))
         for row in items:
             if row not in best:
                 for name in ways_go.picture_names(row):
                     (dest / name).unlink(missing_ok=True)
+                (dest / f"{row['id']}.json").unlink(missing_ok=True)
     except (OSError, ValueError, KeyError, TypeError, HarnessError) as exc:
         record["error"] = f"could not keep pictures ({type(exc).__name__})"
 

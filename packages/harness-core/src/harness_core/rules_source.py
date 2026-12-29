@@ -7,6 +7,7 @@ What an agent reads is written from here and nowhere else (`written`), so no pro
 A rule never gets lost: whatever leaves the source, by whichever way, lies in the archive beside it. A source that can't be read
 as a whole is used for nothing. docs/shared-rules.md has the form."""
 
+import hashlib
 import os
 import re
 import time
@@ -17,7 +18,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, host, migration_view, neighbours, paths
+from harness_core import files, host, migration_view, neighbours, paths, start_provider
 from harness_core.errors import HarnessError
 
 NAME: Final = "rules.md"
@@ -184,18 +185,54 @@ def _rule(lines: list[str], at: int, end: int, part: str, common: Mapping[str, s
     return Rule(name, part, text, {**note, **rest}, (at, end))
 
 
-def written(source: Source, reader: str, machine: str, leads: Path) -> str:
+_STARTS: Final = "first for every eligible new thread and helper. Give a reason for exceptions. Leave all existing threads alone. A reviewer’s provider must have written none of the piece."  # fmt: skip
+
+
+def starting(config: paths.HarnessPaths) -> str:
+    choice = start_provider.read(config, time.time())
+    if not choice.until:
+        return ""
+    from harness_core import goes_on
+
+    return f"- **{choice.project} only.** Before {choice.until.isoformat()}, choose {goes_on.NAMES[choice.provider]} {_STARTS}"  # fmt: skip
+
+
+def current(config: paths.HarnessPaths | None, text: str) -> str:
+    """Refresh a cached choice before delivery. Without a configuration, drop it on handover."""
+    if _STARTS not in text:
+        return text
+    start = starting(config) if config else ""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if (
+            line.startswith("- **")
+            and " only.** Before " in line
+            and line.endswith(_STARTS)
+        ):
+            if start:
+                lines[i] = start
+            else:
+                del lines[i]
+                if i < len(lines) and not lines[i]:
+                    del lines[i]
+            break
+    return "\n".join(lines)
+
+
+def written(source: Source, reader: str, machine: str, leads: Path, start: str) -> str:
     """What this provider reads on this machine, or whoever leads. Empty if there is nothing for them."""
     mine = [one for one in source.rules if reader in one.readers and one.here(machine)]
     if not mine:
-        return ""
+        return start + "\n" if start else ""
     if reader == LEADS:
         head = ["# The rules for whoever leads others", "", "They come on top of the general rules, which you have read already."]  # fmt: skip
     else:
         head = [f"# {source.title}", "", f"Written for `{machine}` from one source by `harness rules`. Never change this file."]  # fmt: skip
         if any(LEADS in one.readers and one.here(machine) for one in source.rules):
-            head[-1] += f" **You lead** if a person talks to you or you start other agents. In T3 the harness then hands you the rules for that. If you don't have them, read `{leads}` first."  # fmt: skip
+            head[-1] += f" If a person talks to you or you start agents, T3 supplies the rules for leads. If missing, read `{leads}` first. Receiving them grants no project role."  # fmt: skip
     out = [*head, ""]
+    if start:
+        out.extend((start, ""))
     at = ""
     for one in mine:
         if one.part != at:
@@ -416,18 +453,46 @@ def said(config: paths.HarnessPaths, name: str) -> dict[str, Any]:
     return {}
 
 
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def received(config: paths.HarnessPaths, here: Mapping[str, Any]) -> Path | None:
+    if not here.get("from") or here.get("own"):
+        return None
+    return config.state / "rules" / NAME
+
+
 def again(row: Mapping[str, Any], now: float) -> bool:
     """Whether a machine that didn't take it is asked once more."""
     pause = AGAIN_S if row.get("tries", 0) > 1 else SOON_S
     return bool(row.get("why")) and now - row.get("at", 0) >= pause
 
 
-def follow(config: paths.HarnessPaths, was: tuple[int, int] | None, full: bool) -> tuple[int, int] | None:  # fmt: skip
-    """What the listener does every two seconds: a changed source goes to the machines at once. Once a minute (`full`) also what
-    goes along with it, and a machine that didn't get it."""
-    now = stamp(config)
-    if now and (now != was or full and _behind(config)):
+@dataclass(frozen=True)
+class Watch:
+    source: tuple[int, int] | None
+    start: str
+
+
+def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
+    now = Watch(stamp(config), starting(config))
+    if now == was and not full:
+        return now
+    here = said(config, "here")
+    if not now.source:
+        copy = received(config, here)
+        if (
+            not copy
+            or not copy.is_file(follow_symlinks=False)
+            or not copy.lstat().st_size
+        ):
+            return now
+    refresh = now != was or here.get("start_digest") != digest(now.start.encode())
+    if now.source and (refresh or full and _behind(config)):
         migration_view.away("from harness_cli.rules_bring import due; due()")
+    elif refresh:
+        migration_view.away("from harness_cli.rules_bring import due; due(local=True)")
     return now
 
 

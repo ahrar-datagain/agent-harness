@@ -888,7 +888,7 @@ def _until(seconds: float) -> str:
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
     """The threads of this machine that stand still. A reader of ours is left out, because another one takes its place by itself. One that
-    may go on by itself is told only after that. Whoever gave a thread its last work hears of it too."""
+    may go on by itself is told only after that. `who_hears.also` decides whether the last sender needs a copy."""
     from harness_core import readings
 
     for row in said.get("stops", ()):
@@ -955,12 +955,20 @@ def _rests(world: World) -> None:
     for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):  # fmt: skip
         both = now_(sender), now_(to)
         said[both] = max(said[both], when)
+
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
         if not lead or not world.rests(who):
             continue
         wrote, at = orders[lead, who]
+        if who_hears.subject_captain(world, who) and (
+            starter := who_hears.started_by(world, who)
+        ):
+            starter = now_(starter)
+            request = orders[starter, who]
+            if request[0] > said[who, starter]:
+                wrote, at = max((wrote, at), request)
         if wrote > said[who, lead]:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
@@ -1787,12 +1795,14 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
     say whether it runs. `repos` says what each is called and where its lines stand. A hand-in is asked about again only when they have
     moved or another version runs, and `seen` is what this returned the last time. What was said here of a version goes with the next one.
 
-    A commit of the line itself, of which nobody has noted that it was new, says something else than that it is ready to go there."""
-    from harness_core import older_git, parity, running, who_has
+    A commit of the line itself, of which nobody has noted that it was new, says something else than that it is ready to go there. Where the
+    landing brings what is handed in onto the line, it knows as which commit, and nobody guesses."""
+    from harness_core import landing, older_git, parity, running, who_has
 
     found = world(state, threads.machine())
     waits: defaultdict[str, dict[str, Line]] = defaultdict(dict)
     all_ = [about["id"] for about in repos.values()]
+    lands = landing.by_itself(state, all_)
     for x in found.lines:
         its, mark = found.mark(_itself(x)), found.mark(x.key)
         sure = its.said and its.seen > its.over
@@ -1808,7 +1818,9 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None  # fmt: skip
         gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]  # fmt: skip
-        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
+        came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
+        begins = lands.get(about["id"], {}).get("since", math.inf)
+        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]], sorted(mine)]  # fmt: skip
         at, known = seen.get(git, ([], []))
         new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip
@@ -1816,11 +1828,14 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             continue
         itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}  # fmt: skip
         said_new = {x for x in full if found.mark(_itself(x)).said}
-        full = {x: oid for x, oid in full.items() if x in said_new or oid not in itself}
+        squashed = [oid for oid in full.values() if came.get(oid)]
+        here = dict(zip(squashed, who_has.commits_of(repo, [came[oid] for oid in squashed]), strict=True)) if squashed else {}  # fmt: skip
+        full = {x: here.get(oid) or oid for x, oid in full.items() if x in said_new or oid not in itself}  # fmt: skip
         tips = {*full.values()} - {""}
+        known_ = {oid for x, oid in full.items() if x.said >= begins}
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
-        on = _on(repo, tips, live, now)
-        there = on if version == live else _on(repo, on, version, now)
+        on = _on(repo, tips, live, now, known_)
+        there = on if version == live else _on(repo, on, version, now, known_)
         there = {oid for oid in there if not running.taken_back(repo, oid, version)}
         back = {oid for oid in on - there if running.taken_back(repo, oid, live)}
         rows, when = list[_Row](), running.looked(runs, live)
@@ -1837,10 +1852,11 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
     return now_
 
 
-def _on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
-    """Which of these pieces are on this line, as they are or put together anew. Then of each commit at least half the lines that it has
-    added stand there, or stood there when it came in under its old name. In doubt a piece isn't: if one commit adds nothing that can be
-    looked for, if anything of a small one is missing, or if all of it is only a few lines and no patch there is the same."""
+def _on(repo: Path, tips: Collection[str], line: str, now: float, known: Collection[str] = ()) -> set[str]:  # fmt: skip
+    """Which of these pieces are on this line, as they are, as the same change or put together anew. Then of each commit at least half the
+    lines that were new with it stand there, or stood there when it came in under its old name. In doubt a piece isn't: if one commit adds
+    nothing that can be looked for, if anything of a small one is missing, or if all of it is only a few lines. Whatever is `known`, because
+    somebody notes what goes onto the line, is never compared like that."""
     from harness_core import older_git, own_changes, parity
 
     above = parity.outside(repo, tips, [line])
@@ -1854,13 +1870,13 @@ def _on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
         own[tip] = {one for one in under if len(above[one]) < 2}
     if not own:
         return {*tips}
-    mine = {one for its in own.values() if len(its) <= _LONG for one in its}
+    mine = {one for tip, its in own.items() if tip not in known and len(its) <= _LONG for one in its}  # fmt: skip
     came = own_changes.copies(repo, [line], now)
     names = {one: came[x.key] for one, x in own_changes.left(repo, mine).items() if x.key in came}  # fmt: skip
     pairs = {(one, line) for one in mine} | {*names.items()}
     has = older_git.stands_there(repo, pairs, without=older_git.deleted(repo, line, _DAYS))  # fmt: skip
     there = {one for (one, _), (n, many) in has.items() if (2 * n >= many if many >= _FEW else n == many)}  # fmt: skip
-    anew = {tip for tip, its in own.items() if its and its <= there and sum(has[one, line][1] for one in its) >= 2 * _FEW}  # fmt: skip
+    anew = {tip for tip, its in own.items() if tip not in known and its and its <= there and sum(has[one, line][1] for one in its) >= 2 * _FEW}  # fmt: skip
     return {*tips} - own.keys() | anew | parity.patch_matches(repo, line, own.keys() - anew)  # fmt: skip
 
 
@@ -2022,10 +2038,20 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             "A recorded assignment is as new as this one or newer. Check the clock and look again.",
         )
     related = above_ | selected.keys()
+    confirmed = False
     for old_, new_, at in db.execute("SELECT old, new, at FROM desk_heirs"):
         if old_.startswith(LED):
             current = _assignment(old_, new_, at)
             writer = threads.follow(world_.moves, current.writer)
+            if (
+                len(selected) == 1
+                and current.writer in selected
+                and current.lead == lead
+                and who_hears.new_subject(world_, writer)
+                and who_hears.leads(world_, writer) == lead
+            ):
+                confirmed = True
+                continue
             changed = current not in seen and (
                 writer in related
                 or writer not in world_.states
@@ -2042,6 +2068,8 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
                 "desk_changed",
                 "A desk has changed since this look. Look at the list again.",
             )
+    if confirmed:
+        return {}
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []

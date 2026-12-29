@@ -21,7 +21,9 @@ from harness_core import (
     fresh_readers,
     handed,
     kept_messages,
+    live,
     neighbours,
+    older,
     own_changes,
     parity,
     paths,
@@ -267,29 +269,42 @@ _UNSIGNED: Final = frozenset(("codex", "antigravity"))
 """Codex mostly signs nothing, and Gemini never does."""
 
 
-def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> tuple[set[str], set[str]]:  # fmt: skip
-    """The providers that have surely written this piece, and those that perhaps have. Both are empty if nobody can say it: all that have
-    ever worked in this thread count, all its helpers, and each name under a commit. Of what this thread did on another machine
-    nobody can read anything here. A commit from its time on Codex is of Codex. One that was first made in its own folder is of
-    this thread or of a helper, and those are known. Of any other nobody can say which it is."""
-    own, names = readings.hands(t3_runs.models_since(mine[1], 0)), readings.helped(mine)
-    if not own or names is None or mine in {world.now(old) for old in world.moved}:
-        return set(), set()
-    names = own | {*names}
+def _wrote(state: Path, piece: Piece, mine: Address, world: desk.World, first: int, now: float) -> readings.Writers:  # fmt: skip
+    repo = piece.folder
+    joined = {oid for oid, commit in live.between(repo, piece.base, piece.tip).items() if len(commit.parents) > 1 and not commit.files}  # fmt: skip
     said = parity.read(repo, "log", "--format=%x00%H %at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
-    unsigned: dict[str, float] = {}
+    names, unsigned = set[str](), dict[str, float]()
+    since = first or now
     for one in said.decode(errors="replace").split("\0")[1:]:
         oid, at, under = one.split(" ", 2)
+        if oid in joined:
+            continue
+        since = min(since, float(at))
         signed = {_SIGNED[x] for x in re.findall(r"@(?:[\w-]+\.)*([\w-]+\.com)>", under) if x in _SIGNED}  # fmt: skip
         names |= signed
         if not signed:
             unsigned[oid] = float(at)
-    at_ = {when for (_, when), made in t3_runs.models_at([(mine[1], at) for at in unsigned.values()]).items() if made and made.instance == "codex"}  # fmt: skip
-    if at_:
+    moved = any(world.now(old) == mine for old in world.moved)
+    writers = readings.Writers(names, set(), {}, False)
+    try:
+        previous = fresh_readers.previous_hand(state, mine[1], since)
+        start = t3_runs.first_start(mine[1]) if moved or not previous else None
+        readings.helped(mine, piece, previous or start or 0.0, now, writers)
+        if moved and (not start or since < start):
+            writers.unknown = True
+    except readings.broken():
+        writers.unknown = True
+    made = t3_runs.models_at([(mine[1], at) for at in unsigned.values()])
+    left = [oid for oid, at in unsigned.items() if not (model := made.get((mine[1], at))) or model.instance != "codex"]  # fmt: skip
+    if len(left) < len(unsigned):
         names.add("codex")
-    left = [oid for oid, at in unsigned.items() if at not in at_]
-    perhaps = _UNSIGNED if left and not _made_here(repo, mine[1], left) else frozenset[str]()  # fmt: skip
-    return names, {*perhaps} - names
+    if left:
+        if _made_here(repo, mine[1], left):
+            for oid in left:
+                writers.add(made.get((mine[1], unsigned[oid])))
+        else:
+            writers.perhaps.update(_UNSIGNED - names)
+    return writers
 
 
 _FIRST: Final = re.compile(r"(commit( \([\w-]+\))?|revert): |(merge|pull)\b.*: (Merge made by|In-index merge)")  # fmt: skip
@@ -339,7 +354,7 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
     The brief of `harness consult` shows the change, because its reader may not have it. This one has the commit and asks Git
     for it. So only what lies around the files goes along. That goes by the rules of this repository, as the command in the
     answer says: fonts and pictures are no secret in a product."""
-    new = last and last.tip in piece.older and not readings.anew(last)
+    new = last and last.base == piece.base and last.tip in piece.older and not readings.anew(last)  # fmt: skip
     start = last.tip if new and last else piece.base
     names = _changed(repo, start, piece.tip)
     whole = _changed(repo, piece.base, piece.tip) if new else names
@@ -435,7 +450,7 @@ def ready(
         raise
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])  # fmt: skip
     piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})  # fmt: skip
-    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(repo, piece, mine, its.world), may, now, mine_[-1].ticket)  # fmt: skip
+    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(state, piece, mine, its.world, first, now), may, now, mine_[-1].ticket)  # fmt: skip
     if theirs and step.reading:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
     if barred:
@@ -454,7 +469,7 @@ def ready(
     why, _ = readings.still_at(its, mine, lead, unit, piece, now)
     when = f"{why[0].upper()}{why[1:]}" if why else "Its reader begins by itself within a minute, or once one has room"  # fmt: skip
     out = [f"{when}. Its verdict comes to you, and there is nothing to send. Go on with what is next, or end your turn."]  # fmt: skip
-    if plan and plan.target != readings.ANY and (own := readings.another(*by, plan.target)):  # fmt: skip
+    if plan and plan.target != readings.ANY and fresh_readers.author(hand) and (own := readings.another(*by, plan.target)):  # fmt: skip
         out.insert(0, f"{own}. So somebody else reads it, whose provider has written none of it.")  # fmt: skip
     if edits := sum(state_ != "??" for _, state_ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
@@ -489,11 +504,18 @@ def run(argv: Sequence[str]) -> int:
     out = [_counts(f"The last {args.days} days", this), _counts("As many days before", before)]  # fmt: skip
     if this["causes"]:
         out.append("What they waited for: " + ", ".join(f"{fresh_readers.CAUSES.get(code, code)} ({n})" for code, n in this["causes"].items()) + ".")  # fmt: skip
+    try:
+        past = [one.how for one in older.past(config.state, desk.world(config.state, threads.machine()))]  # fmt: skip
+    except readings.broken() as exc:
+        past, missing = [], [*missing, f"the findings that are over, unread here: {threads.one_line(str(exc), 120)}"]  # fmt: skip
+    none = past.count(older.NONE)
+    ended = none + past.count(older.LIVE)
+    out += [f"Of the last {ended} findings that are over, {none} were no fault."] if ended else []  # fmt: skip
     out += ["No reader is known of:"] if open_ else []
     out += [f"  {one.unit}, {one.tip[:12]}, for {neighbours.since(now - one.at)}{f': {one.why}' if one.why else ''}" for one in open_]  # fmt: skip
     out += ["Not in it:", *(f"  {one}" for one in missing)] if missing else []
     if args.json:
-        out = [json.dumps({"ok": True, "days": args.days, "now": this, "before": before, "open": [one._asdict() for one in open_], "missing": missing})]  # fmt: skip
+        out = [json.dumps({"ok": True, "days": args.days, "now": this, "before": before, "open": [one._asdict() for one in open_], "missing": missing, "findings": {"over": ended, "no_fault": none}})]  # fmt: skip
     print("\n".join(out))
     return 0
 

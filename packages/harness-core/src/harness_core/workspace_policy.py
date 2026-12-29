@@ -48,6 +48,7 @@ TABLES = frozenset(
         "copies",
         "pull_requests",
         "walks",
+        "people",
         "live",
         "ways",
         "travels",

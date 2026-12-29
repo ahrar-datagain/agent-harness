@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 7396,
+        "bytes": 8011,
         "path": "SKILL.md",
-        "sha256": "0ee4cdf216f5e6fa92ea015c2b53820844dd947532b969a5870bb3c06eb68f0f"
+        "sha256": "78351e18bfbb90ca9f0afbb9af32df5f29750f36c670dcb2d4a4bf6c50b5f314"
       },
       {
         "bytes": 6212,
@@ -19,14 +19,14 @@
         "sha256": "7e7890e50a644c71257064394ac6edcbebd7b87f151302a39eeca173bcaef9be"
       },
       {
-        "bytes": 9795,
+        "bytes": 10007,
         "path": "references/hands-free.md",
-        "sha256": "2c938409d8310a415fbf8297b918035c708d0610270ee040a3725e66469184db"
+        "sha256": "f36bf90f633b3a44483b9268475f5b206d481c62f375072388448badc608c717"
       },
       {
-        "bytes": 9750,
+        "bytes": 8284,
         "path": "references/lead-playbook.md",
-        "sha256": "fa1e1e71e84e06af5cd7a26c28f4b85f2b8632144b5da42ef6b1c9fcf92f1600"
+        "sha256": "b4cb7515e93a39b797bf09b3585f8777ba650f09c404e54d94a3bbc426a6635f"
       },
       {
         "bytes": 4537,
@@ -63,9 +63,9 @@
         "sha256": "07b28303526f709f08b8bedfd9bb3c0f26c0b3f08496cf1992946dd298f9192b"
       },
       {
-        "bytes": 867,
+        "bytes": 889,
         "path": "references/hosts/t3-code.md",
-        "sha256": "0f2216dd1a26b2a2be866125765ca523ba4e639520803b85d8058f1a2ee581cc"
+        "sha256": "50f9fb40cd9128ec47778a992b063dc726a7c27874cedad371731aaa486df17d"
       },
       {
         "bytes": 1805,
@@ -97,24 +97,24 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 6481,
+        "bytes": 5971,
         "path": "SKILL.md",
-        "sha256": "aba08ddf65576f5f2969fc48d3ef2856f537c76c1e3e5a0256044878db027a84"
+        "sha256": "117c10d48b592e9d7d0f0dca08f68f7ea2a6cd01968ecf4b924385b784d52ce8"
       },
       {
-        "bytes": 3974,
+        "bytes": 4126,
         "path": "references/coordination.md",
-        "sha256": "27ec2c5f4a28a98003e68b51df8cd57d556dd5b2ac24b26586a14c7bb818b3c2"
+        "sha256": "0302956ab231aeeb584226f838999ab0b1b8b2948c5d8a78f9e58ed23e785b16"
       },
       {
-        "bytes": 3926,
+        "bytes": 4571,
         "path": "references/hosts/t3-code.md",
-        "sha256": "98d42ddd574792dd70d685c45fc7e6621df718f0e7d2752b32d2db71fa09a40d"
+        "sha256": "e89b378fae97b18f54f349aba3206c62656e106b7de79e44886362ad7a71a485"
       },
       {
-        "bytes": 2644,
+        "bytes": 2859,
         "path": "references/record.md",
-        "sha256": "24752b778d89f4a9a8f527d53720997342a8fa51afe945db86eb9a989e7a97d4"
+        "sha256": "a790373f453b57874cd002cdae6f0147da4535aefbc012a656ffbc0c330e4a8e"
       }
     ],
     "move-thread": [

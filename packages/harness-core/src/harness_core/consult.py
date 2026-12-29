@@ -33,6 +33,7 @@ from harness_core import (
     radar,
     readings,
     receipts,
+    start_provider,
     t3_runs,
     ui_proof,
     verify,
@@ -565,6 +566,7 @@ def pick_reviewer_target(
             raise ReviewerUnavailable("consult_no_eligible_target", " ".join(issues))
         raise HarnessError("consult_no_eligible_target")
     opposite = verified_opposite or [m for m in candidates if m.provider != author]
+    unconfirmed: list[ModelSpec] = []
     chosen: ModelSpec | None = None
     same_provider_fallback = False
 
@@ -573,6 +575,46 @@ def pick_reviewer_target(
         chosen = next((m for m in pool if m.providerInstanceId == requested), None)
         if chosen is None:
             chosen = next((m for m in pool if m.provider == prefer), None)
+
+    if not prefer and verified_opposite:
+        wish = start_provider.read(paths.resolve(), time.time())
+        if wish.warning:
+            issues.append(wish.warning)
+        if provider := wish.at(workspace):
+            from harness_core import places, roster_advice
+
+            snapshot = snapshot or catalog.Catalog()
+            ready = snapshot.ready()
+            available: list[ModelSpec] = []
+            for candidate in verified_opposite:
+                instance = candidate.providerInstanceId
+                if instance not in ready or snapshot.list_trouble(
+                    instance, catalog.model_line(candidate.model)
+                ):
+                    continue
+                used = roster_advice.reading(
+                    snapshot, instance, catalog.version_key(candidate.model)
+                )
+                if used is None:
+                    unconfirmed.append(candidate)
+                elif used < places.READER_LIMIT:
+                    available.append(candidate)
+            if available:
+                opposite = available
+                chosen = next(
+                    (m for m in available if m.providerInstanceId == provider), None
+                )
+                if not chosen and any(
+                    m.providerInstanceId == provider for m in verified_opposite
+                ):
+                    issues.append(
+                        roster_advice.fallback(
+                            provider,
+                            any(m.providerInstanceId == provider for m in unconfirmed),
+                        )
+                    )
+            else:
+                unconfirmed.clear()
 
     if chosen is None and opposite:
         pref_order = _OPPOSITE_PREFERENCE.get(author, ())
@@ -624,7 +666,9 @@ def pick_reviewer_target(
         "policy_source": policy.source,
         "resolution": resolution,
         "target": chosen.delegate_target(),
-        "alternates": [m.delegate_target() for m in opposite if m != chosen],
+        "alternates": [
+            m.delegate_target() for m in (*opposite, *unconfirmed) if m != chosen
+        ],
         "warning": " ".join(filter(None, [warning, *issues])),
     }
 

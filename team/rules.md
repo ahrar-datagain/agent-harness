@@ -1,10 +1,16 @@
 # Roles and effort
 
-The lead is the top-level session. A change of model leaves the role unchanged.
-Only the lead may push with the owner's authorization. Delegates return the
-commit and verification results to the lead. Keep project review rules in force.
+The project lead forwards the owner's words to the responsible captain
+immediately. The lead handles owner contact, decisions across subjects and
+issues captains cannot settle. The lead handles authorized releases.
+Only the lead may push with the owner's authorization. Changing models leaves roles unchanged.
 
-When benchmark results inform a role choice, the lead checks current public
+The captain owns subject decisions, analysis, writers, provider choices and
+verification. Writers return commits and results to the captain. Without
+captains the project lead keeps those duties. The guide below applies to
+whoever directs the subject.
+
+When benchmark results inform a role choice, check current public
 results directly on the web at decision time. Match the task, model version,
 agent software, effort and metric. Date and link the sources. Say where
 evidence is missing or results use different conditions. Keep private details
@@ -19,7 +25,7 @@ For example: `Trace duplicate payments (max: risk of charging twice)`.
 ## Effort guide
 
 These tiers are a reference, not a fixed schedule.
-The lead judges how deep the analysis must go and how critical the flow is.
+Match depth to the risks in the work.
 A critical flow may justify max even on the first pass.
 
 ### High: a result you can check directly
@@ -57,7 +63,7 @@ Each project names its critical and core workflows. Give each workflow a card th
 - Which rules must it preserve?
 - Which checks guard those rules?
 
-The tooling for this register is not built yet. Today the lead puts the card in the brief.
+Include the card in the brief.
 Anyone changing or reviewing the workflow reads the card first.
 Use the strongest available class for either the writer or the reviewer.
 

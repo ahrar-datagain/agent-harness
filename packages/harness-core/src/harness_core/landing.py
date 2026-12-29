@@ -153,15 +153,15 @@ class Lands:
                 return f"nobody knows here what was said on {world.told.get(machine, (machine, 0.0))[0]}: {why}"  # fmt: skip
         return world.trouble
 
-    def _stuck(self, its: Said, line: str) -> dict[str, dict[tuple[threads.Address, str], tuple[str, str]]]:  # fmt: skip
-        """By commit that isn't on the line, the open pieces that have it and can't go, each by its lead and name, with its commit and who holds
-        it, if it isn't only unread. A stop counts for that name under that lead, and two leads can have the same name."""
-        world, on = its.world, dict[str, dict[tuple[threads.Address, str], tuple[str, str]]]()  # fmt: skip
+    def _stuck(self, its: Said, line: str) -> dict[str, dict[tuple[threads.Address, str, threads.Address], tuple[str, str]]]:  # fmt: skip
+        """By commit that isn't on the line, the open pieces that have it and can't go, each by its lead, name and writer, with its commit and who
+        holds it, if it isn't only unread. Two leads can have the same name, and two writers of one lead as well."""
+        world, on = its.world, dict[str, dict[tuple[threads.Address, str, threads.Address], tuple[str, str]]]()  # fmt: skip
         for x in (x for x in world.latest() if x.tip and not x.note):
             lead, why = world.now(x.lead), self.held(its, Piece(x.tip, [x]))
             goes = world.verdicts.get(x.tip) == readings.GO or (plan := its.reads.plan(lead, x.unit)) and not plan.target and not plan.joined  # fmt: skip
             if its.reads.stopped(lead, x.unit) or not world.dealt(x) and (why or x.ready and not goes):  # fmt: skip
-                on.setdefault(x.tip, {})[lead, x.unit] = x.tip, why
+                on.setdefault(x.tip, {})[lead, x.unit, world.now(x.sender)] = x.tip, why
         for commit, below in ((x, y) for x, its_ in parity.outside(self.root, {*who_has.commits_of(self.root, [*on])} - {""}, [line]).items() for y in its_):  # fmt: skip
             on.setdefault(below, {}).update(on.get(commit, {}))
         return on
@@ -176,9 +176,14 @@ class Lands:
             nobody = all(x and not x.target and not x.joined for x in plans)
             if state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
                 continue
-            mine = {(its.world.now(x.lead), x.unit) for x in one.lines} | {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}  # fmt: skip
-            others = {x: {who: why for who, (_, why) in on.get(x, {}).items() if who not in mine} for x in new}  # fmt: skip
-            stuck = next((f"it shares commits with {who}: {why}" for its_ in others.values() for (_, who), why in its_.items() if why), "")  # fmt: skip
+            mine = {(its.world.now(x.lead), x.unit) for x in one.lines}
+            above = {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}  # fmt: skip
+            others = {x: {who: why for who, (_, why) in on.get(x, {}).items() if who[:2] not in mine and who not in above} for x in new}  # fmt: skip
+            who, stuck = next(((who, why) for its_ in others.values() for who, why in its_.items() if why), (None, ""))  # fmt: skip
+            if who:
+                title = threads.one_line(its.world.titles.get(who[0], ("", 0))[0], 60)
+                of = "" if who[0] in {x for x, _ in mine} else f" of “{title}”" if title else " of another lead"  # fmt: skip
+                stuck = f"it shares commits with {who[1]}{of}: {stuck}"
             kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
                 answers = who_read.answers(self.state, self.root, [*new], [line], its.words, time.time(), lets_in=True, answered=answered)  # fmt: skip
@@ -399,7 +404,8 @@ class Pulls(Lands):
         found = pulls_ask.into(self.root, self.branch) if pieces else {}
         self.pulls, later = found or {}, list[Piece]()
         merged = [x.tip for x in pieces if self.pulls.get(x.tip, {}).get("state") == "MERGED"]  # fmt: skip
-        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:])
+        came = cast(dict[str, str], self.kept.get("came_as", {})) | {x: str(cast(Row, self.pulls[x].get("mergeCommit") or {}).get("oid", "")) for x in merged}  # fmt: skip
+        self.keeps(merged=[*self.kept.get("merged", []), *merged][-_MERGED:], came_as=dict([*came.items()][-_MERGED:]))  # fmt: skip
         desk.landed(self.state, [x for one in pieces if one.tip in merged for x in one.lines], time.time())  # fmt: skip
         for one in (x for x in pieces if x.tip not in merged):
             pull = self.pulls.get(one.tip)
