@@ -817,9 +817,7 @@ OLDER: Final = "OLDER"
 TOO_MUCH: Final = "TOO MUCH"
 """What nobody needs goes out again the same day, so it is counted and filed with what is due then. Every answer to `reading_order` has it."""
 _REAL: Final = re.compile(rf"\bMADE\W+(?i:nothing)\b.*\bSEEN\b|\bHERE\W+[1-9][\d.,]* of\W+(?:\w+ )?[1-9]|^{re.escape(MISSING)}\b")  # fmt: skip
-"""What stops a piece: it was seen with nothing made for it, or what was made is there without the reader too."""
 _TWICE: Final = re.compile(r"\bTWICE\W+\w")
-"""What was there before gets a line in a ticket if it has hurt somebody twice. Its reader is asked once about any other."""
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 """How a point stands there. `older_board` makes a line of the ticket of it."""
 
