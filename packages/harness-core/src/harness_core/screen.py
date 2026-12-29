@@ -111,6 +111,12 @@ def _line(text: str, most: int) -> str:
     return said if len(said) <= most else said[: most - 1] + "…"
 
 
+def rows(text: str) -> list[str]:
+    """What a program has printed, row by row and with its gaps, without the codes and signs that nobody sees. A secret stays in it."""
+    plain = _CODE.sub("", text).expandtabs().strip("\r\n")
+    return ["".join(filter(str.isprintable, one)).rstrip() for one in plain.splitlines()]  # fmt: skip
+
+
 def _secret(text: str) -> bool:
     from harness_core import copies_allowed
 

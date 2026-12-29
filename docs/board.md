@@ -6,11 +6,12 @@ is nothing to close. It is worked out anew each time from what is there anyway, 
 ## As an agent
 
 ```sh
-harness desk say --people "The list of orders is there at once"     # once for each piece
+harness desk say --people "The list of orders is there at once"     # as soon as you know it
 ```
 
 One sentence, 160 letters at most: what it is good for, in words that somebody understands who has never seen a commit. It
-holds until you say another one, whatever lines follow. **A piece without such a sentence is only counted on the page.** If
+holds until you say another one, whatever lines follow. [Each hand-in](desk.md#as-an-agent) asks for it once more, so that it is
+about what goes out. If you say `nothing` there, because people notice nothing, the last one stays on the board. **A piece without such a sentence is only counted on the page.** If
 your lead has a board, `harness desk say` tells you as long as the sentence is missing. No names of clients. Where the list of
 private names is, a sentence with one of them is refused.
 
