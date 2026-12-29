@@ -711,23 +711,21 @@ class Work:
         return "\n".join(lines)
 
     def about_comments(self, new: Findings) -> str:
-        """Which of the comments just written the rule refuses, and the call that takes them out, from where the writer is."""
-        near = self.cwd.is_relative_to(self.repo) or self.repo.is_relative_to(self.cwd)
-        at = {k[0]: os.path.relpath(self.repo / k[0], self.cwd) if near else k[0] for k in new}  # fmt: skip
-        lines = [(k[1], at[k[0]], int(re.findall(rf":(\d+):1 {k[1]} — ", row)[0])) for k, row in new.items()]  # fmt: skip
-        goes = [path for rule, path, _ in lines if rule == comments.RULE]
-        stays = [(path, line) for rule, path, line in lines if rule == comments.STAYS]
-        more = ("--no-tests", *(() if near else (f"--workspace={self.repo}",)))
-        many, it = (f"{len(new)} comments", "them") if len(new) > 1 else ("A comment", "it")  # fmt: skip
-        out = [f"Then take {it} out: {comments.command(dict.fromkeys(goes), len(goes), *more)}"] if goes else []  # fmt: skip
-        if stays:
-            out.append(f"By hand, because `--fix` can't: {code_rules.places(stays)}")  # fmt: skip
-        return "\n".join(
-            (
-                f"{many} that you have just written can't stay, `verify-changed` and `land-check` refuse {it}: {code_rules.places(one[1:] for one in lines)}",
-                comments.KEEP,
-                *out,
-            )
+        lines: list[tuple[str, int]] = []
+        for (path, *_), row in new.items():
+            number = row.removeprefix(f"{_one(path)}:").partition(":")[0]
+            lines.append((os.path.relpath(self.repo / path, self.cwd), int(number)))
+        n = len(new)
+        many, it = (f"{n} comments", "them") if n > 1 else ("A comment", "it")
+        places = code_rules.places(lines)
+        more = (
+            " See all lines with `harness verify-changed --json PATHS`."
+            if "(+" in places
+            else ""
+        )
+        return (
+            f"{many} can't stay. `verify-changed` and `land-check` refuse {it} at {places}.{more}\n"
+            f"Remove only your own new comments. {comments.KEEP}"
         )
 
     def take(self, *, dated: bool = False) -> str:

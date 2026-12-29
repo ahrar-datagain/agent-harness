@@ -711,7 +711,8 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
         if len(commit.parents) < 2 and commit.key in keys:
             base = parent
         at = parent
-    if not base or base not in open_:
+    published_parents = {parent for one in open_.values() for parent in one.parents if parent not in open_}  # fmt: skip
+    if base not in open_ or len(published_parents) > 1:
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
         base = raw.split()[0] if raw.split() else ""
     alone = f"refs/remotes/origin/{branch}" not in lines_of(repo)

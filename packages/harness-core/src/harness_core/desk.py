@@ -291,11 +291,6 @@ class Line(NamedTuple):
 
 
 class Ask(NamedTuple):
-    """What cannot wait. `over` is when whoever said it took it back. What was seen from `OUTSIDE` ends with the state.
-
-    `ways` are the providers with which whoever waits for a reader can let it go on, and `word` is whether its machine does what they say
-    of it (`go_on`), or None if it has a harness that doesn't know that. `called` is the kind that only a newer harness knows."""
-
     id: str
     sender: Address
     unit: str
@@ -306,7 +301,6 @@ class Ask(NamedTuple):
     at: float
     over: float
     when: float
-    ways: Sequence[str] = ()
     word: bool | None = None
     route: str = ""
     original: Address | None = None
@@ -525,8 +519,14 @@ class World:
     def open(self, ask: Ask) -> bool:
         """Whether it still holds. This is the one place that says so, for every page and whoever has said it: nobody has answered it or
         taken it back, its piece isn't over, and the question behind it still has the same answer. In doubt it holds."""
-        from harness_core import readings
 
+        if ask.kind == STUCK and ask.text.startswith(
+            (
+                "No reader has begun for an hour:",
+                "2 readers one after the other ended without a verdict",
+            )
+        ):
+            return False
         if ask.over or self.mark(ask.id).over >= ask.at or self.dropped(ask):
             return False
         if ask.kind == RESTS:
@@ -534,8 +534,6 @@ class World:
         if ask.kind in _STILL:
             return self._wanted(ask)
         line = self.newest.get((self.now(ask.sender), ask.unit))
-        if ask.text.startswith(readings.STOOD[2]):
-            return not line or not (self.dealt(line) or line.tip in self.verdicts or ask.at < line.at)  # fmt: skip
         if not line or not line.ready or not (end := self.dealt(line)):
             return True
         if self.mark(line.key).said not in (LIVE, LANDED):
@@ -836,7 +834,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
             {"route": "", "original": None, "called": ""}
             | row
             | whose
-            | {"lead": address(row["lead"]), "ways": (), "word": None}
+            | {"lead": address(row["lead"]), "word": None}
         )
         ask = Ask(**{name: about[name] for name in Ask._fields})
         world.asks.append(_known(ask, KINDS, WORD))
@@ -887,7 +885,7 @@ def _until(seconds: float) -> str:
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
     """The threads of this machine that stand still. A reader of ours is left out, because another one takes its place by itself. One that
-    may go on by itself is told only after that. Whoever gave a thread its last work hears of it too."""
+    may go on by itself is told only after that. `who_hears.also` decides whether the last sender needs a copy."""
     from harness_core import readings
 
     for row in said.get("stops", ()):
@@ -904,7 +902,7 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
             said_ += f", room again in {_until(left)} at the latest"
         if row.get("until"):
             when = max(when, row["until"] + shift - STOOD_S)
-        what = row["kind"], said_, again, row["at"], 0, when, row.get("ways", ()), row.get("word")  # fmt: skip
+        what = row["kind"], said_, again, row["at"], 0, when, row.get("word")  # fmt: skip
         for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):  # fmt: skip
             ask = Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what)
             world.asks.append(_known(ask, OUTSIDE, STOPPED))
@@ -954,12 +952,20 @@ def _rests(world: World) -> None:
     for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):  # fmt: skip
         both = now_(sender), now_(to)
         said[both] = max(said[both], when)
+
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
         if not lead or not world.rests(who):
             continue
         wrote, at = orders[lead, who]
+        if who_hears.subject_captain(world, who) and (
+            starter := who_hears.started_by(world, who)
+        ):
+            starter = now_(starter)
+            request = orders[starter, who]
+            if request[0] > said[who, starter]:
+                wrote, at = max((wrote, at), request)
         if wrote > said[who, lead]:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
@@ -1242,6 +1248,70 @@ def glimpse(state: Path, here: str) -> World:
         lacks=lambda found: here not in found.listed,
         lists=[neighbours.store(state)],
     )
+
+
+def for_prompt(state: Path, mine: Address) -> World | None:
+    """Read the small part of each current list that identifies subject desks. Check declarations made here even before the next list."""
+    me = "\t".join(mine)
+    with migration_view.opened(store(state), 0) as local:
+        heirs = (
+            local.execute("SELECT old, new, at FROM desk_heirs").fetchall()
+            if local
+            and local.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='desk_heirs'"
+            ).fetchone()
+            else []
+        )
+    found = World(mine[0], time.time())
+    versions: dict[str, int] = {}
+    with neighbours.opened(state, 0) as db:
+        if db is None:
+            return None
+        heads = db.execute("""SELECT p.machine, p.number, p.at, h.said, m.heard
+            FROM parts p LEFT JOIN kept h ON h.name = 'leaders:' || p.machine
+            LEFT JOIN machines m ON m.id = p.machine WHERE p.name = 'threads'""").fetchall()
+        possible = any(new == me for _, new, _ in heirs)
+        for machine, number, at, raw, heard in heads:
+            header: Row = json.loads(raw) if raw else {}
+            if header.get("number") != number or header.get("at") != at:
+                return None
+            possible |= me in header["to"]
+            versions[machine] = number
+            found.told[machine] = "", at
+            found.listed[machine] = heard or at
+        if not possible:
+            return None
+        names = ["roles:" + machine for machine in found.told]
+        kept = migration_view.kept(db, "refused", *names)
+    for machine, (_, at) in found.told.items():
+        one = kept.get("roles:" + machine)
+        if (
+            not one
+            or one["number"] != versions[machine]
+            or one["at"] != at
+            or "threads" in kept.get("refused", {}).get(machine, {})
+        ):
+            return None
+        heard = found.listed[machine]
+        candidates = set(one["candidates"])
+        if machine == found.here:
+            candidates.add(mine[1])
+        one["threads"] = {
+            name: one["threads"][name] for name in candidates if name in one["threads"]
+        }
+        _part(found, machine, at, one)
+        if machine == found.here:
+            _add(found, machine, {**one["desk"], "heirs": heirs}, at - one["made"])
+        else:
+            found.listed[machine] = heard
+    found.moves = found.moved.copy()
+    for line in found.lines:
+        who = found.now(line.sender)
+        if not line.note and (
+            who not in found.last_line or line.said > found.last_line[who].said
+        ):
+            found.last_line[who] = line
+    return found
 
 
 def _led_by(world: World) -> None:
@@ -2029,10 +2099,20 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             "A recorded assignment is as new as this one or newer. Check the clock and look again.",
         )
     related = above_ | selected.keys()
+    confirmed = False
     for old_, new_, at in db.execute("SELECT old, new, at FROM desk_heirs"):
         if old_.startswith(LED):
             current = _assignment(old_, new_, at)
             writer = threads.follow(world_.moves, current.writer)
+            if (
+                len(selected) == 1
+                and current.writer in selected
+                and current.lead == lead
+                and who_hears.new_subject(world_, writer)
+                and who_hears.leads(world_, writer) == lead
+            ):
+                confirmed = True
+                continue
             changed = current not in seen and (
                 writer in related
                 or writer not in world_.states
@@ -2049,6 +2129,8 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
                 "desk_changed",
                 "A desk has changed since this look. Look at the list again.",
             )
+    if confirmed:
+        return {}
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []
@@ -2133,13 +2215,6 @@ def brief(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {threads.one_line(line.text, 180)}{differs(line)}{file}"
 
 
-def _ways(ask: Ask) -> tuple[str, ...]:
-    """The names of the providers. Each way is INSTANCE/MODEL OPTION…."""
-    from harness_core.goes_on import NAMES
-
-    return tuple(sorted({NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ask.ways}))  # fmt: skip
-
-
 def _all_the_same(text: str, *asks: Ask) -> str:
     """Only where the machine of all of them knows that call."""
     from harness_core import goes_on
@@ -2161,11 +2236,6 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}, and there is room again by now. A message wakes it: {way}"
     if ask.kind == LIMIT and (said_ := _unanswered(world_, ask)):
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {said_}."
-    if ask.kind == LIMIT and ask.ways:
-        from harness_core import goes_on
-
-        how = f": {goes_on.one_answer(_ways(ask), ask.id)}" if ask.word else f", but {goes_on.older(ask.sender)}"  # fmt: skip
-        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. You know who wrote it, so you can let it go on now with a provider that has not written what it reads{how}.{goes_on.NOT_CODEX if 'Codex' in _ways(ask) else ''}"
     if ask.kind == LIMIT and ask.meanwhile == ITSELF:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too.{_all_the_same(ask.text, ask)}"
     if ask.kind == LIMIT:
@@ -2254,12 +2324,6 @@ def together(world_: World, asks: Sequence[Ask], now: float) -> dict[str, str]:
     return {ask.id: said[ask.id] for ask in asks}
 
 
-_NOTES: Final = re.compile(
-    r"its lead has said [^,]+, (?:wh|for|with)[^,]+|[Ii]ts user has written to it at [^,]+"
-)
-"""What else a lead has to know of a thread that stands in one text with others."""
-
-
 def _unanswered(world_: World, ask: Ask) -> str:
     """That its lead has said how it goes on, until its own machine has looked at that."""
     from harness_core.goes_on import NAMES, SAID
@@ -2272,11 +2336,7 @@ def _unanswered(world_: World, ask: Ask) -> str:
 def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
     """One text for many threads that one empty account has stopped, with one answer for all. Whoever leads one and gave it its
     last work has it twice, and it counts once."""
-    from harness_core.goes_on import NOT_CODEX, older, one_answer
-
-    ways: dict[tuple[str, ...], list[Ask]] = {}
     whys: dict[str, list[Ask]] = {}
-    old: list[Ask] = []
     until = ""
     for ask in {ask.id: ask for ask in asks}.values():
         why, dot, end = ask.text.partition(" has no room left")[2].partition(". It goes on by itself")  # fmt: skip
@@ -2284,24 +2344,14 @@ def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
         until = until or f". They go on by themselves{end}"[: 400 * bool(dot)]
         if said_ := _unanswered(world_, ask):
             whys.setdefault(said_, []).append(ask)
-        elif ask.ways and ask.word:
-            ways.setdefault(_ways(ask), []).append(ask)
-        elif ask.ways:
-            old.append(ask)
         else:
             whys.setdefault(why or "they go on or wait by themselves", []).append(ask)  # fmt: skip
 
-    def units(its: Sequence[Ask], notes: bool = False) -> str:
-        said_ = {ask.id: _NOTES.findall(ask.text) if notes else [] for ask in its}
-        return ", ".join(dict.fromkeys(f"{ask.unit}{f' ({"; ".join(said_[ask.id])})' if said_[ask.id] else ''}" for ask in its))  # fmt: skip
+    def units(its: Sequence[Ask]) -> str:
+        return ", ".join(dict.fromkeys(ask.unit for ask in its))
 
     many = len({ask.sender for ask in asks})
     out = [f"{many} THREADS ARE STUCK since {clock(min(ask.at for ask in asks))}: {whose} has no room left{until}. A message to one only fails too."]  # fmt: skip
-    for names, its in ways.items():
-        answer_ = one_answer(names, *dict.fromkeys(ask.id for ask in its))
-        out.append(f"- These read what others wrote, and there is room with {' and '.join(names)}: {units(its, notes=True)}. One answer for all: {answer_}. Leave out the ID of each that would read what that provider has written.{NOT_CODEX if 'Codex' in names else ''}")  # fmt: skip
-    if old:
-        out.append(f"- {units(old, notes=True)}: a provider has room, but {older(*dict.fromkeys(ask.sender for ask in old))}.")  # fmt: skip
     out += [
         f"- {units(its)}: {why}.{_all_the_same(why, *its)}" for why, its in whys.items()
     ]
@@ -2360,6 +2410,22 @@ def works_in(root: Path) -> set[str]:
     return set()
 
 
+def _warnings(found: World, thread: str) -> list[Ask]:
+    from harness_core import who_hears
+
+    mine = found.here, thread
+    return [
+        ask
+        for ask in found.asks
+        if ask.kind == DONT
+        and found.open(ask)
+        and not (
+            who_hears.leads(found, found.now(ask.sender)) == mine
+            and who_hears.captain_hold(found, ask.sender, ask.lead)
+        )
+    ]
+
+
 def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
     """What somebody has asked not to do yet, or not to rely on. For whoever is about to land or to release.
 
@@ -2376,7 +2442,7 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
         return [
             f"Whether somebody has said a don't can't be read right now ({type(exc).__name__}): see `harness desk`."
         ]
-    said = [ask for ask in found.asks if ask.kind == DONT and found.open(ask)]
+    said = _warnings(found, thread)
     if said:
         desks, repos = _above(state, found, thread), works_in(root or Path.cwd())
         said = [
@@ -2694,7 +2760,7 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     found, has, done = glimpse(state, threads.machine()), set[str](), _Shown()
     with migration_view.opened(store(state), HOOK_S) as db:
         told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()  # fmt: skip
-    asks = [x for x in found.asks if x.kind == DONT and found.open(x) and f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))]  # fmt: skip
+    asks = [x for x in _warnings(found, thread) if f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))]  # fmt: skip
     if not asks:
         return ""
     known = {who: unit_of(title) for who, (title, _) in found.titles.items()}

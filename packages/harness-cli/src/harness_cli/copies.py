@@ -1,5 +1,3 @@
-"""`harness copies`: this machine's unfinished work as text that anyone can open, and what of it is missing there."""
-
 import argparse
 import json
 import os
@@ -39,7 +37,9 @@ def run(argv: Sequence[str]) -> int:
     """At night it's no failure that a copy has something to look at. Nearly every one has, and the timer would tell a
     person."""
     parser = argparse.ArgumentParser(
-        prog="harness copies", description=__doc__, allow_abbrev=False
+        prog="harness copies",
+        description="`harness copies`: this machine's unfinished work as text that anyone can open, and what of it is missing there.",
+        allow_abbrev=False,
     )
     what = parser.add_subparsers(dest="what", required=True)
     write = what.add_parser(

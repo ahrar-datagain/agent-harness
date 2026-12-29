@@ -39,6 +39,7 @@ from harness_core.processes import finish_group
 from harness_core.shared import No, Row
 
 VERSION: Final = 1
+KEPT: Final = 2
 TRY_S: Final = 60
 NAMES_S: Final = 600
 MAKING_S: Final = where.LIMIT_S + 120
@@ -412,7 +413,7 @@ def _answer(
             if not before or before[0] != key:
                 held[who] = [
                     key,
-                    *(name for name in before[: where.KEPT - 1] if name != key),
+                    *(name for name in before[: KEPT - 1] if name != key),
                 ]
                 if "last" not in recent or (
                     not (found or draft) and (not prior or here.may_replace(prior))

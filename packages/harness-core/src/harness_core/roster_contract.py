@@ -14,6 +14,3 @@ KINDS: Final[tuple[str, ...]] = (
     "docs",
     "probe",
 )
-
-# Work that may try a new version out first. The rest is too costly to redo.
-TRIAL_KINDS: Final[frozenset[str]] = frozenset({"writer", "research", "docs", "probe"})

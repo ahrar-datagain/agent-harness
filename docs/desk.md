@@ -4,8 +4,27 @@
 hour, one every 100 seconds. 5 of them had to come at once, and 10 were out of date within 45 minutes, because the same
 sender wrote again about the same unit. A message has to be read when it comes. A line only says what holds now.
 
-Nobody enrols. T3 knows who gave a thread its work. The machines tell each other the lines on the way that
-[who works where](neighbours.md) uses.
+**For a writer, “your lead” means the captain of your subject when one is assigned.** That captain answers questions,
+receives hand-ins, names independent readers and decides how a stopped writer goes on. The project lead delegates the
+subject, hears from its captain and handles escalations. The machines exchange these relationships with
+[who works where](neighbours.md).
+
+The project lead declares the project once with `harness desk take-over project`. Give a thread under that desk the
+title `CAPTAIN · Orders · dispatch (EX-7)`. Its writers normally start there. If the project lead starts one directly,
+`WRITER · Orders · print labels` identifies the subject before the writer speaks. An exact heading like
+`Orders · print labels` also works. A normal title like `EX-7 · print labels` can use the ticket when the project's
+current assignments identify one captain for it. A captain can cover several tickets. Each ticket in a heading
+such as `(EX-7, 8)` counts alongside the captain's own work record. A title that merely mentions orders gives no one the work.
+
+The first ordinary report, question or hand-in records the assignment on the same desk. A missing, stale or ambiguous
+match leaves the work with its existing lead. If two captains share a subject name or ticket, a failed turn,
+a held queue, a finished task or a silent machine does not give the other captain sole responsibility.
+If a thread moves directly under a project lead and its subject is missing from the lists, the lead keeps new
+work in the affected repositories until the destination confirms who arrived. Existing assignments still apply.
+To settle a doubt, the captain can take the writer by ID with
+`harness desk mine ID --yes`, or the writer can name the captain in a report with `--to THREAD` and, if needed,
+`--at MACHINE`. An explicitly addressed question goes only to that recipient. Moving a thread keeps the assignment.
+Starting or stopping a [ticket](ticket-starts.md) and consenting to its plan remain decisions for the person or project lead.
 
 ## As an agent
 
@@ -50,9 +69,10 @@ harness desk                                                      # what your le
 - **What can't wait stays open,** whatever line follows: the lead's *word*, that you are *stuck*, and a *don't*, because
   something the lead relies on is wrong or must not happen yet. Say it with a line in one call, or alone.
 - **A don't about a piece that is dropped or wrong** names it with `--unit`, and its thread with `--to`:
-  `harness desk say --dont "ORDERS is dropped, don't build on it" --unit ORDERS --to THREAD`. Each thread whose branch has
-  commits of that piece reads it once between two steps, also if it has rebased them. Say it while the thread of that piece
-  is still open: afterwards nobody knows any more whose commits they are.
+  `harness desk say --dont "ORDERS is dropped, don't build on it" --unit ORDERS --to THREAD`. Writers whose branches have
+  commits of that piece read it once between two steps, even after a rebase. Say it while the thread is still open so
+  the harness knows whose commits they are. A captain's hold addressed to their writer stays with the captain when
+  the writer settles. It still blocks automatic landing. The project lead hears it when the captain addresses it to them.
 - **With `--word` say what you do until then,** and do it. Wait only if it can't be undone.
 - Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
@@ -66,8 +86,9 @@ harness desk                                                      # what your le
   A shared repository counts even if project names differ. You can also return to a former lead, including whoever
   started you in another project or took over that desk. Each previous lead hears once when responsibility changes.
   If both sides have known repositories and none match, matching project titles do not establish a relationship.
-  If the same one began you both and neither of you leads a writer, your line is an answer and your lead stays the same. They lead you from
-  the first commit you hand in to them, or once they say `harness desk mine`.
+  A report to a confirmed subject captain names them as your lead even if you are their first writer.
+  Between writers who started under the same lead and have no writers of their own, a report is an answer.
+  To change leads, hand in with `--ready --to THREAD` or have the other writer take the work with `harness desk mine`.
 - An addressed question or warning stays with its recipient, even when they used to lead you. A report to one of
   your writers, including those several levels below you, or to another project is for that recipient alone.
   It lies on their desk as "ORDERS (note)", beside what you have said of ORDERS itself, and neither replaces the other.
@@ -157,7 +178,7 @@ them is busy. A number that isn't on the desk yet is looked up in the messages t
 **`harness run --on` and `harness handed run --on` name an open don't and go on.**
 Nothing is blocked. If it can't be read whether there is one, they say that. It doesn't have to be your own desk: they name
 what lies with you or with a lead above you, and what anybody has said who works in the same repository. So whoever puts
-versions together hears it too, and a person at a shell.
+versions together hears it too, and a person at a shell. The project lead skips holds between a captain and their writers.
 
 **Whoever leads a whole project says so once:** `harness desk take-over project`, in their own thread. What is about the project and
 nobody's own piece comes to them then, from every machine, and wakes nobody else: known faults, tickets that nothing reaches, what
@@ -270,7 +291,9 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 
 **It owes you an answer** if you have written to it in its conversation and it has said nothing to you since: no report, no question, no hand-in and
 no message. If T3 itself has told you of its end, as of each child and of the first turn of a thread that you launched, that is an answer too. A
-note with `harness desk say --to` asks nothing.
+note with `harness desk say --to` asks nothing. When the project lead started a writer, a reply or completion
+sent to that lead leaves a separate request from the captain open. Reporting to the captain answers earlier
+requests from both. The captain hears about the latest unanswered request.
 **Something will wake it** as long as one of these is out: a reader at its piece, a command that it has [handed out](handed-out.md), something in the
 background, a message in its queue, or a helper of its own that works, waits for something itself or is about to be reported to it.
 Who is settled or archived, was stopped by hand or was put away until a certain time owes nothing. T3 settles a task by itself once its result is there,
@@ -330,7 +353,7 @@ still use the newest turn, so a thread that has already resumed gets no second s
 | The account has room again in less than 20 minutes | It is left to T3 |
 
 It gets one message: when and why it stopped, with whom it worked until then and with whom it works from now on, because its
-title goes on naming the old model, and that it signs its commits with the new one from now on. It goes on where it stopped. **Each
+title goes on naming the old model. It goes on where it stopped. **Each
 message to a thread that stands still begins a turn that ends at once, so nobody has read it.** If any came in, the message
 says how many since when, and to read them first and answer what asks something. It quotes none of them.
 
@@ -342,14 +365,14 @@ has signed in with another account. T3 does that with its own sign-ins. If it ca
 others, then what names a release in its title, then the others as they have stopped. So a very large number at once takes longer
 than ten minutes.
 
-**These stay with their own provider:** readers, by their title; one whose title says why it is with its provider ("Claude because
+**These stay with their own provider:** one whose title says why it is with its provider ("Claude because
 …"); one whose beginner nobody knows; and one in whose conversation something looks like a password, a key or a code, as far as
 T3 would hand it on. **A provider whose own filter has stopped a thread before** doesn't get it, and every other one may. To
 Gemini goes only what has fewer than 60 messages and 200,000 letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
 moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
 
 **If somebody has set a thread that stands still to another provider and written nothing,** that one comes first among the others. All of
-this holds for it as well, so a reader waits for the word of its lead there too. If it may go nowhere, it goes back to its own provider
+this holds for it as well. If it may go nowhere, it goes back to its own provider
 once that has room.
 
 **A machine can keep an account for readers.** Then nobody else goes to that provider by itself, and waits. Its `host.toml` says it:
@@ -374,19 +397,7 @@ stay = ["mcp:launch:…"]
 Such a thread waits for its own provider. Its lead reads that at once, also if it is only for minutes, and gets no offer, and `harness move thread` leaves it where it is. **If the
 file can't be read, all threads of that project stay.**
 
-**A reader goes on once whoever waits for it says with whom.** Only they know who wrote what it reads, and it must not run on that
-provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
-So their line has the finished call with the provider that has room now: `harness desk let-go-on ID --with claude`. The reader's own
-machine then looks for a secret once more, gives it the provider with the same effort, starts it and takes along what waits for it. It
-also tells the reader to give back what its new provider has written, because a reader often has orders from several writers. A machine
-with an older harness doesn't know that call, so its line names the two calls for T3 with the thread instead. If the lead names several
-and some of them can't go on that way, the others do, and the answer says who can't and why. If Codex is among the ways, the line says for what it is
-no good: its own filter stops a thread that reads who may see what, or a sign-in. If nobody has room, if its conversation holds something
-like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
-says of what kind it is and in which message or command it stands, never the text. What waits in its queue is searched again at
-every look and once more right before the start, because somebody can write to it until then. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
-comes and goes. For readings that
-the harness has started itself, [another one begins by itself](readings.md#if-the-reader-cant-read).
+For [a reading started by the harness](readings.md#if-the-reader-cant-read), another reader begins by itself.
 
 **What waits in the queue of a thread goes along to its new provider,** whoever has let the thread go on. With [some of them](waiting-messages.md#what-the-thread-reads)
 T3 keeps the old provider, and would take the thread back with it. So the thread's own machine gives those the new one, as T3
@@ -400,18 +411,14 @@ or ten minutes after the first at the latest:
 
 > 4 THREADS ARE STUCK since 14:45 IST: Codex's account has no room left. They go on by themselves in 18 h at the latest, at 08:00 IST.
 > A message to one only fails too.
-> - These read what others wrote, and there is room with Claude: REVIEW K2, REVIEW K7. One answer for all:
->   `harness desk let-go-on 3f2a91 77c0de --with claude`. Leave out the ID of each that would read what that provider has written.
 > - ORDERS: no other provider has room that may take it.
 
 Their own machine lets them go on then, at its pace. A thread that its project has named stays all the same, and so does one whose
-history holds something like a secret. **A lead's word opens that provider and closes no other.** For a reader it holds as long as that
-provider has room, and with nobody else. If it has none, the other ways are offered again. Whoever writes goes on with whoever has
-room. Whenever a thread can't go on as its lead has said, the lead hears that and why, once for each such word. What was tried before
+history holds something like a secret. **A lead's word opens that provider and closes no other.** Whenever a thread can't go on as its lead has said, the lead hears that and why, once for each such word. What was tried before
 the word counts no more, so it also lets a thread go on that has stopped after three starts.
 
-**Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it
-themselves. If it has to wait for more than an hour, both hear that at once and are woken if they rest.
+**Who hears of it** is the subject captain for an assigned writer. For other threads the last sender also hears it
+if they can receive it themselves and the lead has a different address. After an hour the desk wakes the recipients if they rest.
 
 | Day | What happens |
 | --- | --- |
@@ -477,10 +484,19 @@ tried to wake somebody or to know how they are.
 
 The first that is known counts.
 
+On the same desk snapshot, `who_hears.subjects(world, lead, repos)` lists the captains who can receive work and
+`who_hears.subject_captain(world, writer)` finds a writer's captain. A captain needs an open thread in the declared project,
+a current list and a direct relationship to that project's lead. A move follows the current address. A reader, a
+similarly named thread in another repository or an inherited ticket cannot establish a writer's subject.
+If lists arrive out of order, the receiving desk resolves ordinary messages again, keeping the original address and
+the read and answer marks. T3 delivers its own delegated task results, first-turn launch notices and direct messages
+to the addresses it was given. Harness can choose the address it prints for a question and the desk for a report.
+
 | No. | What is known | Who leads |
 | --- | --- | --- |
 | A1 | A lead confirmed `harness desk mine` or X named a lead in a report with `--to` | the latest assignment. If that lead is gone and nobody above them can hear, try earlier leads |
 | A1 | An earlier report names a lead | the most recent one in the same project. The person who started X and their successor count even in a different project |
+| A2 | The project lead started X and one current subject matches | the subject captain, including for the first question |
 | A2 | T3 says who gave X its work | that one. Each machine notes it as long as X is there: after a move T3 keeps nothing of it |
 | A3 | T3 says that a person began X | the owner |
 | A3 | An older question in the same project is the only evidence of a lead | the person X asked. A question never replaces a known lead |

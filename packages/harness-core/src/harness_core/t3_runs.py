@@ -362,36 +362,6 @@ def model_at(thread_id: str, instant: Instant) -> ModelAt | None:
     return next(iter(models_at([(thread_id, instant)]).values()), None)
 
 
-_SINCE = f"""
-    SELECT k.value, {_MODEL} FROM json_each(?1) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
-     WHERE r.thread_id = k.value AND r.status IN ('running','waiting','interrupted','completed','cancelled','failed')
-       AND (r.completed_at IS NULL OR julianday(r.completed_at) >= julianday(?2))
-     ORDER BY k.key, r.ordinal
-"""
-
-
-def models_since(thread: str, instant: float) -> list[ModelAt | None]:
-    return models_of([thread], instant).get(thread, [])
-
-
-def models_of(names: Collection[str], instant: float = 0) -> dict[str, list[ModelAt | None]]:  # fmt: skip
-    """Every model that has worked in each of these threads of this machine since then, the last one last. None for a run of
-    which T3 doesn't say it. A thread without a run, or that can't be read, is missing.
-
-    T3 does not say which run has given the answer that it keeps of a delegated task: the first run of a new thread has no
-    ID of the task, and the record moves on with the thread. So whoever has to be sure looks at all of them."""
-    try:
-        when = datetime.fromtimestamp(instant, UTC).isoformat()
-        with reader() as db:
-            db.set_authorizer(_authorize)
-            found: dict[str, list[ModelAt | None]] = {}
-            for name, *about in db.execute(_SINCE, (json.dumps([*names]), when)):
-                found.setdefault(str(name), []).append(_model(*about))
-            return found
-    except OSError, ValueError, OverflowError, sqlite3.Error, HarnessError:
-        return {}
-
-
 _THREADS = "orchestration_v2_projection_threads"
 _ERRORS = "orchestration_v2_projection_turn_items"
 _FAILED = _ERRORS + "_failed_error_idx"

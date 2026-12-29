@@ -38,6 +38,7 @@ from harness_core.errors import HarnessError, render
 from harness_core.late import day
 from harness_core.processes import finish_group
 from harness_core.rules_source import LEADS, Source, Wrong
+from harness_core.rules_source import digest as _sha
 from harness_core.trip import Machine
 
 from .discovery import locations
@@ -66,17 +67,13 @@ def _note(config: paths.HarnessPaths, name: str, said: Row) -> None:
     files.atomic_write(_folder(config) / f"{name}.json", json.dumps(said, indent=1).encode())  # fmt: skip
 
 
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()[:16]
-
-
 def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
     """The rules for this machine, and what it is called in them. From the source itself or from the last copy that came. Where
     the source once was and is no more, a copy that nobody has sent counts for nothing: somebody has ended it."""
     if one := rules_source.load(config):
         return one, rules_source.me(config)
     here = rules_source.said(config, "here")
-    if here.get("from") and (raw := host.read(_folder(config) / rules_source.NAME)):
+    if (copy := rules_source.received(config, here)) and (raw := host.read(copy)):
         return rules_source.read(raw.decode()), here.get("name", "")
     return None
 
@@ -96,9 +93,10 @@ def own(config: paths.HarnessPaths) -> bool:
     return bool(rules_source.said(config, "here").get("own"))
 
 
-def targets(config: paths.HarnessPaths, one: Source, name: str) -> dict[Path, str]:
-    """Each file that an agent of this machine reads, and what stands in it. Only for providers that are set up here."""
-    shown, start = leads_shown(config), rules_source.starting(config)
+def targets(
+    config: paths.HarnessPaths, one: Source, name: str, start: str
+) -> dict[Path, str]:
+    shown = leads_shown(config)
     out = {
         rules_source.leads_file(config): rules_source.written(
             one, LEADS, name, shown, start
@@ -163,12 +161,22 @@ def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[So
 
     for file, text in along.items():
         put(file, text)
-    of_rules = targets(config, *found) if found else {}
+    start = rules_source.starting(config) if found else ""
+    of_rules = targets(config, *found, start) if found else {}
     for file, text in of_rules.items():
         put(file, text)
     rules = sorted(map(str, of_rules))
-    if changed or was != of_these or here.get("rules") != rules or seen.differs(here):
-        _note(config, "here", {**rules_source.said(config, "here"), **seen.all(), "rules": rules, "wrong": of_these})  # fmt: skip
+    start_digest = _sha(start.encode())
+    if (
+        changed
+        or was != of_these
+        or here.get("rules") != rules
+        or seen.differs(here)
+        or here.get("start_digest") != start_digest
+    ):
+        here = rules_source.said(config, "here")
+        here.pop("has_start", None)
+        _note(config, "here", {**here, **seen.all(), "rules": rules, "wrong": of_these, "start_digest": start_digest})  # fmt: skip
     return changed
 
 
@@ -543,7 +551,8 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     first = [one("first", f"What stood in {_shown(config, at)} until {day(when)} lies in {_shown(config, copy)}{'' if here.get('own') else ', because since then it is written for all machines'}.", "", note=True) for at, copy in here.get("first", {}).items() if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)]  # fmt: skip
     if not found:
         return [Check("rules", "rules.own", "ok", f"The general rules here are this machine's own, so nobody writes them ({machines.OWN_RULES} in host.toml on {here.get('from')})."), *first] if here.get("own") else []  # fmt: skip
-    unread, rules = _unread(targets(config, *found)), here.get("rules", [])
+    unread = _unread(targets(config, *found, rules_source.starting(config)))
+    rules = here.get("rules", [])
     out = [one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items()]  # fmt: skip
     if warning := start_provider.read(config, now).warning:
         out.append(one("starts", warning, f"Correct {config.config / 'starts.toml'}."))

@@ -27,7 +27,6 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     ("verify", "--work"): "`--work` of `harness verify` is gone with the work items: name the files.",
     ("consult", "--work-id"): "`--work-id` of `harness consult` is gone with the work items: name the files.",
     ("roster", "choice"): "`harness roster choice` is gone: T3 knows the model of each turn, and nobody has to write it down.",
-    ("roster", "handback"): "`harness roster handback` is gone: a new version passes by itself once it has finished a run here and a day is over.",
     ("roster", "outcome"): "`harness roster outcome` is gone: `harness roster back INSTANCE/MODEL --by lead --reason WHY` leaves a version that "
     "does bad work.",
     ("roster", "report"): "`harness roster report` is gone: `harness roster advise --kind KIND` says how often each line stopped here, and "

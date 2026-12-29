@@ -28,7 +28,7 @@ _MORE: Final = " What in them is more than the repair you read like a finished p
 USE: Final = """\
 USE IT. `harness ways try {range}` lays out both versions (up to 3 min) and names the everyday questions that the new one answers \
 differently: wanted, or broken? Then do with both what people do with it: on what the old one has left, twice in a \
-row, from another machine or as another client, on a full list, while somebody else works there. Go through all that uses what changed \
+row, from another machine or as somebody else, on a full list, while somebody else works there. Go through all that uses what changed \
 (`harness reach --users {range}`)."""
 
 STOPS: Final = f"""\
