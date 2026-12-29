@@ -136,7 +136,23 @@ def model(target: Row) -> Row:
     }
 
 
+def requested(call: Row, helper: bool, inherited: str = "") -> Row:
+    raw: Row = call.get("target" if helper else "modelSelection") or {}
+    instance = raw.get("providerInstanceId" if helper else "instanceId") or raw.get(
+        "driverKind"
+    )
+    if not instance and not raw.get("model") and not raw.get("options"):
+        return {}
+    return {
+        "providerInstanceId": instance or inherited,
+        "model": raw.get("model") or "",
+        "options": raw.get("options") or {},
+    }
+
+
 def apply(call: Row, target: Row, helper: bool) -> Row:
+    if requested(call, helper) == target:
+        return call
     if not helper:
         return call | {"modelSelection": model(target)}
     destination = dict(call.get("target") or {})

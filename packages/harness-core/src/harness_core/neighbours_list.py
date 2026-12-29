@@ -58,6 +58,7 @@ NEW: Final = (
     "of each thread that rests its last words and whether something of its own wakes it, and when T3 told a lead of an end",
     "on which ticket a hand-in and its reading stand",
     "the writer targets each machine offers for new work",
+    "which models and efforts a caller can keep for new work",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -344,7 +345,19 @@ def _fresh_targets(said: Row) -> Row:
             raise ValueError("invalid placement target")
         return readings.target_from(row)
 
-    return {kind: _list(said.get(kind, []), target) for kind in ("review", "writer")}
+    def named(row: Row) -> Row:
+        return {
+            "providerInstanceId": _id(row["providerInstanceId"]),
+            "model": _id(row["model"]),
+            "effort": _id_or_none(row["effort"]),
+            "tiers": _ids(row["tiers"]),
+        }
+
+    return {
+        "review": _list(said.get("review", []), target),
+        "writer": _list(said.get("writer", []), target),
+        "named": _list(said.get("named", []), named),
+    }
 
 
 def _url(said: object) -> str:

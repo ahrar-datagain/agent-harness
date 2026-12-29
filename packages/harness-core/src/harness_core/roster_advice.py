@@ -438,6 +438,21 @@ def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
             target = result["target"]
             if kind == "review" or advice.available(instance, result):
                 entries.append(target)
+    named: list[Report] = []
+    lines = dict.fromkeys(
+        (i, line) for i, line, _ in snapshot.models() if i not in reserved
+    )
+    for instance, line in lines:
+        result = snapshot.resolve(instance, line, trial="writer" in policy.trial)
+        if result["ok"] and advice.available(instance, result):
+            named.append(
+                {
+                    **result["target"],
+                    "effort": result["effort_option"] or "",
+                    "tiers": result["efforts"],
+                }
+            )
+    targets["named"] = named
     return targets
 
 
@@ -496,18 +511,21 @@ class Advice:
         return roster
 
     def available(self, instance: str, result: Report) -> bool:
+        from harness_core import limits_read
+
         model = catalog.version_key(result["target"]["model"])
+        capacity = self._capacity(instance)
+        used = available(
+            capacity.windows_for(model),
+            limits_read.read_at(self.catalog, instance),
+            self.catalog.now.timestamp(),
+            limits_read.OLD_S,
+        )
         return (
             instance in self.catalog.ready()
             and result["age_seconds"] <= catalog.DEFAULT_MAX_AGE_HOURS * 3600
-            and self._capacity(instance).for_model(model) != "exhausted"
-            and has_room(
-                self.catalog,
-                instance,
-                model,
-                self.policy.thresholds["exhausted_percent"],
-                0,
-            )
+            and used is not None
+            and used < self.policy.thresholds["exhausted_percent"]
         )
 
     def advise(self, kind: str) -> Report:
