@@ -386,7 +386,8 @@ At the next migration map refresh, the writer separates the index of names from 
 This keeps reservation lookups small even when many worktrees share a map.
 
 The supervisor restarts a dead listener. A 20-second watchdog covers a frozen front. A port conflict updates
-the HTTP settings and client address. Every two seconds the listener checks the installed release. It tests loading,
+the HTTP settings and client address. Every two seconds the listener asks whether [something is due](desk.md#seen-from-outside)
+and checks the installed release. It tests loading,
 drains accepted requests, preserves pending replies and hands the open port to the new version. A failed load keeps the old one.
 
 ## Why like this

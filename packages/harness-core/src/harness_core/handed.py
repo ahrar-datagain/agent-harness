@@ -14,7 +14,6 @@ not be told stays open and is tried again."""
 import json
 import math
 import os
-import pwd
 import re
 import shlex
 import signal
@@ -112,7 +111,6 @@ CREATE TABLE IF NOT EXISTS handed_home(
 CREATE TABLE IF NOT EXISTS handed_unreached(
   place TEXT PRIMARY KEY, at REAL NOT NULL, why TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS handed_clock(one INTEGER PRIMARY KEY, due REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS handed_read(
   id TEXT NOT NULL, thread TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(id, thread)
 ) STRICT, WITHOUT ROWID;
@@ -281,7 +279,7 @@ def writing(state: Path, wait: float = 5, reads: bool = False) -> Generator[sqli
 def reading(state: Path) -> Generator[sqlite3.Connection | None]:
     """As it is, or nothing where an older harness has made it and nobody has written since."""
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT 1 FROM sqlite_schema WHERE name = 'handed_clock'"
+        ask = "SELECT 1 FROM sqlite_schema WHERE name = 'handed_unreached'"
         yield db if db and db.execute(ask).fetchone() else None
 
 
@@ -552,17 +550,14 @@ def _boot() -> str:
 
 def _surroundings() -> dict[str, str]:
     """What decides where the harness keeps its files. A service begins with none of it."""
-    names = "HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME T3CODE_HOME HARNESS_RADAR HARNESS_HANDED_CLOCK".split()
+    names = "HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME T3CODE_HOME HARNESS_RADAR".split()
     return {name: os.environ[name] for name in names if os.environ.get(name)}
 
 
 _LOAD: Final = "import sys; sys.path.append(sys.argv[1]); from harness_core.handed import came; came()"  # fmt: skip
 
 
-STAYS: Final = "--property=KillMode=process"
-"""For the service that tells an end. It ends with its look, and whoever that has started goes on: the one who sleeps until the
-next stopped thread is due (`stopped.sleeps`), or the way to the owner's phone. Else systemd would end them as well, and at
-night nobody would look again."""
+KEEPS_WHAT_IT_STARTS: Final = "--property=KillMode=process"
 
 
 def _came() -> list[str]:
@@ -586,7 +581,7 @@ def _last_line(folder: Path) -> str:
     given = [f"export {shlex.join([f'{k}={v}'])}" for k, v in _surroundings().items()]
     names = [f"--setenv={name}" for name in _surroundings()]
     unit = f"--unit={_prefix(folder.parents[2])}tells-{folder.name}"
-    tell = ["systemd-run", "--user", "--quiet", "--collect", unit, STAYS, *names, "--", *_came()]  # fmt: skip
+    tell = ["systemd-run", "--user", "--quiet", "--collect", unit, KEEPS_WHAT_IT_STARTS, *names, "--", *_came()]  # fmt: skip
     at = shlex.quote(str(folder))
     return "\n".join(
         [
@@ -899,6 +894,7 @@ def begins(state: Path, giver: Address, name: str, now: float) -> str:
     _remember(state, giver, now)
     id_ = token_hex(6)
     _tidy(state, now)
+    neighbours.wakes_at(state, now + AGAIN_S)
     with writing(state) as db:
         if db.execute("SELECT 1 FROM handed_jobs WHERE name = ? AND ended = 0", (name,)).fetchone():  # fmt: skip
             raise No("handed_twice", f"Something called {name} is still out. Take another name, or end that one first.")  # fmt: skip
@@ -910,7 +906,6 @@ def begins(state: Path, giver: Address, name: str, now: float) -> str:
             "INSERT INTO handed_out(id, thread, kind, name, place, begun, longest, sure) VALUES(?, ?, ?, ?, '', ?, 0, ?)",
             (id_, giver[1], COMMAND, name, now, now),
         )
-    watch(state, now)
     return id_
 
 
@@ -1104,6 +1099,7 @@ def hand_out(
     writers at once one adds the column `target`. Older ones name their columns, and leave it unknown."""
     _remember(config.state, mine, now)
     id_ = token_hex(6)
+    neighbours.wakes_at(config.state, now + min(by + 1 if by else AGAIN_S, AGAIN_S))
     with writing(config.state) as db:
         if not _has_target(db):
             db.execute("ALTER TABLE handed_out ADD COLUMN target TEXT")
@@ -1134,10 +1130,8 @@ def hand_out(
             db.execute(
                 "UPDATE handed_out SET sure = ? WHERE id = ?", (time.time(), id_)
             )
-        watch(config.state, now, min(by + 1, AGAIN_S) if by else 0)
         return said
     except Unknown:
-        watch(config.state, now)
         raise
     except BaseException:
         with writing(config.state) as db:
@@ -1335,11 +1329,6 @@ def _unsent(state: Path, ids: Collection[str]) -> None:
 
 
 def tells(state: Path, now: float) -> float:
-    """Wake whoever rests on this machine and has something back. Returns after how many seconds somebody has to come again:
-    T3 did not take it, they were woken just now and the next ends come together, or a thread works on another machine.
-    0 if nobody waits. Of commands that are out `watch` knows itself. Only one tells at a time, because two would each wake
-    them. It reads all of it anew: the list can be a minute old, whoever has just come to rest hears nothing between two steps,
-    and a handover can have come meanwhile."""
     if not (here := threads.machine()):
         return 0
     found = world(state, here, now)
@@ -1356,7 +1345,8 @@ def tells(state: Path, now: float) -> float:
                 waits += going + _wake(state, found, leads, now)
             else:
                 waits.append(AGAIN_S)
-    return min(waits, default=0.0)
+    waits += [AGAIN_S] * bool(still_out(state, now - OLD_S))
+    return now + min(waits) if waits else 0
 
 
 def _keeps(state: Path, found: World) -> None:
@@ -1504,20 +1494,17 @@ def at_look(state: Path) -> None:
     """After every look and every visit of another machine. What goes wrong here is tried again at the next one. If another one
     is just telling, what it has not seen yet is told soon. The clean-up comes last, so that nobody waits for it, and also where
     no command ever runs, because such a machine has a store as well."""
-    with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
-        now = time.time()
-        try:
-            soon = tells(state, now)
-        except HarnessError as exc:
-            if exc.code != "state_lock_busy":
-                raise
-            soon = TOGETHER_S
-        watch(state, now, soon)
-        _tidy(state, now)
-    with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
-        from harness_core import kept_messages
+    from harness_core import kept_messages, stopped
 
-        kept_messages.at_look(state, time.time())
+    now, due = time.time(), set[float]()
+    for does in (stopped.tells, tells, kept_messages.at_look):
+        try:
+            due.add(does(state, now))
+        except OSError, ValueError, LookupError, sqlite3.Error, HarnessError:
+            due.add(now + TOGETHER_S)
+    with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
+        neighbours.wakes_at(state, min(due - {0}, default=now + OLD_S))
+        _tidy(state, now)
 
 
 def came() -> None:
@@ -1531,74 +1518,6 @@ def came() -> None:
         from harness_core.neighbours_look import reader
 
         reader()
-
-
-def _has_clock() -> bool:
-    """Only the real home of a user gets one. A test with a home of its own would leave it behind in the manager of the real
-    one, and it would go off when all that it belongs to is gone. A trial says that it wants one."""
-    if os.environ.get("HARNESS_HANDED_CLOCK") == "1":
-        return True
-    with suppress(OSError, KeyError):
-        return os.path.samefile(Path.home(), pwd.getpwuid(os.getuid()).pw_dir)
-    return False
-
-
-def _later(state: Path, seconds: float = 0) -> bool:
-    """Let the service manager call `came`, now or after some time. Nothing of ours runs until then. A Mac has no such manager.
-    There a shell sleeps until then. It costs nothing, and is gone after a restart."""
-    names = [f"--setenv={name}={value}" for name, value in _surroundings().items()]
-    when = [f"--on-active={round(seconds)}"] if seconds else []
-    when.append(f"--unit={_prefix(state)}tells-{token_hex(4)}")
-    try:
-        return not _systemd("systemd-run", "--user", "--quiet", "--collect", STAYS, *when, *names, "--", *_came()).returncode  # fmt: skip
-    except Unknown:
-        return False
-    except No:
-        if seconds:
-            sleeps = ["/bin/sh", "-c", 'sleep "$1"; shift; exec "$@"', "handed"]
-            subprocess.Popen(
-                [*sleeps, str(round(seconds)), *_came()],
-                **dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL),
-                cwd="/",
-                start_new_session=True,
-            )
-        return bool(seconds)
-
-
-def tell_soon(state: Path) -> None:
-    """Tell it in the background. As a service of its own, because a script that says its end may be one that ends now, and
-    would take along whatever it has started."""
-    if not _later(state):
-        migration_view.away("from harness_core.handed import came; came()")
-
-
-def watch(state: Path, now: float, soon: float = 0) -> None:
-    """As long as something is out, ask again after a while, or after `soon` seconds if somebody could not be told.
-
-    A machine that can't reach this one waits to be visited, and at night nobody works here who would do that. This lies with
-    whoever handed it out, so it also holds if the other machine is gone. Of several that come here at one moment one sets
-    it."""
-    with reading(state) as db:
-        if not db or not _has_clock():
-            return
-        ask = "SELECT 1 FROM handed_out WHERE over = 0 AND begun + longest > ? AND id NOT IN (SELECT id FROM handed_read) LIMIT 1"
-        if not soon and not db.execute(ask, (now - OLD_S,)).fetchone():
-            return
-        due = now + (soon or AGAIN_S)
-        if _set_already(db, now, due):
-            return
-    with writing(state) as db:
-        if _set_already(db, now, due):
-            return
-        db.execute("INSERT OR REPLACE INTO handed_clock(one, due) VALUES(1, ?)", (due,))
-    if not _later(state, due - now):
-        with writing(state) as db:
-            db.execute("DELETE FROM handed_clock WHERE due = ?", (due,))
-
-
-def _set_already(db: sqlite3.Connection, now: float, due: float) -> bool:
-    row = db.execute("SELECT due FROM handed_clock").fetchone()
-    return bool(row and now < row[0] <= due)
 
 
 def stands(one: Out, found: World, now: float) -> str:

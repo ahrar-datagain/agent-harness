@@ -414,6 +414,20 @@ def begin() -> None:
     migration_view.away("from harness_core.neighbours_look import reader; reader()")
 
 
+def alarm(state: Path) -> Path:
+    return state / "desk/alarm"
+
+
+def wakes_at(state: Path, at: float) -> None:
+    note = alarm(state)
+    files.ensure_private_dir(note.parent, base=state)
+    with suppress(FileNotFoundError):
+        if 0 < note.stat().st_mtime < at:
+            return
+    note.touch(mode=0o600)
+    os.utime(note, (at, at))
+
+
 def wants(state: Path, folder: str, now: float) -> bool:
     """Note that something may have changed in a folder, and say whether a look is to be started for it.
 

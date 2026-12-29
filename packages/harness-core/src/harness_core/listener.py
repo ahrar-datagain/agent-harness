@@ -31,6 +31,7 @@ from harness_core import (
     inbox,
     leftovers,
     listener_checks,
+    neighbours,
     paths,
     places,
     rules_source,
@@ -39,7 +40,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
-from harness_core.migration_view import Reads
+from harness_core.migration_view import Reads, away
 
 type Row = dict[str, Any]
 
@@ -162,6 +163,7 @@ LATE_KEPT_S: Final = 3600
 BODY: Final = 64 << 20
 LOOKS_S: Final = 2.0
 SAVES_S: Final = 60
+AGAIN_S: Final = 300
 PORTS: Final = range(20_000, 32_000)
 """Below those that a system gives to outgoing connections, so nobody takes ours by chance while it is closed."""
 
@@ -625,8 +627,10 @@ class Front:
         from harness_core import limits_read
 
         limits: asyncio.Task[None] | None = None
-        next_limits = 0.0
+        next_limits = again = 0.0
         saved = tried = time.monotonic()
+        with suppress(OSError, HarnessError):
+            neighbours.wakes_at(self.config.state, time.time())
         while True:
             faulthandler.dump_traceback_later(STUCK_S, exit=True)
             await asyncio.sleep(LOOKS_S)
@@ -636,6 +640,14 @@ class Front:
             if self.watcher is not None:
                 with suppress(OSError, HarnessError, RuntimeError):
                     await asyncio.to_thread(self.watcher.tick)
+            with suppress(OSError):
+                alarm = neighbours.alarm(self.config.state)
+                due = alarm.stat().st_mtime
+                look_is_under_way = due == 0
+                if due <= time.time() and (not look_is_under_way or now >= again):
+                    os.utime(alarm, (0, 0))
+                    again = now + AGAIN_S
+                    await asyncio.to_thread(away, "from harness_core.handed import came; came()")  # fmt: skip
             full = now - saved > SAVES_S
             if now >= next_limits and (limits is None or limits.done()):
                 next_limits = now + SAVES_S / 2

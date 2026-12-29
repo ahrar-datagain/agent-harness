@@ -14,7 +14,6 @@ Nothing here touches an account. Whoever looks after the accounts does that. `go
 empty, and only that."""
 
 import json
-import os
 import re
 import sqlite3
 import subprocess
@@ -29,7 +28,6 @@ from typing import Final
 from harness_core import (
     credential_text,
     desk,
-    files,
     goes_on,
     landing,
     migration_view,
@@ -47,7 +45,6 @@ from harness_core.neighbours import Row
 from harness_core.threads import Address
 from harness_core.who_hears import Hears
 
-STEP_S: Final = 5
 LONG_S: Final = 20
 """If T3 is slow, no more are told in one go after so long. The others come at the next look."""
 PHONE_S: Final = 180
@@ -318,11 +315,11 @@ def _acts_for(world: World, sender: Address, hears: Hears) -> bool:
     return world.now(by)[0] == world.here
 
 
-def tells(state: Path, now: float) -> None:
-    """Wake a lead of this machine that rests, and tell the owner what nobody else can hear. Each of it once. Then see to it
-    that somebody looks again when the next thing is due."""
-    if stays.touched() or not (here := threads.machine()):
-        return
+def tells(state: Path, now: float) -> float:
+    if not (here := threads.machine()):
+        return 0
+    if stays.touched():
+        return now + EACH_S
     cannot = ""
     try:
         world = desk.world(state, here)
@@ -346,17 +343,11 @@ def tells(state: Path, now: float) -> None:
         _blind(state, "look", cannot, now)
         at = _next(state, desk.world(state, here), now)
         at = min(filter(None, (at, goes, promised)), default=0)
-        if cannot:
-            at = min(at or now + EACH_S, now + EACH_S)
-        if at:
-            wakes_at(state, at)
-        else:
-            alarm(state).unlink(missing_ok=True)
+        return min(at or now + EACH_S, now + EACH_S) if cannot else at
     except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
         with suppress(OSError, sqlite3.Error, HarnessError):
             _blind(state, "look", f"Nobody can be woken from here right now ({type(exc).__name__}).", now)  # fmt: skip
-        with suppress(OSError, HarnessError):
-            wakes_at(state, now + EACH_S)
+        return now + EACH_S
 
 
 def _answers(state: Path, world: World, now: float) -> None:
@@ -551,32 +542,6 @@ def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
 
 EACH_S: Final = 300
 """So often somebody looks as long as a thread works here. One that ends with an error starts no hook."""
-OFF: Final = "HARNESS_DESK_ALARM"
-"""Set to `off`, nobody sleeps on this machine. For tests, which would leave them behind."""
-
-
-def look_again(state: Path, key: str, at: float, wait: float = 5) -> None:
-    """See to it that somebody on this machine looks again then, for whoever needs it. A new time takes the place of the last
-    one under the same key, and 0 takes it away."""
-    with desk.writing(state, wait) as db:
-        db.execute("DELETE FROM desk_due WHERE key = ?", (key,))
-        if at:
-            db.execute("INSERT INTO desk_due(key, at) VALUES(?, ?)", (key, at))
-    if at:
-        wakes_at(state, at)
-
-
-def _asked_for(state: Path, now: float) -> list[float]:
-    """The times that somebody has asked for. What is due is over with this look."""
-    with migration_view.opened(desk.store(state)) as db:
-        there = "SELECT 1 FROM sqlite_master WHERE name = 'desk_due'"
-        if db is None or not db.execute(there).fetchone():
-            return []
-        at = [row[0] for row in db.execute("SELECT at FROM desk_due")]
-    if any(one <= now for one in at):
-        with desk.writing(state) as db:
-            db.execute("DELETE FROM desk_due WHERE at <= ?", (now,))
-    return at
 
 
 def _next(state: Path, world: World, now: float) -> float:
@@ -585,7 +550,7 @@ def _next(state: Path, world: World, now: float) -> float:
     knows what is due. After an hour whoever is above hears it, on whichever machine. Another machine may be switched off before
     it has read something, so a look asks it again before anybody calls it silent. Whoever rests can owe
     their lead an answer after `REST_S`."""
-    at, told = _asked_for(state, now), _told(state)
+    at, told = list[float](), _told(state)
     here = [how for who, how in world.states.items() if who[0] == world.here]
     if (
         world.machines.get(world.here)
@@ -626,54 +591,3 @@ def _next(state: Path, world: World, now: float) -> float:
         if (lead := who_hears.leads(world, who)) and lead[0] == world.here:
             at.append(world.last.get(who, 0) + desk.REST_S)
     return min((one for one in at if one > now), default=0)
-
-
-def alarm(state: Path) -> Path:
-    """A file whose time says when somebody looks again. Without it nobody waits for anything."""
-    return desk.store(state).parent / "alarm"
-
-
-def _bed(state: Path) -> Path:
-    return desk.store(state).parent / "sleeps.lock"
-
-
-def nobody_sleeps(state: Path) -> bool:
-    try:
-        with files.exclusive_lock(_bed(state), timeout_s=0):
-            return True
-    except HarnessError:
-        return False
-
-
-def wakes_at(state: Path, at: float) -> None:
-    """See to it that somebody on this machine looks again then, or sooner if somebody else needs it."""
-    note, now = alarm(state), time.time()
-    files.ensure_private_dir(note.parent, base=state)
-    with suppress(FileNotFoundError):
-        if now < (sooner := note.stat().st_mtime) < at:
-            at = sooner
-    note.touch(mode=0o600)
-    os.utime(note, (at, at))
-    if os.environ.get(OFF) != "off" and nobody_sleeps(state):
-        code = "from harness_core.stopped import sleeps; sleeps(*sys.argv[2:])"
-        migration_view.away(code, str(state))
-
-
-def sleeps(folder: str) -> None:
-    """Until the alarm, in a process of its own, and then start a look. There is one on each machine, for some minutes: the look
-    sets the next alarm. It ends at once when the alarm is gone. The place is free before the look begins, because that sets the
-    next alarm and starts whoever sleeps until then. Somebody may have set the alarm while this one was still there, and started
-    nobody for that reason."""
-    state = Path(folder)
-    with suppress(HarnessError, OSError):
-        with files.exclusive_lock(_bed(state), timeout_s=0):
-            began = time.time()
-            while 0 <= time.time() - began < 3 * EACH_S:
-                if (left := alarm(state).stat().st_mtime - time.time()) <= 0:
-                    break
-                time.sleep(min(left, STEP_S))
-            if not stays.settles():
-                return
-        desk.spread(state, time.time())
-        if (at := alarm(state).stat().st_mtime) > time.time() and nobody_sleeps(state):
-            wakes_at(state, at)

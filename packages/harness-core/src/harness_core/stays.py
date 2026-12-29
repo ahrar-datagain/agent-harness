@@ -13,8 +13,6 @@ SETTLED_S: Final = 5
 """An update writes many files. Whoever begins in the middle of it would have half of each version."""
 LOOKS_S: Final = 1
 """How often somebody who waits looks. It is one question to the disk."""
-OVER_S: Final = 30
-"""An update is over long before that. If it isn't, the files are gone, and nobody can begin with them."""
 
 
 def load(*packages: str) -> None:
@@ -49,16 +47,6 @@ def exchanged() -> bool:
     """Whether it is over as well, so that somebody else can begin with the new version."""
     now = _which()
     return bool(now) and touched() and not 0 <= time.time() - now[3] < SETTLED_S
-
-
-def settles() -> bool:
-    """Wait for the end of an update that has begun, before somebody else is started. False if it does not end."""
-    until = time.monotonic() + OVER_S
-    while touched() and not exchanged():
-        if time.monotonic() >= until:
-            return False
-        time.sleep(LOOKS_S)
-    return True
 
 
 def rests(seconds: float) -> None:

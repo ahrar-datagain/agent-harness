@@ -265,18 +265,12 @@ def between(
 ) -> str:
     """The next look may be the first one after everybody has gone to rest. The lines are marked as read by then, so a timeout
     while they are announced must not take the question with it."""
-    from harness_core import stopped
-
     if not mine:
         return ""
     pending = _pending(state, world, mine, now)
     soon = min((one.ask for one in pending if one.ask > now), default=0)
     if soon:
-        alarm = 0.0
-        with suppress(FileNotFoundError):
-            alarm = stopped.alarm(state).stat().st_mtime
-        if not now < alarm <= soon:
-            stopped.look_again(state, f"promise:{me}", soon, wait=desk.HOOK_S)
+        neighbours.wakes_at(state, soon)
     lines = _lines(state, me, _batch(pending, now), now, clock, room)
     if lines:
         with suppress(migration_view.Late):

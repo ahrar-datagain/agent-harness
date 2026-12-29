@@ -327,9 +327,12 @@ machines. That an account is full is said by `account-helper` itself, and that a
 **All that no lead hears of** a person sees with `harness desk` at a shell, on any machine, and answers it there. That is what
 nobody leads, and what can't wait and could not reach its lead for an hour.
 
-**When nobody works anywhere,** no hook starts a look. So as long as something is still to come, one process sleeps on each
-machine until then and starts it. What is due and could not be done, for whatever reason, is tried again after 5 minutes. Other
-parts can ask for a look too: `stopped.look_again(state, key, at)`.
+**When nobody works anywhere,** no hook starts a look. So each look says at its end when the next thing is due, as the time of the file
+`desk/alarm`, and the listener starts one then. It asks for that time every two seconds, and while nothing is due that is all. When it starts a
+look it sets the time to 0. If that still stands there after 5 minutes, the look was ended on the way, and it is made again. The listener also
+starts one when it begins, so after a restart what was due meanwhile comes at once.
+What is due and could not be done, for whatever reason, is tried again after 5 minutes. Other parts can ask for a look too:
+`neighbours.wakes_at(state, at)`. Only a sooner time takes the place of another one.
 
 **What it can't see or tell, it says** in `harness desk`, and to each lead once a day: that T3 can't be read, that
 `account-helper` is missing, or that no phone has shown the line yet. If a machine can't read its own desk or readings, what it said

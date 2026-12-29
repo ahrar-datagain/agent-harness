@@ -417,7 +417,8 @@ def between(state: Path, thread: str, now: float, _: bool, room: int) -> str:
     rows = [row for row in _rows(state, "thread = ? AND told < 3", thread) if _level(row, now) > row.told]  # fmt: skip
     said = _twice(state, here, thread, now, room)
     if rows:
-        _alarm(state, now)
+        if at := _due(state, now):
+            neighbours.wakes_at(state, at)
         world, left, shown = desk.glimpse(state, here), room - len(said) - len(HEAD), list[Kept]()  # fmt: skip
         lines = [HEAD]
         for line, its in _lines(rows, world, now):
@@ -431,30 +432,24 @@ def between(state: Path, thread: str, now: float, _: bool, room: int) -> str:
     return said
 
 
-def _alarm(state: Path, now: float) -> None:
-    """Somebody looks again when the next one is due, also if nobody works here by then. What is due by now is being brought
-    just now."""
-    from harness_core import stopped
-
+def _due(state: Path, now: float) -> float:
     rows = _rows(state, "how = ''")
     at = [row.due if row.due > now else now + 60 for row in rows]
     at += [row.wrote + HOUR_S for row in rows if row.told < LATE and row.wrote + HOUR_S > now]  # fmt: skip
-    if at:
-        stopped.look_again(state, "kept", min(at))
+    return min(at, default=0)
 
 
-def at_look(state: Path, now: float) -> None:
+def at_look(state: Path, now: float) -> float:
     """After every look: find what could not be sent, tell whoever rests, and bring in the background what is due."""
     if not (here := threads.machine()):
-        return
+        return 0
     board = desk.glimpse(state, here)
     _find(state, here, [who[1] for who in board.states if who[0] == here], now, HOUR_S, looks=True)  # fmt: skip
     rows = _rows(state, "told < 3")
     if _ready(state, board, now):
         migration_view.away("from harness_core.kept_messages import goes; goes()")
     _tells(state, here, rows, now)
-    if any(row.how == OPEN for row in rows):
-        _alarm(state, now)
+    return _due(state, now) if any(row.how == OPEN for row in rows) else 0
 
 
 def _tells(state: Path, here: str, rows: Collection[Kept], now: float) -> None:
@@ -506,7 +501,8 @@ def goes() -> None:
             _goes(config, time.time())
         state, now = config.state, time.time()
         _tells(state, threads.machine(), _rows(state, "told < 3"), now)
-        _alarm(state, now)
+        if at := _due(state, now):
+            neighbours.wakes_at(state, at)
 
 
 def _goes(config: paths.HarnessPaths, now: float) -> None:
