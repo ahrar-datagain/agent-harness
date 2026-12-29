@@ -116,20 +116,20 @@ class Plan(NamedTuple):
     put: str = ""
     seen: str = ""
     back: str = ""
-    # Prints one line for each thing that is not as it should be, and ends with 1 if there is one.
     look: str = ""
-    # Anything else that takes seconds and has to be right before something is sent.
+    """Prints one line for each thing that isn't as it should be, and ends with 1 if there is one."""
     quick: str = ""
-    # What takes minutes and has to be right as well. It runs beside the main ways.
+    """Anything else that takes seconds and has to be right before something is sent."""
     check: str = ""
+    """What takes minutes and has to be right as well. It runs beside the main ways."""
     yes: str = LEAD
-    # Where only a lead lands work, and only what they have read, that is the reader's yes. A reader's no counts nevertheless.
     read: str = EACH
+    """landed: only a lead lands work, and only what they have read, so that is a yes. A no still counts."""
     on: str = ""
     line: str = ""
     limit_s: int = 1800
-    # Files that nobody meets. A version of nothing else isn't put anywhere.
     aside: tuple[str, ...] = ()
+    """Files that nobody meets. A version of nothing else isn't put anywhere."""
 
 
 class Unseen(HarnessError):
@@ -150,27 +150,30 @@ class Run:
     new: str
     at: float
     state: str = FIRST
-    # Nobody could look at it. That is no fault of its own, so it is tried again without a new commit.
     unsure: bool = False
-    # What it does or waits for within this state, in words, and since when.
+    """Nobody could look at it. That is no fault of its own, so it is tried again without a new commit."""
     does: str = ""
+    """What it does or waits for within this state, in words."""
     since: float = 0
+    """Since when it does that."""
     why: str = ""
     by: str = ""
     title: str = ""
     commits: int = 0
-    # Who has said yes, where the project wants one.
     yes: str = ""
+    """Who has said yes, where the project wants one."""
     seen_at: float = 0
     ended: float = 0
-    # What was wrong already before it, by its sign. And how often it was looked at since it is live.
     known: list[str] = field(default_factory=list[str])
+    """What was wrong already before it, by its sign."""
     later: int = 0
-    # Each place with the commit that runs there, and why others have none.
+    """How often it was looked at since it is live."""
     places: dict[str, str] = field(default_factory=dict[str, str])
+    """Each place with the commit that runs there."""
     away: dict[str, str] = field(default_factory=dict[str, str])
-    # Something that a person or the lead still has to do. The version stays all the same.
+    """Why the others have none."""
     steps: list[str] = field(default_factory=list[str])
+    """Something that a person or the lead still has to do. The version stays all the same."""
     notes: list[str] = field(default_factory=list[str])
     asks: dict[str, str] = field(default_factory=dict[str, str])
     """Of each main way what came out differently without anybody having asked for it. Only whoever wrote it can say whether it is meant."""
@@ -178,12 +181,13 @@ class Run:
     """The same of one machine, while it was as before on the next one. It stays here and wakes nobody."""
     was: dict[str, str] = field(default_factory=dict[str, str])
     had: list[str] = field(default_factory=list[str])
-    # The places that were away when it went out, or back. They get what is live as soon as they answer.
+    """The places where this version was seen."""
     missed: list[str] = field(default_factory=list[str])
-    # The question on a ticket, where the person can answer it as well.
+    """Places that were away when it went out, or back. They get what is live as soon as they answer."""
     decision: str = ""
-    # The threads that have a line about it.
+    """The question on a ticket, where the person can answer it as well."""
     told: list[str] = field(default_factory=list[str])
+    """The threads that have a line about it."""
 
     @property
     def key(self) -> str:
@@ -238,8 +242,8 @@ def plan(root: Path) -> Plan:
 
 
 class Said(NamedTuple):
-    # None if it was ended because it took too long.
     code: int | None
+    """None: it was ended because it took too long."""
     text: str
     last: str
 
@@ -298,8 +302,8 @@ def _in(root: Path, old: str, new: str) -> bool:
 
 
 class Seen(NamedTuple):
-    # The one place of a project that has no names for its places is called "".
     places: dict[str, str]
+    """The one place of a project that has no names for its places is called ""."""
     away: dict[str, str]
 
     @property
@@ -310,7 +314,8 @@ class Seen(NamedTuple):
 
 
 def places(root: Path, how: Plan, log: Path) -> Seen:
-    """What is live, as the project says it. An error if it can't be seen: silence is no answer."""
+    """What is live, as the project says it. An error if it can't be seen: silence is no answer. A commit that this repository
+    doesn't have is live all the same."""
     if not how.seen:
         raise Unseen("live_no_seen", "`seen` is missing in [live].")
     said = call(how.seen, root, {}, SEEN_S, log)
@@ -319,7 +324,6 @@ def places(root: Path, how: Plan, log: Path) -> Seen:
     found, away = dict[str, str](), dict[str, str]()
     for line in filter(None, map(str.strip, said.text.splitlines())):
         if one := _PLACE.fullmatch(line):
-            # One that this repository doesn't have is live all the same.
             found[one[1]] = _commit(root, one[2]) or one[2]
         elif one := _AWAY.fullmatch(line):
             away[one[1]] = one[2] or "it doesn't answer"
@@ -374,12 +378,12 @@ def _keep(config: paths.HarnessPaths, root: Path, one: Run, *, new: bool = False
 
 
 class Ready(NamedTuple):
-    # What can go out now. Empty if nothing can.
     commit: str = ""
-    # So many commits are on the main line and not live.
+    """What can go out now. Empty: nothing can."""
     behind: int = 0
-    # Why not more of them, each as one sentence.
+    """So many commits are on the main line and not live."""
     waits: tuple[str, ...] = ()
+    """Why not more of them, each as one sentence."""
     commits: tuple[str, ...] = ()
 
 
@@ -574,7 +578,9 @@ def _there(command: str, at: Path) -> bool:
 
 def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
     """All that takes seconds and could turn the version away later. The tools look at the whole of it, not only at what has changed: a
-    formatter also reads the code in documents. What they said of the live version already is no fault of this one."""
+    formatter also reads the code in documents. What they said of the live version already is no fault of this one. The leak
+    scan is only for a public one: elsewhere the commit is where it is already, and what stops nobody there must not stop its
+    way out."""
     wrong = list[str]()
     for name in ("put", "seen", "back", "check"):
         command = getattr(how, name)
@@ -588,7 +594,6 @@ def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
             before = _says_no(root, old, {name: tools[name] for name in says}, env, log)
             wrong += [f"The {name} says no: {said}" for name, said in says.items() if name not in before]  # fmt: skip
     if _public(root):
-        # Elsewhere the commit is where it is already, and what stops nobody there must not stop its way out.
         said = call(f"{shlex.quote(sys.executable)} -m harness_cli leak scan --range {old}..{new}", root, {}, QUICK_S, log)  # fmt: skip
         if _ended("leak scan", said) != 0:
             wrong.append(f"The leak scan says no: {said.last}")
@@ -643,10 +648,10 @@ class _files_of:
         self.root, self.commit = root, commit
 
     def __enter__(self) -> Path:
+        """Nobody is at work on one version for six hours, so whoever laid out a folder that old was ended in the middle."""
         config = paths.resolve()
         base = files.ensure_private_dir(config.ensure_state_dir(config.state) / "live" / "files", base=config.state)  # fmt: skip
         for one in base.iterdir():
-            # Nobody is at work on one version for that long, so whoever laid it out was ended in the middle.
             if time.time() - one.stat().st_mtime > 6 * 3600:
                 shutil.rmtree(one, ignore_errors=True)
         self.at = base / token_hex(6)
@@ -665,12 +670,12 @@ class _files_of:
 
 
 class Look(NamedTuple):
-    # Each sign by its words without numbers, so that "3 failed" and "4 failed" are one.
     bad: dict[str, str]
-    # What somebody still has to do. That is no fault of the version.
+    """Each sign by its words without numbers, so that "3 failed" and "4 failed" are one."""
     steps: list[str] = []
-    # Why nobody can say it. Empty if somebody can.
+    """What somebody still has to do. That is no fault of the version."""
     unsure: str = ""
+    """Why nobody can say it. Empty: somebody can."""
 
 
 def _looks(root: Path, how: Plan, one: Run, log: Path) -> Look:
@@ -714,7 +719,9 @@ class Go:
         self.stop = Stop()
 
     def all(self) -> list[Run]:
-        """Bring out what is ready, and then what got ready meanwhile. Another one at work does it as well."""
+        """Bring out what is ready, and then what got ready meanwhile. Another one at work does it as well. If this program
+        itself is what went out, the new one goes on with the look of the next minute (`due`). Whoever has called it has said
+        yes to what was there then, and not to what came later."""
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
@@ -722,9 +729,7 @@ class Go:
                 while one := self.one():
                     done.append(one)
                     if one.state != LIVE or stays.touched():
-                        # If this program itself is what went out, the new one goes on with the look of the next minute (`due`).
                         break
-                    # Whoever has called it has said yes to what was there then, and not to what came later.
                     self.by_hand = self.unseen = False
                 if not done and self.now:
                     self._come_back(self.now)
@@ -734,14 +739,14 @@ class Go:
         return done
 
     def _broken_off(self) -> None:
-        """A run that nobody is at work on any more, because this machine or its program has ended in the middle."""
+        """A run that nobody is at work on any more, because this machine or its program has ended in the middle. Nobody has
+        watched it to the end, so nothing follows it that was looked at meanwhile."""
         for one in runs(self.config, self.root):
             if one.state in OPEN - {ASKS}:
                 now = self._now_live(one)
                 there = now and one.new in now.places.values()
                 one.why = "It broke off in the middle" + (", and it runs." if there else ", and it doesn't run.")  # fmt: skip
                 self._end(one, LIVE if there else NOT_OUT)
-                # Nobody has watched it to the end, so nothing follows it that was looked at meanwhile.
                 self._drops()
                 self._says(one, f"{one.why} Look whether all is well there. `harness live go` tries again.")  # fmt: skip
 
@@ -770,8 +775,6 @@ class Go:
         with suppress(HarnessError):
             return places(self.root, self.how, self._log(one))
         return None
-
-    # --- the next one, while the last is watched
 
     def ahead(self) -> Run | None:
         """Look at what comes next while the last one is watched, so that it goes out as soon as that has ended well. Nothing is sent
@@ -828,8 +831,6 @@ class Go:
         if any(x.state in NEXT for x in runs(self.config, self.root)):
             with _changing(self.config, self.root) as all_:
                 all_[:] = [x for x in all_ if x.state not in NEXT or but and x.id == but.id]  # fmt: skip
-
-    # --- one version
 
     def one(self) -> Run | None:
         """One version, if there is one to bring out."""
@@ -909,8 +910,6 @@ class Go:
         after = between(self.root, asked.new, found.commit or asked.new)
         return not _mended(asked, after, {asked.new})
 
-    # --- before anything is sent
-
     def _stays(self, one: Run, wrong: Sequence[str], *, said: bool = False) -> Run:
         """Nothing was sent. Whoever wrote it and the lead hear why, once."""
         one.why = " ".join(wrong)
@@ -919,7 +918,8 @@ class Go:
         return one
 
     def _wrong(self, one: Run) -> list[str]:
-        """What takes seconds, and then the main ways with the check of the project beside them."""
+        """What takes seconds, and then the main ways with the check of the project beside them. What is wrong for certain isn't
+        tried again because somebody else could say nothing."""
         try:
             if wrong := first(self.root, self.how, one.old, one.new, self._log(one)):
                 return wrong
@@ -931,7 +931,6 @@ class Go:
             if not checks.done():
                 self._does(one, "is checked")
             wrong, nobody = checks.result()
-        # What is wrong for certain isn't tried again because somebody else could say nothing.
         if certain := [*([] if one.unsure else ways), *([] if nobody else wrong)]:
             one.unsure = False
             return certain
@@ -1005,8 +1004,6 @@ class Go:
         else:
             text = f"Ready to go live in {self.root.name}: {what}. Yes: {yes}. No: `harness live no {one.key} WHY`. Without an answer it stays as it is."  # fmt: skip
         who_hears.matter(self.config.state, self._part(one), "LIVE", desk.clean(text, "the question", desk.LETTERS), kind=desk.WORD, folder=self.root)  # fmt: skip
-
-    # --- out, seen, watched
 
     def _env(self, one: Run, place: str = "") -> dict[str, str]:
         return {"COMMIT": one.new, "LIVE": one.old, "PLACE": place}
@@ -1158,8 +1155,6 @@ class Go:
             self._says(one, one.notes[-1])
         return True
 
-    # --- back
-
     def _data(self, one: Run) -> list[str]:
         """What it changes in how data is stored. Going back over that could lose what was written since."""
         out = calm_git.look(self.root, "diff", "--name-only", "--no-renames", one.old, one.new, "--")  # fmt: skip
@@ -1211,8 +1206,6 @@ class Go:
         else:
             self._says(one, f"WORSE, AND IT COULD NOT GO BACK: `back` {self._how(said)}: {said.last} {bars} Seen: {one.why}")  # fmt: skip
 
-    # --- a place that was away
-
     def _come_back(self, now: Seen) -> None:
         """Each place that was away and answers now gets what is live. One that was away while a version went back gives it back as well. If
         somebody has sent another version by hand meanwhile, to this place or to another one, nothing goes there by itself, and that is
@@ -1248,8 +1241,6 @@ class Go:
                     self._place_by_place(one, {x: said for x, said in worse.items() if _of_place(said, one.places) == place})  # fmt: skip
             one.missed = [x for x in one.missed if x != place]
             self._keeps(one)
-
-    # --- who hears of it
 
     def _part(self, one: Run) -> str:
         return f"live.{self.folder.name}.{one.id}"

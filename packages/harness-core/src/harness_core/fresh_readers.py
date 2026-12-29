@@ -301,7 +301,7 @@ _TURNS: Final = f"""
       LEFT JOIN {_MESSAGES} m ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
      WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 20
 """
-"""The oldest first, and if this order began it. One that T3 began itself belongs to the order before."""
+"""The newest first, and if this order began it. One that T3 began itself belongs to the order before."""
 _ANSWER: Final = f"""
     SELECT json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
      WHERE m.thread_id = ? AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1
@@ -397,15 +397,15 @@ def _end(thread: str, status: str) -> Row:
 
 
 def ends(state: Path, said: Row) -> Row:
-    """Tell a reader here that it is over, if it is still at this very order, and close one of ours. It stays there to be read."""
+    """Tell a reader here that it is over, if it is still at this very order, and close one of ours. It stays there to be read.
+    Only this very order counts, because a reader of others may be at something else by now, and after a repair one of ours has
+    a newer order. `goes_on.closes` closes one whose account is empty, but it doesn't know one of ours that has never got the
+    piece, and T3 would let that go on later."""
     thread, mark = str(said["thread"]), str(said["mark"])
     ours, turns = thread.startswith(readings.OURS), _turns(thread, mark)
-    # What is at work in a reader of others may be something else by now. One whose account is empty is closed by `goes_on.closes`, but
-    # that doesn't know one of ours that has never got the piece, and T3 would let it go on later.
     waits_ = ours and t3_runs.full_until(thread) is not None
     if turns and turns[0][2] and (turns[0][0] not in t3_runs.FINISHED or waits_):
         move_t3.stop(thread, TAKES_OVER)
-    # After a repair it has a newer order. It is at work on that, or goes on with it once its account has room.
     if ours and turns and (turns[0][2] or (turns[0][0] in t3_runs.FINISHED and not waits_)):  # fmt: skip
         move_t3.t3("thread", "settle", thread, seconds=who_hears.ANSWER_S)
     return {"ok": True}

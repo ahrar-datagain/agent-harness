@@ -570,5 +570,5 @@ whether the lead still rests.
 ## What it doesn't do
 
 It sends nothing by itself except [what wakes a lead that rests](#seen-from-outside), sorts no messages and stops nobody.
-It doesn't know what a line is worth, and never says that something is done. Lines are kept for 14 days, questions for 90. Each machine keeps only what its own threads have said, in
+It doesn't know what a line is worth, and never says that something is done. Lines are kept for 14 days, questions for 90. The newest 5,000 of each go to every machine, without the questions that were taken back more than 14 days ago. Each machine keeps only what its own threads have said, in
 `~/.local/state/agent-harness/desk/`.
