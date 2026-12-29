@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from harness_core import live, older, older_git, parity, paths, who_has
+from harness_core import live, older, older_git, own_changes, parity, paths, who_has
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import lines
 from harness_core.neighbours import Row
@@ -24,6 +24,7 @@ class Runs(NamedTuple):
     versions: tuple[tuple[str, float], ...] = ()
     back: tuple[str, ...] = ()
     at: float = 0
+    history_only: bool = False
 
     @property
     def tip(self) -> str:
@@ -32,7 +33,7 @@ class Runs(NamedTuple):
         return self.versions[-1][0] if self.versions else ""
 
 
-def of(state: Path, repo: Path, version: older_git.Version | None = None) -> Runs:
+def of(state: Path, repo: Path, version: older_git.Version | None = None, *, identity: str = "") -> Runs:
     version = version or older_git.version(repo)
     runs = Runs(repo, version.tip, version.ref)
     how = live.plan(repo)
@@ -53,9 +54,21 @@ def of(state: Path, repo: Path, version: older_git.Version | None = None) -> Run
             if item["proven"]
         )
         return runs._replace(sees=True, versions=versions, at=versions[-1][1])
-    if not how.seen:
-        return runs
-    all_ = live.runs(paths.resolve(state_dir=str(state)), repo)
+    config = paths.resolve(state_dir=str(state))
+    if how.seen:
+        all_ = live.runs(config, repo)
+    else:
+        from harness_core import change_page
+
+        native, external = change_page.histories(config, repo, identity or own_changes.identity(repo))
+        local = native.exists()
+        if not local and not external.parent.exists():
+            return runs
+        runs = runs._replace(sees=True, history_only=True)
+        try:
+            all_ = live.runs(config, repo) if local else change_page.released(repo, external)
+        except HarnessError, OSError, TypeError, LookupError:
+            return runs
     there = sorted((one for one in all_ if one.state == live.LIVE and one.seen_at), key=lambda one: one.seen_at)
     versions = ((there[0].old, 0.0), *((one.new, one.seen_at) for one in there)) if there else ()
     last = there[-1].seen_at if there else 0
@@ -64,8 +77,9 @@ def of(state: Path, repo: Path, version: older_git.Version | None = None) -> Run
 
 
 class All:
-    def __init__(self, state: Path) -> None:
+    def __init__(self, state: Path, previous: Row | None = None) -> None:
         self.state = state
+        self.recorded = {place.partition(" ")[0] for place, row in (previous or {}).items() if row.get("history_only")}
         self.known: dict[str, Runs] = {}
         self.places: dict[str, Path] | None = None
 
@@ -73,7 +87,8 @@ class All:
         if self.places is None:
             self.places = older.repositories(self.state)
         if repo not in self.known and repo in self.places:
-            self.known[repo] = of(self.state, self.places[repo])
+            runs = of(self.state, self.places[repo], identity=repo)
+            self.known[repo] = runs._replace(sees=True, history_only=True) if repo in self.recorded and not runs.sees else runs
         return self.known.get(repo)
 
 
@@ -89,7 +104,23 @@ def _committed(repo: Path, version: str) -> float:
     return float(said or 0)
 
 
+@lru_cache(maxsize=8)
+def _released(repo: Path, versions: tuple[tuple[str, float], ...]) -> dict[str, tuple[str, float]]:
+    from harness_core import wish_to_live
+
+    commits = live.between(repo, versions[0][0], versions[-1][0])
+    published = wish_to_live.first_live(versions[1:], commits)
+    published.setdefault(versions[-1][0], versions[-1])
+    return published
+
+
 def asked(runs: Runs, commit: str, before: tuple[float, str], known: Row) -> tuple[tuple[float, str] | None, Row]:
+    if runs.history_only:
+        found = _released(runs.repo, runs.versions).get(commit) if runs.versions else None
+        said = (found[1], found[0]) if found and commit not in _back(runs.repo, runs.tip)[0] else None
+        return said, {"version": runs.tip, "said": said, "history_only": True}
+    if known.get("history_only"):
+        known, before = {}, (0.0, "")
     if known and (known["said"] or not before[0]) and _holds(runs, commit, known):
         return known["said"] and (*known["said"],), known | {"version": runs.tip}
     said = since(runs, commit, before)
