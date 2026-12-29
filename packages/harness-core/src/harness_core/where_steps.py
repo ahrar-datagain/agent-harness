@@ -67,7 +67,6 @@ INSIDE: Final = "inside"
 class Program(NamedTuple):
     db: sqlite3.Connection
     places: dict[int, tuple[str, str, int, int, str]]
-    """File, name, first and last line, and the key for its description."""
     to: dict[int, list[int]]
     users: Counter[int]
     facts: dict[int, list[tuple[str, str, str]]]

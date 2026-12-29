@@ -8,7 +8,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
@@ -49,8 +49,13 @@ def key(text: str) -> str:
 
 
 def exports(places: Mapping[str, str]) -> str:
-    public = {name: value for name, value in places.items() if not name.startswith("_")}
-    return json.dumps(public or places)
+    return json.dumps(
+        {
+            name: value
+            for name, value in places.items()
+            if not name.startswith("_") and "._" not in name
+        }
+    )
 
 
 def _known(db: sqlite3.Connection, keys: Iterable[str]) -> dict[str, str]:
@@ -121,7 +126,17 @@ def exchange(folder: Path, who: str, allowed: list[str], query: Row) -> Row:
             CREATE TABLE IF NOT EXISTS recent(id TEXT PRIMARY KEY, last INT) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS budget(day INT PRIMARY KEY, spent INT, lease TEXT, until INT);
         """)
-        db.execute("INSERT OR IGNORE INTO saved(key,line,readers) SELECT key,value,? FROM json_each(?)", (json.dumps([who,*allowed]), json.dumps(made)))  # fmt: skip
+        db.execute(
+            """INSERT INTO saved(key,line,readers)
+               SELECT key,value,? FROM json_each(?) WHERE true
+               ON CONFLICT(key) DO UPDATE SET readers=(
+                   SELECT json_group_array(value) FROM (
+                       SELECT value FROM json_each(saved.readers)
+                       UNION SELECT value FROM json_each(excluded.readers)
+                   )
+               )""",
+            (json.dumps([who, *allowed]), json.dumps(made)),
+        )
         got = dict(db.execute("SELECT key,line FROM saved WHERE key IN (SELECT value FROM json_each(?)) AND ? IN (SELECT value FROM json_each(readers))", (json.dumps(need),who)))  # fmt: skip
         now = int(time.time())
         recent: dict[str, int] = {}
@@ -259,6 +274,12 @@ def _ask(batch: dict[str, str]) -> tuple[dict[str, str], ask.Reply]:
     return lines, reply
 
 
+def _offline(config: paths.HarnessPaths, here: where_shared.Program) -> Path:
+    return config.ensure_state_dir(
+        config.state / "where" / "offline" / digest(sorted(here.repos))
+    )
+
+
 def _fill(
     here: where_shared.Program,
     maps: list[where.Map],
@@ -269,9 +290,7 @@ def _fill(
 
     config = paths.resolve()
     place = shared.place(config)
-    offline = config.ensure_state_dir(
-        config.state / "where" / "offline" / digest(sorted(here.repos))
-    )
+    offline = _offline(config, here)
     waiting = resting()
     local = False
     orders: Counter[str] = Counter()
@@ -395,10 +414,18 @@ def _fill(
 def fill(folder: str) -> None:
     from harness_core import where, where_picture, where_shared
 
-    signal.alarm(3600)
-    try:
+    with ExitStack() as held:
+        signal.alarm(3600)
+        held.callback(signal.alarm, 0)
         root = Path(folder)
         here = where_shared.program(root)
+        lock = _offline(paths.resolve(), here) / "fill.lock"
+        try:
+            held.enter_context(files.exclusive_lock(lock, timeout_s=0))
+        except HarnessError as exc:
+            if exc.code == "state_lock_busy":
+                return
+            raise
         parts = where_picture.picture(root, here, where.WAIT_S, idle=True)
         central = {
             p
@@ -417,5 +444,3 @@ def fill(folder: str) -> None:
             root, where.WAIT_S, idle=True, pinned=here.ordered(prefixes)
         ) as maps:
             _fill(here, maps, by, time.monotonic() + 3300)
-    finally:
-        signal.alarm(0)

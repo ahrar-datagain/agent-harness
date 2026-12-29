@@ -16,7 +16,8 @@ Each takes `--repo FOLDER` for another checkout and `--json`. In a folder with s
 ## What you read
 
 At most 9,000 letters, which is less than 3,500 tokens. Up to 20 places, grouped by file. The number says how likely each is. The first three come
-with the first ten lines of their code, and all with who uses them and what they use. Below stand up to twenty further files, the commit
+with the first ten lines of their code, and all with who uses them and what they use. Code excerpts and `--show` keep comments
+and tool directives as written, with credentials masked. Below stand up to twenty further files, the commit
 that was read, and how many files of your own were read on top of it.
 
 - **It's a beginning, not a list of everything.** See [how good it is](#how-good-it-is).
@@ -32,14 +33,16 @@ that was read, and how many files of your own were read on top of it.
 
 A function's description comes from the [same code the search reads](#searching-without-comments). Both omit trailing
 whitespace and empty lines. The map removes credentials and hashes the exact text of each item sent to the model. A file gets a description from
-its public names and their available sentences. Its key covers that input. SQLite keeps the answers beside the maps,
+its public names and their available sentences. A leading underscore on a class, function or method keeps it out of this list.
+The file key covers that input. SQLite keeps the answers beside the maps,
 outside Git. A changed file, even one still open in an editor, can use a sentence only when its key still matches.
 A question reads the local store. While a sentence is missing the answer shows callers, and `--files` lists definitions.
 
-Only a background process reads the main line to make missing sentences. It takes what answers named in the past seven days
+One background process per program on each machine reads the main line to make missing sentences. It takes what answers named in the past seven days
 first, then workflow doors, then definitions another file uses, most used first. It also covers files named in answers or
 needed for the picture. The hourly visit picks up requests even if the main line has stood still. Machines exchange keys,
-recent requests and sentences through the same connection as the parts. They reserve one question at a time per program.
+recent requests and sentences through the same connection as the parts. A repeat upload keeps the first sentence and adds
+any newly permitted machines to its readers. Machines reserve one question at a time per program.
 A reservation expires after two minutes. A disconnected machine works locally and offers its answers when it can connect.
 While separated, machines can duplicate work and each has its own budget. A machine out of model capacity waits an hour
 before asking again. It can still read another machine's answers.

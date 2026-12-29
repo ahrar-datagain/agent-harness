@@ -118,7 +118,6 @@ class Map(NamedTuple):
     gone: int
     of: Program
     sentences: Path
-    checkout: tuple[Path, Path, str, str] | None = None
     pending: tuple[str, ...] = ()
 
 
@@ -626,16 +625,15 @@ def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool
         except OSError:
             raise HarnessError("where_file_unreadable") from None
         there = {path: text for path, text in texts.items() if text is not None}
-        checkout = (repo, git, own, commit)
         if changed and not named:
             where_map.replace(
                 db,
                 changed,
                 ((path, "", text) for path, text in there.items()),
-                checkout=checkout,
+                checkout=(repo, git, own, commit),
             )
         large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]  # fmt: skip
-        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), at.parent / "sentences.sqlite3", checkout, tuple(changed) if named else ())  # fmt: skip
+        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large), at.parent / "sentences.sqlite3", tuple(changed) if named else ())  # fmt: skip
     except BaseException:
         db.close()
         raise
@@ -669,12 +667,10 @@ def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
     blobs = dict(one.db.execute(f"SELECT path, blob FROM files WHERE path IN ({','.join('?' * len(wanted))})", [path for path, _, _ in wanted]))  # fmt: skip
     texts = dict(reach.texts(one.repo, [(path, blob) for path, blob in blobs.items() if blob]))  # fmt: skip
     texts |= {path: one.changed[path] for path in blobs.keys() & one.changed.keys()}
-    clean = {
-        path: reach.uncommented(path, text).split("\n") for path, text in texts.items()
-    }
+    lines = {path: text.split("\n") for path, text in texts.items()}
     said: list[str] = []
     for path, a, b in wanted:
-        some = "\n".join(clean.get(path, [])[a - 1 : b])
+        some = "\n".join(lines.get(path, [])[a - 1 : b])
         some = credential_text.without(some, credential_text.in_code(some))
         said.append("".join(c for c in some if c.isprintable() or c in "\n\t"))
     return said
@@ -686,7 +682,10 @@ def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple
     left to itself it reads all that every place of the program names."""
     db.execute("CREATE TEMP TABLE IF NOT EXISTS shown(id INTEGER PRIMARY KEY)")
     db.execute("DELETE FROM shown")
-    db.executemany("INSERT OR IGNORE INTO shown VALUES(?)", [(i,) for i in ids])
+    db.execute(
+        "INSERT OR IGNORE INTO shown SELECT value FROM json_each(?)",
+        (json.dumps(list(ids)),),
+    )
     found: dict[tuple[int, str], list[tuple[str, str, int]]] = {}
     for how, i, path, name, a in db.execute(
         "SELECT how, i, f.path, p.name, p.a FROM ("

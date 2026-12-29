@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from harness_core import (
+    reach,
     screen,
     where,
     where_map,
@@ -70,10 +71,14 @@ def _changed(one: where.Map, names: Sequence[str], ends: set[str]) -> Iterator[t
 
     for path, text in one.changed.items():
         file = path.rpartition("/")[2] in ends
-        if not file and not any(
-            possible(path, text, of, last) for of, _, last in parts
-        ):
-            continue
+        if not file:
+            if not any(possible(path, text, of, last) for of, _, last in parts):
+                continue
+            if not any(
+                place.name.rpartition(".")[2] in lasts
+                for place, _ in reach.read(path, text).places
+            ):
+                continue
         sources = where_map.sources(path, text)
         if file:
             yield "", "", path, 0, where_says.exports({n: where_says.key(body) for n, (_, body) in sources.items()})  # fmt: skip
