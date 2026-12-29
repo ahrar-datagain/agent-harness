@@ -196,6 +196,10 @@ def number(*of: object) -> str:
     return digest([*of[:-1], re.findall(r"\w+", f"{of[-1]}".casefold())])[:8]
 
 
+def separate(word: Word | Fault) -> bool:
+    return not word.piece and bool(word.repo) and word.id == number(word.repo, word.path, word.place or word.line, word.what)
+
+
 def alike(a: str, b: str) -> bool:
     one, other = ({*pieces.words(text)} for text in (a, b))
     least = min(len(one), len(other))
@@ -306,6 +310,7 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
             **({"turn": int(time_(board["turn"]))} if "turn" in board else {}),
             **({"had": each("had", time_, board)} if "had" in board else {}),
             "open": each("open", open__, board),
+            "separate": each("separate", texts(64), board),
             "who": each("who", address, board),
             "past": each("past", lambda row: [texts(400)(x) for x in row], board),
         }
@@ -337,7 +342,7 @@ def everywhere(state: Path) -> Row:
     if has_list():
         noted = writes(state)
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []
-        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who", "past")}}
+        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who", "past", "separate")}}
     return {"out": own["out"], "live": own["live"].get("of", {}), "board": board, "trouble": trouble}
 
 
