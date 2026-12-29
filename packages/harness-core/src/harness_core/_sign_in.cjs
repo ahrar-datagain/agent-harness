@@ -1,15 +1,12 @@
 'use strict';
-/** One sign-in in a browser of its own, for `sign_in.py` alone. One line of JSON in, one out. */
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
 
 const POLL = 250;
-/** A busy machine takes long to close a browser. `sign_in.py` waits a little longer than this. */
 const CLOSE_MS = 10000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** The end of the way: an answer that nothing in here can change any more. */
 class Stop extends Error {
   constructor(kind, more = {}) {
     super(kind);
@@ -21,13 +18,11 @@ class Stop extends Error {
 let given = {};
 let browser = null;
 let ending = false;
-/** Whoever waits for the next answer, and the answer that holds until something changes. */
 const asking = [];
 let standing = null;
 let server = null;
 let clock = null;
 
-/** What is known about the password on its way. */
 const way = {
   typed: false,
   maybeSent: false,
@@ -59,7 +54,6 @@ function facts() {
   };
 }
 
-/** If a person has finished it and the agent isn't back yet, the last answer waits for them. */
 function tell(said, last) {
   const whole = { ...facts(), ...said };
   standing = { whole, last };
@@ -67,7 +61,6 @@ function tell(said, last) {
   for (const reply of asking.splice(0)) reply(whole, last);
 }
 
-/** A code or a text to go by can change the answer, so whoever brings one waits for the next. */
 function ask(message, reply) {
   if (message.close) {
     reply({ kind: 'closed' }, true);
@@ -83,7 +76,6 @@ function ask(message, reply) {
   else asking.push(reply);
 }
 
-/** The folder goes last: a browser that is just closing writes files anew, maybe with a session. */
 function leave() {
   process.on('exit', () => {
     if (given.folder) fs.rmSync(given.folder, { recursive: true, force: true, maxRetries: 5 });
@@ -100,7 +92,6 @@ async function end() {
   leave();
 }
 
-/** Nothing goes on for ever, neither a page that never settles nor a wait for a person. */
 function limit(ms, kind) {
   clearTimeout(clock);
   clock = setTimeout(() => {
@@ -133,7 +124,6 @@ function serve() {
   server.listen(path.join(given.folder, 's'));
 }
 
-/** The browser stays until a person has done it. A code or a yes on the phone needs no window. */
 async function need(kind, more, done) {
   if (!['code', 'approval'].includes(kind) && !given.headed) throw new Stop(kind, more);
   const until = Date.now() + given.wait_s * 1000;
@@ -150,7 +140,6 @@ async function need(kind, more, done) {
 }
 
 
-/** Runs inside the page: what is there, one field or button (`find`), or the boxes (`box`). */
 function look({ proof, find, want, press, origins }) {
   if (find && ![location.origin, ...Array.from(location.ancestorOrigins)].every((one) => origins.includes(one))) return null;
   const tidy = (text) => (text || '').replace(/\s+/g, ' ').trim();
@@ -268,10 +257,8 @@ function look({ proof, find, want, press, origins }) {
   };
 }
 
-/** Is this one of the addresses that a person has given? Exactly: scheme, host and port. */
 const ours = (origin) => given.origins.includes(origin);
 
-/** All frames as one. A field counts only if its frame and all around it are the person's. */
 async function view(page) {
   if (page.isClosed()) throw new Stop('closed_by_hand');
   const seen = { password: 0, chosen: false, user: false, code: false, captcha: false, out: false, question: false, proof: false, lines: [], foreign: '', again: false, begins: '', strange: [] };
@@ -302,7 +289,6 @@ async function view(page) {
   return seen;
 }
 
-/** Looks again until it fits. A page that is just changing has no answer, but the next look has. */
 async function until(page, test, ms) {
   const over = Date.now() + ms;
   for (;;) {
@@ -312,7 +298,6 @@ async function until(page, test, ms) {
   }
 }
 
-/** Signed in, as the page shows it. One that still wants something isn't, even with a way out. */
 function isIn(seen, control) {
   if (seen.password || seen.code || seen.captcha || seen.foreign || seen.question) return false;
   if (!given.proof) return seen.out && !control.out && !(seen.lines.length <= 40 && PHONE.test(seen.lines.join('\n')));
@@ -328,7 +313,6 @@ function originOf(url) {
   }
 }
 
-/** An address for people. What stands behind the `?` can be a secret of its own. */
 function plain(url) {
   try {
     const at = new URL(url);
@@ -347,7 +331,6 @@ function decoded(text) {
   }
 }
 
-/** Has it the password in it? A short one is an ordinary word, so that has to be a whole value. */
 function carries(text) {
   const { password, user } = given;
   if (!text || !password) return false;
@@ -358,7 +341,6 @@ function carries(text) {
   return forms.some((form) => text.includes(form));
 }
 
-/** A kept session is looked at without our password, so there any one in the address counts. */
 function addressCarries(url) {
   try {
     const at = new URL(url);
@@ -369,14 +351,12 @@ function addressCarries(url) {
   }
 }
 
-/** A page's address as it may be noted. Its script can put anything in, also without a request. */
 function writable(url) {
   if (!addressCarries(url) && !carries(new URL(url).hash.slice(1))) return url;
   const bare = plain(url);
   return !bare || addressCarries(bare) ? given.page : bare;
 }
 
-/** May this leave? Not with the password in a page's address, nor sent on to another address. */
 function verdict(event) {
   if (!way.typed) return true;
   const { request } = event;
@@ -411,10 +391,8 @@ function verdict(event) {
   return true;
 }
 
-/** Leaves the page where it is. Any other reason would put an error page in its place. */
 const STAY_ON_PAGE = 'Aborted';
 
-/** Looks at every request of the browser, also of a second window and of frames on their own. */
 async function guard() {
   const wire = await browser.newBrowserCDPSession();
   wire.on('Fetch.requestPaused', (event) => {
@@ -431,7 +409,6 @@ async function guard() {
   await wire.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
 }
 
-/** An open line can't be stopped. What goes over it counts as sent, and the answer says where. */
 function overLine(url, payload) {
   if (!way.typed) return;
   way.requestsSince += 1;
@@ -442,7 +419,6 @@ function overLine(url, payload) {
   if (!ours(to)) way.sentTo.add(to);
 }
 
-/** What the site answers. If a page encrypts the password, the first thing that is sent counts. */
 function listen(page) {
   const had = (request) => {
     if (!way.typed || !way.requestsSince) return false;
@@ -461,7 +437,6 @@ function listen(page) {
 }
 
 
-/** Runs inside the page. Check and typing are one step, so that no other page can come between. */
 function fill(el, { origins, value, hidden }) {
   const view = el.ownerDocument.defaultView;
   if (!view || !el.isConnected) return '';
@@ -476,7 +451,6 @@ function fill(el, { origins, value, hidden }) {
   return origin;
 }
 
-/** Runs inside the page. Leaves the field first, because some pages open the button only then. */
 function press(el) {
   el.blur();
   const shown = (one) => one.getBoundingClientRect().width > 1 && one.checkVisibility({ visibilityProperty: true });
@@ -503,7 +477,6 @@ async function field(page, find, want) {
   return null;
 }
 
-/** First without the value: what a page is given it can read, even if our check then says no. */
 async function put(el, value, hidden) {
   const { origins } = given;
   if (!(await el.evaluate(fill, { origins, hidden }).catch(() => ''))) return false;
@@ -512,7 +485,6 @@ async function put(el, value, hidden) {
   return Boolean(on);
 }
 
-/** Sets each box as the person decided. One that nobody sees can count too, but gets no tick. */
 async function boxes(page, press) {
   const sum = { boxes: 0, ticked: 0 };
   for (const frame of page.frames()) {
@@ -525,13 +497,11 @@ async function boxes(page, press) {
   return sum;
 }
 
-/** Some boxes don't let go of their tick, so they are looked at once more. */
 async function setBoxes(page) {
   await boxes(page, true);
   if ((await boxes(page, false)).ticked) way.toldToRemember = true;
 }
 
-/** The same where the site asks it on a page of its own. */
 async function answer(page) {
   const el = await field(page, 'answer', Boolean(given.trusts));
   if (!el) return false;
@@ -555,13 +525,11 @@ async function send(el) {
   await el.press('Enter', { timeout: 3000 });
 }
 
-/** The page is there and its scripts have run, as far as anybody can know that. */
 async function settled(page) {
   await page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
   await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
 }
 
-/** Without a window Chrome has no box to ask in, so a page that wants one fails instead. */
 async function go(page, url) {
   let response = null;
   try {
@@ -589,34 +557,27 @@ async function open(state, tab) {
 
 
 const LOCKED = /\b(locked|blocked|suspended|disabled|deactivated)\b|lockout|too many|try again (later|in)|gesperrt|zu viele|bloquead|bloqu[ée]|verrouill|demasiad|trop de/i;
-/** "3 tries left before your account is locked" is said about a wrong password. */
 const NOT_YET = /[^.!\n]*\b(before|will be|left|remaining|bevor|antes de|avant)\b[^.!\n]*/gi;
 const REFUSED =
   /incorrect|invalid|wrong|not (recogni[sz]ed|valid|match|correct|found)|(does|do|did)(n.t| not) (match|exist|recogni[sz]e)|(couldn.t|could not|can.t|cannot) find|no (such )?(account|user)|bad credentials|(login|log.?in|sign.?in|authentication) failed|falsch|ung[üu]ltig|inv[áa]lid|incorrect[ao]|errat[ao]|non valid|onjuist|verkeerd/i;
 
-/** It waits for a yes on the phone. Looked for only if the page wants nothing that can be typed. */
 const APPROVE =
   /\b(approve|confirm)\b.{0,80}\b(app|phone|device|request|sign.?in|log.?in)\b|\b(sent|check|open|respond)\b.{0,60}\b(phone|device|authenticator|push|mobile app)\b|(genehmig|best[äa]tig).{0,80}\b(app|handy|smartphone|ger[äa]t)|(aprueb|aprob|confirm|approuv|approv).{0,80}(tel[ée]fono|m[óo]vil|t[ée]l[ée]phone|dispositi|appareil|celular)/i;
 
-/** Beside a way to sign out, where an app has requests too, it must be the sign-in or the phone. */
 const PHONE =
   /\b(approve|confirm)\b.{0,80}\b(phone(?! ?(number|no\b))|authenticator|sign.?in|log.?in)\b|\b(sent|check|open|respond)\b.{0,60}\b(phone(?! ?(number|no\b))|authenticator|push|mobile app)\b|\bsent\b.{0,60}\b(notification|device|mobile)\b|(genehmig|best[äa]tig).{0,80}\b(handy|smartphone|anmeld)|(aprueb|aprob|confirm|approuv|approv).{0,80}(tel[ée]fono|m[óo]vil|t[ée]l[ée]phone|celular)/i;
 
 const some = (lines, had) => lines.filter((line) => !had.has(line)).slice(0, 12);
 
-/** Asked twice, because the way out can be there before the page says what it still wants. */
 const staysIn = async (page, control) => {
   await settled(page);
   return isIn(await view(page), control);
 };
 
-/** A clock on the page, or "send again in 29 seconds", is no change. */
 const withoutNumbers = (text) => text.replace(/\d+/g, '');
 
-/** Without the words on a captcha: a refused password has to be seen first, or it's typed again. */
 const notOnCaptcha = (words) => words.filter((line) => !/captcha|robot|human/i.test(line)).join('\n');
 
-/** What came of it: `in`, or what a person has to do. Everything else ends the way with a Stop. */
 async function outcome(page, control, before, stage) {
   const over = Date.now() + 30000;
   const had = new Set(before.lines);
@@ -670,13 +631,10 @@ async function outcome(page, control, before, stage) {
   }
 }
 
-/** Some captchas solve themselves, so a person is asked only after this. */
 const CAPTCHA_ALONE_MS = 8000;
 
-/** A form whose script isn't there yet puts the password into the address, and nothing has left. */
 const sentTooEarly = () => way.stopped && way.stopped.kind === 'in_address' && !way.letThrough;
 
-/** Up to the password that was sent. The name can have its own page, at another address too. */
 async function typeIt(page, control) {
   const wants = (seen) => seen.password || seen.user || seen.captcha || seen.foreign || seen.begins;
   let seen = await until(page, wants, 15000);
@@ -754,7 +712,6 @@ async function typeIt(page, control) {
   }
 }
 
-/** Begins with what the site knows of this device, so that it doesn't ask for a code again. */
 async function signIn() {
   await guard();
   const page = await open(given.trusts ? { cookies: given.device, origins: [] } : null, '');
@@ -806,7 +763,6 @@ async function signIn() {
   }
 }
 
-/** Many pages send it themselves with the last sign. Its field is gone then: nothing is pressed. */
 async function enterCode(page) {
   const el = await field(page, 'code');
   if (!el) return;
@@ -823,7 +779,6 @@ async function enterCode(page) {
 }
 
 
-/** Some sites keep the sign-in in a database. If that can't be copied, the rest has to do. */
 async function stateOf(context) {
   return context.storageState({ indexedDB: true }).catch(() => context.storageState());
 }
@@ -837,14 +792,12 @@ async function tabOf(page) {
   return found;
 }
 
-/** A script that puts back what a site keeps in one tab only. Nothing in it is written over. */
 function tabScript(kept) {
   if (!Object.keys(kept).length) return '';
   const data = JSON.stringify(kept).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16)}`);
   return `(() => { const kept = ${data}[location.origin] || []; for (const [name, value] of kept) if (sessionStorage.getItem(name) === null) sessionStorage.setItem(name, value); })();`;
 }
 
-/** Without the password, if a site was careless enough to keep it. */
 function scrubbed(state, kept) {
   const clean = (text) => !carries(String(text));
   state.cookies = state.cookies.filter((one) => clean(decoded(one.value)));
@@ -862,7 +815,6 @@ async function taken(page) {
   return { state, tab: tabScript(kept), home: writable(page.url()), proof: given.proof };
 }
 
-/** Tries what is handed on, and gives the newest: some sites change the key at every visit. */
 async function carry(page, control) {
   const first = await taken(page);
   const here = writable(page.url());
@@ -880,10 +832,8 @@ async function carry(page, control) {
   return { kind: 'stays_there', at: plain(here) };
 }
 
-/** Some pages show their sign-in for a moment before they find the session. */
 const MOMENT_MS = 3000;
 
-/** Does a kept session still work? `dead` only if the site was there and showed something else. */
 async function check() {
   const page = await open(given.state, given.tab);
   await go(page, given.home);
@@ -906,7 +856,6 @@ async function check() {
   return { kind: 'kept', ...(await taken(page)), home: given.home, at: plain(given.home) };
 }
 
-/** Never passes on the text of an error, because Playwright's errors repeat what was typed. */
 async function run() {
   given.page = given.pages[0];
   given.origins = given.pages.map(originOf).filter((origin) => origin && origin !== 'null');
