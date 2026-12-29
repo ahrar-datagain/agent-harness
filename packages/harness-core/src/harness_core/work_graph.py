@@ -210,6 +210,10 @@ class Look:
         self.fixes: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
         self.asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
         self._collect()
+        self.reports: defaultdict[Address, list[desk.Line]] = defaultdict(list)
+        for key, line in self.lines.items():
+            if line.ready or key not in self.hands or not world.dropped(line):
+                self.reports[key[0]].append(line)
         self.builds = {who for who, _ in self.hands}
         self.names = task_names.names(world, (who for who in self.its if not self._only_reads(who)))
         self.files = _files(state)
@@ -478,7 +482,11 @@ class Look:
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):
             return came, _UNSEEN if hand.tip in self.unseen else desk.LIVE
-        return self.world.dealt(line) if line and line.ready else 0.0, ""
+        if line and line.ready:
+            return self.world.dealt(line), ""
+        writer, unit = key
+        stopped = self.world.halted.get((self.world.now(writer), unit), 0.0)
+        return stopped if stopped >= hand.when else 0.0, ""
 
     def _goes(self, key: tuple[Address, str]) -> bool:
         line, hand = self.lines.get(key), self.hands[key]
@@ -503,7 +511,7 @@ class Look:
                 found.append(self._handed(who, unit, hand, open_))
         if not open_ or any(one.state in (REPAIR, STUCK) for one in found):
             return found
-        lines = [line for (one, unit), line in self.lines.items() if one == address and unit not in waiting]
+        lines = (line for line in self.reports[address] if line.unit not in waiting)
         line = max(lines, key=lambda one: one.when, default=None)
         handed = max((hand.when for hand in mine.values()), default=0.0)
         began = max(self.world.began.get(address, 0.0), who.last - QUIET_S)
@@ -595,7 +603,7 @@ class Look:
         steps = its["steps"] if its and not its["helps"] else ()
         if ahead := next((text for text, done in steps if not done), ""):
             return threads.one_line(ahead, _LETTERS)
-        said = [(line.when, line.text) for (who, _), line in self.lines.items() if who == address]
+        said = [(line.when, line.text) for line in self.reports[address]]
         said += [one for (who, _), one in self.says.items() if who == address]
         return threads.one_line(max(said, default=(0.0, ""))[1], _LETTERS)
 
