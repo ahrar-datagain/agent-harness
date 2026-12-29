@@ -11,6 +11,7 @@ harness ways run --wish "…"               # the words of whoever asked. Otherw
 harness ways run --keep FOLDER            # everything that came out, to look at
 harness ways last                         # every line that was different in the last run, and what was said of it
 harness ways last COMMIT                  # the last run with this one as the new version, if others have gone theirs since
+harness ways try BASE..TIP                # both versions, ready to be used by hand, and what the new one answers differently
 ```
 
 It ends with 1 if something is different that nobody asked for, or a way fails that didn't fail before. Programs call
@@ -83,6 +84,23 @@ For a version with several changes, put the files the page uses in `Changing the
 path per line. The change page calls `ways_pictures.pairs(root, run, changes)` once with **all** the changes and their files. If exactly
 one changed a file the page uses, that change gets the pair. Otherwise the record says why nobody gets it. A single change gets all pairs. Pass
 `record=False` for a read-only preview.
+
+## Both versions, to use by hand
+
+`harness ways try BASE..TIP` lays out both versions and leaves them to whoever wants to use them, above all to [the reader of a piece](readings.md).
+It prints three commands, `use old`, `use new` and `use after` (the new version on what the old one has left), and which of the main ways came out
+differently. For this repository that takes half a minute, or a whole one the first time. A version from before the way `real`
+goes all its ways instead, and that took two.
+
+- **Each version is built and has a home of its own.** Its code lies there with Git, and what is published there is the version before. A program with
+  `start` is started by whoever uses it.
+- **Nothing that runs there changes anything outside of it,** so deleting, landing and sending can be tried as well. Linux sees to that, and on another
+  system the command says that it can't. No sign-in of yours is in there and no way to another machine, only the open web.
+- **A way with the name `real` goes alone.** It first puts a copy of what is really there into its home. Ours is `ways/real.py`: the lists of this
+  machine, the last 200 threads of the project, its newest map and another machine, which is played. Then it asks what agents ask every day.
+- **`real` is also one of the main ways,** so a version that gives another answer to such a question doesn't go live if nobody has asked for that.
+  On 29 December one had passed its reader and showed every other machine as away.
+- **A commit that only another machine has comes here first.** What nobody has used for an hour goes by itself.
 
 ## Where they go
 

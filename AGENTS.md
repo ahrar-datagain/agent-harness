@@ -39,6 +39,7 @@ The captain owns analysis, code, writers, provider choices and checks. In a proj
 - **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file.
 - **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
 - **Before a change of what the harness says to agents goes out:** `harness bench try` runs it [on work that really happened](docs/bench.md).
+- **To use a change beside the version before:** `harness ways try BASE..TIP` lays out both, [with a copy of what is really there](docs/ways.md#both-versions-to-use-by-hand).
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **You have mended a mistake that a program could see:** `harness older rule RULE.yml` tries [your rule on your repair](docs/code-rules.md#a-rule-out-of-a-repair).
 - **Ready, stuck, or a decision is needed:** `harness desk say` reaches [your captain or direct lead](docs/desk.md). "Ready" [brings the reader](docs/readings.md).

@@ -35,7 +35,23 @@ KEPT = 5
 DOCTOR_S = 120
 AGAIN_S = 150
 HOUR_S = 3600
-MOST_DB = 40_000_000
+MOST = 100_000_000
+SECRET = ("vault", "creds", "sign-in", "history-secrets")
+T3 = "orchestration_v2_projection_"
+SSH = """\
+import os, sys
+HOME = os.path.abspath(__file__).removesuffix(".local/bin/ssh") + "there"
+words = sys.argv[1:]
+while words and words[0].startswith("-"):
+    if words.pop(0) in ("-p", "-o", "-i", "-l", "-F", "-J", "-S", "-b", "-c", "-E"):
+        words.pop(0)
+if words[:1] != ["there"]:
+    sys.exit(f"ssh: {words[:1]}: only `there` can be reached from here")
+os.chdir(HOME)
+env = {k: v for k, v in os.environ.items() if k in ("LANG", "USER", "LOGNAME", "TZ", "TMPDIR")}
+os.execve("/bin/sh", ["sh", "-c", " ".join(words[1:]) or "exec sh"], env | {"HOME": HOME, "PATH": "/usr/local/bin:/usr/bin:/bin"})
+"""
+"""Another machine, played on this one: what is asked of it runs here, in a second home that is empty."""
 # What is asked most and only reads, all of it on a copy of what this machine has stored.
 QUESTIONS = (
     ("brief",),
@@ -111,30 +127,85 @@ def run(call: list[str], at: Path, home: Path = HOME, limit: float = ONE_S, text
     return code, out.decode(errors="replace"), time.monotonic() - began
 
 
-def pretend(home: Path, real: Path = HOME) -> Path:
-    """A home for one of the two, with a copy of what this machine has stored, and a small project. It names no other machine and has
-    no sign-in, so nothing that is asked there reaches anybody. A folder with many stores has one for each project, and here is
-    only an invented one. Git's rules come along: with others, a clean checkout looks as if somebody had changed it."""
-    its, there = state(home), state(real)
-    its.mkdir(parents=True, mode=0o700)
-    single = [one for at in there.iterdir() if at.is_dir() and at.name != "vault" and len(all_ := [*at.glob("*.sqlite3")]) < 5 for one in all_]  # fmt: skip
-    for one in single:
-        if one.stat().st_size > MOST_DB:
+def lists(there: Path, its: Path, all_: bool) -> None:
+    """A copy of what the harness has written down here. What has secrets in it stays out, and what is larger than `MOST`, such as the copies of
+    unfinished work. A folder with many stores has one for each project, which only somebody needs who asks in a real one. While this looks, others
+    go on there: a try-out that nobody uses any more takes thousands of files with it."""
+    for one in there.iterdir():
+        found = list[Path]()
+        size = 0
+        for file in [one] if one.is_file() else one.rglob("*"):
+            if one.name in SECRET or size > MOST:
+                break
+            with contextlib.suppress(FileNotFoundError):
+                if file.is_file() and not file.is_symlink() and not file.name.endswith(("-wal", "-shm", ".lock", ".turn")):  # fmt: skip
+                    size += file.stat().st_size
+                    found.append(file)
+        if size > MOST or not all_ and sum(file.suffix == ".sqlite3" for file in found) > 4:  # fmt: skip
             continue
-        to = its / one.relative_to(there)
-        to.parent.mkdir(mode=0o700, exist_ok=True)
-        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"{one.as_uri()}?mode=ro", uri=True, timeout=5)) as db, contextlib.closing(sqlite3.connect(to)) as copy:  # fmt: skip
-            db.backup(copy)
-        if to.exists():
-            to.chmod(0o600)
-    for one in there.glob("*.json"):
-        shutil.copy(one, its / one.name)
+        for file in found:
+            to = its / file.relative_to(there)
+            to.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with contextlib.suppress(OSError, sqlite3.Error):
+                if file.suffix != ".sqlite3":
+                    shutil.copy(file, to)
+                    continue
+                with contextlib.closing(sqlite3.connect(f"{file.as_uri()}?mode=ro", uri=True, timeout=5)) as db, contextlib.closing(sqlite3.connect(to)) as copy:  # fmt: skip
+                    db.backup(copy)
+                to.chmod(0o600)
+
+
+def threads(real: Path, to: Path, project: str) -> None:
+    """T3's list as this project needs it: all that it has of the last threads, and of each the last steps. A table that stays empty would look
+    like a fault of the version. The harness takes no link to the real one, which is only read, by its indexes and for a few seconds."""
+    with contextlib.closing(sqlite3.connect(to, uri=True, isolation_level=None)) as db:
+        until = time.monotonic() + ONE_S / 2
+        db.set_progress_handler(lambda: time.monotonic() > until, 10_000)
+        db.execute("ATTACH ? AS t3", (f"{real.as_uri()}?mode=ro",))
+        shape = db.execute("""
+            SELECT name, tbl_name, sql, (SELECT group_concat('"' || name || '"') FROM pragma_table_info(m.name, 't3')),
+                EXISTS (SELECT 1 FROM pragma_index_list(m.name, 't3') l JOIN pragma_index_info(l.name, 't3') i WHERE i.seqno = 0 AND i.name = 'thread_id')
+            FROM t3.sqlite_master m WHERE type IN ('table', 'index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type <> 'table'""").fetchall()  # fmt: skip
+        words = tuple(name for name, _, sql, *_ in shape if sql.startswith("CREATE VIRTUAL"))  # fmt: skip
+        db.execute(f"CREATE TEMP TABLE kept AS SELECT thread_id its FROM t3.{T3}threads WHERE project_id IN (SELECT project_id FROM t3.projection_projects WHERE workspace_root = ?) ORDER BY created_at DESC LIMIT 200", (project,))  # fmt: skip
+        steps = ["BEGIN"]
+        for name, table, sql, columns, led in shape:
+            if table.startswith(words):
+                continue
+            steps.append(sql)
+            if name in ("projection_projects", "effect_sql_migrations"):
+                part = f"t3.{name}"
+            elif led and name.startswith(T3):
+                part = f"kept CROSS JOIN t3.{name} ON thread_id = its"
+                if name == f"{T3}turn_items":
+                    part += f" AND ordinal > (SELECT max(ordinal) - 20 FROM t3.{name} WHERE thread_id = its)"
+            else:
+                continue
+            steps.append(f"INSERT INTO main.{name}({columns}) SELECT {columns} FROM {part}")  # fmt: skip
+        db.executescript(";\n".join([*steps, "COMMIT"]))
+
+
+def pretend(home: Path, real: Path = HOME, all_: bool = False) -> Path:
+    """A home for one of the two, with a copy of what this machine has stored, a small project and another machine, which is played. It names no
+    real one and has no sign-in, so nothing that is asked there reaches anybody. Git's rules come along: with others, a clean checkout looks
+    as if somebody had changed it."""
+    lists(state(real), state(home), all_)
     t3, at = real / ".t3/userdata", home / ".t3/userdata"
     if (t3 / "environment-id").is_file():
         at.mkdir(parents=True, mode=0o700)
         shutil.copy(t3 / "environment-id", at)
-        for name in ("statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"):
-            (at / name).symlink_to(t3 / name)
+        with contextlib.nullcontext() if all_ else contextlib.suppress(sqlite3.Error):
+            threads(t3 / "statev2.sqlite", at / "statev2.sqlite", str(checkout(real)))
+        (at / "statev2.sqlite").chmod(0o600)
+    programs, settings = home / ".local/bin", home / ".config/agent-harness"
+    programs.mkdir(parents=True)
+    settings.mkdir(parents=True)
+    python = os.path.realpath(sys.executable)
+    (programs / "ssh").write_text(f"#!{python}\n{SSH}")
+    (programs / "ssh").chmod(0o755)
+    (home / "there").mkdir()
+    uv = shutil.which("uv", path=clean(home)["PATH"]) or "uv"
+    (settings / "host.toml").write_text(f'[machines.there]\nssh = "there"\nfolder = "~/trips"\npython = "{python}"\nuv = "{uv}"\ncheckouts = []\n')  # fmt: skip
     for name in (".gitconfig", ".config/git"):
         if (real / name).exists():
             (home / name).parent.mkdir(parents=True, exist_ok=True)
