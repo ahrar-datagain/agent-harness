@@ -62,7 +62,7 @@ def _minor(args: Row) -> bool:
 
 def _opened(tool: str, args: Row, writes: list[str]) -> Iterator[str]:
     if tool == "Skill":
-        yield str(args.get("skill") or args.get("name") or "").split(":")[-1]
+        yield str(args.get("skill") or "").split(":")[-1]
         return
     if tool in ("Read", "read_file"):
         paths = [str(args.get("file_path") or args.get("path") or args.get("Path") or "")]
