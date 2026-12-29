@@ -88,11 +88,12 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     "checks": NOTHING,
     # Of T3, of this machine or of the conversation, in whichever folder.
     **dict.fromkeys(
-        "began begins clock commands commits compact dear improve kept known leads leftovers lessons notices others packet places reader"
+        "began begins clock commands commits compact dear improve kept known leads leftovers lessons notices others places reader"
         " released sent starts tickets unheard unread waiting".split(),
         NOTHING,
     ),
     "turn ended": NOTHING,
+    "cut off": NOTHING,
     # What somebody calls.
     "harness where": ("code that is read",),
     "harness reach": ("code that is read",),

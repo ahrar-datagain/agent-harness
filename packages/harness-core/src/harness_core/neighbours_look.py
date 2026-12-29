@@ -38,7 +38,6 @@ from harness_core import (
     neighbours_place,
     older,
     own_changes,
-    packet,
     paths,
     pulls,
     pulls_ask,
@@ -76,7 +75,6 @@ from harness_core.neighbours_list import (
     keep_all,
     own,
     parts,
-    plain,
     say,
     woke,
 )
@@ -756,9 +754,10 @@ class _Look:
         more["rested_info"] = {one.id: [one.title, one.began] for one in rested}
         more["moving"] = [one.id for one in (*seen.threads, *rested) if one.moving]
         origins: Row = {}
+        named = set[str]()
         led.update(one.id for one in rested)
         try:
-            led = desk.above(state, seen.machine, led, origins=origins)
+            led = desk.above(state, seen.machine, led, origins=origins, named=named)
             if desk.remember(state, led, now):
                 led = desk.above(state, seen.machine, led)
         except OSError, sqlite3.Error, HarnessError:
@@ -776,7 +775,7 @@ class _Look:
         except (*neighbours.broken(), TypeError, LookupError):
             broken.add("could not see which hand-ins are live")
         try:
-            more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
+            more["desk"] = desk.everywhere(state, now, led, seen.left, stops, named)
             more["desk"]["origins"] = [
                 [name, project, sorted(repos)]
                 for name, (project, repos) in sorted(origins.items())
@@ -1211,8 +1210,7 @@ def _say_all(
     """Put what was read into parts. True if one has changed that others should know soon.
 
     What a look could not read is missing in `more` and `out`. It stays as it was said last, and `since` has from when: the others would take
-    it for empty. A whole part that is no more is said to be empty. What the pieces have cost is compared as it stands in the list, and stays
-    here in a form that nobody takes.
+    it for empty. A whole part that is no more is said to be empty.
 
     Who runs or rests, how many GB are free, what was read and which step is ticked change all the time and go along with the next exchange.
     That somebody waits for a person, a disk is too full or a text of ours is missed is a reason for one. What a reader has said, a stop and a
@@ -1220,6 +1218,7 @@ def _say_all(
     here, now = work.seen.machine, work.now
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
+    db.execute("DELETE FROM parts WHERE name = ?", (PACKETS,))
     before = own(db, here)
     had = before.get(THREADS, (0, {}))[1]
     if more.get("tickets"):
@@ -1236,7 +1235,7 @@ def _say_all(
     new |= {
         name: {}
         for name in before.keys()
-        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS, PACKETS}
+        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS}
     }
     with suppress(HarnessError, OSError, ValueError):
         counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]
@@ -1249,10 +1248,6 @@ def _say_all(
         if said_ := improve.exchange(work.config.state, last, others, now):
             new[TEXTS] = said_
             decided = said_["decided"] != last.get("decided")
-    with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
-        pieces = plain(PACKETS, packet.own(work.config.state, now))
-        if {**pieces, "made": 0} != {**before.get(PACKETS, (0, {}))[1], "made": 0}:
-            new[PACKETS] = pieces
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
     tickets: Row = tickets_.get("threads", {})
@@ -1313,7 +1308,7 @@ def _say_all(
         room.get("t3_main", 0) > listener_cost.T3_BUSY,
     )
     mark = digest({**said, "threads": calm, "offer": readings, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
-    news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS, PACKETS})
+    news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS})
     previous = migration_view.kept(db, "mark", "last_agent")
     news = news or mark != previous.get("mark")
     last = previous.get("last_agent", 0.0)

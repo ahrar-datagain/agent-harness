@@ -327,13 +327,12 @@ class Look:
     def _collect(self) -> None:
         """Of each piece the last line, the last hand-in and its last reading, by who has it now."""
         world = self.world
-        for line in world.lines:
+        for line in sorted(world.lines, key=lambda one: one.said):
             who = threads.follow(world.moves, line.sender)
-            if line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
+            if line.note or line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
                 continue
             key = who, line.unit
-            if key not in self.lines or self.lines[key].when < line.when:
-                self.lines[key] = line
+            self.lines[key] = line
             if line.ready and line.tip:
                 self._hand(key, line.tip, line.when)
         for one in self.reads.readings:
@@ -341,9 +340,11 @@ class Look:
             if not self._works_here(who, one.lead, one.repo):
                 continue
             key = who, one.unit
-            self._hand(key, one.tip, one.when, first=True)
             if one.state == readings.FIX:
                 self.fixes[key].add(one.tip)
+            line = self.lines.get(key)
+            if not line or not line.ready or line.tip == one.tip:
+                self._hand(key, one.tip, one.when, first=True)
         for machine, (shift, said) in world.boards.items():
             for row in said.get("said", ()):
                 key = threads.follow(world.moves, (machine, row["thread"])), row["unit"]
@@ -354,11 +355,12 @@ class Look:
                 self.asks[threads.follow(world.moves, ask.sender)].append(ask)
 
     def _hand(self, key: tuple[Address, str], tip: str, when: float, *, first: bool = False) -> None:  # fmt: skip
-        """`first` is for a reading, which begins after the hand-in: of the same commit the time of the hand-in counts."""
+        """`first` is for a reading, which begins after the hand-in: of the same commit the time of the hand-in counts.
+        Hand-ins come in the order in which they were said, so the last one counts, also if a late verdict has renewed an older one."""
         last = self.hands.get(key)
         if last and last.tip == tip:
-            self.hands[key] = _Hand(tip, last.when if first else when, min(last.began, when))  # fmt: skip
-        elif not last or last.when < when:
+            self.hands[key] = _Hand(tip, last.when if first else max(last.when, when), min(last.began, when))  # fmt: skip
+        elif not first or not last or last.when < when:
             self.hands[key] = _Hand(tip, when, when)
 
     def _works_here(self, who: Address, lead: Address, repo: str = "") -> bool:
@@ -544,10 +546,8 @@ class Look:
         return hand.tip in self.goes or said and hand.tip not in self.landed
 
     def _of(self, address: Address) -> list[Unit]:
-        """The pieces of one thread: what it works on now, and what it has handed in and isn't live yet, the newest first. A helper that has done
-        its task is over, but what it has handed in isn't. What lies under a newer hand-in of the same thread went into it, and so did the same
-        commit under another name. Whoever is still at it a while after they have handed something in has begun something else, also within one
-        long turn. Whoever repairs what came back has nothing else in hand, and neither has whoever rests, unless they have said so since."""
+        """A thread's hand-ins can outlast it. A newer hand-in includes earlier work unless that work is already going live.
+        A repair is already listed. Otherwise continued activity after a hand-in can be a new piece."""
         who = self.who(address)
         open_ = address in self.world.states and address not in self.world.done
         name = self.names.get(address, "")
@@ -559,7 +559,8 @@ class Look:
         taken = set[str]()
         for unit, hand in sorted(waiting.items(), key=lambda one: -one[1].when):
             if hand.tip not in taken:
-                taken |= {hand.tip, *self._below(hand.tip)}
+                taken.add(hand.tip)
+                taken.update(self._below(hand.tip) - self.goes)
                 found.append(self._handed(who, unit, hand, open_))
         if not open_ or any(one.state in (REPAIR, STUCK) for one in found):
             return found
@@ -792,14 +793,14 @@ class Look:
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
-            elif not plan and not read and hand.tip not in self.reads.waits and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
+            elif not plan and not read and not self.reads.why_waits(who.address, hand.tip) and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
                 self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")  # fmt: skip
             elif joined and not stop:
                 one.state, one.next, one.by = WAITS, f"is read with {joined}", "the harness"  # fmt: skip
             else:
-                why = "readers are stopped" if stop else self.reads.waits.get(hand.tip, "") or (read.why if read else "")  # fmt: skip
+                why = "readers are stopped" if stop else self.reads.why_waits(who.address, hand.tip) or (read.why if read else "")  # fmt: skip
                 from harness_core import fresh_readers
 
                 decides = fresh_readers.needs_name(why)
@@ -1662,39 +1663,6 @@ def one(graph: Graph, unit: Unit) -> Row:
         "links": [link for link in body["links"] if unit.id in (link["from"], link["to"])],
         "over": [{"title": who.title, "link": who.link, "machine": who.machine, "state": who.state, "last": round(who.last), "at": at} for who, at in (graph.people[address] for address in unit.over)],
     }  # fmt: skip
-
-
-def beside(body: Row, thread: Address, ticket: str = "", *, new: bool = False) -> list[str]:  # fmt: skip
-    """What an agent has to know of the others when a piece begins, in four lines at most: who waits for it, what it waits for, who changes the
-    same places, and who works on the same ticket. `body` is that of `work`. Of a `new` piece nobody knows yet which places it changes."""
-    units: dict[str, Row] = {one["id"]: one for one in body.get("units", ())}
-    mine = {id_ for id_, one in units.items() if one["who"] and one["who"]["link"] == _link(thread)}  # fmt: skip
-    tickets = {ticket} if ticket else {units[id_]["ticket"] for id_ in mine} - {""}
-    found: dict[str, tuple[int, str]] = {}
-
-    def add(id_: str, rank: int, text: str) -> None:
-        if id_ not in mine and id_ in units and (id_ not in found or found[id_][0] > rank):  # fmt: skip
-            one = units[id_]
-            how = one["who"]["state"] if one["who"] else "nobody is on it"
-            found[id_] = rank, f"- {one['name']} ({one['state']}{f', {how}' if how != ALIVE else ''}) {text}"  # fmt: skip
-
-    for link in body.get("links", ()):
-        one, other, kind, why = link["from"], link["to"], link["kind"], link.get("why", "")  # fmt: skip
-        if kind == NEEDS and units.get(other, {}).get("ticket") in tickets:
-            add(one, 0, f"waits for this ticket: {why}")
-        elif kind == NEEDS and units.get(one, {}).get("ticket") in tickets:
-            add(other, 1, f"has to be done first: {why}")
-        elif kind == AFTER and other in mine and not new:
-            add(one, 0, "stands on your commits, so say there what you change in them")
-        elif kind == AFTER and one in mine and not new:
-            add(other, 1, "is what yours stands on")
-        elif kind == SAME and {one, other} & mine and not new:
-            add(other if one in mine else one, 2, f"changes the same places: {why}")
-    for id_, one in units.items():
-        # What is ready or only rests changes nothing any more that this piece could meet.
-        if one["ticket"] in tickets and one["state"] in (BUILDING, REPAIR, READING):
-            add(id_, 3, f"is on the same ticket, next: {one['next']}")
-    return [threads.one_line(text, 260) for _, text in sorted(found.values())[:4]]
 
 
 _BEFORE: Final = 40

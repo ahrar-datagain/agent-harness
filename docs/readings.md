@@ -39,8 +39,9 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
    whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
    steps, and wakes you if you rest. With a GO the commit [goes onto the main line by itself](parity.md#onto-the-line).
 3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
-4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest, and lose nothing. Repair, commit, and say
-   "ready" once more with the `--unit` that stands there: another name is another piece. The same reader then reads only what is new.
+4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest. Only [a long one begins anew](#a-long-conversation-begins-anew)
+   if you rest. Repair, commit, and say "ready" once more with the `--unit` that stands there: another name is
+   another piece. The same reader then reads only what is new.
 5. **A newer commit while the reader is still at the last one:** hand it in, and forget it. It is read after that by itself. If the last
    one gets a FIX, the newer one waits for the repair. Is it in there already? Then say "ready" once more.
 6. **Something bars its way,** a stop, three times FIX, or that nobody has to read it: hand it in all the same. It is kept, and its
@@ -50,6 +51,21 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
 
 The reader gets everything that your branch has made itself, from its first commit on. What others have made in between comes
 along, because nobody can tell for sure that somebody has read it.
+
+## A long conversation begins anew
+
+The owner has decided it on 28 and 29 December 2026: a short conversation goes on, a long one doesn't, and the harness decides that without a
+model. It holds at two places: when a FIX wakes a writer who rests, and when a reader gets the next round. Long is more than 100,000 tokens
+by T3's own number. It stays the same thread, and what was said there can still be read in it.
+
+**What goes along:** the verdict with its findings and the commit that was read, the first order, what others have written since, the last
+answer, the twelve files that were open most and the path of the record. `packet.along` puts it together.
+
+**It goes on as it is** if T3 doesn't say how long it is, if something still runs there, or if a person has written there. A writer's also
+does with the third FIX, if anybody but the harness has written since the hand-in, and if they went on with something else after it.
+
+T3 can't be told to send only if nothing has changed. So what somebody writes there in the second between the look and the message stands in
+the thread, but not in the new conversation.
 
 ## If the reader can't read
 
