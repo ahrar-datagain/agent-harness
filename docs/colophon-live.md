@@ -24,11 +24,6 @@ minutes since then instead of 12, so it should be about 8 minutes now. That is a
    and changes [the number in `colophon.program`](everywhere.md) for the other machines. If somebody moves the link back by hand,
    it stays there until a release brings a new program.
 
-After a version is live the script hands the [main ways](ways.md) their own ten-minute job with `harness handed run`. It compares the
-two most recent entries marked `is live`, including pictures from the browser ways with invented data. A machine with `small-db`
-does the work. The release never waits for this job. An unexpected change or a newly failing way gives the captain one line on
-the desk. `harness ways last COMMIT --json` shows the run, including any missing pictures.
-
 At the end the lead has one line [on the desk](desk.md). Visitors wait a few seconds while a part starts again. When 0.56.5 went live, none of 1,500
 requests failed, and the slowest took seven seconds. New settings can cost the requests of one or two seconds.
 
@@ -42,6 +37,16 @@ requests failed, and the slowest took seven seconds. New settings can cost the r
 | A new command line program that npm refuses | The rest goes live all the same. It is said once, and the next version tries again |
 | npm is slow, the row lacks its number or installation fails | The release stays live. Nucleus keeps the old program, says why once and tries again in ten minutes |
 | Anything while no machine has room for the checks | It waits, and tries again each minute |
+
+## The comparison after release
+
+With the comparison installed in `colophon-live`, a line marked `is live` starts a separate job through `harness handed run`.
+The job has one hour to compare the two newest such entries. A machine with `small-db` goes the [main ways](ways.md) on
+both versions, with up to ten minutes for pictures of invented data. The rest of the hour leaves room for the queue and for
+a second machine to check an unexpected difference. No release waits for the comparison.
+
+An unexpected change, a newly failing way or a missing answer gives the captain one line on the desk.
+`harness ways last COMMIT --json` shows the run, including any missing pictures.
 
 ## Going back
 
