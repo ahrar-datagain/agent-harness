@@ -41,7 +41,6 @@ and the one it needs. A release candidate counts as older. These parts came last
 | --- | --- |
 | [2.54](https://github.com/git/git/blob/v2.54.0/Documentation/RelNotes/2.54.0.adoc) | Checks of commits and pushes that are set up in Git's configuration |
 | [2.51](https://github.com/git/git/blob/v2.51.0/Documentation/RelNotes/2.51.0.adoc) | `%(objectmode)` of `git cat-file`: which files a proof stands for |
-| [2.45](https://github.com/git/git/blob/v2.45.0/Documentation/RelNotes/2.45.0.txt) | Trees in place of commits for `git merge-tree`: what a close compares |
 
 [These commands](../README.md#what-the-machine-needs) bring a newer one. An agent
 that finds an older Git updates it itself.
