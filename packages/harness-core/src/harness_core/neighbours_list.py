@@ -59,6 +59,7 @@ NEW: Final = (
     "on which ticket a hand-in and its reading stand",
     "the writer targets each machine offers for new work",
     "which models and efforts a caller can keep for new work",
+    "the before and after comparisons a reviewer gives for a change",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
