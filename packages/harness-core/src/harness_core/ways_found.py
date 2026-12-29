@@ -113,21 +113,28 @@ class Told(NamedTuple):
     """The doors it was chosen from."""
 
 
-def _again(way: Way, old: Sequence[Row]) -> Row | None:
-    """Keep a story while all its steps are together. A group without a story must still have much the same doors."""
-    pool = {deed.doors[0].key for deed in way.maybe}
-
-    def fits(row: Row) -> bool:
-        if row["keys"]:
-            return pool.issuperset(row["keys"])
+def _again(ways: Sequence[Way], old: Sequence[Row]) -> list[Row | None]:
+    """A group can borrow doors from its neighbours. Match all groups together so the closest one gets the story.
+    A group without a story must still have much the same doors."""
+    pools = [{deed.doors[0].key for deed in way.maybe} for way in ways]
+    pairs: list[tuple[bool, int, int, int]] = []
+    for i, row in enumerate(old):
         before = set(row["pool"])
-        return len(pool ^ before) <= _SAME * len(pool | before)
+        for n, pool in enumerate(pools):
+            if row["keys"]:
+                if not pool.issuperset(row["keys"]):
+                    continue
+            elif len(pool ^ before) > _SAME * len(pool | before):
+                continue
+            pairs.append((not row["keys"], -len(pool & before), n, i))
 
-    return max(
-        (row for row in old if fits(row)),
-        key=lambda row: (bool(row["keys"]), len(pool.intersection(row["pool"]))),
-        default=None,
-    )
+    kept: list[Row | None] = [None] * len(ways)
+    used: set[int] = set()
+    for _, _, n, i in sorted(pairs):
+        if kept[n] is None and i not in used:
+            kept[n] = old[i]
+            used.add(i)
+    return kept
 
 
 def _line(n: int, deed: Deed, was: str, asked: Mapping[str, Sequence[str]]) -> str:
@@ -242,9 +249,8 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
                 row[field] = [split.get(key, key) for key in row[field]]
     told: dict[int, Told | None] = {}
     ids: dict[int, str] = {}
-    for n, way in enumerate(found):
-        if near := _again(way, old):
-            old.remove(near)
+    for n, near in enumerate(_again(found, old)):
+        if near:
             ids[n] = near["id"]
             told[n] = Told(near["name"], near["says"], near["keys"], names, near["pool"]) if near["keys"] else None  # fmt: skip
     new = [(n, way) for n, way in enumerate(found) if n not in told]

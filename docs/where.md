@@ -274,9 +274,10 @@ them. Everybody else reads those. Twenty who asked at once in a new program got 
 same answer from one call, after 15 s. A normal commit asks no model and takes 1.5 to 5 s of local work.
 
 A way keeps its name, sentence, ID and chosen steps as long as all those steps stay together in one group.
-If a step disappears or the steps split across groups, the old story no longer fits. When several stories fit,
-the one that shares the most doors with the group wins. A story takes precedence over an earlier answer of
-“no story”. That answer holds only while at most a third of the doors have changed.
+If a step disappears or the steps split across groups, the old story no longer fits. A story can fit several groups,
+and a group can fit several stories. The program matches the pairs with the most doors in common first, using each
+story and each group once. It then keeps an earlier answer of “no story” for a remaining group only if at most a
+third of the doors have changed.
 
 | | Doors | Ways | First time, with the map | Tokens in and out |
 | --- | --- | --- | --- | --- |
