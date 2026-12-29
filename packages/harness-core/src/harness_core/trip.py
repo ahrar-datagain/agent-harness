@@ -131,6 +131,7 @@ CODE: Final = (
     "errors",
     "files",
     "fs",
+    "gone_through",
     "host",
     "listener_cost",
     "machine_fit",

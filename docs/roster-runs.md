@@ -9,7 +9,7 @@ those rules change, `sync` rechecks every stored run in bounded pages until
 drained, and advice reads nothing until then. The same happens after an older
 build has run `sync` on the same store, whether or not that build knows the
 mark. A stored run that T3 no longer returns is corrected from the names kept
-here. Annotations are never changed by a recheck.
+here.
 There is no background job. Advice reads only committed evidence.
 
 ## When T3's database was replaced
@@ -28,7 +28,7 @@ identity, workspace, attempt, times, model and answer evidence, status and stop.
 The source must still have the recorded migration and highest row ID so the
 saved cursor stays usable. The check also covers runs before the first sync
 window. An extra run anywhere, even a genuine new one, prevents proof. So do
-pending pages, refusals, retired detail, a receipt whose run is missing,
+pending pages, refusals, retired detail,
 uncertain answers and obsolete reading rules.
 
 Even an identical copy can lack the evidence needed for a match.
@@ -44,7 +44,7 @@ The check establishes agreement of recorded facts at that time. It cannot
 establish where a file came from.
 
 If all runs match, `harness roster reconcile --apply` repeats the entire
-check and changes only the binding. It preserves judgments, receipts,
+check and changes only the binding. It preserves
 the last sync time and any recorded failure. Only a successful
 `harness roster sync` refreshes the record. An older complete record can
 match and still be too old for version decisions.
@@ -59,61 +59,22 @@ If a replacement cannot be proved to match, keep the original ledger.
 Use a separate harness state directory for a different history. There is
 no merge or force option.
 
-## Recording work
-
-Sync and report show the number of child threads with finished work and no
-annotations in the window. T3 does not persist a structured task role. Declare
-the kind explicitly when making a choice or recording the first hand-back.
-A recommendation on its own does not write anything.
-
-```sh
-harness roster choice THREAD --kind writer --recommended local/alpha --reason capacity
-harness roster handback THREAD --clean no
-harness roster outcome THREAD --verdict partial --cause model --rounds 2 --confirmed 0,1,2,0
-harness roster report --days 7
-```
-
-All commands accept `--json`. A thread binds to its latest finished run in
-the host projection at the time of the command. Each annotation prints its bound run ID. Supply that exact
-ID to correct an entry. Use a reason when the actual configured choice
-differs from the first eligible line. The provider's executed model can
-differ again. Only the executed model supplies evidence about a line.
-
-The lead records whether the first read and gate found nothing to return.
-A clean verification receipt alone cannot establish that. On close the
-verdict is helpful, partial, letdown or rejected. The cause is model, brief,
-environment, limit or filter. Passing `--rounds` attests that the unit
-landed and states the number of fix rounds since first hand-back.
-`--confirmed` accepts critical, high, medium and low counts in that order.
-Include only confirmed findings attributable to this model, with cause model.
-Supply four zeroes for a checked zero. Omit unmeasured values. If the model
-changed, use the responsible hand-back's exact run ID for charges.
-Corrections replace the entire event, so include all known measurements.
-
-`--broke` names a rule of ours that the model broke, as one lower-case word with
-underscores, for example `pushed_unasked`. Use the same word for the same rule:
-twice in two threads sends a [new version](roster.md#what-decides) back.
-
-The weekly report groups by first hand-back time, instance, executed line and
-kind. Each measure has a separate sample. A dash means no observations.
-A partial-history flag means the requested interval exceeds recorded detail.
-The advice reader groups stops for 14 days across kinds and outcomes for
-90 days within kind. These counts do not rank models or assign blame.
+## What is kept
 
 The private, owner-only selection.sqlite3 in the harness state directory
 pools workspaces on this host. It contains no prompts, titles, user or
 account details, branch names or paths. The T3 reader uses a read-only
 projection with named fields and a restricted error index. Unknown stops
-remain other. Unknown statuses are counted. Doctor and report show source
+remain other. Unknown statuses are counted. Doctor and sync show source
 health. A changed required schema or unreadable source stops import without
 advancing the cursor. A newer compatible migration produces a notice.
 
 Completed detail expires at 180 days or 50,000 rows, with a warning at 80%
-of capacity. Retirement batches fold counts into monthly summaries. Active
-records are retained until resolved. A partial window is never extrapolated
-from monthly totals.
+of capacity. Active records are retained until resolved. Choices, hand-backs
+and outcomes that people recorded by hand until 22 December 2026 stay in the
+file. Nothing reads them any more.
 
-Both sync and report show how many individual rows the last sync page
+Sync shows how many individual rows the last sync page
 could not accept. Malformed identifiers, selectors or timestamps are skipped
 without keeping their values. So is a run whose own record, thread, last turn or
 failure holds broken JSON. What was recorded of it stays, and it comes in once
@@ -122,19 +83,15 @@ nothing. A changed required schema still rejects the entire page.
 
 A run belongs to one thread and was asked for once. One that started and ended
 also keeps its place in the thread, its start and what it was asked to run on. It
-keeps them while T3 has it waiting again, so that a review that is read later still
-counts for the model it was about.
-Until its first end the stored row follows T3, also when a check has already been
-recorded: T3 settles the place of a waiting run when it starts, and can begin a
+keeps them while T3 has it waiting again. Until its first end the stored row follows T3: T3 settles the place of a waiting run when it starts, and can begin a
 running one anew on another model. After a restart T3 also puts a message that never
 reached the provider back into the queue, without its start.
 
 An existing run ID that contradicts this is refused. The recorded facts stay as
-they were, the rest of the page is stored, and `sync`, `report` and `harness
-doctor` name the run and what differs. The refusal ends when T3 returns the run
+they were, the rest of the page is stored, and `sync` and `harness doctor` name the run and what differs. The refusal ends when T3 returns the run
 as recorded.
 
-`roster advise`, `report` and `doctor` show the age of the last sync that worked
+`roster advise` and `doctor` show the age of the last sync that worked
 and the error of a later one that failed. `advise` also warns when that age
 passes 24 hours. A failed sync is recorded in the same store, so whoever reads
 the evidence next is told, not only the one who ran the command.
@@ -155,34 +112,12 @@ the evidence next is told, not only the one who ran the command.
 - A list this build cannot read, or a different model with an effort ending,
   counts for no model.
 
-Such a run stays in the store and can still be annotated. `report` shows how
-many there are in its window. T3 keeps one list per attempt. If a run was
+Such a run stays in the store. T3 keeps one list per attempt. If a run was
 restarted, only the last attempt is seen.
 
-`sync`, `report` and `harness doctor` name every line that has runs but that no
-advice looks up, with the number of hand-backs lost to it. In `doctor` this is a
+`sync` and `harness doctor` name every line that has runs but that no
+advice looks up. In `doctor` this is a
 failed check. A line is looked up when T3 lists it or when a run asked for it.
 If T3's model list cannot be read, the check says so and does not pass. Correct
 the rule in `catalog.credited` and raise `_READING` in `t3_runs.py`, so that the
 stored runs follow.
-
-## Local evidence
-
-Sync also reads local harness telemetry and the workspace receipt databases
-after the host cursor catches up: a page of each with the last page of runs,
-then more pages for up to 15 seconds, each in a transaction of its own. That
-needs no other round over the runs. Each event is read once, so one that was
-written after the sync began waits for the next sync, which has its run too. All of
-them wait if the telemetry cannot be read when the sync begins. `facts_errors` does
-not count that if it can be read again a moment later. The receipt files rotate so
-later verdicts are picked up. `facts_more` indicates more pages in the current pass,
-and `facts_left` how many receipt files it has not read to their end.
-`facts_errors` counts local sources that cannot be read.
-A missing receipt is an unknown result. Local facts join only by run and
-thread, or by a unique run interval for the thread at the event's timestamp.
-A second shared by two runs is ambiguous. A cached verification does not
-count as an attempt. A run counts as verified clean when the last check in it
-passed. A test that was written first and failed does not count against it.
-This covers every check, also one that ran no tests.
-A review assignment and its verdict share an opaque key. Neither is used
-as a finding against the writer. Explicit lead judgments remain separate.

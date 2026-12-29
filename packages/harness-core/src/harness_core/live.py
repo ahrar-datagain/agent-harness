@@ -35,6 +35,7 @@ from harness_core import (
     desk,
     files,
     neighbours,
+    older_told,
     own_changes,
     paths,
     processes,
@@ -171,6 +172,10 @@ class Run:
     # Something that a person or the lead still has to do. The version stays all the same.
     steps: list[str] = field(default_factory=list[str])
     notes: list[str] = field(default_factory=list[str])
+    asks: dict[str, str] = field(default_factory=dict[str, str])
+    """Of each main way what came out differently without anybody having asked for it. Only whoever wrote it can say whether it is meant."""
+    alone: list[str] = field(default_factory=list[str])
+    """The same of one machine, while it was as before on the next one. It stays here and wakes nobody."""
     was: dict[str, str] = field(default_factory=dict[str, str])
     had: list[str] = field(default_factory=list[str])
     # The places that were away when it went out, or back. They get what is live as soon as they answer.
@@ -183,6 +188,11 @@ class Run:
     @property
     def key(self) -> str:
         return f"LIVE-{self.id}"
+
+
+def names_commit(command: str) -> bool:
+    """Whether a command of the project says which commit it means. Any other one sees the files that lie in the main checkout."""
+    return bool(_GIVEN.search(command))
 
 
 def _wrong(key: str, reason: str) -> HarnessError:
@@ -420,10 +430,11 @@ def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bo
     return any(bad.key in _MENDS.findall(one.text) for one in since.values()) or any(one.startswith(back) for one in all_)  # fmt: skip
 
 
-def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False) -> Ready:  # fmt: skip
+def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False, tip: str = "") -> Ready:  # fmt: skip
     """The newest version of the main line in which everything may go out. Whoever calls it by hand says yes to what no reader has
-    seen, and to a version that went back once. Nobody says yes to what a reader has refused."""
-    tip = _line(root, how)
+    seen, and to a version that went back once. Nobody says yes to what a reader has refused. Only a part of the line is judged once
+    more by itself: it can lie beside what is live, or have what was refused without its repair."""
+    tip = tip or _line(root, how)
     if not old or not tip or old == tip:
         return Ready()
     if not _commit(root, old):
@@ -446,8 +457,10 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         else:
             good.add(id_)
     commit = _newest(tip, since, good)
-    if commit and commit != tip and not _GIVEN.search(how.put):
-        waits["`put` doesn't say $COMMIT, so it takes all that is on the main line, and that isn't ready as a whole."] = None  # fmt: skip
+    if commit and commit != tip:
+        commit = ready(config, root, how, old, now, by_hand, commit).commit
+    if commit and commit != tip and (whole := next((x for x in ("put", "check") if getattr(how, x) and not names_commit(getattr(how, x))), "")):  # fmt: skip
+        waits[f"`{whole}` doesn't say $COMMIT, so it means all that is on the main line, and that isn't ready as a whole."] = None  # fmt: skip
         commit = ""
     if not by_hand and (last := _barred(config, root, old, commit or tip, since)):
         what = "is worse and still live" if last.new == old else "went back, and it is in what comes next"  # fmt: skip
@@ -863,7 +876,8 @@ class Go:
             self._quiet(one)
         else:
             if one is not ahead:
-                one.at, one.ended, one.why, one.unsure, one.notes = now, 0, "", False, []  # fmt: skip
+                one.at, one.ended, one.why, one.unsure = now, 0, "", False
+                one.notes, one.asks, one.alone = [], {}, []
                 self._keeps(one, FIRST)
                 if wrong := self._wrong(one):
                     return self._stays(one, wrong, said=bool(again) and one.unsure)
@@ -924,12 +938,19 @@ class Go:
         return self._unseen(one, " ".join([*ways, *wrong])) if ways or wrong else []
 
     def _checks(self, one: Run) -> tuple[list[str], bool]:
-        """What the check of the project says against it, and whether that is only that nobody could say it."""
+        """What the check of the project says against it, and whether that is only that nobody could say it. One that doesn't name `$COMMIT`
+        says something of this version only if that lies in the main checkout from its beginning to its end. Landing moves it on meanwhile."""
         from harness_core import landing
 
         if not self.how.check or landing.Lands(self.config, self.root).green(one.old, one.new):  # fmt: skip
             return [], False
-        said = call(self.how.check, self.root, self._env(one), self.how.limit_s, self._log(one), stop=self.stop)  # fmt: skip
+
+        def lies() -> bool:
+            return names_commit(self.how.check) or _commit(self.root, "HEAD") == one.new
+
+        said = call(self.how.check, self.root, self._env(one), self.how.limit_s, self._log(one), stop=self.stop) if lies() else None  # fmt: skip
+        if not said or not lies():
+            return ["Nobody could check it: `check` doesn't say $COMMIT, so it sees the main checkout, and another version lies there"], True  # fmt: skip
         if said.code in (None, AGAIN):
             return [f"Nobody could check it: {said.last}"], True
         return [f"The check says no: {said.last}"] if said.code else [], False
@@ -948,8 +969,10 @@ class Go:
             return self._not_gone(one, result.ways[0].said)
         for way in result.ways:
             if way.alone:
-                one.notes.append(f"The way `{way.name}`: {threads.one_line(way.alone, 200)}")  # fmt: skip
-            if way.state in (ways_go.UNASKED, ways_go.NOT_GONE):
+                one.alone.append(f"The way `{way.name}`: {threads.one_line(way.alone, 200)}")  # fmt: skip
+            if way.state == ways_go.UNASKED:
+                one.asks[way.name] = threads.one_line(way.said, 600)
+            if way.state == ways_go.NOT_GONE:
                 one.notes.append(f"The way `{way.name}`, {way.state}: {threads.one_line(way.said, 160)}")  # fmt: skip
         if result.why:
             one.notes.append(f"The main ways were not compared: {result.why}")
@@ -1091,8 +1114,8 @@ class Go:
         one.why = f"It isn't on {', '.join(stays)}, which answers." if stays else ""
         self._end(one, LIVE)
         self._quiet(one)
-        if said := [*one.steps, *one.notes, *filter(None, (one.why, unsure))]:  # fmt: skip
-            self._says(one, f"It is live. To know or to do: {' '.join(said)}")
+        its = [x for x in one.notes if not x.startswith(_WENT)]
+        self._still_open(one, [*one.steps, *its, *filter(None, (one.why, unsure, self._to_writers(one)))])  # fmt: skip
 
     def _bad_twice(self, one: Run, before: Look) -> tuple[dict[str, str], str]:
         worse, unsure = self._worse(one, before)
@@ -1252,16 +1275,62 @@ class Go:
         with suppress(*neighbours.broken(), TimeoutError):
             if not (here := threads.machine()):
                 return
-            its = [*between(self.root, one.old, one.new)]
-            who = {*who_made.threads_of(self.root, its[-50:], 5).values()} - {""}
-            at = time.time()
+            who, at = self._writers(one, desk.world(state, here)), time.time()
             with desk.writing(state) as db:
-                for thread in who:
-                    to: Address = (here, thread)
-                    desk.reports(db, f"{self._part(one)}.{thread}", to, {"LIVE": (said, at)})  # fmt: skip
-            one.told = sorted(who)
+                for to in who:
+                    desk.reports(db, f"{self._part(one)}.{to[1]}", to, {"LIVE": (said, at)})  # fmt: skip
+            one.told = sorted(thread for _, thread in who)
             self._keeps(one)
             desk.spread(state, at)
+
+    def _writers(self, one: Run, world: desk.World) -> set[Address]:
+        """Whoever has handed in something of it, on any machine, and whoever made a commit of it here, wherever they are now. Whoever has taken
+        over their desk wrote none of it. A join is nobody's work."""
+        its = between(self.root, one.old, one.new)
+        known = readings.known(self.config.state, world, time.time())
+        handed = [(x.tip, x.sender) for x in world.lines if x.ready and x.tip]
+        handed += [(x.tip, x.writer) for x in known.readings]
+        full = who_has.commits_of(self.root, [tip for tip, _ in handed])
+        who = {by for commit, (_, by) in zip(full, handed, strict=True) if commit in its}  # fmt: skip
+        own = [id_ for id_, commit in its.items() if len(commit.parents) < 2]
+        made = who_made.threads_of(self.root, own[-50:], 5).values()
+        who |= {(world.here, thread) for thread in made if thread}
+        return {threads.follow(world.moves, by) for by in who}
+
+    def _to_writers(self, one: Run) -> str:
+        """Its writers read once what nobody had asked for, with the old and the new line. What is left for the lead: nothing, unless none of
+        them can be reached."""
+        if not one.asks:
+            return ""
+        state, now, here = self.config.state, time.time(), threads.machine()
+        rows = [f"The way `{name}`: {said}" for name, said in one.asks.items()]
+        with suppress(*neighbours.broken(), TimeoutError):
+            world = desk.world(state, here)
+            who = sorted(x for x in self._writers(one, world) if who_hears.reach(world, x).how in (who_hears.STEP, who_hears.WAKE))  # fmt: skip
+            text = "\n".join(
+                [
+                    f"{one.key}, {self.root.name} {one.new[:9]}, is live, and something of yours is in it. On the main ways something else comes out now, and no commit and no ticket asks for it:",
+                    *(f"- {row}" for row in rows),
+                    f"Did you mean that? Then there is nothing to do: the next version is compared with this one. If not, repair it today. If it isn't from you, {f'leave it: {len(who) - 1} more who wrote something of this version read the same' if len(who) > 1 else 'tell your lead'}.",
+                    f"To see all of it: `harness ways run {' '.join(one.asks)} --old {one.old[:12]} --new {one.new[:12]}`.",
+                ]
+            )
+            if [x for x in who if older_told.sends(state, world, x, f"live {one.id}", text, now)]:  # fmt: skip
+                return ""
+        return f"Nobody who wrote it can be reached, and nobody has asked for this: {' '.join(rows)}"
+
+    def _still_open(self, one: Run, said: Sequence[str]) -> None:
+        """What is left to do or to know although it is live. That can wait, so it is one line on the desk of the lead, and the next version
+        takes its place."""
+        state, now = self.config.state, time.time()
+        with suppress(*neighbours.broken()):
+            if not (here := threads.machine()):
+                return
+            lead = who_hears.belongs(desk.world(state, here), desk.works_in(self.root))
+            text = threads.one_line(f"{self.root.name} {one.new[:9]} is live. Still to do or to know: {'. '.join(x.rstrip('.') for x in said)}.", desk.LETTERS)  # fmt: skip
+            with desk.writing(state) as db:
+                desk.reports(db, f"live.{self.folder.name}", lead, {"LIVE": (text, now)} if said else {})  # fmt: skip
+            desk.spread(state, now)
 
 
 def mine(config: paths.HarnessPaths, how: Plan) -> bool:

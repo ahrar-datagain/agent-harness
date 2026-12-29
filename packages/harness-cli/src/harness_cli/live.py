@@ -118,7 +118,7 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool,
         print(json.dumps([asdict(one) for one in done], ensure_ascii=False, indent=1))
     for one in () if as_json else done:
         print(f"{one.key} {one.new[:9]} {one.title}: {one.state}." + (f" {one.why}" if one.why else ""))  # fmt: skip
-        for note in (*one.steps, *one.notes):
+        for note in (*one.steps, *one.notes, *(f"The way `{name}`: {said}" for name, said in one.asks.items()), *one.alone):  # fmt: skip
             print(f"  {note}")
     if not done and not as_json:
         print("\n".join(live.shown(config, root, time.time())[1]))

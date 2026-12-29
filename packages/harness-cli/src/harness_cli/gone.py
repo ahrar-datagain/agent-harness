@@ -26,6 +26,12 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     ("verify-changed", "--work"): "`--work` of `harness verify-changed` is gone with the work items: name the files.",
     ("verify", "--work"): "`--work` of `harness verify` is gone with the work items: name the files.",
     ("consult", "--work-id"): "`--work-id` of `harness consult` is gone with the work items: name the files.",
+    ("roster", "choice"): "`harness roster choice` is gone: T3 knows the model of each turn, and nobody has to write it down.",
+    ("roster", "handback"): "`harness roster handback` is gone: a new version passes by itself once it has finished a run here and a day is over.",
+    ("roster", "outcome"): "`harness roster outcome` is gone: `harness roster back INSTANCE/MODEL --by lead --reason WHY` leaves a version that "
+    "does bad work.",
+    ("roster", "report"): "`harness roster report` is gone: `harness roster advise --kind KIND` says how often each line stopped here, and "
+    "`harness roster sync` what it couldn't read.",
     ("work", "config"): "`harness work config` is gone: write `project = \"KEY\"` under `[work]` in the `.harness.toml` of the project, and give "
     "all else to `colophon issue create`.",
     ("work", "handoff"): "`harness work handoff` is gone: whoever leads in another thread's place runs `harness desk "
@@ -41,6 +47,8 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "with `harness ui attach --route ROUTE --image PNG`.",
     ("ui", "walkthrough"): "`harness ui walkthrough` is gone: walk the page as the `walkthrough` skill says, and put "
     "the walk on Colophon with `harness ui publish FOLDER`.",
+    ("ui", "record"): "`harness ui record` is gone: `harness desk say --ready` brings the reader and keeps the verdict. "
+    "`harness consult --visual` still shows the pictures to whoever gives a second opinion.",
     ("ui", "record-walkthrough"): "`harness ui record-walkthrough` is gone: `harness desk say --ready` brings the reader and keeps the "
     "verdict.",
     ("consult", "--record-verdict"): "`harness consult --record-verdict` is gone: `harness desk say --ready` brings the reader and keeps the "

@@ -271,8 +271,9 @@ Without a model the ways are there all the same, with names from the code, and i
 
 **One for all, and nobody edits it.** They are made by themselves after the picture of the program, for each new main line, and the first who asks before that makes
 them. Everybody else reads those. Twenty who asked at once in a new program got the
-same answer from one call, after 15 s. A way keeps its name and number until more than a third of the doors it was
-chosen from are others, or a chosen one is gone. So a normal commit asks no model and takes 1.5 to 5 s of local work.
+same answer from one call, after 15 s. A way is told again when more than a third of the doors it was chosen from
+have changed or a chosen one is gone. If the steps still match the earlier sequence after the order check,
+the way keeps its name, sentence and ID. A normal commit asks no model and takes 1.5 to 5 s of local work.
 
 | | Doors | Ways | First time, with the map | Tokens in and out |
 | --- | --- | --- | --- | --- |

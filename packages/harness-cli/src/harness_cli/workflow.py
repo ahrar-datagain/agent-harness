@@ -831,8 +831,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(
                 f"  {resolution['providerInstanceId']}/{resolution['line']} via {resolution['matched_via']} · catalog age {resolution['age_seconds']}s"
             )
-        if packet.get("dispatch_id"):
-            print(f"  Dispatch ID: {packet['dispatch_id']}")
         if sel.get("warning"):
             print(f"  [warning] {sel['warning']}")
         if packet["high_risk_paths"]:
@@ -1035,31 +1033,6 @@ def run_ui(argv: Sequence[str]) -> int:
         default="",
         help="Specific receipt ID (vis-... or walk-...).",
     )
-    rec_p = sub.add_parser(
-        "record",
-        parents=[sub_common],
-        help="Record a multimodal visual review verdict (`pass` | `fail`) on a Visual Proof Receipt.",
-    )
-    rec_p.add_argument("--receipt", required=True, help="Visual receipt ID (vis-...).")
-    rec_p.add_argument("--verdict", required=True, choices=("pass", "fail"))
-    rec_p.add_argument(
-        "--reviewer",
-        required=True,
-        help="Reviewer provider (codex, claudeAgent, antigravity).",
-    )
-    rec_p.add_argument("--model", default="", help="Optional reviewer model name.")
-    rec_p.add_argument(
-        "--author-provider", default="", help="Optional author provider override."
-    )
-    rec_p.add_argument("--reviewer-thread", default="")
-    rec_p.add_argument(
-        "--reviewer-run-id",
-        default="",
-        help="Required with --dispatch-id: the ID of your own run (self-declared), not a thread ID.",
-    )
-    rec_p.add_argument("--dispatch-id", default="")
-    rec_p.add_argument("--require-independent", action="store_true")
-    rec_p.add_argument("--summary", default="", help="Concise visual review summary.")
 
     opts = cli.parse_args(list(argv))
     if opts.action == "publish":
@@ -1135,35 +1108,6 @@ def run_ui(argv: Sequence[str]) -> int:
         else:
             print(ui_proof.format_visual_receipt_text(res["receipt"]))
         return 0
-
-    if action == "record":
-        author = (
-            consult.normalize_provider(opts.author_provider)
-            if opts.author_provider.strip()
-            else ""
-        )
-        reviewer = consult.normalize_provider(opts.reviewer)
-        updated = receipts.record_visual_review(
-            config,
-            ws,
-            visual_id=opts.receipt,
-            verdict=opts.verdict,
-            reviewer_provider=reviewer,
-            reviewer_model=opts.model,
-            author_provider=author,
-            reviewer_thread=opts.reviewer_thread or actor.thread_id,
-            reviewer_run_id=opts.reviewer_run_id,
-            caller_thread=actor.thread_id,
-            caller_provider=actor.provider,
-            dispatch_id=opts.dispatch_id,
-            require_independent=opts.require_independent,
-            summary=opts.summary,
-        )
-        if as_json:
-            print(json.dumps(updated, indent=2))
-        else:
-            print(ui_proof.format_visual_receipt_text(updated))
-        return 0 if opts.verdict == "pass" else 3
 
     if action == "publish":
         say = list[str]().append if as_json else partial(print, flush=True)

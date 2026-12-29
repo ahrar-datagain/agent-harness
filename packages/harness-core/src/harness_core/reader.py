@@ -20,7 +20,6 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import (
     ask,
     handed,
-    handed_turns,
     history_text,
     kept_messages,
     migration_view,
@@ -556,7 +555,9 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
     ours, rests = again or now_.begins == _OURS, bool(last and last.at >= _time(now_.spoke))  # fmt: skip
     if ours or rests:
         ready()
-    why = REMINDED if rests else _why_not(said, now_, _handed_out(state, me, now))
+    why = (
+        REMINDED if rests else _why_not(said, now_, me in handed.still_out(state, now))
+    )
     message = _message(said)
     if not message and not waits and not (now_.asks if ours else why):
         message = _from_t3(me, now_)
@@ -610,27 +611,22 @@ def _from_t3(me: str, its: Stands) -> str:
     return _message({"last_assistant_message": row[0]}) if row else ""
 
 
-def _handed_out(state: Path, me: str, now: float) -> bool:
-    """Whether a command that this thread has handed out still runs, here or on another machine. Its end begins a turn by itself."""
-    ask_ = "SELECT 1 FROM handed_out WHERE thread = ? AND over = 0 AND begun + longest > ? AND id NOT IN (SELECT id FROM handed_read)"
-    with handed.reading(state) as db:
-        return bool(db and db.execute(ask_, (me, now)).fetchone())
-
-
-_CUT: Final = re.compile(r"MAX_|HALTED|INJECTED|TERMINAL_", re.I)
+_CUT: Final = re.compile(
+    r"MAX_|HALTED|INJECTED|TERMINAL_|(?:ERROR|USER_CANCELED)$", re.I
+)
 """How Antigravity names an end at one of its own limits, at a step that ends everything, or by somebody else's hand (its own
 `docs/hooks.md`). A name that isn't known here keeps nobody from being read."""
 
 
 def _why_not(said: Mapping[str, Any], its: Stands, handed_out: bool) -> str:
     """Why the end of this turn isn't read. All of it is known at once, so nobody waits for it."""
-    how, behind, _ = handed_turns._end("Stop", said)  # pyright: ignore[reportPrivateUsage]
+    behind = said.get("background_tasks") or said.get("fullyIdle") is False
     cut = _CUT.search(str(said.get("terminationReason") or ""))
     return next(
         (
             why
             for is_, why in (
-                (how != handed_turns.ENDED or cut, "the turn didn't end by itself"),
+                (cut, "the turn didn't end by itself"),
                 (its.asks, "a question to the person is open"),
                 (its.queued, "the next message begins a turn by itself"),
                 (behind or its.behind or handed_out, "something of it runs in the background"),

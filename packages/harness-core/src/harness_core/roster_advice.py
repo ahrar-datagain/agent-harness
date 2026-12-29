@@ -392,7 +392,7 @@ def has_room(
     return used is not None and used < below
 
 
-def _samples(counts: dict[str, int], verdicts: tuple[str, ...]) -> Report:
+def _samples(counts: dict[str, int]) -> Report:
     def sample(key: str, denominator: str) -> dict[str, int] | None:
         size = counts[denominator]
         return {"count": counts[key], "sample_size": size} if size else None
@@ -403,12 +403,7 @@ def _samples(counts: dict[str, int], verdicts: tuple[str, ...]) -> Report:
             "content_filter": sample("content_filter", "runs"),
             "transport": sample("transport", "runs"),
             "switched": sample("switched", "switch_total"),
-        },
-        "kind_sample_size": counts["kind_runs"] or None,
-        "quality": {
-            "verify_clean": sample("verify_clean", "verify_total"),
-            **{name: sample(name, "model_total") for name in verdicts},
-        },
+        }
     }
 
 
@@ -487,7 +482,7 @@ class Advice:
         order = self.policy.orders[kind]
         warnings: list[str] = []
         try:
-            evidence = selection.read_evidence(kind, now=self.catalog.now)
+            evidence = selection.stops()
         except HarnessError as exc:
             evidence = None
             if exc.code == "selection_sync_pending":
@@ -547,7 +542,7 @@ class Advice:
             slug = result["target"]["model"]
             actual_line = catalog.model_line(slug)
             if evidence and (counts := evidence.get((instance, actual_line))):
-                entry["local_evidence"] = _samples(counts, selection.VERDICTS)
+                entry["local_evidence"] = _samples(counts)
             entry["capacity"] = self._capacity(instance).for_model(slug)
             entry["facts"] = entry["facts"] + self.facts.get(
                 (instance, actual_line), []
@@ -588,8 +583,5 @@ class Advice:
             "independence_verified": False,
             "local_evidence": "available" if evidence is not None else "not available",
             "last_sync": last_sync,
-            "evidence_windows_days": {
-                "operations": selection.STOP_DAYS,
-                "quality": selection.QUALITY_DAYS,
-            },
+            "evidence_windows_days": {"operations": selection.STOP_DAYS},
         }

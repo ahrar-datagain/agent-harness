@@ -46,15 +46,17 @@ NEW: Final = (
     "estimated extra agents or run cores and occupied intervals behind each estimate",
     "requested threads by provider, separate from running agents in machine activity",
     "verified work, observed releases and token coverage for each project's nightly numbers, until they were taken out",
-    "individual ordinary helper outcomes with the original run, launch and first observation",
+    "individual ordinary helper outcomes with the original run, launch and first observation, until they were taken out",
     "which open faults a live commit names",
-    "a helper's turn that nobody of its piece began",
+    "a helper's turn that nobody of its piece began, until that was taken out",
     "when the commit of each reading was handed in",
     "since when a turn that hasn't begun waits for its start",
     "since when a machine can't read what stands in its list from before",
     "when a hand-in was said that a verdict has renewed",
     "whose hand-in waits for a reader",
     "a question or a stopped thread of a kind that only a newer harness knows",
+    "of each thread that rests its last words and whether something of its own wakes it, and when T3 told a lead of an end",
+    "on which ticket a hand-in and its reading stand",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -273,6 +275,12 @@ def _rested_info(said: Any) -> list[Any]:
     return [_texts(160)(title), _time(began)]
 
 
+def _still(said: Any) -> list[Any]:
+    """Of a thread that rests: whether something of its own wakes it, and its last words. See `threads.ends`."""
+    wakes, words = said
+    return [int(bool(wakes)), _texts(240)(words)]
+
+
 def _ref(said: object) -> str:
     """What a branch is called: nothing that could be an option or a sentence."""
     fits = isinstance(said, str) and _REF.fullmatch(said) and ".." not in said
@@ -435,6 +443,7 @@ def _desk(said: Any) -> Row:
             "asked": literal(row.get("asked")),
             "seen": literal(row.get("seen")),
             "different": _texts(160)(row.get("different")),
+            "ticket": _texts(30)(row.get("ticket")),
         }
         return {
             **{"thread": _id(row["thread"]), "lead": _addresses(row["lead"])},
@@ -534,6 +543,7 @@ def _readings(said: Any) -> Row:
             **{
                 "ended": _time(row.get("ended", 0)),
                 "handed": _time(row.get("handed", 0)),
+                "ticket": _texts(30)(row.get("ticket")),
                 "target": target_from(row.get("target", {})),
             },
         }
@@ -616,60 +626,6 @@ def said_of(row: Any) -> list[Any]:
 def _pair(both: Any) -> list[str]:
     what, who = _list(both, _id)
     return [what, who]
-
-
-def plain_turns(said: Any, *, outcomes: bool = False) -> list[Row]:
-    """How the last turn of each thread stands that somebody has begun. See `handed_turns`."""
-
-    def turn(row: Row) -> Row:
-        from harness_core.handed_turns import HOW
-
-        if row["how"] not in HOW:
-            raise ValueError("no such end")
-        fields: Row = {}
-        if outcomes:
-            launch = _addresses(row["launch"])
-            if launch.count("\t") != 1 or row["held"] not in (
-                "",
-                "background",
-                "provider",
-                "unproved",
-            ):
-                raise ValueError("no such launch or hold")
-            run = _id_or_none(row["run"])
-            requested, began, since = (
-                _time(row[k]) for k in ("requested", "began", "since")
-            )
-            if (
-                since <= 0
-                or row["held"] != "unproved"
-                and not (
-                    run
-                    and 0 < requested <= began <= _time(row["ended"])
-                    and 0 <= _time(row["wrote"]) <= row["ended"]
-                )
-            ):
-                raise ValueError("no such run")
-            fields.update(
-                run=run,
-                launch=launch,
-                requested=requested,
-                began=began,
-                since=since,
-                held=row["held"],
-                other=bool(row.get("other")),
-            )
-        return {
-            **fields,
-            "thread": _id(row["thread"]),
-            **{"unit": _texts(160)(row["unit"]), "said": _texts(400)(row["said"])},
-            **{"title": _texts(200)(row["title"]), "how": str(row["how"])},
-            **{"wrote": _time(row["wrote"]), "ended": _time(row["ended"])},
-        }
-
-    with suppress(*ODD):
-        return _those(said, turn)
-    return []
 
 
 def _words(said: Any) -> Row:
@@ -855,12 +811,6 @@ def plain(name: str, said: Row) -> Row:
         if name == HANDED:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
-                "turns": plain_turns(said.get("turns", [])),
-                **(
-                    {"outcomes": plain_turns(said["outcomes"], outcomes=True)}
-                    if "outcomes" in said
-                    else {}
-                ),
                 "read": _those(said.get("read", []), _pair),
             }
         if name == THREADS:
@@ -871,6 +821,8 @@ def plain(name: str, said: Row) -> Row:
                 "rested_info": _table(said.get("rested_info", {}), _id, _rested_info),
                 "moving": _ids(said.get("moving", [])),
                 "heard": _table(said["heard"], _addresses, _time),
+                "still": _table(said.get("still", {}), _id, _still),
+                "told": _table(said.get("told", {}), _addresses, _time),
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),
                 "trouble": _texts(120)(said["trouble"]),
