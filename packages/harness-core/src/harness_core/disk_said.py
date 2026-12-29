@@ -59,10 +59,9 @@ def _known(
     config: paths.HarnessPaths, now: float, full: Mapping[str, str]
 ) -> Mapping[str, float]:
     """The full disks of which a session here was told. One that has room again is forgotten, so that it is news when it fills
-    up once more. If nobody can say, nobody was told: to hear it twice does no harm."""
+    up once more. If nobody can say, nobody was told: to hear it twice does no harm. In a broken note there may be anything."""
     file = _told_file(config)
     with suppress(*_ERRORS):
-        # In a broken note there may be anything.
         said = dict[str, float](cast(Any, files.read_state(file)))
         known = {name: at for name, at in said.items() if name in full and at <= now}
         if known != said:
@@ -73,11 +72,11 @@ def _known(
 
 def heard(config: paths.HarnessPaths, text: str, now: float | None = None) -> None:
     """A session is just being shown this text, which `told` gave. If it asks for its user, the other machines need not say
-    the same for a day. Called last, because whoever is cut off before has shown nothing."""
+    the same for a day. Called last, because whoever is cut off before has shown nothing. On a disk without any room it can't be
+    written down. Then the others say it as well, which is right on such a day."""
     if disk.ASKS not in text:
         return
     now = time.time() if now is None else now
-    # On a disk without any room it can't be written down. Then the others say it as well, which is right on such a day.
     with suppress(*_ERRORS):
         files.ensure_private_dir(disk.folder(config))
         said = dict.fromkeys(_full(config, now), now)
@@ -94,7 +93,7 @@ def told(
     wrong: list[str] = []
 
     def ask[T](what: Callable[[], T], nothing: T) -> T:
-        # Each by itself: a file that nobody can read hides nothing that the others have to say.
+        """Each by itself: a file that nobody can read hides nothing that the others have to say."""
         try:
             return what()
         except _ERRORS as exc:

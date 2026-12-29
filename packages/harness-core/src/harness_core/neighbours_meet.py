@@ -164,10 +164,10 @@ def _called(db: Any, name: str, sure: bool) -> None:
 
 
 def _comes_from(db: Any, id_: str, now: float) -> None:
-    """Remember the address from which this machine calls here. It can be another one than the settings of ssh here name."""
+    """Remember the address from which this machine calls here. It can be another one than the settings of ssh here name. Two
+    behind one router call from the same one, so then it says nothing of either."""
     known = migration_view.kept(db, "comes_from").get("comes_from", {})
     address = os.environ.get("SSH_CONNECTION", "").partition(" ")[0]
-    # Two behind one router call from the same one, so it says nothing of either.
     if address and known.get(address) not in (id_, ""):
         keep(db, now, comes_from={**known, address: "" if address in known else id_})
 
@@ -241,9 +241,9 @@ def _after(theirs: Row, rows: Sequence[Sequence[Any]]) -> Row:
 
 
 def _take(db: Any, theirs: Row, rows: object, here: str, now: float) -> bool:
-    """Keep what is newer. What this machine says itself nobody else knows better. True if there was anything."""
+    """Keep what is newer. What this machine says itself nobody else knows better. True if there was anything. Here a machine
+    has the name that it has in the settings here, whatever it says itself."""
     known = dict(db.execute("SELECT id, heard FROM machines"))
-    # Here a machine has the name that it has in the settings here, whatever it says itself.
     ask = "SELECT id, name FROM lines WHERE id <> '' AND instr(problem, ?) = 0"
     names = dict(db.execute(ask, (_TWICE,)))
     met = {theirs["id"]: {"name": theirs["name"], "heard": 0.0}}
@@ -309,7 +309,8 @@ class _Line:
 
     def meet(self, state: Path, name: str, token: str) -> tuple[Row, bool]:
         """Give this machine what it lacks and take what is lacking here. Returns who it is and how long it is to be left
-        alone, and whether there was anything new."""
+        alone, and whether there was anything new. With a `problem` it could still say what it has, but not keep what it was
+        given."""
         source, sink = self.proc.stdout, self.proc.stdin
         assert source and sink
         late = threading.Timer(ANSWER_S, self._stop)
@@ -339,7 +340,6 @@ class _Line:
                     now = time.time()
                     new |= _take(db, theirs, done["rows"], mine["id"], now)
             rest = min(max(0.0, float(done.get("rest", 0))), RARELY_S)
-            # It could still say what it has, but not keep what it was given.
             problem = threads.one_line(done.get("refused"))
             return {"id": id_, "rest": rest, "problem": problem}, new
         finally:
@@ -382,8 +382,8 @@ def cannot(db: Any, name: str, why: str) -> None:
 def second(state: Path) -> bool:
     """Whether this is only another state folder on a machine that has its own, as somebody makes one to try something. The T3 is
     the same, and so all others would take its word for that of this machine: it says that threads rest which only wait, and it
-    wakes them with what they have read long ago. So only the usual one speaks, as long as it is in use."""
-    # Of whoever this process runs as, also if somebody has given it another home.
+    wakes them with what they have read long ago. So only the usual one speaks, as long as it is in use. The usual one is that
+    of whoever this process runs as, also if somebody has given it another home."""
     usual = paths.resolve({}).state
     if usual == state or not (me := threads.machine()):
         return False
@@ -417,12 +417,11 @@ def _lines(db: Any) -> dict[str, list[Any]]:
     return {name: rest for name, *rest in db.execute(asked)}
 
 
-def _due(line: Sequence[Any] | None, news: str, now: float, hurry: float = 0) -> float:  # fmt: skip
-    """In how many seconds a machine is to be met. Infinite where nothing calls for it now. What was said in a `hurry` since the last visit
-    doesn't wait until the other one has rested. That is a few dozen visits a day more, and a busy machine rests for ten minutes.
-
-    After a problem the second try is waited for: the machine may only have been busy, and nobody may work here afterwards. A quiet one is
-    asked along with an existing look before its readings expire, but never within the rest that it has asked for."""
+def _due(line: Sequence[Any] | None, news: str, now: float, hurry: float = 0) -> float:
+    """In how many seconds a machine is to be met. Infinite where nothing calls for it now. What was said in a `hurry` since the last
+    visit doesn't wait until the other one has rested: that is a few dozen visits a day more. After a failure the second try is
+    waited for: it may only have been busy, and nobody may work here afterwards. A quiet machine is asked before its readings
+    are too old, but only at a look that comes anyway, and never before it wants to be met again."""
     if not line:
         return 0.0
     tried, rest, sent, problem, _ = line
@@ -443,12 +442,12 @@ class Teller:
         self.pool = ThreadPoolExecutor(32)
         self.under_way: dict[str, Future[None]] = {}
         self.open: dict[str, _Line] = {}
-        # Somebody has brought something new, and somebody has come back.
         self.new, self.back = threading.Event(), threading.Event()
-        # When the next one is due, by the clock that is never set.
+        """Somebody has brought something new. `back`: somebody has come back."""
         self.next = 0.0
-        # Whoever finds this in its own list is this machine itself, and no copy of its disk.
+        """When the next one is due, by the clock that is never set."""
         self.token = token_hex(16)
+        """Whoever finds this in its own list is this machine itself, and no copy of its disk."""
         with neighbours.writing(self.state) as db:
             keep(db, time.time(), token=self.token)
 
@@ -491,7 +490,10 @@ class Teller:
                 pool.submit(line.close)
 
     def _visit(self, name: str, row: Mapping[str, Any], news: str) -> None:
-        """Meet one machine and write down how it went."""
+        """Meet one machine and write down how it went. Afterwards `back` is set: something may have happened here meanwhile
+        that this machine does not know yet."""
+        from harness_core import live
+
         about: Row = {"id": "", "rest": 0.0}
         problem, began = "", time.time()
         try:
@@ -499,6 +501,7 @@ class Teller:
             problem = about["problem"]
             if new:
                 self.new.set()
+                live.hears(self.state, time.time())
         except _Myself:
             with neighbours.writing(self.state) as db:
                 _called(db, name, True)
@@ -515,12 +518,11 @@ class Teller:
                 about["id"] = about["id"] or id_
             line = name, began, about["rest"], news, problem, about["id"]
             db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
-        # Something may have happened here meanwhile that this machine does not know yet.
         self.back.set()
 
     def _talk(self, name: str, row: Mapping[str, Any]) -> tuple[Row, bool]:
+        """A line that is open may have ended since. Then this is a new beginning, and no fault of anybody."""
         if line := self.open.pop(name, None):
-            # It may have ended since. Then this is a new beginning, and no fault of anybody.
             with suppress(_Silent, OSError):
                 return self._meet(name, line)
         line = _Line(row)
@@ -530,14 +532,13 @@ class Teller:
             raise _Gone(_why(line.proc.returncode) or "no answer") from None
 
     def _meet(self, name: str, line: _Line) -> tuple[Row, bool]:
-        """A line stays open only if all went well."""
+        """A line stays open only if all went well. With a `problem` the other end has said why, and is gone."""
         try:
             found = line.meet(self.state, name, self.token)
         except BaseException:
             line.close()
             raise
         if found[0]["problem"]:
-            # The other end has said why, and is gone.
             line.close()
         else:
             self.open[name] = line
@@ -579,13 +580,15 @@ def _hands_on(state: Path) -> None:
 
 
 def serve(argv: Sequence[str] = ()) -> int:
-    """The other end of a `_Line`, started there over ssh. It answers until nobody comes any more."""
+    """The other end of a `_Line`, started there over ssh. It answers until nobody comes any more. To begin is not counted. It
+    happens once in ten minutes for each who comes often, and all others wait longer. Whoever has come can leave at any
+    moment. On a disk without any room nothing can be written, so no meeting comes about, but this much can still be said.
+    Whoever has left, and a store that is only busy, say nothing of the disk. An update can come in the middle of an answer, and
+    before it counts as over some more may come. So it is asked for after each of them."""
     quietly(LIMIT_S)
     config = paths.resolve()
     source, sink = sys.stdin.buffer, sys.stdout.buffer
-    # To begin is not counted. It happens once in ten minutes for each who comes often, and all others wait longer.
     began, used, late = time.monotonic(), cpu(), False
-    # Whoever has come can leave at any moment.
     with suppress(BrokenPipeError, _Silent):
         while time.monotonic() - began < LIFE_S and _comes(source):
             if not (head := source.read(4)):
@@ -595,10 +598,8 @@ def serve(argv: Sequence[str] = ()) -> int:
                 if not _answer(config, _receive(source, head), source, sink, used):
                     break
             except (HarnessError, OSError, sqlite3.Error) as exc:
-                # On a disk without any room nothing can be written, so no meeting comes about. This much can still be said.
                 from harness_core import disk_said
 
-                # Whoever has left, and a store that is only busy, say nothing of the disk.
                 if isinstance(exc, BrokenPipeError) or "locked" in str(exc):
                     raise
                 if not (why := disk_said.alarm(config, time.time(), alone=True)):
@@ -606,7 +607,6 @@ def serve(argv: Sequence[str] = ()) -> int:
                 _send(sink, {"v": VERSION, "refused": f"{neighbours.FULL} {why}"})
                 break
             finally:
-                # It can happen in the middle of an answer, and before it counts as over some more may come.
                 late |= touched()
             used = cpu()
             signal.alarm(LIMIT_S + OPEN_S)
@@ -622,7 +622,10 @@ def _answer(
     sink: IO[bytes],
     used: float,
 ) -> bool:
-    """One meeting. False if there is nothing to talk about. `used` is what the ones before have cost."""
+    """One meeting. False if there is nothing to talk about. `used` is what the ones before have cost. One account holds for all
+    who come, so the more there are, the longer each of them stays away. Where nobody works just now, a lead may rest that
+    somebody waits for, and is told once whoever has come waits no longer. In the middle of an update that is left to the look
+    that comes after it: this process has the old code, and what it loads now is new."""
     state = config.state
     _look_again(config)
     with neighbours.writing(state) as db:
@@ -653,39 +656,36 @@ def _answer(
         _leaves(state, compare_here(state))
     with neighbours.writing(state) as db:
         now = time.time()
-        # What was said here meanwhile.
         rows = _lacks(db, _after(theirs, rows), now)
-        # One account for all who come, so the more there are, the longer each of them stays away.
         until: float = migration_view.kept(db, "answers").get("answers", 0.0)
         rest = min(max(0.0, until - now) + ALONE * (cpu() - used), RARELY_S)
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
-    # Where nobody works just now, a lead may rest that somebody waits for. Whoever has come waits no longer. In the middle of
-    # an update that is left to the look that comes after it: this process has the old code, and what it loads now is new.
     if not touched():
-        from harness_core import handed, stopped
+        from harness_core import handed, live, stopped
 
         stopped.tells(state, time.time())
         handed.at_look(state)
+        if new:
+            live.hears(state, time.time())
     return True
 
 
 def _look_again(config: paths.HarnessPaths) -> None:
-    """Where nobody works just now, nobody has seen that the last ones have ended."""
+    """Where nobody works just now, nobody has seen that the last ones have ended. The look makes a broken store anew. What was
+    noted here is for the one that also tells the other machines."""
     beside = files_beside(config.state)
     with (
         suppress(HarnessError),
         files.exclusive_lock(beside / "look.lock", timeout_s=0),
     ):
         last = None
-        # The look makes a broken one anew.
         with suppress(sqlite3.DatabaseError), neighbours.opened(config.state) as db:
             ask = "SELECT max(at) FROM kept WHERE name = 'here'"
             last = db.execute(ask).fetchone()[0] if db else None
         if last is None or not 0 <= time.time() - last < STALE_S:
             from harness_core import neighbours_look
 
-            # What was noted here is for the one that also tells the other machines.
             memory = neighbours_look.Memory()
             neighbours_look.look(config, asked=(), memory=memory)
             _leaves(config.state, memory.git)

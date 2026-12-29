@@ -46,14 +46,16 @@ ROOT: Final = Path("~/harness-places")
 _DAY_S: Final = 86_400
 _STORE_DAYS: Final = 2
 _PLACE_DAYS: Final = 2
-_TOLD: Final = 40  # So many of the last trees are named to whoever wants to bring one.
-_BASES: Final = 9  # A changed file is written against these. Git looks at no more.
+_TOLD: Final = 40
+"""So many of the last trees are named to whoever wants to bring one."""
+_BASES: Final = 9
+"""A changed file is written against these. Git looks at no more."""
 _BUILD_S: Final = 1500
 _CACHE: Final = "__pycache__"
 _MODULES: Final = "node_modules"
 _PNPM_BYTES: Final = 40_000_000_000
-# What tools put into the packages while they run. It is worth less than knowing that the packages are untouched.
 _IN_MODULES: Final = (".cache", ".vite", ".vite-temp")
+"""What tools put into the packages while they run. It doesn't make them changed ones."""
 _PYTHON: Final = ("uv.lock", "pyproject.toml", ".python-version")
 _NODE: Final = (
     "package.json",
@@ -179,6 +181,11 @@ def known(root: Path, project: str) -> list[str]:
         return []
 
 
+# Git goes on where the file stands, and Python may have read ahead of that.
+def _back_to_the_start(file: IO[bytes]) -> None:
+    os.lseek(file.fileno(), 0, os.SEEK_SET)
+
+
 def packed(repo: Path, tree: str, there: Iterable[str]) -> Generator[bytes]:
     """What is in this tree and in none of those that are there, in blocks. The ones that nobody has here say nothing."""
     asked = "".join(f"{one}\n" for one in there).encode()
@@ -233,8 +240,7 @@ def put(root: Path, project: str, commit: str, tree: str, pack: IO[bytes]) -> No
             finally:
                 if new.exists():
                     shutil.rmtree(new)
-        # By its number: Git goes on where the file stands, and Python may have read ahead.
-        os.lseek(pack.fileno(), 0, os.SEEK_SET)
+        _back_to_the_start(pack)
         if int.from_bytes(os.pread(pack.fileno(), 4, 8)) > 2000:
             _git(store, "index-pack", "--stdin", "--fix-thin", source=pack)
         else:
@@ -267,6 +273,11 @@ def _away(root: Path, path: Path) -> None:
     old = root / "old"
     old.mkdir(parents=True, exist_ok=True)
     path.rename(old / uuid.uuid4().hex)
+
+
+# A command may have linked another file here, and a chmod would change that one too.
+def _has_other_names(info: os.stat_result) -> bool:
+    return info.st_nlink != 1
 
 
 def _remove(path: Path) -> None:
@@ -320,8 +331,7 @@ def _swept(top: Path, files: Files) -> None:
                     os.unlink(entry.path)
                 elif entry.is_file(follow_symlinks=False):
                     info = entry.stat(follow_symlinks=False)
-                    if info.st_nlink != 1:
-                        # A command may have linked another file here. Never chmod its other name.
+                    if _has_other_names(info):
                         raise HarnessError("workplace_not_clean")
                     mode = 0o755 if files[name][0] == b"100755" else 0o644
                     if stat.S_IMODE(info.st_mode) != mode:
@@ -392,7 +402,6 @@ def downloads(
         try:
             held.enter_context(_lock(lock, fcntl.LOCK_SH))
         except OSError as error:
-            # A fresh copy can still run when the workspace store is unavailable.
             print(f"workplace: cannot lock downloads ({error})", file=sys.stderr)
             yield
             return
@@ -409,7 +418,9 @@ def downloads(
 
 
 def _trim(node: Path, packages: Path, uv: Path, most: int) -> None:
-    """Keep whole cache entries. One disk walk counts their bytes and newest modification times."""
+    """Keep whole cache entries. One disk walk counts their bytes and newest modification times.
+    uv has a folder for each archive, but a store such as `_cacache` of npm stays whole. uv is told which packages went, because
+    a reference to an archive that is gone breaks the next installation."""
     roots = [p for p in (node, packages) if p.is_dir(follow_symlinks=False)]
     if not roots:
         return
@@ -421,7 +432,6 @@ def _trim(node: Path, packages: Path, uv: Path, most: int) -> None:
     )
 
     def group(path: Path) -> bool:
-        # Keep stores like npm's _cacache intact. uv has a separate archive per wheel.
         return path.parent == node or path.name.startswith("archive-v")
 
     rows = list[tuple[int, int, Path]]()
@@ -447,7 +457,6 @@ def _trim(node: Path, packages: Path, uv: Path, most: int) -> None:
     for _, size, path in sorted(rows):
         discard.append(path)
         if path.parent.parent == packages and path.is_dir(follow_symlinks=False):
-            # uv also keeps references to the archive. A dangling one breaks the next install.
             names.update(p.name.partition("-")[0] for p in path.glob("*.dist-info"))
         total -= size
         if total <= most:
@@ -582,7 +591,8 @@ def _modules(top: Path, files: Files) -> list[Path]:
 def _seen(
     folders: Iterable[Path], *, python: bool = False, guarded: bool = False
 ) -> str:
-    """Check each installation before reuse. ctime changes even when a command puts the old mtime back."""
+    """Check each installation before reuse. ctime changes even when a command puts the old mtime back.
+    A guard may rename a launcher and put it back, so of those the content counts."""
     told = hashlib.sha256()
     for folder in folders:
         if guarded:
@@ -613,7 +623,6 @@ def _seen(
                                 stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
                             ):
                                 raise HarnessError("workplace_not_clean")
-                            # A guard can rename a launcher and put it back with a new ctime.
                             if (
                                 stat.S_ISREG(info.st_mode)
                                 and os.path.basename(os.path.dirname(entry.path))
@@ -635,8 +644,8 @@ def _seen(
 def _node(
     root: Path, top: Path, files: Files, said: dict[str, Any], own: Path
 ) -> dict[str, str]:
-    """The packages of Node. pnpm in the version that the project names, or npm."""
-    # A trip gives its commands a new HOME each time. Keep package downloads outside it.
+    """The packages of Node. pnpm in the version that the project names, or npm.
+    Each trip has a new HOME, so the downloads lie outside it."""
     cache = root / "downloads"
     more = {
         "COREPACK_HOME": os.environ.get("COREPACK_HOME", str(cache / "corepack")),
@@ -652,7 +661,7 @@ def _node(
         raise HarnessError("workplace_packages_failed", detail={"tool": "node"})
     argv = ["npm", "ci", "--no-audit", "--no-fund"]
     if b"pnpm-lock.yaml" in files:
-        # Corepack honours packageManager, including its checksum and each version's entry point.
+        # Corepack follows `packageManager` with its checksum: https://github.com/nodejs/corepack
         _away(root, own)
         own.mkdir()
         (own / "pnpm").write_text('#!/bin/sh\nexec corepack pnpm "$@"\n')
@@ -752,7 +761,8 @@ def _report_packages(
 
 
 def pnpm() -> None:
-    """Receiver hook. Restore, or permit an install in a clean tree. Seal only after success."""
+    """Receiver hook. Restore, or permit an install in a clean tree. Seal only after success.
+    If something can't be taken away, the setup stops: no installer may find half of the packages."""
     top = Path.cwd()
     step, pin = sys.argv[2:]
     start = time.monotonic()
@@ -792,7 +802,6 @@ def pnpm() -> None:
         if step != "restore":
             raise SystemExit(2) from error
         key = ""
-    # No partial restore may reach the caller's installer. A failure here stops setup.
     for folder in moved:
         _remove(folder)
     _report_packages(top, "install" if key else "fallback", start, key)
@@ -921,6 +930,11 @@ def _note(place: Path, said: Mapping[str, Any]) -> None:
     new.rename(place.with_name(f"{place.name}.json"))
 
 
+# A copy, because a command may write it, and this place is put in order by the first one.
+def _its_own_index(index: Path, place: Path) -> None:
+    shutil.copyfile(index, place / ".git/index")
+
+
 @contextmanager
 def take(
     project: str,
@@ -977,9 +991,8 @@ def take(
             files = content.listing(store, tree)
             _written(store, tree, own, index)
             _swept(own, files)
-            # Only the objects are shared. Never let a command write the index used to restore this place.
             content.repository(own, tree, store)
-            shutil.copyfile(index, own / ".git/index")
+            _its_own_index(index, own)
             files_ms = round((time.monotonic() - since) * 1000)
             since = time.monotonic()
             env = {"TZ": "UTC", "CI": "true"}
@@ -1025,7 +1038,6 @@ def take(
                 guarded=receiver and had is not None,
             )
             yield place
-        # If the command moved its root, its replacement is never ours to walk.
         with suppress(FileNotFoundError):
             good = not place.wrong and os.path.samestat(original, own.lstat())
     finally:
@@ -1057,7 +1069,6 @@ def take(
             else:
                 _all_away(root, own)
         except HarnessError, OSError:
-            # It could not be tidied up. It still counts as in use by somebody who is gone, so it is made new.
             print(f"workplace: {own.name} is made new next time", file=sys.stderr)
         finally:
             os.close(lock)

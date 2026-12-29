@@ -269,9 +269,10 @@ _UNSIGNED: Final = frozenset(("codex", "antigravity"))
 
 def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> tuple[set[str], set[str]]:  # fmt: skip
     """The providers that have surely written this piece, and those that perhaps have. Both are empty if nobody can say it: all that have
-    ever worked in this thread count, all its helpers, and each name under a commit."""
+    ever worked in this thread count, all its helpers, and each name under a commit. Of what this thread did on another machine
+    nobody can read anything here. A commit from its time on Codex is of Codex. One that was first made in its own folder is of
+    this thread or of a helper, and those are known. Of any other nobody can say which it is."""
     own, names = readings.hands(t3_runs.models_since(mine[1], 0)), readings.helped(mine)
-    # What it did on another machine nobody can read here.
     if not own or names is None or mine in {world.now(old) for old in world.moved}:
         return set(), set()
     names = own | {*names}
@@ -283,8 +284,6 @@ def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> tuple[
         names |= signed
         if not signed:
             unsigned[oid] = float(at)
-    # One that this very thread made while it was on Codex is Codex's. One that was first made in its own folder is of this thread or of a
-    # helper, and all of these are in `names`. Of any other nobody can say which of the two it is.
     at_ = {when for (_, when), made in t3_runs.models_at([(mine[1], at) for at in unsigned.values()]).items() if made and made.instance == "codex"}  # fmt: skip
     if at_:
         names.add("codex")
@@ -313,17 +312,17 @@ def _changed(repo: Path, start: str, tip: str) -> list[str]:
 
 
 def looked(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
-    """What was seen is from before the last change. It stops nothing, and what can't be read here says `answer`."""
+    """What was seen is from before the last change. It stops nothing, and what can't be read here says `answer`. The time of
+    the file counts and not that of the commit, because most people try first and then commit. What was seen has only a minute,
+    so nothing within that one is later."""
     zone = words.zone()
     at = promised.seen_at(line["seen"], now, zone) if line["tip"] else None
     with suppress(*readings.broken()):
         repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
         begin = own_changes.since(repo, line["branch"], line["tip"]) if at else None
         names = _changed(repo, begin.commit, line["tip"]) if begin and begin.commit else []  # fmt: skip
-        # The file's own time and not that of the commit: most people try first and then commit.
         times = [((repo / one).lstat().st_mtime, one) for one in names if (repo / one).is_file()]  # fmt: skip
         last, name = max(times, default=(0.0, ""))
-        # It names the minute, so nothing within that one is later.
         if at and last >= at + 60:
             both = [datetime.fromtimestamp(one, zone) for one in (at, last)]
             form = "%H:%M" if both[0].date() == both[1].date() else "%d %b %H:%M"
@@ -338,7 +337,8 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
     and what may go out is asked of the whole piece.
 
     The brief of `harness consult` shows the change, because its reader may not have it. This one has the commit and asks Git
-    for it. So only what lies around the files goes along."""
+    for it. So only what lies around the files goes along. That goes by the rules of this repository, as the command in the
+    answer says: fonts and pictures are no secret in a product."""
     new = last and last.tip in piece.older and not readings.anew(last)
     start = last.tip if new and last else piece.base
     names = _changed(repo, start, piece.tip)
@@ -348,7 +348,6 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
     with workspace_policy.command_scope():
         policy = consult.load_policy(repo)
         rules = scan.for_agents(repo)
-        # By this repository's own rules, as the command below says it: fonts and pictures are no secret in a product.
         if hits := scan.range_hits(Repository.at(repo), f"{piece.base}..{piece.tip}"):
             places = ", ".join(dict.fromkeys(f"{hit.path}:{hit.line}" for hit in hits[:5]))  # fmt: skip
             raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan --range {piece.base[:12]}..{piece.tip[:12]}` says what.")  # fmt: skip
@@ -500,9 +499,9 @@ def run(argv: Sequence[str]) -> int:
 
 
 def _everywhere(config: paths.HarnessPaths, since: float, now: float) -> tuple[list[fresh_readers.Wait], list[str]]:  # fmt: skip
-    """The hand-ins of all machines, asked at the same time, and what is missing."""
+    """The hand-ins of all machines, asked at the same time, and what is missing. Whoever hasn't been heard for so long doesn't
+    answer now either, and would hold up all others."""
     ask: Row = {"do": "reader-waits", "since": since}
-    # Whoever hasn't been heard for so long doesn't answer now either, and would hold up all others.
     with neighbours.opened(config.state) as db:
         heard = dict(db.execute("SELECT id, heard FROM machines")) if db else {}
     names = {id_: name for id_, name in kept_messages.places(config.state).items()}

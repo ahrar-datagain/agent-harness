@@ -231,6 +231,8 @@ def _runs_since() -> tuple[bool, float]:
 
 
 def _call(row: tuple[str, str, str, str], here: str, runs: float) -> Call | None:
+    """With our packet around it, it is kept as it was written. Whether the other one begins anew was decided for that
+    moment."""
     item, thread, status, packed = row
     try:
         said: Row = json.loads(packed)
@@ -251,7 +253,6 @@ def _call(row: tuple[str, str, str, str], here: str, runs: float) -> Call | None
         due = max(began + LANDS_S, ended + FIRST_S)
     else:
         return None
-    # With our packet around it, it is kept as it was written. Whether the other one begins anew was decided for that moment.
     wrote = packet.order_of(str(text))
     text, ours = wrote, wrote != text
     if text.startswith(_CUT):
@@ -274,12 +275,12 @@ def places(state: Path) -> dict[str, str]:
 
 
 def _find(state: Path, here: str, names: Collection[str], now: float, back: float, wait: float = 5, looks: bool = False) -> None:  # fmt: skip
-    """Keep what these threads could not send lately. One query for all of them."""
+    """Keep what these threads could not send lately. One query for all of them. What was lost before the first look has long
+    been said in another way. A single thread asks only for itself."""
     with _reading(state) as db:
         row = db.execute("SELECT began, looked FROM kept_since").fetchone() if db else None  # fmt: skip
         seen = {row[0] for row in db.execute("SELECT item FROM kept_calls")} if db else set[str]()  # fmt: skip
     if row is None:
-        # What was lost before that has long been said in another way.
         with _writing(state, wait) as db:
             db.execute("INSERT OR IGNORE INTO kept_since VALUES(1, ?, ?)", (now, now))
         return
@@ -292,7 +293,6 @@ def _find(state: Path, here: str, names: Collection[str], now: float, back: floa
         _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
         _THREADS + "_project_updated_idx": ("project_id", "updated_at"),
     }
-    # A single thread asks only for itself.
     lately = _stamp(min(start, now - HOUR_S)) if looks else "~"
     with _t3(columns, index) as db:
         found = db.execute(_FAILED, (json.dumps([*names]), _stamp(start), lately)).fetchall()  # fmt: skip
@@ -314,10 +314,10 @@ def _find(state: Path, here: str, names: Collection[str], now: float, back: floa
 def _keep(
     db: sqlite3.Connection, call: Call, places: Mapping[str, str], now: float
 ) -> None:
+    """The same words once more are the same message, also if it has got there a moment ago."""
     if not db.execute("INSERT OR IGNORE INTO kept_calls VALUES(?, ?)", (call.item, now)).rowcount:  # fmt: skip
         return
     who = call.thread, *call.to, _digest(call.text)
-    # The same words once more are the same message, also if it has got there a moment ago.
     same = db.execute(
         "SELECT id FROM kept_out WHERE thread = ? AND machine = ? AND dest = ? AND digest = ?"
         " AND how IN ('', 'given', 'arrived') AND (how = '' OR over > ?)",
@@ -404,7 +404,8 @@ HEAD: Final = "T3 could not bring to another machine:"
 
 
 def between(state: Path, thread: str, now: float, _: bool, room: int) -> str:
-    """What a thread reads between two steps: that its message is kept, and that a second copy is the same one."""
+    """What a thread reads between two steps: that its message is kept, and that a second copy is the same one. That it was told
+    is written down last of all, and what could not be marked is not said either."""
     if not (here := threads.machine()):
         return ""
     _find(state, here, [thread], now, HOUR_S, handed.HOOK_S)
@@ -420,18 +421,17 @@ def between(state: Path, thread: str, now: float, _: bool, room: int) -> str:
             lines.append(line)
             shown += its
         if shown:
-            # Last of all. What could not be marked is not said either.
             _told(state, shown, now, handed.HOOK_S)
             said = "\n\n".join(filter(None, (said, "\n".join(lines))))
     return said
 
 
 def _alarm(state: Path, now: float) -> None:
-    """Somebody looks again when the next one is due, also if nobody works here by then."""
+    """Somebody looks again when the next one is due, also if nobody works here by then. What is due by now is being brought
+    just now."""
     from harness_core import stopped
 
     rows = _rows(state, "how = ''")
-    # What is due by now is being brought just now.
     at = [row.due if row.due > now else now + 60 for row in rows]
     at += [row.wrote + HOUR_S for row in rows if row.told < LATE and row.wrote + HOUR_S > now]  # fmt: skip
     if at:
@@ -453,7 +453,8 @@ def at_look(state: Path, now: float) -> None:
 
 
 def _tells(state: Path, here: str, rows: Collection[Kept], now: float) -> None:
-    """Whoever works reads it at the next step. Here it is for those who rest, have moved, or have handed over their work."""
+    """Whoever works reads it at the next step. Here it is for those who rest, have moved, or have handed over their work.
+    Somebody on another machine only that one can tell, and there is one way to it already."""
     if not (rows := [row for row in rows if row.thread and _level(row, now) > max(row.told, FIRST)]):  # fmt: skip
         return
     world, of = desk.world(state, here), defaultdict[Address, list[Kept]](list)
@@ -464,7 +465,6 @@ def _tells(state: Path, here: str, rows: Collection[Kept], now: float) -> None:
     for whom, its in of.items():
         lines = {f"kept:{own[0].id}:{_level(own[0], now)}": line for line, own in _lines(its, world, now)}  # fmt: skip
         if whom[0] != here:
-            # Only their own machine can tell them, and there is one way to it already.
             text = "\n".join(lines.values())
             # harness: allow-loop-io the same few
             with _writing(state) as db:
@@ -507,6 +507,7 @@ def goes() -> None:
 
 
 def _goes(config: paths.HarnessPaths, now: float) -> None:
+    """A thread can have moved to this machine meanwhile."""
     state, here = config.state, threads.machine()
     if not here:
         return
@@ -520,7 +521,6 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
     for machine, rows in of.items():
         said: Row = {}
         why = "this machine has no way of its own to that one"
-        # A thread can have moved to this machine meanwhile.
         if machine == here or machine in where:
             ask = {"do": "message", "now": time.time(), "messages": [_packed(row, here, mine, world) for row in rows]}  # fmt: skip
             try:
@@ -546,11 +546,11 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
 
 
 def _packed(row: Kept, here: str, name: str, world: desk.World) -> Row:
+    """T3 has noted it under `sender`, and an answer goes to `who`."""
     who = threads.follow(world.moves, (here, row.thread))
     title, _ = world.titles.get(who, ("", 0))
     return {
         **{"id": row.id, "thread": row.dest, "text": row.text, "wrote": row.wrote},
-        # T3 has noted it under the first, and an answer goes to the second.
         **{"sender": [here, row.thread] if row.thread else [], "who": [*who]},
         **{"title": title, "on": world.told.get(who[0], ("", 0))[0] or name},
     }
@@ -625,7 +625,11 @@ _PERSON: Final = [WAIT, "that thread waits for a person"]
 
 
 def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[str]]) -> list[str]:  # fmt: skip
-    """Fills in how each one stands. Returns what holds for all others."""
+    """Fills in how each one stands. Returns what holds for all others. Whoever T3 itself has settled hears it like all that are
+    open. If those can't be looked up, only they wait: open and moved threads are already known. T3 holds back what came before
+    a Stop. Whoever has written to the thread since then wants it to go on, and to the agent of a ticket that is also the person
+    who has marked it again. Whether it asks a person something is looked at last before the message: T3 would take that for the
+    answer, in the name of a person. Whether T3 took it, its store says at the next try."""
     from harness_core import move_t3, move_there
 
     ids = json.dumps([row.id for row in rows])
@@ -642,7 +646,6 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     look = threads.look(now)
     if look is None or look.trouble:
         return [WAIT, look.trouble if look else "there is no T3 there"]
-    # Whoever T3 itself has settled hears it like all that are open.
     there = {one.id: one for one in look.threads}
     missing = (
         {row.thread for row in rows if row.id not in said}
@@ -652,7 +655,6 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     try:
         there.update((one.id, one) for one in threads.put_to_rest(missing))
     except OSError, sqlite3.Error, HarnessError:
-        # Only the missing recipients depend on this lookup. Open and moved threads are already known.
         absent = [WAIT, threads.REST_UNKNOWN]
     else:
         absent = [BACK, "that thread is settled, archived or gone"]
@@ -672,8 +674,6 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
         elif one.state == threads.WAITS:
             answer = _PERSON
         elif one.state in threads.BY_HAND and not any((row.sender or thread.startswith(desk.MADE)) and row.wrote > one.last for row in its):  # fmt: skip
-            # T3 holds back what came before a Stop. Whoever has written to it since then wants it to go on. To the agent of a ticket that
-            # is also the person who has marked it again.
             answer = [WAIT, "somebody has stopped that thread, and it gets this once it goes on"]  # fmt: skip
         elif full:
             answer = _TURN
@@ -699,7 +699,6 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
                     ],  # fmt: skip
                 )
             try:
-                # The last thing before the message: T3 would take it for the answer, in the name of a person.
                 if move_there.asks(thread):
                     answer = _PERSON
                 else:
@@ -708,7 +707,6 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
                         # harness: allow-loop-io once for each of those threads
                         db.executemany("UPDATE kept_given SET given = ? WHERE id = ?", [(time.time(), row.id) for row in its])  # fmt: skip
             except (move_t3.Changed, move_there.No) as no:
-                # Whether it took it, its store says at the next try.
                 why = getattr(no, "why", "") or str(no).rstrip(".")
                 answer = [WAIT, f"T3 there did not take it: {why}"]
         said |= {row.id: answer for row in its}

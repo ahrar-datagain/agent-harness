@@ -128,7 +128,8 @@ content. Arbitrary patterns and paths are rejected.
 ## Onto the line
 
 **What was handed in goes there by itself once its reader has said yes.** Nobody has to see the yes, merge the branch or start the release.
-The look [every minute](neighbours.md) finds it, on the machine that [brings the versions out](live.md), if all of this holds:
+The machine that [brings the versions out](live.md) does it as soon as it hears of the yes from another one, or with its next [look](neighbours.md), if all
+of this holds:
 
 1. **Our own reader has said yes to exactly this commit,** or [it needs none](readings.md#as-a-lead). Everything that it brings along has a yes as
    well. A `READY yes` that somebody has written into an answer lets nothing in, because nobody can tell who made the commit.
@@ -141,7 +142,7 @@ The look [every minute](neighbours.md) finds it, on the machine that [brings the
 4. **The full check is green on the joined state** (`check` in `[live]`, and what takes seconds). So the line only moves to what was checked, and the
    release doesn't check the same tree again, unless the command of the check names `$LIVE`. The main ways decide after that whether it goes out.
 
-What is ready together goes as one. If that is red, they go one by one.
+What is ready together goes as one. If that is red, they go one by one. A join is called "Join" and what the newest commit of the piece says of itself that is no merge.
 
 | What happens | Who hears it |
 | --- | --- |
@@ -184,6 +185,9 @@ checkouts already contained in the cached line. Patch equivalence alone
 does not permit automatic deletion. Review retained content, claims and
 failed cleanup in the report before retrying.
 
+The checkout of a T3 thread stays with its branch while the thread is open, or while
+a turn of it runs or waits, also if nobody has claimed anything there. A settled or
+archived thread keeps nothing. If T3's list can't be read, nothing is removed.
 
 Scratch cleanup requires both `harness gc --fix --scratch` and an unused,
 user-owned directory at least 12 hours old under the shared scratch root.

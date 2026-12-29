@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -159,10 +160,29 @@ def fails(state: Path, exc: Exception, now: float) -> None:
         neighbours_list.keep(db, now, why=f"its messages can't be read ({code})")
 
 
+def hears(state: Path, now: float) -> None:
+    """Take in all that was said here until now, for whoever is about to do something that a no has to stop. The look of the minute can be a
+    minute old. What can't be read is said to all, and holds up nobody here."""
+    for ask in (partial(look, state, threads.machine(), now, at_once=True), partial(readings.look_all, state, now)):  # fmt: skip
+        try:
+            # harness: allow-loop-io the words first, because taking them in says that all could be read
+            ask()
+        except (*neighbours.broken(), TypeError, LookupError) as exc:
+            fails(state, exc, now)
+
+
 def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
     """All words that count, the oldest first, and a sentence for each machine whose words can be missing."""
     words, silent = heard(state, now)
     return words, [f"{one.name}: {one.why}" for one in silent]
+
+
+def with_verdicts(words: Sequence[Word], reads: readings.Known) -> list[Word]:
+    """These words and the verdicts of our own readers that aren't among them yet. A machine tells its verdicts at once, and all that was said
+    there only every other minute."""
+    there = {x.place for x in words}
+    its = (verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX))  # fmt: skip
+    return sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)  # fmt: skip
 
 
 class Silent(NamedTuple):
@@ -320,9 +340,18 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
             under[x] |= under.get(parent, 0)
             ends_at[x] |= ends_at.get(parent, {parent})
 
+    deep = defaultdict[str, set[str]](set)
+    for low, dots, tip in (one.partition("..") for w in words if w.yes for one in w.ids):  # fmt: skip
+        if dots and tip in above and low in have and low not in above and low not in ends_at[tip]:  # fmt: skip
+            deep[tip].add(low)
+    # harness: allow-loop-io the pieces of which a part is on the line already, 8 in 30 days
+    for tip, lows in deep.items():
+        ends_at[tip] |= lows - parity.outside(repo, lows, [tip]).keys()
+
     def named(w: Word) -> tuple[int, int]:
         """What a word names, and the end of each range that a yes can't count for. Two forms of a piece, `OLD..NEW`, aren't one below
-        the other: between them lies what others have made meanwhile. And what was merged into a range has its own reader."""
+        the other: between them lies what others have made meanwhile. And what was merged into a range has its own reader. If a part of a piece
+        is `below` already, its range begins deeper there."""
         its = unclear = 0
         for one in w.ids:
             low, dots, high = one.partition("..")

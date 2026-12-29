@@ -77,6 +77,8 @@ class Server:
     """A language server for the files of a folder. It reads them and runs nothing of them."""
 
     def __init__(self, name: str, command: Sequence[str], root: Path) -> None:
+        """It can say much while it is told much, so a thread of its own tells it, and neither of the two waits for the
+        other."""
         self.name, self.root, self.last = name, root, 0
         self.opened: set[str] = set()
         env = {key: value for key, value in os.environ.items() if key not in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH")}  # fmt: skip
@@ -84,29 +86,29 @@ class Server:
             self.process = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)  # fmt: skip
         except OSError:
             raise self._silent() from None
-        # It can say much while it is told much, so neither of the two waits for the other.
         self.out = queue.SimpleQueue[bytes | None]()
         self.writer = threading.Thread(target=self._write, daemon=True)
         self.clock = threading.Timer(_LIMIT, self.process.kill)
         self.clock.daemon = True
 
     def __enter__(self) -> Self:
+        """With `diagnostic` it checks an open file only if somebody asks, and nobody does. If it doesn't even begin, it is
+        ended here, because nobody else does it."""
         here = self.root.as_uri()
         can = {"workspace": {"configuration": True, "workspaceFolders": True}, "textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}, "diagnostic": {}}}  # fmt: skip
-        # With `diagnostic` it checks an open file only if somebody asks, and nobody does.
         begins = {"processId": os.getpid(), "rootUri": here, "workspaceFolders": [{"uri": here, "name": "repository"}], "capabilities": can}  # fmt: skip
         try:
             self.writer.start()
             self.clock.start()
             self.ask([("initialize", begins)])
         except BaseException:
-            # If it doesn't even begin, nobody else ends it.
             self.__exit__()
             raise
         self._send({"method": "initialized", "params": {}})
         return self
 
     def __exit__(self, *_: object) -> None:
+        """What it was still to be told doesn't matter any more."""
         self.clock.cancel()
         self.out.put(None)
         self.process.kill()
@@ -117,7 +119,6 @@ class Server:
                 try:
                     pipe.close()
                 except OSError:
-                    # What it was still to be told doesn't matter any more.
                     continue
         self.process.wait()
 
@@ -125,13 +126,13 @@ class Server:
         return HarnessError("language_server_silent", detail={"server": self.name})
 
     def _write(self) -> None:
+        """If it has ended, whoever waits for its answer sees that."""
         while (said := self.out.get()) is not None and self.process.stdin:
             try:
                 self.process.stdin.write(said)
                 # harness: allow-loop-io a pipe to one server, which has to read each message before it can answer
                 self.process.stdin.flush()
             except OSError, ValueError:
-                # It has ended. Whoever waits for its answer sees that.
                 return
 
     def _send(self, said: Mapping[str, Any]) -> None:
@@ -149,7 +150,8 @@ class Server:
         return json.loads(text)
 
     def ask(self, questions: Sequence[tuple[str, Mapping[str, Any]]]) -> list[Any]:
-        """The answers, in the order of the questions."""
+        """The answers, in the order of the questions. Meanwhile it can ask as well, for its settings for example. Those that
+        are given stand in the folder, so it gets none."""
         first = self.last + 1
         for method, params in questions:
             self.last += 1
@@ -162,7 +164,6 @@ class Server:
                     raise self._silent()
                 found[said["id"]] = said.get("result")
             elif "id" in said:
-                # It asks for its settings, for example. Those that are given stand in the folder.
                 items = cast(Mapping[str, Any], said.get("params") or {}).get("items")
                 none = None if items is None else [None] * len(items)
                 self._send({"id": said["id"], "result": none})
@@ -183,26 +184,26 @@ class Server:
         return {path: _symbols(path, rows or ()) for path, rows in zip(texts, self.ask(asked), strict=True)}  # fmt: skip
 
     def _at(self, what: str, spots: Sequence[Spot], texts: Mapping[str, str], **more: Any) -> list[list[Where]]:  # fmt: skip
+        """One place comes alone or in a list, and none as nothing."""
         asked = [(f"textDocument/{what}", {"textDocument": self._open(one.path, texts[one.path]), "position": {"line": one.line - 1, "character": one.at}, **more}) for one in spots]  # fmt: skip
         found: list[list[Where]] = []
         for row in self.ask(asked):
-            # One place comes alone or in a list, and none as nothing.
             rows = cast(list[Any], row if isinstance(row, list) else [row] if row else [])  # fmt: skip
             places = map(self._place, cast(list[dict[str, Any]], rows))
             found.append([one for one in places if one[0]])
         return found
 
     def _place(self, said: Mapping[str, Any]) -> Where:
+        """Without a path it lies elsewhere, and belongs to Python or to a library."""
         uri: str = said.get("uri") or said["targetUri"]
         path = Path(unquote(urlsplit(uri).path))
         start = (said.get("range") or said["targetSelectionRange"])["start"]
-        # What lies elsewhere belongs to Python or to a library.
         inside = path.is_relative_to(self.root)
         return path.relative_to(self.root).as_posix() if inside else "", start["line"] + 1  # fmt: skip
 
     def users(self, spots: Sequence[Spot], texts: Mapping[str, str]) -> list[list[Where]]:  # fmt: skip
-        """Each use of what stands at each of these spots."""
-        # A server passes over a file that no project takes in, or that lies in a folder such as `dist`, unless it is open.
+        """Each use of what stands at each of these spots. A server passes over a file that no project takes in, or that lies in
+        a folder such as `dist`, unless it is open."""
         asked = re.compile(
             rf"(?<![\w$])(?:{'|'.join(map(re.escape, sorted({one.name for one in spots})))})(?![\w$])"
         )
@@ -241,10 +242,11 @@ def _packages(texts: Mapping[str, str]) -> dict[str, str]:
 
 
 def lay_out(folder: Path, texts: Mapping[str, str]) -> Path:
-    """Makes the files, and what a server needs to follow an import from one package of the repository into another."""
+    """Makes the files, and what a server needs to follow an import from one package of the repository into another. Git takes
+    in no name that leads out of the folder, but somebody can make a tree by hand. The links are those that an installation puts
+    there: without them nothing leads from one package to the other."""
     made: set[Path] = set()
     for path, text in texts.items():
-        # Git takes no such name in, but somebody can make a tree by hand.
         if path.startswith("/") or {"..", ".git"} & {*path.split("/")}:
             continue
         file = folder / path
@@ -253,7 +255,6 @@ def lay_out(folder: Path, texts: Mapping[str, str]) -> Path:
             file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, encoding="utf-8", errors="replace", newline="")
     for name, where in _packages(texts).items():
-        # An installation puts such a link there. Without it nothing leads from one package to the other.
         link = folder / "node_modules" / name
         if (folder / where).is_dir() and not link.exists():
             link.parent.mkdir(parents=True, exist_ok=True)

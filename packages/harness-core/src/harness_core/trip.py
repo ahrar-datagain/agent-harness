@@ -138,6 +138,7 @@ CODE: Final = (
     "machine_fit",
     "machine_history",
     "machine_sample",
+    "move_there",
     "parts",
     "paths",
     "processes",
