@@ -28,6 +28,7 @@ from harness_core import (
     pulls_ask,
     readings,
     threads,
+    waits,
     who_has,
     who_hears,
     who_read,
@@ -343,7 +344,7 @@ class Lands:
 
 class Pulls(Lands):
     """The main line lies at GitHub. A piece gets there by our own pull request that ends with it, squashed, once all its checks there are
-    green. The desk sees by itself that it has arrived (`desk.went_live`)."""
+    green."""
 
     def __init__(self, config: paths.HarnessPaths, root: Path) -> None:
         super().__init__(config, root)
@@ -357,13 +358,19 @@ class Pulls(Lands):
         if super().one():
             return True
         if self.at_work:
-            time.sleep(_PAUSE_S)
+            waits.apart(_PAUSE_S)
         return self.at_work
+
+    def handed(self, its: Said, line: str) -> list[Piece]:
+        """Squashed, it lies there as another commit."""
+        found = super().handed(its, line)
+        there = desk.lies_on(self.root, {x.tip for x in found}, line, time.time())
+        return [x for x in found if x.tip not in there]
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:  # fmt: skip
         """The first that can be merged, and what the others wait for."""
         found = pulls_ask.into(self.root, self.branch) if pieces else {}
-        self.pulls, waits = found or {}, list[Piece]()
+        self.pulls, later = found or {}, list[Piece]()
         for one in pieces:
             pull = self.pulls.get(one.tip)
             said_ = pulls_ask.checks(pull) if pull else {}
@@ -375,11 +382,11 @@ class Pulls(Lands):
             elif red := [name for name, its in said_.items() if its in pulls_ask.RED]:
                 why, kind = f"red at GitHub: {_some(red)}", _RED
             elif said_ and pulls_ask.GREEN.issuperset(said_.values()):
-                return one.tip, [one], waits
+                return one.tip, [one], later
             else:
                 self.at_work = True
-            waits.append(one._replace(why=why, kind=kind))
-        return line, [], waits
+            later.append(one._replace(why=why, kind=kind))
+        return line, [], later
 
     def _checked(self, old: str, new: str) -> tuple[str, str]:
         """GitHub has checked it."""

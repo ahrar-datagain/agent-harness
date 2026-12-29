@@ -1742,8 +1742,8 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         full = {x: oid for x, oid in full.items() if x in said_new or oid not in itself}
         tips = {*full.values()} - {""}
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
-        on = _on(repo, tips, live, now)
-        there = on if version == live else _on(repo, on, version, now)
+        on = lies_on(repo, tips, live, now)
+        there = on if version == live else lies_on(repo, on, version, now)
         there = {oid for oid in there if not running.taken_back(repo, oid, version)}
         back = {oid for oid in on - there if running.taken_back(repo, oid, live)}
         rows, when = list[_Row](), running.looked(runs, live)
@@ -1760,7 +1760,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
     return now_
 
 
-def _on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
+def lies_on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
     """Which of these pieces are on this line, as they are or put together anew. Then of each commit at least half the lines that it has
     added stand there, or stood there when it came in under its old name. In doubt a piece isn't: if one commit adds nothing that can be
     looked for, if anything of a small one is missing, or if all of it is only a few lines and no patch there is the same."""
