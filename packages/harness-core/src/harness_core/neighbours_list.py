@@ -446,7 +446,7 @@ def _desk(said: Any) -> Row:
             **{"ready": int(bool(row["ready"])), "at": _time(row["at"])},
             **(
                 {"said": _time(row["said"])}
-                if 0 < row.get("said", 0) < row["at"]
+                if 0 < (row.get("said") or 0) < row["at"]
                 else {}
             ),
         }

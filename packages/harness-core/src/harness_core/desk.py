@@ -516,7 +516,7 @@ class World:
         if ask.sender[0] == self.here and self.states.get(ask.sender) not in _STILL[ask.kind]:  # fmt: skip
             return False
         who = self.now(ask.sender)
-        lines = [line for (one, _), line in self.newest.items() if one == who]
+        lines = [line for (one, _), line in self.newest.items() if one == who and not line.note]  # fmt: skip
         last = max(lines, key=lambda line: line.said, default=None)
         if not last or not last.ready:
             return True
@@ -530,7 +530,7 @@ class World:
             if lead is not None and not self.on(line, lead):
                 continue
             name = self.now(line.sender), line.unit
-            if name not in newest or newest[name].when < line.when:
+            if name not in newest or newest[name].said < line.said:
                 newest[name] = line
         return list(newest.values())
 
@@ -572,7 +572,7 @@ class World:
     def said_by(self, mine: Address) -> tuple[list[Line], list[Ask]]:
         """What a thread has on the desks of others, also from before it moved."""
         lines = [line for line in self.lines if self.now(line.sender) == mine]
-        newest = {line.unit: line for line in sorted(lines, key=lambda x: x.when)}
+        newest = {line.unit: line for line in sorted(lines, key=lambda x: x.said)}
         asks = [ask for ask in self.asks if self.now(ask.sender) == mine]
         return [*newest.values()], [ask for ask in asks if not ask.over and ask.kind in KINDS]  # fmt: skip
 
@@ -707,7 +707,8 @@ def _needed(
     marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float
 ) -> Row:
     """The marks that go to the other machines. What is dealt with, and whose commit it is, goes along whole as long as a machine names it, and
-    for a day in any case: whatever they don't hear of lies on their desks again. What was only read gets the rest of the room."""
+    for a day in any case: whatever they don't hear of lies on their desks again. The newest of all others get the rest of the room: who has
+    read something, was woken for it, or heard of a promise."""
 
     def gone(name: str) -> bool:
         its = _SUBJECT.match(name)
@@ -715,7 +716,7 @@ def _needed(
 
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)}
     whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}  # fmt: skip
-    read = sorted(marks.keys() - held, key=lambda name: (gone(name), -marks[name][3]))
+    read = sorted(marks.keys() - held, key=lambda name: -marks[name][3])
     return whole | {name: marks[name] for name in read[: max(MOST, 4 * MOST - len(whole))]}  # fmt: skip
 
 
@@ -728,7 +729,8 @@ def everywhere(
     named: Collection[str] = (),
 ) -> Row:
     """For the other machines: what is open, and for some days what is over. Who gave these threads their work, when those have
-    `left` that are on another machine now, and which have stopped here. `named` is every line and question that any machine still has."""
+    `left` that are on another machine now, and which have stopped here. `named` is every line and question that any machine still has, or
+    nothing if one of them can't be read right now."""
     said = _own(state, now, history=True)
     active = set(names) | left.keys()
     lines = sorted(
@@ -1305,7 +1307,7 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
 def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:  # fmt: skip
     """These threads of this machine, and all others of it that are above somebody, also if they are settled by now."""
     found = world(state, here)
-    if named is not None:
+    if named is not None and not found.trouble and not found.unread:
         named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
     _expired(state, found, names)
     if origins is not None:
@@ -1926,9 +1928,9 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []
     for who in selected:
-        old = who_hears.leads(world_, who)
+        line = world_.last_line.get(who)
+        old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] else None)  # fmt: skip
         if old and old != lead:
-            line = world_.last_line.get(who)
             before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))  # fmt: skip
         rows.append((prefix + "\t".join(who), to + ("\t" + "\t".join(old) if old and old != lead else "")))  # fmt: skip
     called = unit_of(world_.titles.get(lead, ("", 0))[0]) or lead[1]

@@ -282,10 +282,10 @@ class Known:
         return max(its, key=lambda one: (one.unit != "", one.when), default=None)
 
     def why_waits(self, writer: Address, tip: str) -> str:
-        """Why no reader is at this hand-in of theirs. Somebody else's of the same commit can wait for another reason. An older harness
-        doesn't say whose it is."""
+        """Why no reader is at this hand-in of theirs. Somebody else's of the same commit can wait for another reason. An older harness on the
+        machine where it was handed in doesn't say whose it is."""
         mine = threads.follow(self.world.moves, writer), tip
-        return self.waits.get(mine) or self.waits.get((desk.NOBODY, tip), "")
+        return self.waits.get(mine) or self.waits.get(((writer[0], ""), tip), "")
 
     def _words(self, lead: Address, unit: str) -> list[list[Stop]]:
         """What was said of this unit at a shell, by its lead, and by its name by each lead over that one, each the newest last."""
@@ -444,7 +444,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
         known.stops.append(Stop(who, row["unit"], bool(row["stops"]), when))
     world = known.world
     for row in said.get("waits", ()):
-        by = threads.follow(world.moves, (machine, row["thread"])) if row.get("thread") else desk.NOBODY  # fmt: skip
+        by = threads.follow(world.moves, (machine, row["thread"])) if row.get("thread") else (machine, "")  # fmt: skip
         known.waits[by, row["tip"]] = row["why"]
     if (
         machine in world.unread
@@ -1394,7 +1394,7 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
     """Take in what T3 knows of the readers of this thread, and bring each verdict to the desk of its lead, once. The other
     machines are to know it soon, because the lead may be on one of them. `spreads` is for whoever does that itself.
 
-    A verdict counts as brought once it lies there. If somebody else writes into one of the two stores for longer than `wait`,
+    A verdict counts as brought once it lies there. What the lead has dealt with stays so, unless its reader says no. If somebody else writes into one of the two stores for longer than `wait`,
     it is as if nobody had looked, and the next look brings it."""
     news = settle(state, mine, now, wait)
     with migration_view.opened(store(state)) as db:
@@ -1408,13 +1408,13 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
         return
     its = known(state, desk.world(state, mine[0]), now)
     with writing(state, wait) as db:
-        # Of two that look at once the second one finds nothing. If the desk can't be written, all of it is taken back.
         ask = "UPDATE readings SET told = 1 WHERE told = 0 AND id IN (SELECT value FROM json_each(?)) RETURNING id"
         ended = {row[0] for row in db.execute(ask, (json.dumps(ends),)).fetchall()}
         for one in [one for one in its.readings if one.id in ended]:
             # harness: allow-loop-io the readers of one thread that ended since its last step, mostly one
-            desk.renew(state, mine[1], one.unit, one.tip, one.lead, now, wait)
-            # It may lie there from a look that got no further than this, and be answered by now.
+            line = its.world.newest.get((its.world.now(mine), one.unit))
+            if one.state == FIX or not line or line.tip != one.tip or not its.world.dealt(line):  # fmt: skip
+                desk.renew(state, mine[1], one.unit, one.tip, one.lead, now, wait)
             there = (
                 x for x in its.world.asks if x.sender == mine and x.when >= one.when
             )
@@ -1535,7 +1535,7 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
         ask = "SELECT id FROM reading_heard WHERE thread = ?"
         had = {row[0] for row in db.execute(ask, (mine[1],))} if db else set[str]()
     tips = {x.tip for x in world.lines if x.ready and x.tip and x.sender[0] != mine[0] and world.now(x.sender) == mine}  # fmt: skip
-    came = [x for x in its.readings if x.tip in tips or x.writer[0] != mine[0] and world.now(x.writer) == mine]  # fmt: skip
+    came = [x for x in its.readings if (x.writer[0] != mine[0] if world.now(x.writer) == mine else x.tip in tips and x.state in (GO, FIX))]  # fmt: skip
     came = [x for x in came if x.state != OPEN and x.id not in had and now - x.when < desk.KEPT_S]  # fmt: skip
     one = max(came, key=lambda x: x.when, default=None)
     if not one or len(said := shared(its, one, mine) or heard(its, one)) >= room:

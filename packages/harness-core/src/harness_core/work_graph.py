@@ -335,7 +335,7 @@ class Look:
             if line.note or line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
                 continue
             key = who, line.unit
-            if key not in self.lines or self.lines[key].when < line.when:
+            if key not in self.lines or self.lines[key].said < line.said:
                 self.lines[key] = line
             if line.ready and line.tip:
                 self._hand(key, line.tip, line.when)

@@ -29,12 +29,11 @@ class One(NamedTuple):
     last: float
 
 
-def _closed(world: desk.World) -> dict[Address, str]:
-    """Who is on no list any more and has something open on a desk all the same, and what that is about."""
+def _left(world: desk.World) -> dict[Address, desk.Line | desk.Ask]:
+    """What somebody has left open on a desk, one thing of each."""
     lines = [line for line in world.latest() if line.ready and not world.dealt(line)]
     asks = [ask for ask in world.asks if ask.kind in desk.KINDS and world.open(ask)]
-    left = {world.now(one.sender): one.unit for one in (*asks, *lines) if one.route != desk.ONCE and not one.sender[1].startswith(desk.NOTICED)}  # fmt: skip
-    return {who: unit for who, unit in left.items() if who not in world.titles}
+    return {world.now(one.sender): one for one in (*asks, *lines) if one.route != desk.ONCE and not one.sender[1].startswith(desk.NOTICED)}  # fmt: skip
 
 
 def _fits(
@@ -84,13 +83,14 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         wrote[to] = many + before[0], max(last, before[1])
     if hinting and sum(many >= SURE for many, _ in wrote.values()) < HINT:
         return {}
-    closed = _closed(world) if names else {}
-    called = {who: title for who, (title, _) in world.titles.items()} | closed
+    left = _left(world) if names else {}
+    called = {who: one.unit for who, one in left.items()} | {who: title for who, (title, _) in world.titles.items()}  # fmt: skip
     lead = {
         who: who_hears.leads(world, who)
-        for who in world.states.keys() | world.rested.keys() | closed.keys()
+        for who in world.states.keys() | world.rested.keys() | left.keys()
         if who in called
     }
+    lead |= {who: world.now(one.lead) for who, one in left.items() if not lead[who] and one.lead[1]}  # fmt: skip
     leads, above, up = set(lead.values()), {me}, who_hears.leads(world, me)
     exact, chosen = _fits(world, names, called)
     _, excluded = _fits(world, but, called)
@@ -118,7 +118,13 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         up = who_hears.leads(world, up)
     all_ = defaultdict[str, list[One]](list)
     for who in lead if names else wrote:
-        if who in above or who in whole or lead.get(who, me) == me or who in world.done:
+        if (
+            who in above
+            or who in whole
+            or lead.get(who, me) == me
+            or who in world.done
+            and who not in left
+        ):
             continue
         if who in world.moving or world.machines.get(who[0]) or world.now(who) != who:
             continue
