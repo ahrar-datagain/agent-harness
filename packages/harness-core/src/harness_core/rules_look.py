@@ -344,7 +344,11 @@ def _twice(source: Source) -> Iterator[Finding]:
             goes, stays, whole = (first, later, its) if later.theirs and not first.theirs else (later, first, there)  # fmt: skip
             all_ = all(any(_alike(a, b) for b in whole) for a in _sentences(goes))
             yield Finding(
-                TWICE, goes, f"says the same as {_quoted(stays)}", stays.name, all_
+                TWICE,
+                goes,
+                f"says the same as {_quoted(stays)}",
+                stays.name,
+                all_ and goes.events == stays.events,
             )
 
 

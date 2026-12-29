@@ -1,7 +1,7 @@
 # The general rules: one source for every provider and every machine
 
-What a person wants of every agent, in every project, stands in one file. A program writes from it what Claude, Codex and Antigravity
-read, on each machine. So a rule holds for all of them within a minute, and nobody edits a provider's file by hand.
+What a person wants of every agent, in every project, stands in one file. Each machine writes the standing rules for Claude, Codex
+and Antigravity from it. The [listener](listener.md) reads that same source for rules that apply at a particular moment.
 
 Under each rule stands why it is there. Agents don't read that part. It is for whoever asks "why is that a rule?", and for the program
 that looks every night whether the rule is still true.
@@ -32,7 +32,7 @@ counts as no answer, and then the words go in as they are, under the part "New",
 | --- | --- |
 | `harness rules` | How many there are, whether every machine has them, and what is no longer true |
 | `harness rules why WORDS` | The reason of a rule, whose word it was and when, also of one that is gone. Also why [a tool of a provider is missing here](everywhere.md#names-in-a-list-of-settings), and how it comes back |
-| `harness rules show --for codex --on NAME` | What a provider reads, on this machine or on another one. `--for leads` for whoever leads |
+| `harness rules show --for codex --on NAME` | What goes into the provider's file on that machine. `--for leads` shows the file for whoever leads |
 | `harness rules back NAME` | Bring a rule back from the archive. Without a name: what lies there |
 | `harness rules bring` | Write and bring now. It also happens by itself |
 | `harness rules night --dry-run` | Look now for what is no longer true, and change nothing |
@@ -61,7 +61,7 @@ It is `~/.config/agent-harness/rules.md` on one machine, private and never in Gi
 ```
 
 - **A rule begins with `- `** and is one or two plain sentences. Quotes, dates and history go into the comment behind it. `why` and `whose` have
-  to be there. The others are `seen by` (by what one sees that it is kept), `until`, `for`, `on`, `but` and `stays`.
+  to be there. The others are `seen by` (by what one sees that it is kept), `until`, `for`, `on`, `but`, [`when`](#when-a-rule-applies) and `stays`.
 - **`whose`** decides who may end a rule. If it begins with "the owner" or "the person", only their word does. "Not noted" counts as theirs.
 - **`for`** is `claude`, `codex`, `antigravity` or several of them. `for: leads` is only for [whoever leads others](#whoever-leads-others).
   Without `for` a rule is for everybody.
@@ -69,7 +69,40 @@ It is `~/.config/agent-harness/rules.md` on one machine, private and never in Gi
 - **The last line is `<!-- end -->`.** A file that was cut off, or that has a slip anywhere, is used for nothing: every machine keeps the
   rules that it has, and `harness doctor` names the line.
 
-It may be edited by hand. Whatever is taken out or gets other words goes into `rules-archive.md` beside it, by itself.
+It may be edited by hand. The previous version of a rule goes into `rules-archive.md` beside it when its words or events change or it is removed.
+
+### When a rule applies
+
+Leave out `when` to keep a rule in the usual file. For a short instruction that matters only at a particular moment,
+put `when` in the rule's own comment. A heading cannot set it.
+
+```markdown
+- Check which files the other writer owns.
+  <!-- why: overlapping changes | whose: the lead | when: delegate, edit -->
+```
+
+Any one of the named events is enough. The provider and machine limits still apply. Only the words of a matching rule
+reach the conversation. The rule is absent from every generated file, including the one for leads.
+
+| Event | What the listener sees |
+| --- | --- |
+| `routed` | An owner's request reaches a lead whose current captains are known |
+| `delegate` | A T3 call to begin a helper or one or more threads |
+| `edit` | A tool reports a file change |
+
+The listener takes the provider from the hook. It considers `for: leads` separately, using the [same T3 evidence](#whoever-leads-others)
+as for the leads' file. A rule cannot make someone a lead. `harness rules why WORDS` shows the events.
+Replacing a rule keeps its events. Replace rules with different events separately. `harness rules back NAME` restores the archived timing too.
+
+**Before using an event**, verify delivery on each affected provider and machine with its running listener.
+A disabled or missing hook cannot deliver a rule. A notice about an edit or delegation can arrive after the action.
+Keep decisions needed beforehand in force through the existing settings, checks or standing rules.
+An older receiver rejects a source with an unfamiliar field before writing anything. A blank, repeated or unknown event also
+rejects the whole update. Check `harness rules` for machines that still have the previous copy.
+
+Each event uses one version of the local source or the latest received copy, even offline. The next lookup sees a replacement
+without a restart. **Before rolling back the program**, restore the previous source or remove the `when` fields, run
+`harness rules bring` and verify the files on every affected machine, including any that were offline.
 
 ## What is written, and where
 
