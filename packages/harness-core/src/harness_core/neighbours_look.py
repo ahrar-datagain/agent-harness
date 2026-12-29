@@ -789,11 +789,11 @@ class _Look:
         try:
             all_ = {one.id: one for one in (*rested, *seen.threads)}
             still = {
-                one.id
-                for one in seen.threads
+                id_
+                for id_, one in all_.items()
                 if one.state in desk.ENDED
                 and now - one.last < threads.HEARD_S
-                and not one.id.startswith(readings.OURS)
+                and not id_.startswith(readings.OURS)
             }
             ends = threads.ends(seen.machine, still, all_, now)
             wake = handed.still_out(state, now).union(more["waits"]["of"], more["waits"]["held"])  # fmt: skip
