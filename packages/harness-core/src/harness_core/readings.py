@@ -47,6 +47,7 @@ TAKEN: Final = "another reader has it now"
 OURS: Final = "harness:reading:"
 MOST: Final = 1000
 SOON_S: Final = 2 * 86_400
+KEPT_S: Final = 90 * 86_400
 WEIGHTS: Final = ("CRITICAL", "HIGH")
 ALL_WEIGHTS: Final = (*WEIGHTS, "MEDIUM", "LOW")
 FOUND: Final = 12
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS reading_hands(
 CREATE INDEX IF NOT EXISTS reading_hands_open ON reading_hands(over, due);
 CREATE INDEX IF NOT EXISTS readings_unit ON readings(thread, unit, at);
 CREATE INDEX IF NOT EXISTS readings_at ON readings(at);
+CREATE INDEX IF NOT EXISTS readings_repo ON readings(repo, at) WHERE state IN ('go','fix');
 CREATE UNIQUE INDEX IF NOT EXISTS readings_once ON readings(tip) WHERE state <> 'void';
 CREATE TABLE IF NOT EXISTS reading_findings(
   repo TEXT NOT NULL, number TEXT NOT NULL, reading TEXT NOT NULL, tip TEXT NOT NULL, writer TEXT NOT NULL, reader TEXT NOT NULL,
@@ -594,6 +596,7 @@ class Repair(NamedTuple):
     why: str = ""
     points: tuple[str, ...] = ()
     successor: Row | None = None
+    evidence: str = ""
 
 
 class Step(NamedTuple):
@@ -706,7 +709,8 @@ def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair
             repair = Repair()
     if old and (
         old.writer != mine
-        or its.world.now(old.writer) != mine
+        and not (repair.evidence and old == repair.before)
+        or its.world.now(old.writer) != old.writer
         or its.world.now(old.reader) != old.reader
         or old.reader == mine
         or not old.reader[1].startswith(OURS)

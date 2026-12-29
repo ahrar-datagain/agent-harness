@@ -29,6 +29,7 @@ from harness_core import (
     places_linked,
     reading_order,
     readings,
+    review_evidence,
     review_repairs,
     review_successor,
     t3_runs,
@@ -50,7 +51,7 @@ SHORT_S: Final = 5
 LOOK_S: Final = 10
 STUCK_S: Final = 3600
 AT_ONCE: Final = 4
-KEPT_S: Final = 90 * 86_400
+KEPT_S: Final = readings.KEPT_S
 SHORT: Final = 12
 WAITING: Final = "waiting for the required provider"
 TAKES_OVER: Final = "From the harness: another reader has taken this reading over."
@@ -325,6 +326,8 @@ def _returning(names: Collection[str], required: str) -> dict[str, tuple[str, st
 
 def stands(state: Path, said: Row) -> Row:
     found: Row = {}
+    if evidence := said.get("evidence"):
+        return {"ok": True, "readers": {}, "evidence": review_evidence.answered(evidence)}
     if grant := said.get("successor"):
         return {"ok": True, "readers": {}, "confirmed": review_successor.confirmed(state, grant)}
     if names := said.get("closed"):
@@ -484,6 +487,8 @@ class _Go:
     def reads(self, hands: Collection[Hand]) -> None:
         world = desk.world(self.state, self.here)
         links, self.keep = review_repairs.sources(self.state, hands, self.marks)
+        with suppress(*readings.broken()):
+            links.update(review_evidence.recover(self.state, world, hands, self.marks, links, self.there))
         tips = {one.tip for one in hands} | {source.tip for rows in links.values() for source in rows}
         self.its = readings.known(self.state, world, self.now, tips)
         independent = (
@@ -496,6 +501,8 @@ class _Go:
     def there(self, machine: str, ask: Row) -> Row:
         place = "" if machine == self.here else self.names.get(machine)
         if place is None:
+            if "evidence" in ask:
+                return {}
             return places_linked.read(self.config, machine, ask)
         if place and ask["do"] == "reader-begins":
             try:
@@ -921,6 +928,8 @@ class _Go:
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
+        if repair.evidence:
+            about["evidence"] = repair.evidence
         if grant:
             about["successor"] = grant
         with readings.writing(self.state) as db:
@@ -995,6 +1004,16 @@ class _Go:
         ask.update(successor=grant, new={**new, "text": f"{first} {brief}\n\n{new['text'].removeprefix(first).lstrip()}"})
         return True
 
+    @cached_property
+    def verified(self) -> dict[review_repairs.Key, readings.Repair]:
+        tips = [tip for (_, tip), repair in self.repairs.items() if repair.evidence]
+        hands = _hands(self.state, "over = 0 AND tip IN (SELECT value FROM json_each(?))", json.dumps(tips))
+        current = _Go(self.config, self.here, time.time())
+        current.names = kept_messages.places(self.state)
+        current.marks = review_repairs.requests(self.state, hands)
+        current.reads(hands)
+        return {(hand.thread, hand.tip): current.repairs[hand.thread, hand.tip] for hand in hands if current.still(hand) and current.unwanted(hand) is None}
+
     def begins(self, hand: Hand) -> tuple[Hand, bool]:
         its: Row = hand.next
         machine, thread = its["place"]["machine"], its["new"]["thread"]
@@ -1008,6 +1027,8 @@ class _Go:
             repair = readings.recheck(self.its, mine, prior, self.repairs[hand.thread, hand.tip])
             if repair.why:
                 return self.postpones(hand, repair.why)
+            if repair.evidence != its.get("evidence", "") or repair.evidence and self.verified.get((hand.thread, hand.tip)) != repair:
+                return self.postpones(hand, readings.UNKNOWN)
             if grant or repair.successor:
                 if not grant or repair.successor != grant or its.get("goes_on") or not readings.matches(grant["target"], Place(**its["place"])):
                     return self.postpones(hand, review_successor.WAIT)
