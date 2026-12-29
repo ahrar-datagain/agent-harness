@@ -15,7 +15,7 @@ inclusive parent and child work. Check cold and warm results separately.
 
 ## Choose a shape
 
-- Restrict by tenant, permissions and indexed keys before expensive joins.
+- Apply access scope, permissions and indexed filters before expensive joins.
   For stable pagination use an ordered tuple with a unique tie breaker and
   matching index. Check deep pages, nulls and changes between pages.
 - Use one grouped aggregate for related counts. Test the scope before

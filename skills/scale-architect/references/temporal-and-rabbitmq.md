@@ -10,7 +10,7 @@ can participate together. Give each effect one execution and retry owner.
 Use a workflow for durable waits, decisions, timers, multi-step recovery
 or compensation. Keep workflow logic deterministic. Put external effects
 in [idempotent activities](https://docs.temporal.io/activities) keyed by
-business operation and step. Use a durable timer for a deadline, an update
+logical operation and step. Use a durable timer for a deadline, an update
 when the caller needs acknowledgement, or a signal for asynchronous input.
 Check late, duplicate and competing responses.
 
@@ -34,5 +34,5 @@ bounded retry, poison routing and safe replay.
 Budget [prefetch](https://www.rabbitmq.com/docs/consumer-prefetch/) against
 message bytes, consumers, processing time and memory. Inspect ready and
 unacknowledged counts, redeliveries and oldest age. Increasing prefetch
-can hide work in clients. Isolate long jobs so a busy tenant cannot
-starve interactive work. Preserve fairness across replicas.
+can hide work in clients. Isolate long jobs so heavy traffic from one
+group of callers cannot starve interactive work. Preserve fairness across replicas.

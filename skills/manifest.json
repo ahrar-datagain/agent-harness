@@ -160,44 +160,44 @@
     ],
     "scale-architect": [
       {
-        "bytes": 3630,
+        "bytes": 3667,
         "path": "SKILL.md",
-        "sha256": "d8c26ba6237f52e382866496c93d6b36a18b576705e072764fcc16454a7743ef"
+        "sha256": "e40dd60afe7165e6a12bc0766674b669b0e88fe4ec4f200554eb7a688e5b97fd"
       },
       {
-        "bytes": 2355,
+        "bytes": 2375,
         "path": "references/algorithmic-complexity.md",
-        "sha256": "25f7b88e8a7aec0af0878993afd21683dd3b3d589001491db9606d10612e402f"
+        "sha256": "1a1dc9275e96a5162d4b146e6df67162165856aff59c6a703d1d5f95744ae841"
       },
       {
-        "bytes": 2446,
+        "bytes": 2487,
         "path": "references/architecture-decisions.md",
-        "sha256": "e649d1ddb48c25472174ecb8748a18cda668e173e531afaa31d9c7b693e22d72"
+        "sha256": "7835c113d72465731b09159d3c3dcdfdb58ce918afe0942cfc45b2f0965ca23c"
       },
       {
-        "bytes": 2231,
+        "bytes": 2241,
         "path": "references/cdc-and-debezium.md",
-        "sha256": "54e017c9350f507a0999e24eb599d6b32d89f100dd6e8751d3370ed03706d2e9"
+        "sha256": "0db1c0ebd97c337ee532372d0841c5419b8b7e8b963f988381130aa727621292"
       },
       {
-        "bytes": 2379,
+        "bytes": 2368,
         "path": "references/cloud-and-local-deployment.md",
-        "sha256": "d6ff8bbdcb9953fafdc2359dea3fab58fb831870adb970b1b2af12d1bcec5f7d"
+        "sha256": "3fc5387368a278f21d05c7983ffcdc31d3c8844022eb5f02594fee8f4db0c548"
       },
       {
-        "bytes": 2473,
+        "bytes": 2476,
         "path": "references/database-and-query-design.md",
-        "sha256": "b6c6b11e8f452ee705143f68665c4276b4a5b8066afc7ac39baffd6244f5b3be"
+        "sha256": "963afd630d209049f9488b2fe2949bc75f5eb45863491b534df43fc777b62c3f"
       },
       {
-        "bytes": 595,
+        "bytes": 604,
         "path": "references/example/observations.txt",
-        "sha256": "827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"
+        "sha256": "c8a68a84b8acff8ecf786f95442088d7b23743b54b7c68e70ea9ecb378549778"
       },
       {
-        "bytes": 2614,
+        "bytes": 2588,
         "path": "references/example/observed.json",
-        "sha256": "444074cb67f94fb0f01ac708880c92e688e3193223d56ff114bae4f0ae838317"
+        "sha256": "8f67a6e89202ddcb26fd3c0e32025001f9e6cbf862b7d8c54f191a4071c8a04c"
       },
       {
         "bytes": 1093,
@@ -205,39 +205,39 @@
         "sha256": "d65314c96db1f216c0f8c622425f0a66422e0f2fd784140d5b20a8ea0ad870bc"
       },
       {
-        "bytes": 2103,
+        "bytes": 2136,
         "path": "references/kafka-streams-and-ktables.md",
-        "sha256": "6b8e3cd951e3cdd15740df56ec1eea098c581acf227a98710a7ae6054885ef5c"
+        "sha256": "e82f7ba9bd467da88073ac52545db6a78268a2ca9a77a462950e4a0f09f2a809"
       },
       {
-        "bytes": 1952,
+        "bytes": 1989,
         "path": "references/mongodb.md",
-        "sha256": "55e8fc28abcce74a09267671e2b596ffb8c85fda4a28848b6eb152acf5bc568e"
+        "sha256": "f4a1ad57609b4c7d4446a7b54d4558e03881082334232a0e10a97244867d5b0e"
       },
       {
-        "bytes": 1798,
+        "bytes": 1804,
         "path": "references/opensearch.md",
-        "sha256": "a35e76dfb23acffd45c3013eb54aa1f3a269b2c38bc4323f0fd36a0b4d92d069"
+        "sha256": "62632a36a1d6aafbeafbd5b214fa10ea744796b3699b522f618b5a41a3d39187"
       },
       {
-        "bytes": 2271,
+        "bytes": 2256,
         "path": "references/redis-and-valkey.md",
-        "sha256": "462dcfa7ad7bc3591c8af6867b508a40d17a9a4aefffa01d7cfde67e6aa0c40b"
+        "sha256": "f24b59d7ab0e26c600fc56b9e8e7632eebcbede0fbc7d8bfb53f3cc2e3f4fc01"
       },
       {
-        "bytes": 2357,
+        "bytes": 2390,
         "path": "references/resource-economics.md",
-        "sha256": "65d7f0f5423bdc57daebba6fa0f81ae8707b1e34e8ad66734b67ca92019b0096"
+        "sha256": "b3cdd13578edc39546c93173d0f2a16b35253f124807630ccdc47f41329aeedc"
       },
       {
-        "bytes": 2096,
+        "bytes": 2121,
         "path": "references/temporal-and-rabbitmq.md",
-        "sha256": "86f6da075e3b42e4d9a588f5bde82ad6a5de801be2eaeb88ad1fc6b4ab57aca4"
+        "sha256": "8d051cf019647db18aa57eb590c665e28eeaa7db3c7b0175bac11d8ce3472b63"
       },
       {
-        "bytes": 5841,
+        "bytes": 6309,
         "path": "references/verification.md",
-        "sha256": "8f23e7a58281440d9bc82371dfce76637f118775d0e35c485f05810e6bbdd9a0"
+        "sha256": "fb4cde00f4d1a26837e380181f57e62a78db94417ca1201ef9632d07045aa5c2"
       },
       {
         "bytes": 4555,
@@ -250,9 +250,9 @@
         "sha256": "0a9ec70ce707997c2a039b5ed25c437f6c222971b2876d4e5cad677481176eb0"
       },
       {
-        "bytes": 5755,
+        "bytes": 6075,
         "path": "scripts/evidence_check.py",
-        "sha256": "9820472a9a22d2319b0b65c7d679f43d3e95f706f877020f539fcce7a263f761"
+        "sha256": "cff9ec1404ea9d61e09b35f1169d87d2b8f817b9ee073f669af88c2b31fc880b"
       },
       {
         "bytes": 7674,

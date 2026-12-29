@@ -25,7 +25,7 @@ CHECKS = {
     "stream": "restore skew state_growth",
     "config": "same_build reload rollback unaffected_scope",
 }
-COMMON = {"outcome", "tenant_boundary", "whole_path", "largest_case"}
+COMMON = {"outcome", "access_boundary", "whole_path", "largest_case"}
 REV = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 
 
@@ -69,7 +69,14 @@ def evaluate(
     if "stream" in paths:
         needs.update(CHECKS["events"].split())
     checks = obj(run["checks"])
-    require(not checks.keys() - needs)
+    unknown = checks.keys() - needs
+    if unknown and (missing := needs - checks.keys()):
+        print(
+            f"Unrecognized check name. The report is missing {', '.join(sorted(missing))}. "
+            "Use the matching checker for historical reports or collect and pin new evidence.",
+            file=sys.stderr,
+        )
+    require(not unknown)
     pins = set()
     gaps, failures = result["gaps"], result["failed"]
     for key in sorted(needs):
