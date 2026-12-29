@@ -905,8 +905,8 @@ DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 """How a point stands there. `older_board` makes a line of the ticket of it."""
 
 FOR_PEOPLE: Final = """\
-For people: <what they can do or see now that they couldn't before, in their words, or nothing>
-Shown: <what> | <before> | <now> (one to four lines, only what that sentence says, in its words, as seen on both versions. None if a picture shows it.)"""
+For people: <what the owner, or a person who uses the program, can do or see now that they couldn't before, in their words, or nothing. What only agents notice is nothing>
+Shown: <what> | <before> | <now> (1–4 rows, only this change in their words. Omit for pictures.)"""
 
 BLOCK: Final = f"""\
 END YOUR ANSWER LIKE THIS, with the heading and the ```, or nothing counts as read.

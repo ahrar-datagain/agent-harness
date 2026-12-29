@@ -29,8 +29,8 @@ harness desk                                                      # what your le
 - **A hand-in has five sentences.** With `--asked`, give the request in the words of whoever made it, or say nobody asked
   and explain why. With `--seen`, say what you used, where, when, and what came out. You can include a picture path as text.
   With `--not-done`, say what the order asked for that is still missing. With `--different`, say what you did otherwise and
-  why. With `--people`, say what is new for somebody who uses it, in words that they use themselves, or `nothing` if they notice
-  nothing. Write `nothing` where it applies. If an answer is missing, the command prints the same call with the gaps to fill.
+  why. With `--people`, say what is new for a person who uses the program, in their words. If only agents notice the change,
+  say `nothing`. Write `nothing` where it applies. If an answer is missing, the command prints the same call with the gaps to fill.
   If a file of the piece was changed after the time in `--seen`, the desk says so. The hand-in counts all the same.
   `--unchecked` is another name for `--not-done`. A hand-in from an older machine can still show only what was unchecked.
 - **Show the change, if it is no screen:** you use it once anyway, so keep what came out before and what comes out now, each in a
@@ -57,7 +57,7 @@ harness desk                                                      # what your le
 - Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
   desk. [Its reader begins by itself](readings.md#as-a-writer), and you go on with what is next.
-- `--people "..."` also works before you hand in: what the piece is good for, in plain words, for [the project page](board.md).
+- `--people "..."` also works before you hand in. For [the project page](board.md), describe what a person can do or see now.
 - 300 letters at most (`--help` has the limit of each part, and a refusal names all that is too long at once, with its count). What needs
   more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
