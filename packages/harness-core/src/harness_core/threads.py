@@ -359,6 +359,17 @@ class Ends(NamedTuple):
     told: dict[tuple[str, Address], float]
 
 
+def _scheduled(names: str, now: float) -> set[str]:
+    columns = {"scheduled_tasks": {"thread_id": "TEXT", "enabled": "INTEGER", "next_run_at": "TEXT"}}
+    query = """SELECT thread_id, next_run_at FROM scheduled_tasks
+                WHERE enabled = 1 AND next_run_at IS NOT NULL AND thread_id IN (SELECT value FROM json_each(?))"""
+    try:
+        with t3_runs.table_reader(columns, {}, functions=()) as db:
+            return {name for name, at in db.execute(query, (names,)) if _seconds(at) > now}
+    except OSError, sqlite3.Error, HarnessError:
+        return set()
+
+
 def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) -> Ends:
     from harness_core import credential_text
 
@@ -377,11 +388,12 @@ def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) 
         left = db.execute(_LEFT, (names, at)).fetchall()
         wrote = db.execute(_HEARD, (names, since)).fetchall()
         reported = db.execute(_REPORTED, (json.dumps([*open_]), since, here)).fetchall()
+    scheduled = _scheduled(names, now) if left else set[str]()
     words: dict[str, tuple[bool, str]] = {}
     for name, wakes, text in left:
         said = str(text or "")[:2000]
         plain = re.sub(r"[*#`|]+|\[([^\]]*)\]\([^)]*\)", r"\1", said)
-        words[name] = bool(wakes), "" if credential_text.find(said) else one_line(plain, 240)
+        words[name] = bool(wakes) or name in scheduled, "" if credential_text.find(said) else one_line(plain, 240)
     told = {(to, (str(where), str(who))): _seconds(when) for to, where, who, when in reported}
     return Ends(words, _wrote(here, wrote), told)
 
