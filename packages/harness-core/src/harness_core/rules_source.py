@@ -329,7 +329,7 @@ def lines_of(text: str, note: Mapping[str, str]) -> list[str]:
         one = re.sub(r"\s+", " ", one).strip()
         return re.sub(r"\s\|\s", " / ", one).replace("-->", "->").replace("<!--", "<-")
 
-    said = " | ".join(f"{word}: {safe(note[word])}" for word in WORDS if word in note)
+    said = " | ".join(f"{word}: {safe(note[word])}" for word in WORDS if note.get(word))
     text = _NOTE.sub("", text).strip()
     return [*(text if text.startswith("- ") else f"- {text}").split("\n"), f"  <!-- {said} -->"]
 
