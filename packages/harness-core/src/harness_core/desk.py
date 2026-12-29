@@ -953,21 +953,20 @@ def _rests(world: World) -> None:
         both = now_(sender), now_(to)
         said[both] = max(said[both], when)
 
-    def unanswered(writer: Address, by: Address) -> tuple[float, float]:
-        order = orders[by, writer]
-        return order if order[0] > said[writer, by] else (0, 0)
-
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
         if not lead or not world.rests(who):
             continue
-        wrote, at = unanswered(who, lead)
+        wrote, at = orders[lead, who]
         if who_hears.subject_captain(world, who) and (
             starter := who_hears.started_by(world, who)
         ):
-            wrote, at = max((wrote, at), unanswered(who, now_(starter)))
-        if wrote:
+            starter = now_(starter)
+            request = orders[starter, who]
+            if request[0] > said[who, starter]:
+                wrote, at = max((wrote, at), request)
+        if wrote > said[who, lead]:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
             owes[who] = Ask(id_, who, unit, lead, RESTS, words, "", at, 0, world.last.get(who, world.at))  # fmt: skip

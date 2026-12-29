@@ -89,6 +89,7 @@ class _Known:
     began: dict[Address, Address] = field(default_factory=dict[Address, Address])
     """Who gave the work, before a subject or an explicit transfer decides who leads it."""
     whole: set[Address] = field(default_factory=set[Address])
+    awaiting_moves: set[str] = field(default_factory=set[str])
     subjects: dict[Address, str] = field(default_factory=dict[Address, str])
     tickets: dict[tuple[str, str], set[Address]] = field(
         default_factory=lambda: defaultdict(set)
@@ -250,29 +251,70 @@ def _known(world: World) -> _Known:
     return found
 
 
-def _open(world: World, who: Address) -> bool:
+def _listed(world: World, who: Address) -> bool:
     return (
-        who in world.states
-        and who not in world.done
+        (who in world.states or who in world.done)
         and who not in world.moves
         and whose(world, who) == who
     )
 
 
-def _current(world: World, who: Address) -> bool:
+def _listed_at(world: World, who: Address) -> float:
     machine = who[0]
+    if (
+        world.trouble
+        or machine in world.unread
+        or machine in world.lost
+        or world.machines.get(machine, "unknown")
+    ):
+        return 0
     listed = world.listed.get(machine, 0)
     if not (machine == world.here and world.fresh):
         listed = min(listed, world.told.get(machine, ("", listed))[1])
+    return listed
+
+
+def _current(world: World, who: Address) -> bool:
     return (
-        not world.trouble
-        and machine not in world.unread
-        and machine not in world.lost
-        and not world.machines.get(machine, "unknown")
+        (listed := _listed_at(world, who)) > 0
         and -ROOM_S <= world.at - listed <= neighbours.SILENT_S
-        and _open(world, who)
+        and _listed(world, who)
+        and who not in world.done
         and who not in world.moving
     )
+
+
+def _awaiting_moves(world: World, known: _Known) -> set[str]:
+    repos: set[str] = set()
+    leads_without_repos: set[Address] = set()
+    for who, old in known.olds.items():
+        if (
+            who in world.states
+            or who in world.rested
+            or who in world.done
+            or who in known.heirs
+        ):
+            continue
+        lead = leads(world, who)
+        if not lead or lead not in known.whole:
+            continue
+        left = max(world.left.get(address, 0) for address in old)
+        room = 0 if who[0] == world.here else ROOM_S
+        if left and _listed_at(world, who) >= left + room:
+            continue
+        if places := _place(world, who)[1]:
+            repos.update(
+                repo for repo in places if whose(world, (desk.PART, repo)) == lead
+            )
+        else:
+            leads_without_repos.add(lead)
+    if leads_without_repos:
+        repos.update(
+            part[1]
+            for part in known.heirs
+            if desk.is_project(part) and whose(world, part) in leads_without_repos
+        )
+    return repos
 
 
 def _trailing_tickets(part: str) -> tuple[str, set[str]]:
@@ -315,7 +357,11 @@ def _subjects(world: World, known: _Known) -> None:
     captains: set[Address] = set()
     for who, (title, _) in world.titles.items():
         head, _, rest = title.partition(" · ")
-        if head.casefold() != "captain" or who in known.whole or not _open(world, who):
+        if (
+            head.casefold() != "captain"
+            or who in known.whole
+            or not _listed(world, who)
+        ):
             continue
         lead = leads(world, who)
         if not lead or lead not in known.whole:
@@ -344,6 +390,7 @@ def _subjects(world: World, known: _Known) -> None:
             known.subjects[who] = subject
     if not projects:
         return
+    known.awaiting_moves = _awaiting_moves(world, known)
     for owners in names.values():
         if len(owners) > 1:
             for who in owners:
@@ -351,7 +398,7 @@ def _subjects(world: World, known: _Known) -> None:
     pending: dict[Address, tuple[Address, Collection[str], str, set[str]]] = {}
     uncertain: set[tuple[str, str, Address]] = set()
     for who, (title, _) in world.titles.items():
-        if who in known.whole or not _open(world, who):
+        if who in known.whole or not _listed(world, who):
             continue
         lead = leads(world, who)
         if not lead or (lead not in projects and lead not in captains):
@@ -362,7 +409,8 @@ def _subjects(world: World, known: _Known) -> None:
         ):
             continue
         if who not in captains and (
-            title.casefold().startswith("captain · ")
+            who in world.done
+            or title.casefold().startswith("captain · ")
             or who[1].startswith(readings.OURS)
             or goes_on.reads(title)
         ):
@@ -387,6 +435,9 @@ def _subjects(world: World, known: _Known) -> None:
         if captain not in owners:
             owners.add(NOBODY)
     for who, (lead, repos, title, keys) in pending.items():
+        if not known.awaiting_moves.isdisjoint(repos):
+            known.unassigned.add(who)
+            continue
         head, _, rest = title.partition(" · ")
         tagged = head.casefold() == "writer"
         subject, _ = _trailing_tickets(rest.partition(" · ")[0] if tagged else head)
@@ -434,6 +485,8 @@ def for_ticket(
 ) -> Address | None:
     """A ticket shared across subjects cannot choose between them."""
     known = _known(world)
+    if not known.awaiting_moves.isdisjoint(repos):
+        return None
     owners = {who for repo in repos for who in known.tickets.get((repo, ticket), ())}
     if len(owners) != 1 or any(
         whose(world, (desk.PART, repo)) != lead for repo in repos

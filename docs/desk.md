@@ -18,7 +18,9 @@ such as `(EX-7, 8)` counts alongside the captain's own work record. A title that
 
 The first ordinary report, question or hand-in records the assignment on the same desk. A missing, stale or ambiguous
 match leaves the work with its existing lead. If two captains share a subject name or ticket, a failed turn,
-a held queue or a silent machine does not give the other captain sole responsibility.
+a held queue, a finished task or a silent machine does not give the other captain sole responsibility.
+If a thread moves directly under a project lead and its subject is missing from the lists, the lead keeps new
+work in the affected repositories until the destination confirms who arrived. Existing assignments still apply.
 To settle a doubt, the captain can take the writer by ID with
 `harness desk mine ID --yes`, or the writer can name the captain in a report with `--to THREAD` and, if needed,
 `--at MACHINE`. An explicitly addressed question goes only to that recipient. Moving a thread keeps the assignment.
@@ -284,7 +286,8 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 **It owes you an answer** if you have written to it in its conversation and it has said nothing to you since: no report, no question, no hand-in and
 no message. If T3 itself has told you of its end, as of each child and of the first turn of a thread that you launched, that is an answer too. A
 note with `harness desk say --to` asks nothing. When the project lead started a writer, a reply or completion
-sent to that lead leaves a separate request from the captain open. The captain hears about the latest unanswered request.
+sent to that lead leaves a separate request from the captain open. Reporting to the captain answers earlier
+requests from both. The captain hears about the latest unanswered request.
 **Something will wake it** as long as one of these is out: a reader at its piece, a command that it has [handed out](handed-out.md), something in the
 background, a message in its queue, or a helper of its own that works, waits for something itself or is about to be reported to it.
 Who is settled or archived, was stopped by hand or was put away until a certain time owes nothing. T3 settles a task by itself once its result is there,
