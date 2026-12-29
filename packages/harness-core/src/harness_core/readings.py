@@ -1098,7 +1098,9 @@ def _for_people(lines: list[str]) -> board.Shown:
                         for cell in cells
                     )
                     rows.append((what, before, now))
-    return board.Shown(people, rows=tuple(rows) if not board.unnoticed(people) else ())
+    if people and board.unnoticed(people):
+        return board.Shown(board.NOTHING)
+    return board.Shown(people, rows=tuple(rows))
 
 
 def verdict(answer: str, id_: str, tip: str) -> Verdict:
