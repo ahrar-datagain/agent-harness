@@ -15,6 +15,10 @@ type Check = Callable[[landing.Said], None]
 _STATE: Final = "stages.json"
 
 
+class Regression(live.Unseen):
+    pass
+
+
 class Rollout(Project):
     def __init__(self, go: live.Go) -> None:
         super().__init__(go)
@@ -50,9 +54,13 @@ class Rollout(Project):
         if tasks:
             for name, cmd in self.tasks.ways.items():
                 done = self.command(cmd, env | {"WAY": name})
+                if done.code == 1:
+                    raise Regression("live_way", f"{target} failed {name}.")
                 require(done.code == 0 and document(done.text) == {"operation": operation, "passed": name}, f"{target} did not pass {name}.")
         looked = live.call(self.how.look, self.go.root, env, live.LOOK_S, self.log)
-        require(looked.code == 0 and not looked.text.strip(), f"{target} health check failed.")
+        if looked.code == 1:
+            raise Regression("live_health", f"{target} health check failed.")
+        require(looked.code == 0 and not looked.text.strip(), f"Cannot confirm {target} health.")
         require(self.observe(target, wanted, operation) == epoch, f"{target} changed during the checks.")
         return epoch
 
@@ -94,7 +102,10 @@ class Rollout(Project):
         wanted = release(intent["wanted"], self.count)
         observed, actual, status, epoch = self.seen(target, operation)
         if status == "absent" and actual == intent["expect"]:
-            self.save(pending=None, visit=None, prediction="")
+            if intent["back"]:
+                self.save(pending=None)
+            else:
+                self.save(pending=None, visit=None, prediction="")
             raise live.Unseen("live_cancelled", "The unused operation was cancelled. A new start requires fresh checks.")
         result = promotion.recover(
             wanted,
@@ -110,7 +121,9 @@ class Rollout(Project):
                 return
             self.alert(f"{target} command {operation} failed. Check the running release before continuing.")
         require(result == "watch", f"Awaiting a definitive observation of {target} operation {operation}.")
-        if target == STAGE:
+        if target == STAGE and intent["back"]:
+            self.save(pending=None, visit=None, prediction="", withdraw=None)
+        elif target == STAGE:
             visit = self.visit()
             require((visit.release, visit.id) == (wanted, operation), "Stale staging operation.")
             self.save(pending=None, epoch=epoch, visit=asdict(Visit(operation, wanted, True, True, True)))
@@ -161,6 +174,21 @@ class Rollout(Project):
 
         self.send(STAGE, full, visit.id, previous, check)
 
+    def withdraw(self, why: str) -> None:
+        visit, wanted = self.visit(), self.running()
+        self.save(withdraw=why, prediction="", rejected=list(dict.fromkeys([*self.data["rejected"], visit.release.name])))
+        if self.data["safe"] is not True:
+            self.alert(f"Cannot reverse the data changes on staging. Decide now. {why}")
+
+        def check(facts: landing.Said) -> None:
+            decision = self.votes(facts, wanted.commits, wanted.commits)
+            require(decision.approved and not decision.held, "The production release cannot be restored to staging.")
+            self.observe(STAGE, visit.release, visit.id)
+            self.observe(PRODUCTION, wanted, self.data["history"][0]["operation"])
+
+        self.send(STAGE, wanted, token_hex(16), visit.id, check, back=True)
+        raise live.Unseen("live_withdrawn", f"Staging returned to {wanted.name}. {why}")
+
     def watch(self) -> None:
         visit = self.visit()
         require(visit.checked and visit.put and visit.seen, "Staging is incomplete.")
@@ -168,10 +196,12 @@ class Rollout(Project):
             epoch = self.healthy(STAGE, visit.release, visit.id, tasks=not visit.ways_at)
             require(epoch == self.data["epoch"], "This staging visit was interrupted.")
             decision = self.votes(self.current(), self.running().commits, visit.release.commits)
-            require(decision.approved and not decision.held, "A refusal, hold or missing verdict invalidated the visit.")
-        except Exception:
-            self.save(visit=None, prediction="")
-            raise
+            if decision.refused:
+                raise Regression("live_refused", "A reader refused the staged release.")
+            require(decision.approved and not decision.held, "A hold or missing verdict invalidated the visit.")
+        except Regression as exc:
+            self.withdraw(exc.said)
+            return
         observed = Visit(visit.id, visit.release, True, True, True, visit.ways_at or time.time(), True)
         if not visit.ways_at:
             neighbours.wakes_at(self.config.state, observed.ways_at + promotion.QUIET)

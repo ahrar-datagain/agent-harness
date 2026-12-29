@@ -6,7 +6,7 @@ from typing import cast
 
 from harness_core import calm_git, files, landing, live, neighbours, paths, promotion, who_hears, who_read
 from harness_core.live_release import Row, release, require, strings
-from harness_core.live_rollout import PRODUCTION, STAGE, Rollout
+from harness_core.live_rollout import PRODUCTION, STAGE, Regression, Rollout
 from harness_core.promotion import Release, Version
 
 
@@ -110,7 +110,7 @@ class Stages(Rollout):
             return
         try:
             self.healthy(PRODUCTION, one, operation, tasks=not latest["proven"])
-        except live.Unseen as exc:
+        except Regression as exc:
             self.observe(PRODUCTION, one, operation)
             self.restore(exc.said)
             return
@@ -163,7 +163,7 @@ class Stages(Rollout):
         except Waiting:
             raise
         except live.Unseen, OSError:
-            if not self.data.get("pending") and self.data.get("visit") and not (requested and self.visit().id != requested):
+            if not self.data.get("pending") and not self.data.get("withdraw") and self.data.get("visit") and not (requested and self.visit().id != requested):
                 self.save(visit=None, prediction="")
             raise
 
@@ -180,6 +180,8 @@ class Stages(Rollout):
         previous = self.running()
         if self.data.get("pending"):
             self.reconcile()
+        if why := self.data.get("withdraw"):
+            self.withdraw(why)
         self.monitor()
         if previous != self.running():
             require(not requested, "The running release changed.")
@@ -191,6 +193,7 @@ class Stages(Rollout):
             require(not requested, "Already running.")
             self.save(visit=None, prediction="")
             return self.data
+        require(all(one["release"]["name"] != name for one in self.data["history"]), "Use a unique release name.")
         require(name not in self.data["rejected"], "This release went back. Supply a corrected release.")
         if (
             not self.data.get("visit")
@@ -216,9 +219,8 @@ class Stages(Rollout):
                     f"{name} passed staging. To promote this visit run `harness live promote {visit.id}`.",
                     folder=self.go.root,
                 )
-        else:
-            if requested:
-                raise Waiting("live_wait", "Wait for this staging visit to pass all checks and 15 quiet minutes.")
+        elif requested:
+            raise Waiting("live_wait", "Wait for this staging visit to pass all checks and 15 quiet minutes.")
         return self.data
 
 
