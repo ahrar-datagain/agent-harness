@@ -48,6 +48,7 @@ NEW: Final = (
     "requested threads by provider, separate from running agents in machine activity",
     "verified work, observed releases and token coverage for each project's nightly numbers",
     "individual ordinary helper outcomes with the original run, launch and first observation",
+    "which open faults a live commit names",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""

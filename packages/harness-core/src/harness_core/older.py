@@ -2,7 +2,9 @@
 
 The line in the ticket is the only place. It holds how grave a fault is, where it is, on which day it happens, who found it and what became
 of it, and all of that is read back from there. A machine keeps a word about a fault only until the one that writes the tickets says that it
-has it. A word is a fault that was found, that it is none, that somebody has repaired it, or that it belongs into another ticket."""
+has it. A word is a fault that was found, that it is none, or that it belongs into another ticket.
+
+A line is over when a commit on the live line names its number, or when somebody has said why it is no fault. Nothing else closes one."""
 
 import re
 import sqlite3
@@ -33,19 +35,11 @@ type Row = dict[str, Any]
 
 GRAVE: Final = readings.WEIGHTS
 WEIGHTS: Final = readings.ALL_WEIGHTS
-MENDS: Final = re.compile(
-    r"^Mends:[ \t]+([0-9a-f]{8}(?:[ \t]+[0-9a-f]{8})*)[ \t]*$", re.M
-)
-ID: Final = re.compile(r"[0-9a-f]{8}")
-COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
 MOST_PAST: Final = 1000
 MOST_ASKED: Final = 1000
 """So many faults that are over every machine knows. Further back only the tickets have them."""
-LINES: Final = 40
-"""Outside a function two places count as one if they are no further apart."""
 _ALIKE: Final = 0.75
-"""So many of the words of the shorter title stand in the other one. Of 445 real faults 21 pairs at one function had that, and each pair was
-one fault. Below it began those that are only neighbours."""
+"""So many of the words of the shorter title stand in the other one. Of 445 real faults each pair at one function that had it was one."""
 _LETTERS: Final = 255
 WAIT_S: Final = 5.0
 """So long a question waits while somebody writes there. No step of an agent asks this."""
@@ -53,16 +47,14 @@ WAIT_S: Final = 5.0
 _DAY: Final = 86_400
 
 NAMELESS: Final = "a piece without a name"
-FOUND, NO, MENDED, GROUP, GONE = "found", "no", "mended", "group", "gone"
+FOUND, NO, GROUP = "found", "no", "group"
 
-READY, LIVE, NONE, OVER, BACK = "ready", "live", "none", "over", "back"
-"""How a fault stands, beside open: repaired but not live, live, no fault, gone by a reader's word, and repaired once but back."""
+LIVE, NONE, OLD = "live", "none", "old"
+"""Why a line is over: its repair is live, or it was no fault. `OLD` is what earlier versions wrote below an open one."""
 _STANDS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
-    READY: ("Its repair is ready in {} and isn't live yet.", re.compile(r"^Its repair is ready in ([0-9a-f]+) and isn't live yet\.$")),
     LIVE: ("Its repair {} is live.", re.compile(r"^Its repair ([0-9a-f]+) is live\.$")),
     NONE: ("This was no fault: {}", re.compile(r"^This was no fault: (.+)$")),
-    OVER: ("It is gone, says {}.", re.compile(r"^It is gone, says (.+)\.$")),
-    BACK: ("It was gone and is back: {}", re.compile(r"^It was gone and is back: (.+)$")),
+    OLD: ("{}", re.compile(r"^((?:Its repair is ready in |It was gone and is back: |Not gone with: ).+)$")),
 }  # fmt: skip
 _WHERE: Final = re.compile(
     r"^Where: (?:(?P<repo>[^,:]+), )?(?P<path>[^:]+?)(?::(?P<line>\d+))?(?: \((?P<place>.*?)\))?(?:, also (?P<also>.*))?$"
@@ -74,7 +66,7 @@ _READING: Final = re.compile(
     re.S,
 )
 """How a line that is due the same day began in the first version."""
-_LABELS: Final = {"day": "When: ", "came": "It came with ", "piece": "Due the same day, from a reading of ", "known": "Repair: ", "past": "Not gone with: ", "ids": "Also numbered: "}  # fmt: skip
+_LABELS: Final = {"day": "When: ", "came": "It came with ", "piece": "Due the same day, from a reading of ", "known": "Repair: ", "base": "Seen in version ", "ids": "Also numbered: "}  # fmt: skip
 _GRAVE: Final = "How grave: "
 _PAST: Final = re.compile(
     r"^(?:.+ has this one(?: until .+)?\.|Its place is no longer in the live version\..*)$"
@@ -98,11 +90,11 @@ class Fault(NamedTuple):
     piece: str = ""
     """The ticket of the piece in which a reader found it, if it is due with that."""
     known: str = ""
+    base: str = ""
+    """The version that its reader has read: that of the piece if it is due with one, else the one from which that began."""
     how: str = ""
     of: str = ""
-    """The commit, the reason or the name that belongs to `how`."""
-    past: str = ""
-    """The commits that were live and didn't end it."""
+    """The commit or the reason that belongs to `how`."""
     ids: str = ""
     """The numbers of other reports about it. A repair can name any of them."""
     by: str = ""
@@ -113,6 +105,11 @@ class Fault(NamedTuple):
     """The number of its line in Colophon."""
     named: str = ""
     """What a person has renamed the line to, if they left out how grave it is. That stays, and the note keeps how grave it is."""
+
+    @property
+    def numbers(self) -> tuple[str, ...]:
+        """Its number, and those of other reports about the same fault."""
+        return self.id, *filter(None, self.ids.split(", "))
 
 
 class Word(NamedTuple):
@@ -136,8 +133,6 @@ class Word(NamedTuple):
     piece: str = ""
     """The ticket or the name of the piece with which it is due."""
     known: str = ""
-    commit: str = ""
-    """The repair, for one that is repaired already."""
     base: str = ""
     """The version that the reader has read."""
     by: str = ""
@@ -243,41 +238,10 @@ def alike(a: str, b: str) -> bool:
     return len(one & other) >= _ALIKE * least
 
 
-_NAME: Final = re.compile(r"[\w.$<>-]+")
-
-
-def one_file(a: Fault, b: Fault) -> bool:
-    """Whether both name one file. Without a repository nobody has found it, and then one can have left out its folder."""
-    if a.repo and b.repo:
-        return a.path == b.path and a.repo == b.repo
-    long, short = sorted((a.path, b.path), key=len, reverse=True)
-    return bool(short) and f"/{long}".endswith(f"/{short}")
-
-
-def near(a: Fault, b: Fault) -> bool:
-    """Whether both are at one function, or close to each other where one of them has none."""
-    if not a.path or not one_file(a, b):
-        return False
-    if _NAME.fullmatch(a.place) and _NAME.fullmatch(b.place):
-        return a.place == b.place
-    return abs(a.line - b.line) <= LINES
-
-
 def same(a: Fault, b: Fault) -> bool:
-    """Whether two reports are about one fault. A line too many costs a look, and one line for two faults loses one."""
-    if a.id == b.id:
-        return True
-    # Of one page read twice one reading says with which piece it is due, and the other one doesn't. Two pieces are two faults.
-    if a.piece and b.piece and a.piece != b.piece:
-        return False
-    if a.piece and a.piece == b.piece and (not a.path or not b.path or a.path == b.path) and alike(a.what, b.what):  # fmt: skip
-        return True
-    if near(a, b):
-        return alike(a.what, b.what)
-    if a.path != b.path or a.repo != b.repo:
-        return False
-    title = re.findall(r"\w+", a.what.casefold())
-    return len(title) > 4 and title == re.findall(r"\w+", b.what.casefold())
+    """Whether two reports say nearly the same words about one function, or about one file where neither names a function."""
+    here, there = ((one.repo, one.path, one.place) for one in (a, b))
+    return here == there and alike(a.what, b.what)
 
 
 # ---- What this machine keeps and tells -----------------------------------------------------------------------------------
@@ -338,7 +302,7 @@ def told(part: Row) -> dict[str, Word]:
 
 def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[[Any], str]], time_: Callable[[Any], float]) -> Row:  # fmt: skip
     """The one door for what another machine says of faults. What has another form is refused with a `KeyError`, `TypeError` or
-    `ValueError`, each word by itself (`neighbours_list`)."""
+    `ValueError`, each word by itself (`neighbours_list`). A yes or a no goes on as 1 or 0."""
 
     def address(value: Any) -> list[str]:
         return [id_(value[0]), id_(value[1])]
@@ -352,7 +316,6 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
             if name == "who":
                 found[name] = address(value)
             elif name == "told":
-                # A yes or a no is no time, and the door for times refuses it. It goes on as 1 or 0, which the versions before take as well.
                 if value not in (0, 1):
                     raise ValueError("neither yes nor no")
                 found[name] = int(value)
@@ -375,11 +338,7 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
     board: Row = said.get("board") or {}
     return {
         "out": each("out", one),
-        "mends": each("mends", lambda row: [texts(64)(row[0]), int(time_(row[1]))]),
-        **{
-            kind: [texts(64)(x) for x in said.get(kind) or ()]
-            for kind in ("back", "away")
-        },
+        "live": each("live", texts(64)),
         "board": {
             "list": board.get("list") is True,
             **({"turn": int(time_(board["turn"]))} if "turn" in board else {}),
@@ -412,16 +371,16 @@ def has_list() -> bool:
 
 
 def everywhere(state: Path) -> Row:
-    """What this machine tells the others: its words that aren't on a ticket yet, and which repairs its Git has. If it writes the tickets,
-    also which words it has, which faults are open and who has them."""
-    own = kept(state, "out", "mends")
+    """What this machine tells the others: its words that aren't on a ticket yet, and which open faults a live commit here names. If it
+    writes the tickets, also which words it has, which faults are open and who has them."""
+    own = kept(state, "out", "live")
     board: Row = {}
     trouble: list[str] = []
     if has_list():
         noted = writes(state)
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []  # fmt: skip
         board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who", "past")}}  # fmt: skip
-    return {"out": own["out"], "mends": own["mends"].get("of", {}), "back": own["mends"].get("back", []), "away": own["mends"].get("away", []), "board": board, "trouble": trouble}  # fmt: skip
+    return {"out": own["out"], "live": own["live"].get("of", {}), "board": board, "trouble": trouble}  # fmt: skip
 
 
 def parts(state: Path, world: desk.World) -> dict[str, Row]:
@@ -500,14 +459,11 @@ class Open(NamedTuple):
     line: int
     place: str
     ticket: str
-    commit: str
-    """The repair that isn't live yet."""
+    commit: str = ""
+    """A commit that names it and isn't live. Only looked up for whoever asks."""
     ids: str = ""
 
-    @property
-    def numbers(self) -> tuple[str, ...]:
-        """Its number, and those of other reports about the same fault."""
-        return self.id, *filter(None, self.ids.split(", "))
+    numbers = Fault.numbers
 
 
 class Past(NamedTuple):
@@ -519,7 +475,7 @@ class Past(NamedTuple):
     of: str
     ids: str = ""
 
-    numbers = Open.numbers
+    numbers = Fault.numbers
 
 
 def past(state: Path, world: desk.World) -> list[Past]:
@@ -537,9 +493,7 @@ def open_(state: Path, world: desk.World) -> list[Open]:
     words = [word for part in all_.values() for key, word in told(part).items() if key not in had]  # fmt: skip
     for word in sorted(words, key=lambda word: (word.kind != FOUND, word.at)):
         if word.kind == FOUND and word.id not in found:
-            found[word.id] = Open(word.id, word.weight, cut(word.what, 120), word.repo, word.path, word.line, word.place, "", word.commit)  # fmt: skip
-        elif word.kind == MENDED and word.id in found:
-            found[word.id] = found[word.id]._replace(commit=word.commit)
+            found[word.id] = Open(word.id, word.weight, cut(word.what, 120), word.repo, word.path, word.line, word.place, "")  # fmt: skip
         elif word.kind == NO:
             found.pop(word.id, None)
     return [*found.values()]
@@ -564,14 +518,14 @@ def project(at: Path) -> str:
     return ""
 
 
-def over(state: Path, world: desk.World, mends: Row, now: float) -> set[str]:
+def over(state: Path, world: desk.World, live: Collection[str], now: float) -> set[str]:  # fmt: skip
     """The words of this machine that nobody needs any more: the one that writes has them. So it is a day later with a fault that is gone or
     was none, for where no project has tickets, and after a week with a word about a fault that nobody knows."""
     own = told({"out": kept(state, "out")["out"]})
     all_ = parts(state, world)
     had = all_[by]["board"].get("had", {}).keys() if (by := turn(state, world)[0]) else set[str]()  # fmt: skip
     gone = {word.id for part in all_.values() for word in told(part).values() if word.kind == NO}  # fmt: skip
-    gone |= {id_ for id_, (_, live) in mends.get("of", {}).items() if live}
+    gone.update(live)
 
     def old(word: Word) -> bool:
         found = word.kind == FOUND
@@ -581,11 +535,10 @@ def over(state: Path, world: desk.World, mends: Row, now: float) -> set[str]:
 
 
 def alone(its: Iterable[Open], who: Collection[str]) -> dict[str, list[Open]]:
-    """The grave faults that nobody repairs, by ticket: nobody works on it (`who` has the others), and the fault doesn't only wait for its
-    repair to go live. "Nobody works on it" means this wherever it is said."""
+    """The grave faults on tickets on which nobody works, by ticket. `who` has the others."""
     found: dict[str, list[Open]] = {}
     for one in its:
-        if one.ticket and one.ticket not in who and one.weight in GRAVE and not one.commit:  # fmt: skip
+        if one.ticket and one.ticket not in who and one.weight in GRAVE:
             found.setdefault(one.ticket, []).append(one)
     return found
 
@@ -596,7 +549,7 @@ def many(its: Iterable[Open]) -> str:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    """Every minute: what readers have said since, which repairs Git has, and what whoever opens a file has to know."""
+    """Every minute: what readers have said since, what live commits name, and what whoever opens a file has to know."""
     from harness_core import older_take
 
     older_take.look(state, world, now)

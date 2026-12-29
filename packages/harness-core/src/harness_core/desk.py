@@ -1565,7 +1565,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         mine = waits.get(about["id"], {})
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         # harness: allow-loop-io once for each repository from which somebody has handed something in
-        runs = running.of(state, repo, older_git.Version("", {})) if mine else None
+        runs = running.of(state, repo, older_git.Version("")) if mine else None
         now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
         at, known = seen.get(git, ([], []))
         new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
@@ -1573,7 +1573,6 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         tips = {*full.values()} - {""}
         if not runs or not tips or not (live := older_git.version(repo).tip):
             continue
-        # Where the project says how to see what runs, only a machine that brings something out can see it.
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
         on = _on(repo, tips, live, now)
         there = on if version == live else _on(repo, on, version, now)
@@ -1584,10 +1583,8 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             mark = found.mark(x.key)
             before = mark.said if mark.over >= x.at else ""
             said = LIVE if sees and oid in there else BACK if oid in back else LANDED if oid in on else ""  # fmt: skip
-            # Of two machines the one that has looked later is right, whichever is heard first. One that can't see what runs has never looked.
             if said and said != before and (when >= mark.seen if before else said != BACK):  # fmt: skip
                 rows.append((x.key, when, x.at, said, now))
-        # What can still go live, or back, is asked about again.
         _set(state, rows)
     return now_
 

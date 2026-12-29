@@ -866,8 +866,8 @@ Two forms count, and no others:
 FORMED: Final = "Write each finding so that `harness work add` can file it."  # fmt: skip
 SAME_DAY: Final = "SAME DAY"
 OLDER: Final = "OLDER"
-DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`, or `- GONE: <number>: <the same words>` once it is repaired"  # fmt: skip
-"""How a point stands there. `older_board` makes a line of the ticket of it, and ticks it."""
+DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
+"""How a point stands there. `older_board` makes a line of the ticket of it."""
 
 # The heading and the ``` keep these lines apart from the findings, which `harness work add` reads out of the same answer.
 BLOCK: Final = """\
