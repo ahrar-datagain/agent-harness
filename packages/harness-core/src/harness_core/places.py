@@ -1005,7 +1005,7 @@ def reader(
     provider: str,
     models: Sequence[Sequence[Any]],
     barred: Collection[str],
-    avoid: Collection[tuple[str, str]],
+    avoid: Mapping[tuple[str, str], float],
     now: float,
     project: str = "",
 ) -> Place:
@@ -1057,11 +1057,12 @@ def reader(
             offered = fresh.get("readers") or fresh.get("review", ())
             for row in offered:
                 instance, model = row["providerInstanceId"], row["model"]
-                if instance in barred or {
-                    (machine, instance),
-                    ("", instance),
-                    (machine, ""),
-                }.intersection(avoid):
+                if (
+                    instance in barred
+                    or ("", instance) in avoid
+                    or (machine, "") in avoid
+                    or ((machine, instance) in avoid and said.get("read", {}).get(instance, 0) <= avoid[machine, instance])
+                ):
                     continue
                 named = (
                     prefer.get("providerInstanceId") == instance
