@@ -849,6 +849,10 @@ def connection(
             db.close()
 
 
+def has_schema(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_schema").fetchone() is not None
+
+
 def share_sqlite(db: sqlite3.Connection) -> str:
     """Let others read this store while one writes (WAL), and say which mode it has now.
 

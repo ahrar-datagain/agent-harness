@@ -218,8 +218,8 @@ class _Walk:
         self.closed: list[str] = []
         self.cut = False
         self.device = 0
-        # The same part of this disk under a second name. It counts where it really lies.
         self._again = _twice(mounts(Path("/proc/self")))
+        """The same part of this disk under a second name. It counts where it really lies."""
         self._linked: set[tuple[int, int]] = set()
         self._entered: set[tuple[int, int]] = set()
 
@@ -228,6 +228,8 @@ class _Walk:
         return path[len(self.home) :].count("/") if inside else path.count("/")
 
     def go(self, start: str, called: str) -> None:
+        """A folder and all below it, unless it lies on another disk than the home folder, or is the same place under its other
+        name."""
         if self.cut:
             return
         try:
@@ -235,7 +237,6 @@ class _Walk:
         except OSError:
             return
         self.device = self.device or info.st_dev
-        # Another disk than the one with the home folder, or the same place under its other name.
         if info.st_dev != self.device or (info.st_dev, info.st_ino) in self._entered:
             return
         cut = len(start.rstrip("/"))
@@ -268,6 +269,8 @@ class _Walk:
         kept: bool,
         stack: list[tuple[str, int, bool]],
     ) -> None:
+        """What lies right in one folder: its size, its newest date, and the folders that are still to be entered. A date that
+        is still to come says nothing."""
         size, newest = 0, self.newest[at]
         deeper = kept and self._deep(named) < DEEP
         for entry in entries:
@@ -300,7 +303,6 @@ class _Walk:
                 self._linked.add(key)
             self.files += 1
             size += info.st_blocks * 512
-            # A date that is still to come says nothing.
             if newest < info.st_mtime <= self.began:
                 newest = info.st_mtime
         self.sizes[at] += size
@@ -355,6 +357,8 @@ def _look(
     roots: Iterable[tuple[str, str]] | None,
     now: Callable[[], float],
 ) -> dict[str, Any]:
+    """Where some folders are closed to this user, what Docker says of itself is better than nothing, and no better. Of the
+    closed ones the outermost are named, and nobody knows which is the largest."""
     began = now()
     some = rules(config)
     walk = _Walk(config.home, began, lambda: now() - began > limit_s)
@@ -364,7 +368,6 @@ def _look(
     rows = _sorted(config, walk, some)
     if open_ := held(walk.device):
         rows.append(_row(HELD, "yes", open_))
-    # Where some of its folders are closed to this user, what Docker says of itself is better than nothing, and no better.
     left = limit_s - (now() - began)
     if not walk.cut and left > 0 and _of_docker(config.home, walk.closed):
         seen = sum(row["size"] for row in rows if row["owner"] == DOCKER)
@@ -376,7 +379,6 @@ def _look(
     said: dict[str, Any] = {"at": round(began), "took": round(now() - began, 1)}
     said |= {"files": walk.files, "size": size, "used": used, "free": free}
     said |= {"cut": walk.cut, "closed": closed, "owners": rows}
-    # The outermost ones are enough, and the largest is not known.
     said["closed_folders"] = sorted(walk.closed, key=lambda p: (p.count("/"), p))[:200]
     if roots is None:
         from harness_core import disk_shm
@@ -447,18 +449,17 @@ def docker_says(limit_s: float) -> int:
 def _sorted(
     config: paths.HarnessPaths, walk: _Walk, some: Iterable[Rule]
 ) -> list[dict[str, Any]]:
-    """Every folder's own size goes to the owner of the nearest rule above it."""
+    """Every folder's own size goes to the owner of the nearest rule above it. In each owner's list a folder has the size of all
+    below it that is the same owner's. A project that T3 doesn't know is somebody's all the same."""
     rule_for = _matcher(config, some)
     system, nobody = RULES[0], RULES[1]
     whose: list[Rule] = []
-    # In each owner's list a folder has the size of all below it that is the same owner's.
     whole = [*walk.sizes]
     newest = [*walk.newest]
     for node in walk.nodes:
         found = rule_for(node.path)
         above = whose[node.above] if node.above >= 0 else None
         if found is None and node.git and above is nobody:
-            # Somebody's project, though T3 does not know it.
             found = _project(node.path, config.home)
         whose.append(found or above or system)
     for at in range(len(walk.nodes) - 1, -1, -1):

@@ -354,8 +354,10 @@ machine, no look there reached the work that had come back. Its giver heard of i
 
 ## What it costs can't grow unseen
 
-`listener/costs.json` keeps 48 hourly totals. They include children collected later (`background`).
-An hour over 20 ms per step alerts the lead once a day with the costliest part.
+`listener/costs.json` keeps 48 hourly totals. They include children collected later (`background`). A part that is ended after ten seconds can't say
+what it took. That stands there as `ended after PART`, with the last part that came before it.
+If they take more than 5 % of a machine in an hour, or an agent waits longer than 0.2 seconds for them at each step, whoever leads the harness gets
+one line a day with the dearest part. Until 29 December 2026 the line was 20 ms for each step. No hour ever kept it, so nobody looked any more.
 
 ## When something is wrong
 

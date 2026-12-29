@@ -105,7 +105,7 @@ def fetched(at: Path, branch: str) -> bool:
 
 def into(at: Path, branch: str) -> dict[str, Row] | None:
     """Our last pull requests into this branch by the commit they end with, or None if GitHub doesn't answer."""
-    said = _says(at, "gh", "pr", "list", "--state", "all", "--author", "@me", "--base", branch, "--json", "number,state,headRefOid,mergeable,statusCheckRollup")  # fmt: skip
+    said = _says(at, "gh", "pr", "list", "--state", "all", "--author", "@me", "--base", branch, "--json", "number,state,headRefOid,mergeable,mergeCommit,statusCheckRollup")  # fmt: skip
     return None if said is None else {one["headRefOid"]: one for one in reversed(json.loads(said))}  # fmt: skip
 
 

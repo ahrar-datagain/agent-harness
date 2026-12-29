@@ -95,7 +95,7 @@ def opened(at: Path, wait: float = 1) -> Generator[sqlite3.Connection | None]:
         yield None
         return
     with files.connection(at, wait) as db:
-        yield db if db.execute("SELECT 1 FROM sqlite_schema").fetchone() else None
+        yield db if files.has_schema(db) else None
 
 
 def kept(db: sqlite3.Connection, *names: str) -> Row:
@@ -255,6 +255,8 @@ def numbers(ledger: Path, wait: float = 0.1) -> dict[str, list[str]]:
     A turn waits no longer than this. Whoever asks for a number has time."""
     found: dict[str, list[str]] = {}
     with closing(files.open_sqlite(ledger, timeout=wait)) as db:
+        if not files.has_schema(db):
+            return found
         for folder, number in db.execute("SELECT folder, number FROM numbers"):
             found.setdefault(folder, []).append(number)
     return found

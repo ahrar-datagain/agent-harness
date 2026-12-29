@@ -64,29 +64,24 @@ HAS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
     ),  # fmt: skip
     "other migrations": (
         "migrations of another kind",
-        # Their number or date stands in the name of the file, or of its folder.
         re.compile(
             r"(?:^|/)(?:migrations?|migrate)/(?!versions/)(?:[^/]+/)?[a-zV]*\d[^/]*(?:/[^/]+)?\.(?:py|rb|sql|[jt]s|php|exs?|go|java|kt|cs)$"
         ),  # fmt: skip
     ),
 }
-"""What a person calls it, and the names of files that show it."""
+"""What a person calls it, and the names of files that show it. The number or date of a migration stands in the name of its file or folder."""
 
 NOTHING: Final[tuple[str, ...]] = ()
 NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
-    # What the listener says between the steps of an agent.
     "migrations": ("alembic",),
     "where": ("code that is read",),
-    # In another language it says in one line that there is no map, and where to look.
     "picture": ("a program",),
     "drawn": ("a program",),
-    # These look at a file that was just changed, or at what somebody has written down about it, and never at the project.
     "same file": NOTHING,
     "rules": NOTHING,
     "faults": NOTHING,
     "scale": NOTHING,
     "checks": NOTHING,
-    # Of T3, of this machine or of the conversation, in whichever folder.
     **dict.fromkeys(
         "began begins captains clock commands commits compact dear improve kept known leads leftovers lessons notices others places reader"
         " released sent starts tickets unheard unread waiting".split(),
@@ -94,19 +89,18 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     ),
     "turn ended": NOTHING,
     "cut off": NOTHING,
-    # What somebody calls.
     "harness where": ("code that is read",),
     "harness reach": ("code that is read",),
     "harness migration": ("alembic",),
-    # The programs that `verify-changed` starts. One of this machine says nothing about a project that doesn't use it.
     "ruff": ("uses ruff",),
-    # Without that file at the top it would look at everything there is, for minutes.
     "pyright": ("uses pyright with pyproject.toml",),
     "eslint": ("uses eslint",),
     "oxlint": ("uses oxlint",),
 }
 """One line for each part: what a project has to have for it, one of these is enough. `NOTHING` if it asks for nothing of the project,
-and `uses NAME` if the project has to name that program itself, with a file at its top where one is named here."""
+and `uses NAME` if the project has to name that program itself, with a file at its top where one is named here: without its file `pyright` would
+look at everything there is, for minutes. What has `NOTHING` looks at one file that was just changed, at what somebody has written down about
+it, or at T3, this machine or the conversation. Where there is no map, `picture` says in one line where to look."""
 _USES: Final = re.compile(r"uses (\S+)(?: with (\S+))?")
 
 _WORDS: Final = re.compile(r"[\s\"'`=:();|&\\]+")
@@ -215,7 +209,6 @@ _TARGET: Final = re.compile(r"^([\w.-]+(?: +[\w.-]+)*) *:(?!=)", re.M)
 """One line can begin several."""
 _TASK: Final = re.compile(r"^  ([\w:-]+):", re.M)
 _ALWAYS: Final[Sequence[tuple[str, str, Mapping[str, str]]]] = (
-    # The file at the top of a package, what stands in it, and what its tools are always started with. The first that fits counts.
     ("go.mod", "", {TESTED: "go test ./...", CHECKED: "go vet ./...", BUILT: "go build ./..."}),
     ("Cargo.toml", "", {TESTED: "cargo test", CHECKED: "cargo check", BUILT: "cargo build"}),
     ("gradlew", "", {TESTED: "./gradlew test", CHECKED: "./gradlew check", BUILT: "./gradlew build"}),
@@ -248,6 +241,7 @@ _ALWAYS: Final[Sequence[tuple[str, str, Mapping[str, str]]]] = (
     ("CMakeLists.txt", "enable_testing|include.CTest", {TESTED: "ctest --test-dir build", BUILT: "cmake --build build"}),
     ("CMakeLists.txt", "", {BUILT: "cmake --build build"}),
 )  # fmt: skip
+"""The file at a package's top, what stands in it, and how its tools start. The first that fits counts."""
 _SERVER: Final = re.compile(r"^(?:\.(?:github|gitea|forgejo)/workflows/[^/]+|\.gitlab-ci|\.circleci/config|azure-pipelines|bitbucket-pipelines|\.travis)\.ya?ml$")  # fmt: skip
 _RUNS: Final = re.compile(
     r"^(\s*)(?:- )?(?:run|script|command): *(?:[|>][-+]?)? *(.*)$"
@@ -255,12 +249,12 @@ _RUNS: Final = re.compile(
 _RUNNERS: Final = "pytest|py\\.test|unittest|rspec|vitest|jest|mocha|ava|ctest|bats|phpunit|nosetests|runtests|tox|nox"
 _TOOLS_OF: Final = "npm|pnpm|yarn|bun|deno|node|nx|turbo|lerna|go|cargo|g?make|just|task|mix|swift|dotnet|flutter|dart|sbt|gradlew?|mvnw?|rake|rails|composer|bazel(?:isk)?|zig|stack|cabal|dune|meson|python3?|manage\\.py|php|ruby|perl"
 _TESTS: Final = re.compile(
-    # What only stands in front, then a program that does nothing but test, or a tool with a task of that name, or such a script.
     r"(?:\w+=\S* +)*(?:(?:(?:uv|poetry|pdm|pipenv|hatch|rye) run|bundle exec|npx|bunx|pnpm exec|timeout|xvfb-run|time|python[\d.]* -m|coverage run -m)(?: +(?:-\S+|\d\w*))* +)*"
     rf"(?:(?:\S*/)?(?:{_RUNNERS})(?!\S)|(?:\S*/)?(?:{_TOOLS_OF})(?= )(?!.* (?:publish|install|add|deploy|login)(?!\S)).* [\w@:+-]*(?<![a-z])(?:tests?|spec)(?![a-z])[\w:-]*(?!\S)"
     r"|(?!tests?(?!\S))(?:(?:bash|sh|python[\d.]*|node|ruby|perl) +)?\S*(?<![a-z])tests?(?![a-z])[\w-]*(?:\.(?:sh|py|[cm]?js|rb|pl))?(?!\S))"
 )
-"""A line that starts the tests. The word alone says nothing: whoever looks for faults looks into `tests/` as well."""
+"""A line that starts the tests. The word alone says nothing: whoever looks for faults looks into `tests/` as well.
+It is a program that does nothing but test, a tool with a task of that name, or such a script."""
 _LARGEST: Final = 400_000
 _LONGEST: Final = 80
 _FEW: Final = 50

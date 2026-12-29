@@ -1,9 +1,20 @@
 ---
 name: centaur
-description: "Use at every task start and before planning, editing, reporting status, making a claim, handing off or reviewing. Recheck as soon as an assumption drives work. Applies to leads, writers and reviewers."
+description: "Use at task start, planning, editing, reporting, handoff and review. Project leads with captains forward wishes first. Captains, writers and reviewers check the work."
 ---
 
 # Centaur
+
+**Project lead with captains** — Forward the owner's words immediately to
+the responsible captain, including corrections, stops and any named provider.
+Skip subject analysis, code, checks, provider selection and writer direction.
+Handle the owner conversation, decisions across subjects, matters captains
+cannot settle and authorized releases. Report what the captain verified.
+
+**Captain** — Own the subject through verification. Make its decisions,
+choose providers within policy and direct writers and reviewers. In a
+project without captains the lead keeps these duties. The checks below
+apply to the work you own.
 
 Ask **what could change my next action?** Check it while you can still change
 course. Apply the same standard to your own work and to a teammate's handoff.
@@ -88,11 +99,10 @@ Use the [planning questions](references/hands-free.md) and [verification checks]
   Check severity both ways, find why it escaped and add a check that detects
   it. For a repeated failure, map paths, states, races and cost before another
   patch. See [worked examples](references/examples.md) for false passes.
-- **At dispatch or handoff**, use the [lead playbook](references/lead-playbook.md).
-  The writer challenges the brief and waits for required approval. The lead
-  independently checks the risky premise and the combined revision. The
-  reviewer challenges the result. The receiver checks the source. Preserve
-  the original contributor's credit when taking over work.
+- **At dispatch or handoff**, follow the [playbook](references/lead-playbook.md).
+  The captain or lead without captains checks the risky premise and combined revision. The writer
+  challenges the brief and the reviewer challenges the result. Preserve
+  the original contributor's credit.
 
 ## Before reporting
 

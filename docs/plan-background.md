@@ -661,15 +661,16 @@ Messages behind a turn add no agents. If a current login lacks a count, that hos
 **For what:** one lead who talked with the person, handed out, read every difference and put every piece on the line had 14 pieces in hand on 27 December, and finished ones waited for them for up to half an hour. The person's words
 came in between.
 
-**Who acts next.** The lead decides and hands out work. A captain owns one subject through delivery and reports what is live, stuck or needs a decision.
+**Who acts next.** The project lead forwards the owner's words to the captain immediately and handles owner contact, cross-subject decisions, escalations and authorized releases.
+The captain owns subject decisions, analysis, providers, writers and verification. Without captains the lead keeps these duties.
 A writer has one piece and [hands it in once](desk.md#as-an-agent) with `harness desk say` and `--ready`.
 Use [`harness desk open`](owner-words.md) for promises to the person, [`harness desk graph PIECE`](graph.md) for the writer, captain and lead,
 and `harness desk graph --waits` to find who can unblock a piece.
 
 **[Changing hands](desk.md#as-a-lead).** The first project lead declares the role with `harness desk take-over project`.
-An authorized successor to a lead or captain runs `harness desk take-over THREAD` once for the whole desk. To take only selected writers,
-preview `harness desk mine WRITER_ID` and add `--yes` for that selection. Check `harness desk` for their pending questions, readings and hand-ins.
-Verify that the sibling team kept its writers and open work.
+An authorized successor runs `harness desk take-over THREAD` once for the whole desk.
+To take selected writers, the captain previews `harness desk mine WRITER_ID` and adds `--yes` for that selection.
+The captain checks pending questions, readings and hand-ins on `harness desk` and confirms the other team's work stayed with it.
 
 Keep the [handoff record](../skills/lead-handoff/references/record.md) private. Carry forward deadlines in the owner's time zone, Stops and limits on access.
 The transfer stays pending until the receiver explicitly accepts the scope and revision and the previous holder stands down for that work.
