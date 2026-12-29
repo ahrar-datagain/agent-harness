@@ -1,0 +1,28 @@
+promise = """
+An eligible assignment continues once on the required provider when it has room.
+A command completion notice or a cancelled queued request cannot hide the limit.
+A fresh look respects a prior claim, a real Stop, later work and a provider restriction.
+An accepted send alone does not prove the continuation began."""
+harm = """
+A stopped assignment waited behind a command notice or a cancelled queue entry.
+Retrying a send without checking the original claim could run the same task twice."""
+describes = [
+  "packages/harness-core/src/harness_core/threads.py:look",
+  "packages/harness-core/src/harness_core/stopped.py:read",
+  "packages/harness-core/src/harness_core/goes_on.py:masked",
+  "packages/harness-core/src/harness_core/goes_on.py:stops",
+  "packages/harness-core/src/harness_core/goes_on.py:look",
+  "packages/harness-core/src/harness_core/goes_on.py:_claims",
+  "packages/harness-core/src/harness_core/goes_on.py:_starts",
+  "packages/harness-core/src/harness_core/move_t3.py:resume",
+]
+leaves_out = """
+Four sweeps of one invented assignment in each of 21 histories. Two reuse the
+ordinary limit and later-work rules for Codex after its reset, with room again
+and with a continuation already running. Each sweep reads the local desk anew.
+One sweep ends just after the pause, before Harness can record the reply.
+A simulated transport supplies refusals, lost replies, queueing and delayed
+projection. Only a matching running turn with a start time counts as started. The
+comparison ends at this simulated observation. It cannot attest to actual T3 delivery,
+another machine, the timer, the external switcher's choice of account or the provider's
+execution. Delivery of other messages belongs to its own comparison."""
