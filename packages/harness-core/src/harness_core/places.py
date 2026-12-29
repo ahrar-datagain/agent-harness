@@ -23,6 +23,7 @@ from harness_core import (
     neighbours_place,
     paths,
     places_files,
+    places_linked,
     places_trip,
     screen,
     shared,
@@ -357,6 +358,11 @@ def _decide(
         route = machines.AUTO
 
     def answer(row: Row) -> Row | None:
+        if row.get("change") and (where := row.get("to")) and where != here:
+            try:
+                places_linked.check(where)
+            except Stays as no:
+                return _context(str(no))
         if not wish.all_projects:
             return _answer(call, row, row.get("auto", auto))
         change = row.get("change")
@@ -658,11 +664,14 @@ def account(said: Row, instance: str, model: str, now: float, limit: int = FULL)
 
 
 def running(all_: World, *, readers: bool = False) -> Counter[str]:
+    counts = Counter({m: o["readers" if readers else "running"] for m, o in all_.offers.items() if "running" in o})
     if readers:
         from harness_core import goes_on
 
-        return Counter(m for (m, _), row in all_.people.items() if row["state"] in (*_RUNS, "waiting", "queued") and goes_on.reads(row["title"]))
-    return Counter(m for (m, _), row in all_.people.items() if row["state"] in _RUNS)
+        counts.update(m for (m, _), row in all_.people.items() if row["state"] in (*_RUNS, "waiting", "queued") and goes_on.reads(row["title"]))
+    else:
+        counts.update(m for (m, _), row in all_.people.items() if row["state"] in _RUNS)
+    return counts
 
 
 def processor_counts(
@@ -679,6 +688,18 @@ def processor_counts(
 
 def promises(ratings: Mapping[str, Row], pending: Collection[Row]) -> Counter[str]:
     return _on_hosts(ratings, Counter(row["to"] for row in pending))
+
+
+def _room(said: Row, rating: Row, held: int) -> bool:
+    if not held:
+        return True
+    for key, need in (("memory", neighbours_place.MEMORY_GB), ("disk", neighbours_place.DISK_GB)):
+        free = rating.get(f"{key}_free_gb")
+        if said[key] >= 0:
+            free = min(said[key], free) if free is not None else said[key]
+        if free is not None and (held + 1) * need > free:
+            return False
+    return True
 
 
 def _on_hosts(ratings: Mapping[str, Row], counts: Counter[str]) -> Counter[str]:
@@ -701,6 +722,8 @@ def _main(offer: Row, now: float) -> float | None:
 
 def load(offer: Row, count: int, *, helper_at: float | None = None) -> float:
     cores = offer.get("cores", 0)
+    if 0 < offer.get("agent_cores", 0) < cores:
+        cores = offer["agent_cores"]
     cpu = offer["busy"] / 100 + PER_AGENT * (count + 1) / cores if cores else float("inf")
     if helper_at is not None:
         main = _main(offer, helper_at)
@@ -845,6 +868,8 @@ def _reserve(
             amount = used(said, target["providerInstanceId"], target["model"], now)
             if amount is None or amount >= (READER_LIMIT if reading else FULL):
                 continue
+            if not _room(said, ratings[where], pending[where]):
+                continue
             near = bool(request and not request["auto"] and where == here)
             count = runs[where] + pending[where]
             pressure = max(
@@ -944,6 +969,8 @@ def admit(
     reservation: str,
     reading: bool = False,
     expected: str = "",
+    native: str = "",
+    physical: object = None,
     helper: bool = False,
     allow_busy: bool = False,
     allow_full: bool = False,
@@ -972,16 +999,25 @@ def admit(
     disk = neighbours_place.disk_room(config, sample=sample)
     if disk < 0:
         raise Stays("the receiving machine cannot measure the backing volume")
+    limits = places_linked.native_models(config) if native else local_limits(config, writers=not reading and "options" in target)
+    if native and (limits.get("environmentId") != native or not _offered(limits, target, now)):
+        raise Stays("the native T3 environment or model is unavailable")
+    if native and not physical:
+        raise Stays("the native host measurements are unavailable")
     said = all_.offers[here] = (
         all_.offers[here]
-        | local_limits(config, writers=not reading and "options" in target)
+        | limits
         | {
             "reader_slots": rules.reader_slots,
+            "agent_cores": machine_sample.agent_cores(),
             "takes": rules.take,
             "disk": disk,
             "host": sample,
         }
     )
+    if physical:
+        said = all_.offers[here] = places_linked.constrained(said, physical)
+        said["running"], said["readers"] = said["physical"][2], 0
     sample = machine_table.fields(said.get("host"))
     at = machine_table.reading_time(sample.get("at"), now)
     if at and now - at < machine_sample.STALE:
@@ -1160,7 +1196,7 @@ def reader(
             **local_limits(config, writers=True),
             "reader_slots": places_files.rules(config).reader_slots,
         }
-        peers = machines.load(config)
+        peers = places_linked.routes(config, all_, ways)
         chosen: list[_Choice] = []
         for machine, said in all_.offers.items():
             if not said or not (machine == here or said.get("takes") or said.get("reader_slots")):
@@ -1318,7 +1354,8 @@ def _place(
     runs = processor_counts(all_, now, ratings, running(all_))
     stores: dict[str, Path] = {}
     repos = places_trip.repositories(config, Path(folder), stores) if ids else {}
-    peers = machines.load(config)
+    ways = dict(ways)
+    peers = places_linked.routes(config, all_, ways)
     if parent and (repos.keys() != ids or len(ids) != len(mine["repos"])):
         raise _Unknown("the repositories of the parent are unclear")
     if worktree and not parent:
@@ -1364,6 +1401,8 @@ def _place(
             peer = peers.get(ways.get(id_, ""))
             if not peer:
                 return "it is not reached from here"
+            if said.get("native") and (parent or not worktree or len(ids) != 1):
+                return "native T3 needs a clean single-repository worktree"
             if not said.get("takes"):
                 return "it takes no agents of others"
             shut = machines.exclusions(config, peer)
@@ -1374,6 +1413,8 @@ def _place(
         project = neighbours_place.project_of(said, wanted)
         assert project
         its = project["repos"]
+        if id_ in all_.routes and (set(its) != ids or ids != allowed):
+            return "the available repositories differ on this destination"
         if parent and worktree and sorted(its) != sorted(allowed):
             if absent := allowed - set(its):
                 return f"{', '.join(repos[k].name for k in sorted(absent))} not there"
@@ -1485,6 +1526,8 @@ def _place(
                 config,
                 order,
                 ways[best],
+                peers[ways[best]],
+                all_.offers[best],
                 best,
                 choices[best],
                 Path(folder),
@@ -1539,6 +1582,8 @@ def _send(
     config: paths.HarnessPaths,
     order: _Order,
     name: str,
+    peer: Mapping[str, Any],
+    offer: Row,
     best: str,
     project: Row,
     folder: Path,
@@ -1579,11 +1624,27 @@ def _send(
     else:
         asked["branch"] = str(strategy.get("branch") or "")
         asked["start"] = {k: starts[k] for k in repos}
-    way = machines.reach(machines.load(config)[name])
+    places_linked.check(best)
+    way = machines.reach(peer)
+    native = offer.get("native")
+    if offer.get("physical"):
+        asked["physical"] = offer["physical"]
+    if native or peer.get("limited"):
+        if parcel.files or parcel.own or parcel.folders or parcel.settings or places_files.has_secret(text.encode()):
+            raise Stays("this destination accepts code only")
+        if native:
+            from harness_core import places_native
+
+            repo, folder = next(iter(repos.items()))
+            approved = places_native.project(
+                way, best, repo, folder.name, project=project["id"], base=starts[repo], branch=asked["branch"], timeout=end - time.monotonic()
+            )
+            asked.update(native=best, destination=native, physical=approved["physical"])
     left = min(places_trip.TRIP_S, end - time.monotonic())
     if left <= 0:
         raise Stays("there was no time left to check the project")
     came = places_trip.go(config, name, way, asked, repos, parcel, left)
+    places_linked.check(best)
     if time.monotonic() >= end:
         raise Stays("there was no time left to confirm the transfer")
     destination = {"environmentId": best, "projectId": project["id"]}

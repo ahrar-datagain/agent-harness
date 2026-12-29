@@ -108,7 +108,7 @@ def go(
             if parcel.skipped is not None and not answer.get("optional"):
                 for path in [*(one.name for one in goods), *parcel.folders]:
                     parcel.skipped[path] = "older receiver"
-            if answer.get("ready") and asked.get("v") == ROOT:
+            if answer.get("ready") and (asked.get("v") == ROOT or asked.get("native")):
                 if parcel.skipped is not None:
                     parcel.skipped.update(answer.get("skipped", {}))
                 return answer
@@ -399,6 +399,12 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
     from harness_core import places
 
     key = str(asked["reservation"])
+    native = asked.get("native", "")
+    reading = asked.get("reading") is True
+    if native and (
+        asked.get("v") != VERSION or len(asked["start"]) != 1 or any(asked.get(k) for k in ("files", "folders", "settings")) or any(asked.get("optional", ()))
+    ):
+        raise No("native placement needs a clean worktree")
     try:
         places.admit(
             config,
@@ -406,6 +412,9 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             time.time(),
             reservation=key,
             expected=asked["destination"],
+            native=native,
+            physical=asked.get("physical"),
+            reading=reading,
             pinned=asked.get("pinned") is True,
             helper=asked.get("v") == HELPER or (asked.get("v") == ROOT and asked.get("helper") is True),
             allow_busy=asked.get("allow_busy") is True,
@@ -416,6 +425,8 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
     except (Stays, *neighbours.broken()) as exc:
         raise No(str(exc) if isinstance(exc, Stays) else "could not reserve processor room") from None
     try:
+        if native:
+            return {"ready": True, "home": "", "base": next(iter(asked["start"].values()))}
         return _take(config, asked)
     except BaseException:
         places.release(config, key)
