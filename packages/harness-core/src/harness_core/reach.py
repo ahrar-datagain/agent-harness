@@ -224,27 +224,74 @@ def bare(path: str, text: str) -> str:
     return (_PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT).sub(without, text)
 
 
-def uncommented(path: str, text: str) -> str:
+def _python_remarks(text: str) -> Iterator[tuple[int, int]]:
+    import io
+    import tokenize
+
+    offsets = [0, 0, *(m.end() for m in re.finditer("\n", text))]
+    first = ""
+    start = end = depth = 0
+    literal = True
+    try:
+        for kind, word, (line, column), (last, stop), _ in tokenize.generate_tokens(
+            io.StringIO(text).readline
+        ):
+            if kind == tokenize.COMMENT:
+                yield offsets[line] + column, offsets[last] + stop
+                continue
+            if kind in (
+                tokenize.NL,
+                tokenize.INDENT,
+                tokenize.DEDENT,
+                tokenize.ENDMARKER,
+            ):
+                continue
+            suite = (
+                word == ":"
+                and not depth
+                and (first in ("def", "class") or _BLOCK.fullmatch(first))
+            )
+            if (
+                kind == tokenize.NEWLINE
+                or kind == tokenize.OP
+                and (word == ";" or suite)
+            ):
+                if literal and end:
+                    yield start, end
+                first, literal, end = "", True, 0
+                continue
+            if not first:
+                first, start = word, offsets[line] + column
+            if kind == tokenize.OP:
+                depth += (word in "([{") - (word in ")]}")
+            if literal:
+                if kind == tokenize.STRING or word == ")" and end:
+                    end = offsets[last] + stop
+                elif word != "(":
+                    literal = False
+    except tokenize.TokenError, IndentationError:
+        for part in _PLAIN_PYTHON.finditer(text):
+            if part[0].startswith("#"):
+                yield part.span()
+
+
+def _script_remarks(path: str, text: str) -> Iterator[tuple[int, int]]:
     from ast_grep_py import Rule, SgRoot
 
-    python = _is_python(path)
-    language = "python" if python else "javascript"
+    language = "javascript"
     if path.lower().endswith((".ts", ".cts", ".mts")):
         language = "typescript"
     elif path.lower().endswith(".tsx"):
         language = "tsx"
-    literals = ("string", "concatenated_string" if python else "template_string")
+    literals = ("string", "template_string")
     starts: list[Rule] = [
         {"kind": kind} for kind in (*literals, "parenthesized_expression")
     ]
     rules: list[Rule] = [
         {"kind": "comment"},
+        {"kind": "hash_bang_line"},
         {"kind": "expression_statement", "has": {"any": starts}},
     ]
-    if not python:
-        rules.append({"kind": "hash_bang_line"})
-    kept: list[str] = []
-    at = 0
     for node in SgRoot(text, language).root().find_all(any=rules):
         if node.kind() == "expression_statement":
             value = node
@@ -255,19 +302,25 @@ def uncommented(path: str, text: str) -> str:
                 value = parts[0]
             if value.kind() not in literals:
                 continue
-            if not python and value.text()[1:].startswith("use "):
+            if value.text()[1:].startswith("use "):
                 continue
-            if "{" in value.text() and value.find(
-                kind="interpolation" if python else "template_substitution"
-            ):
+            if "{" in value.text() and value.find(kind="template_substitution"):
                 continue
         span = node.range()
-        a, b = span.start.index, span.end.index
+        yield span.start.index, span.end.index
+
+
+def uncommented(path: str, text: str) -> str:
+    text = text.removeprefix("\ufeff")
+    spans = _python_remarks(text) if _is_python(path) else _script_remarks(path, text)
+    kept: list[str] = []
+    at = 0
+    for a, b in sorted(spans):
         if a < at:
             continue
         kept.append(text[at:a])
-        if span.end.line > span.start.line:
-            kept.append("\n" * (span.end.line - span.start.line))
+        if lines := text.count("\n", a, b):
+            kept.append("\n" * lines)
         elif (
             a and b < len(text) and not text[a - 1].isspace() and not text[b].isspace()
         ):
