@@ -3,7 +3,7 @@ of them somebody works on now. Only the data. Somebody else draws it.
 
 The parts are found and named once, and from then on each new commit goes on from what is kept here (`where_parts`), so that whoever
 knows the picture by heart finds everything where it was. A small model gives a name and one sentence. It gets the names of files and
-the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until the next commit."""
+the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until an answer arrives."""
 
 import hashlib
 import os
@@ -280,6 +280,20 @@ def picture(
         with where.of_the_line(
             root, wait_s, idle, pinned=here.ordered(prefixes)
         ) as maps:
+            if where_shared.unfinished(before) and here.matches(before):
+                if busy:
+                    return before
+                says = {
+                    prefix + path: said
+                    for prefix, one in zip(prefixes.values(), maps, strict=True)
+                    # harness: allow-loop-io a single batch for each code repository
+                    for path, said in one.db.execute("SELECT path, says FROM files")
+                }
+                return {
+                    **before,
+                    "named": _ask(before["project"], before["parts"], says),
+                    "made": int(time.time()),
+                }
             return _make(
                 before.get("project", _project(around)),
                 before,
@@ -374,6 +388,7 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
         for part in kept["parts"]
     ]
     return {
+        **({"busy": True} if kept.get("busy") else {}),
         **{
             key: kept[key]
             for key in (

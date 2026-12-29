@@ -38,6 +38,7 @@ from harness_core.shared import No, Row
 
 VERSION: Final = 1
 TRY_S: Final = 60
+NAMES_S: Final = 600
 MAKING_S: Final = where.LIMIT_S + 120
 _ERRORS: Final = (
     HarnessError,
@@ -62,6 +63,9 @@ class Program(NamedTuple):
 
     def ordered(self, prefixes: Mapping[str, str]) -> list[tuple[Path, Path, str]]:
         return [self.repos[first] for first in prefixes]
+
+    def matches(self, row: Row) -> bool:
+        return _tips(row) == self.tips
 
     def follows(self, row: Row) -> bool:
         """Don't go backwards from a later picture, or sideways from a different branch."""
@@ -142,6 +146,10 @@ def _version(kind: str) -> list[int]:
         where_picture.RULE,
         ways_found.FORM if kind == "ways" else 0,
     ]
+
+
+def forms() -> dict[str, list[int]]:
+    return {"map": _version("parts"), "ways": _version("ways")}
 
 
 def _tips(row: Row) -> dict[str, str]:
@@ -236,12 +244,22 @@ def _valid(
         return False
 
 
+def unfinished(row: Row) -> bool:
+    return bool(row.get("busy") or row.get("named", {}).get("why_not"))
+
+
+def retry_after(row: Row) -> int:
+    if row.get("busy"):
+        return TRY_S
+    return NAMES_S if unfinished(row) or row.get("tried") else 0
+
+
 def _content(row: Row) -> Row:
     """An offline copy carries its retry time only at home."""
     return {
         k: v
         for k, v in row.items()
-        if k not in ("shared", "tried", "why", "busy", "local")
+        if k not in ("shared", "tried", "why", "busy", "local", "asked")
     }
 
 
@@ -307,22 +325,35 @@ def _answer(
 
     with files.exclusive_lock(folder / "lock", timeout_s=1):
         found = read(key)
+        claim = folder / "making.json"
+        draft = found if unfinished(found) else {}
+        if draft and not asked.get("waiting"):
+            found = {}
         if not found and incoming is None and asked["offer"]:
             return "send", {}
         latest = folder / "latest.json"
         recent: Row = cast(Row, files.read_state(latest))
+        if incoming is not None and not found:
+            if not _valid(incoming, kind, tips, exact=True):
+                raise No("the picture does not match the question")
+            if draft and unfinished(incoming):
+                found = draft
+            elif draft and kind == "parts" and _groups(draft) != _groups(incoming):
+                incoming = None
         if found or incoming is not None:
             if not found:
-                if incoming is None or not _valid(incoming, kind, tips, exact=True):
-                    raise No("the picture does not match the question")
+                assert incoming is not None
                 data = {
                     "by": who,
                     "allowed": asked["allowed"],
                     "row": _content(incoming),
                 }
                 files.atomic_write(at, _pack(data))
-            # A reader can stay on the same commit while the maker moves on. Keep that copy and its predecessor
-            # until the reader has moved too. Reading an old one doesn't make it the starting point of a new picture.
+            if draft and asked.get("waiting"):
+                claims = cast(Row, files.read_state(claim))
+                if claims.get(key, {}).get("by") == who:
+                    del claims[key]
+                    files.atomic_write(claim, json.dumps(claims).encode())
             held = recent.setdefault("held", {})
             before = held.get(who, [])
             if not before or before[0] != key:
@@ -330,26 +361,33 @@ def _answer(
                     key,
                     *(name for name in before[: where.KEPT - 1] if name != key),
                 ]
-                if not found or "last" not in recent:
+                if not (found or draft) or "last" not in recent:
                     recent["last"] = key
                 files.atomic_write(latest, json.dumps(recent).encode())
                 used = {name for some in held.values() for name in some}
                 for name in set(before) - used - {recent["last"]}:
                     (folder / name).unlink(missing_ok=True)
             return ("found", found) if found else ("kept", {})
-        claim = folder / "making.json"
         now = time.time()
         making = {
             name: row
             for name, row in cast(Row, files.read_state(claim)).items()
             if 0 <= now - row["at"] < MAKING_S
         }
-        if key in making and making[key]["by"] != who:
-            return "busy", {}
-        making[key] = {"by": who, "at": now}
+        if (
+            key in making
+            and making[key]["by"] != who
+            and (not draft or making[key].get("naming"))
+        ):
+            return ("found", draft) if draft else ("busy", {})
+        making[key] = {"by": who, "at": now, "naming": bool(draft)}
         files.atomic_write(claim, json.dumps(making).encode())
-        prior = read(recent["last"]) if recent else {}
+        prior = draft or (read(recent["last"]) if recent else {})
         return "make", prior
+
+
+def _groups(row: Row) -> tuple[Row, int, list[tuple[int, list[str]]]]:
+    return row["prefixes"], row["next"], [(p["id"], p["files"]) for p in row["parts"]]
 
 
 def _receive(fd: int, size: int) -> Row:
@@ -438,9 +476,9 @@ def _exchange(
         "kind": kind,
         "allowed": permitted,
         "offer": bool(offer),
+        "waiting": unfinished(offer),
     }
     if not place or place.here:
-        # The keeper normally lists only the *other* machines. A copy destination isn't a second keeper.
         return _answer(
             config,
             neighbours.name_here(config.state) or "here",
@@ -484,7 +522,7 @@ def keep(
     def current(row: Row) -> bool:
         return bool(
             row
-            and _tips(row) == tips
+            and here.matches(row)
             and (
                 row["form"] == version[4] and row["prefixes"] == here.prefixes
                 if parts
@@ -492,31 +530,41 @@ def keep(
             )
         )
 
-    def ready(row: Row) -> bool:
+    def reusable(row: Row) -> bool:
         return current(row) and (
-            row.get("shared") == name or 0 <= time.time() - row.get("tried", 0) < TRY_S
+            not unfinished(row) or 0 <= time.time() - row.get("asked", 0) < NAMES_S
         )
 
+    def ready(row: Row) -> bool:
+        if not current(row):
+            return False
+        if row.get("shared") == name:
+            return not unfinished(row) if sharing else reusable(row)
+        return 0 <= time.time() - row.get("tried", 0) < TRY_S
+
     def save(row: Row) -> None:
+        if asked and unfinished(row):
+            row["asked"] = asked
         files.atomic_write(at, json.dumps(row, ensure_ascii=False).encode())
 
     previous = read()
     if ready(previous):
         return previous
     if not previous:
-        # Only a seed. The old harness can go on writing its own files during a rollout.
         was = read_old(old) if read_old else cast(Row, files.read_state(old))
         if was and was.get("commits", {}).keys() == set(here.prefixes.values()):
             was["prefixes"] = here.prefixes
             if _valid(was, kind, tips, exact=False, seed=True) and here.follows(was):
                 previous = was
-    offer = _content(previous) if current(previous) and not previous.get("busy") else {}
+    asked = previous.get("asked", 0) if current(previous) else 0
+    offer = _content(previous) if reusable(previous) else {}
     action, why = "", ""
     if sharing and not (parts and parts.get("tried")):
         try:
             action, row = _exchange(config, place, here, kind, offer)
             if action == "make" and row and here.follows(row):
                 previous = row
+                offer = {}
             if action in ("found", "kept"):
                 result = {**(row if action == "found" else offer), "shared": name}
                 save(result)
@@ -528,8 +576,11 @@ def keep(
         latest = read()
         if ready(latest):
             return latest
-        if current(latest) and not latest.get("busy"):
-            offer = latest
+        if reusable(latest):
+            if unfinished(latest):
+                return latest
+            if action != "make":
+                offer = latest
         if not offer:
             before = previous if previous and here.follows(previous) else {}
             offer = make(before, busy)
@@ -537,6 +588,8 @@ def keep(
                 here.prefixes if parts else before.get("prefixes", here.prefixes)
             )
         offer = _content(offer)
+        if unfinished(offer):
+            asked = time.time()
         if not sharing:
             offer["shared"] = ""
             save(offer)
