@@ -336,7 +336,7 @@ def over(world: World, lead: Address, who: Address) -> bool:
     that no list knows any more its hand-ins say which project that is. They never say who hears of something."""
     if above(world, lead, who):
         return True
-    repos = _place(world, who)[1] or world.handed_in.get(_now(world, who), ())
+    repos = _place(world, who)[1] or world.handed_in.get(world.now(who), ())
     return bool(repos) and whose(world, belongs(world, repos)) == whose(world, lead)
 
 

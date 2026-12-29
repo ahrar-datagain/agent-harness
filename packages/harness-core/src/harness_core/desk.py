@@ -845,7 +845,7 @@ def _pieces(state: Path, world: World, wait: float) -> None:
         named = {one.unit for one in its.stops if one.unit}
         for line in world.newest.values():
             if line.unit in named and (repo := world.mark(_itself(line)).said):
-                for who in {world.now(line.sender), world.now(line.lead)}:
+                for who in {world.now(line.sender), world.now(line.lead)} - {NOBODY}:
                     world.handed_in.setdefault(who, set()).add(repo)
         for one in (*world.newest.values(), *world.asks):
             if one.unit in named:
