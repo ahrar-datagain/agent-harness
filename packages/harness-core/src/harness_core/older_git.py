@@ -251,7 +251,8 @@ def carried(repo: Path, live: str, commits: Collection[str]) -> set[str]:
 
 def stands_there(repo: Path, pairs: Collection[tuple[str, str]], *, without: Collection[str] = ()) -> dict[tuple[str, str], tuple[int, int]]:  # fmt: skip
     """Of each commit and a later one: of the lines that the first has added, how many stand in the second in the same file, and how many
-    they are. `without` are files that count for nothing. Git is asked twice, however many they are."""
+    they are. One that stood in the file before says nothing of whether the commit has come. `without` are files that count for nothing. Git is
+    asked twice, however many they are."""
     if not pairs:
         return {}
     added = defaultdict[str, dict[str, list[bytes]]](lambda: defaultdict(list))
@@ -263,13 +264,13 @@ def stands_there(repo: Path, pairs: Collection[tuple[str, str]], *, without: Col
                 path = os.fsdecode(row[6:]) if row[4:6] == b"b/" else ""
             elif row[:1] == b"+" and path and path not in without and len(line := row[1:].strip()) > _SHORT:  # fmt: skip
                 added[oid][path].append(line)
-    wanted = {(live, path) for oid, live in pairs for path in added.get(oid, ())}
+    wanted = {at for oid, live in pairs for path in added.get(oid, ()) for at in ((live, path), (f"{oid}^", path))}  # fmt: skip
     there = {at: {*map(bytes.strip, body.splitlines())} for at, body in blobs(repo, wanted)}  # fmt: skip
     found: dict[tuple[str, str], tuple[int, int]] = {}
     for oid, live in pairs:
-        if its := added.get(oid):
-            has = sum(row in there.get((live, path), ()) for path, rows in its.items() for row in rows)  # fmt: skip
-            found[oid, live] = has, sum(map(len, its.values()))
+        new = [(path, row) for path, rows in added.get(oid, {}).items() for row in rows if row not in there.get((f"{oid}^", path), ())]  # fmt: skip
+        if new:
+            found[oid, live] = sum(row in there.get((live, path), ()) for path, row in new), len(new)  # fmt: skip
     return found
 
 
