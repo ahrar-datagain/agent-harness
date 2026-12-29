@@ -137,8 +137,8 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     """The facts of each ticket on which somebody works or has worked. What a hand-in said is noted in `kept`."""
     on: defaultdict[str, list[tuple[Address, float, float, Row]]] = defaultdict(list)
     for name, its in of.items():
-        turns: list[tuple[str, float]] = [(key, float(at)) for key, at in its["on"]]
-        for (key, since), after in zip(turns, [*turns[1:], ("", 0.0)], strict=True):
+        turns: list[tuple[str, float]] = [(key, float(at)) for key, at in its["on"] if ticket_of.KEY.fullmatch(key)]  # fmt: skip
+        for (key, since), after in zip(turns, [*turns[1:], ("", 0.0)], strict=False):
             on[key].append((neighbours.address(name), since, after[1], its))
     lines: defaultdict[Address, list[desk.Line]] = defaultdict(list)
     asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
