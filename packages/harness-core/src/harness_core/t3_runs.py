@@ -814,6 +814,17 @@ def source_id(salt: bytes) -> str:
     return hashlib.sha256(salt + f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()
 
 
+def run_at_cursor(high: int) -> tuple[str, str] | None:
+    try:
+        with reader(ledger=True, stable=True) as db:
+            db.set_authorizer(_sync_authorize)
+            return db.execute(
+                f"SELECT run_id,thread_id FROM {_RUNS} WHERE rowid=?", (high,)
+            ).fetchone()
+    except sqlite3.Error, OSError, HarnessError:
+        return None
+
+
 def _prepare(db: sqlite3.Connection, salt: bytes) -> None:
     def digest(key: str | None) -> str | None:
         return hashlib.sha256(salt + key.encode()).hexdigest() if key else None

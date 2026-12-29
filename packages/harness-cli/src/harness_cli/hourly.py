@@ -34,6 +34,7 @@ from harness_core import (
     version_trials,
     versions,
     ways_pictures,
+    ways_try,
     who_hears,
 )
 from harness_core.catalog import Catalog
@@ -106,6 +107,7 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
         file, json.dumps({"at": at, "told": told, "noticed": why}).encode()
     )
     ways_pictures.expire(config, now)
+    ways_try.clear(config)
     if slept:
         for one in (file, listener_cost.folder(config.state) / "hour"):
             with suppress(FileNotFoundError):
