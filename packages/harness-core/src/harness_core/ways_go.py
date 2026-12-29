@@ -155,7 +155,7 @@ class _Trip:
 
     folder: Path
     source: Path
-    commit: str
+    commits: tuple[str, str]
     why: str = ""
     port: int = 0
     ways: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
@@ -166,7 +166,7 @@ class _Trip:
             text = text.replace(path, name)
         if self.port:
             text = re.sub(rf"(?<!\d){self.port}(?!\d)", "$PORT", text)
-        return _COMMIT.sub(lambda x: "$COMMIT" if self.commit.startswith(x[0]) else x[0], text)  # fmt: skip
+        return _COMMIT.sub(lambda x: "$COMMIT" if any(commit.startswith(x[0]) for commit in self.commits) else x[0], text)  # fmt: skip
 
     def names(self) -> list[tuple[str, str]]:
         """Some programs make one name out of a whole path."""
@@ -392,9 +392,9 @@ def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone
             """What has a copy of its own goes all ways: a later one can rest on what an earlier one has done. Old and new go
             side by side, also where only two go at once, so both have the same machine at the same time."""
             todo = [
-                (which, _Trip(folder / str(next(count)), folder / which, commit))
+                (which, _Trip(folder / str(next(count)), folder / which, commits))
                 for number in range(max(asked.values()))
-                for which, commit in zip(plans, commits, strict=True)
+                for which in plans
                 if number < asked[which]
             ]
 

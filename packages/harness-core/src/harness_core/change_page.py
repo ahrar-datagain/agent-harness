@@ -146,14 +146,7 @@ def records(
                 + "."
             )
         elif b"ABOUT" in body:
-            try:
-                module = ast.parse(body)
-            except (SyntaxError, ValueError, RecursionError) as exc:
-                print(
-                    f"Cannot read the description in {at[1]} ({type(exc).__name__}).",
-                    file=sys.stderr,
-                )
-                continue
+            module = ast.parse(body)
             for node in module.body:
                 match node:
                     case ast.Assign(

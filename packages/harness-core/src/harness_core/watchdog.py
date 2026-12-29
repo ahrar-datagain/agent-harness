@@ -197,7 +197,7 @@ def _streak(
             label = f"{tool_name} ({clean_target})" if clean_target else tool_name
             nudge = (
                 f"Watchdog loop notice (advisory): {fail_streak} consecutive identical failures on {label}.\n"
-                "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a different provider via `delegate_task`."
+                "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a fresh reader via `delegate_task`."
             )
     else:
         if (

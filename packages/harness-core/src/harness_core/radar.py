@@ -2016,25 +2016,6 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
     return {about: text for about, text in found.items() if text}
 
 
-def model_reminders(config: paths.HarnessPaths) -> list[str]:
-    """Notice and judge new versions. Say what changed, then what waits, each once. The record belongs to this machine's own
-    state. A brief for another one, as a test asks for, must neither read nor write it. Without T3, or with settings that it
-    cannot use, nothing is said: `harness roster` explains that."""
-    from harness_core import catalog, line_versions, version_news, version_trials
-
-    if config.state != paths.resolve().state:
-        return []
-    snapshot = catalog.Catalog()
-    try:
-        record = line_versions.load(wait=0) if snapshot.problem else None
-        if record and not (record.lines or record.broken):
-            return []
-        look = version_trials.advance(snapshot, brief=True)
-        return [*version_news.lines(look), *version_trials.waiting(look)]
-    except HarnessError as exc:
-        return [f"Model versions were not checked ({exc.code})."]
-
-
 def build_brief(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2155,10 +2136,6 @@ def build_brief(
                 news.append(kept_up)
         except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
             news.append("History warning · " + render(exc))
-        models = model_reminders(config)
-        news.extend(models if len(models) < 4 else models[:2])
-        if len(models) > 3:
-            news.append(f"{len(models) - 2} more about model versions: harness roster")
 
     from harness_core.memory import notice
 
@@ -2606,13 +2583,6 @@ def build_review_packet(
     since: str = "",
     rules: Ruleset | None = None,
 ) -> str:
-    """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access.
-
-    It shows what was changed after the commit `since`, or else since the branch began. A reader is sent to these files and
-    reads more of them than is shown. So nothing goes out at all (`change_shown.Held`) as long as anything in them may not,
-    wherever it stands and whoever has put it there, or if nobody could look for that. The room is for what is critical first,
-    in whichever repository that is. If the caller has attached no context, the documents at the top of the repositories are
-    looked up. Each line of a diff begins with a sign or a word of Git, so none ends the block."""
     from harness_core import change_shown
 
     leaks = [one for one in (*report.get("leak_hits", ()), *report.get("leaks_now", ())) if rules is None or rules.looks_for(one["pattern"])]  # fmt: skip
@@ -2679,11 +2649,11 @@ def build_review_packet(
 
     (access_hdr, _), (ws_hdr, _) = review_packet_workspace_headers(ws)
     lines = [
-        "# Cross-Provider Architecture-Aware Review Packet",
+        "# Review Packet",
         "",
         "## Independent Review Rubric (Full Codebase & Architecture Access)",
         access_hdr,
-        "- Stay independent of author conclusions: verify requirements, architectural fit, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security/tenant isolation directly in code.",
+        "- Stay independent of author conclusions: verify requirements, architectural fit, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security directly in code.",
         "- Cite exact `file:line` for every finding. Distinguish confirmed defects from architectural trade-offs and open questions.",
         "",
         "## Target Scope",
@@ -2708,12 +2678,9 @@ def build_review_packet(
     consult_target = cast(dict[str, Any] | None, report.get("consult_target"))
     if consult_target and consult_target.get("target"):
         lines.append("")
+        lines.append("## Recommended Reviewer (`delegate_task` target)")
         lines.append(
-            "## Recommended Opposite-Provider Reviewer (`delegate_task` target)"
-        )
-        lines.append(
-            f"- Author provider: `{consult_target.get('author_provider', 'unknown')}` -> "
-            f"Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)"
+            f"- Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)"
         )
         lines.append("```json")
         lines.append(json.dumps(consult_target["target"], indent=2))

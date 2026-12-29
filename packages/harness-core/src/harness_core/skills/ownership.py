@@ -3,7 +3,6 @@
 import ctypes
 import errno
 import hashlib
-import json
 import os
 import stat
 import sys
@@ -320,28 +319,6 @@ def _parse(value: object) -> Receipt:
         raise HarnessError("skill_ownership_invalid") from None
 
 
-def external(path: Path | None) -> dict[str, Receipt]:
-    if path is None:
-        return {}
-    try:
-        with tree.directory(path.absolute().parent, owned=True) as parent:
-            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-            if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
-                raise ValueError
-            data = json.loads(tree.read(path, info))
-        if not isinstance(data, list):
-            raise ValueError
-        result: dict[str, Receipt] = {}
-        for item in cast(list[object], data):
-            record = _parse(item)
-            if record.pending or record.destination_key in result:
-                raise ValueError
-            result[record.destination_key] = record
-        return result
-    except OSError, ValueError, RecursionError:
-        raise HarnessError("skill_ownership_invalid") from None
-
-
 @contextmanager
 def receipt_folder(private: Path) -> Generator[int | None]:
     """Apply the same checks before reading a receipt or narrowing its folder."""
@@ -407,8 +384,8 @@ class Destination:
     def receipt(self) -> Path:
         return self.private / "receipt.json"
 
-    def read(self, evidence: dict[str, Receipt]) -> Receipt | None:
-        record = _stored(self.private) or evidence.get(self.key)
+    def read(self) -> Receipt | None:
+        record = _stored(self.private)
         if record and (
             record.destination_key != self.key or record.skill != self.path.name
         ):

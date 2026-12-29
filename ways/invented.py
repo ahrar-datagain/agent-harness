@@ -10,8 +10,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-ABOUT = "What the ways of this repository share: an invented home with a small project in it, and the harness of this checkout in there."
-
 HOME, OUT = Path(os.environ["HOME"]), Path(os.environ["OUT"])
 ROOT = Path(__file__).resolve().parent.parent
 SHOP, TREES = HOME / "Documents/shop", HOME / ".t3/worktrees/shop"

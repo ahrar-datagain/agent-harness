@@ -39,8 +39,6 @@ from harness_core import (
     skills,
     t3_runs,
     ui_proof,
-    version_news,
-    version_trials,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -91,7 +89,6 @@ class Links:
                 self.store,
                 self.homes,
                 repair=repair,
-                display=self.scanner.display,
             )
             if report.found.manifest is None:
                 raise HarnessError(report.found.reason or "skill_source_invalid")
@@ -641,35 +638,6 @@ def run_sync_check() -> Check:
         )
     return Check(
         "t3", code, "ok", f"The last sync of model runs was {age} ago.", note=True
-    )
-
-
-def line_versions_check() -> Check | None:
-    """Tell when a person has to look after the model versions. One line with trouble does not keep the news about another one
-    back."""
-    code = "t3.line_versions"
-    if wrong := host.trouble(paths.resolve()):
-        return Check("t3", "machine.settings", "you", wrong)
-    snapshot = catalog.Catalog()
-    try:
-        look = version_trials.view(snapshot)
-    except HarnessError as exc:
-        what = f"Model versions were not judged ({exc.code})."
-        return Check("t3", code, "you", what, "harness roster versions says why.")
-    wrong = look.record.notes()
-    for key, line in look.lines():
-        if lasts := version_trials.lasting(key, line, look):
-            wrong.append(f"{lasts.text} {version_trials.offer(lasts.ways)}".strip())
-    wrong += version_trials.unread(look)
-    if said := [*wrong, *version_news.lines(look)]:
-        return Check("t3", code, "you", " ".join(said), note=not wrong)
-    tried = sum(len(line.tried(snapshot.listed(*key))) for key, line in look.lines())
-    return Check(
-        "t3",
-        code,
-        "ok",
-        f"{len(look.lines())} model lines are followed, {tried} new versions on trial.",
-        note=True,
     )
 
 
@@ -1306,7 +1274,7 @@ def inspect(
                 "skills.kept",
                 "unknown",
                 "What is kept was not looked at, because the list of private names cannot be read.",
-                "Run harness skills inventory --kept. It says what is wrong with that list.",
+                "Check the entries and permissions of the private list, then run harness doctor again.",
             )
         )
     else:
@@ -1358,10 +1326,7 @@ def onboard(
     except (OSError, HarnessError) as failure:
         code = failure.code if isinstance(failure, HarnessError) else ""
         what, step = {
-            "state_lock_busy": (
-                "Another skills move or repair is running.",
-                "Wait for it to finish and run harness doctor --fix again.",
-            ),
+            "state_lock_busy": authoring.said("state_lock_busy"),
             "skill_bundle_writable": authoring.said("skill_bundle_writable"),
         }.get(
             code,
@@ -1503,8 +1468,8 @@ def run(command: str, argv: Sequence[str]) -> int:
         result.checks.extend(_late_checks(cfg))
         result.checks.extend(_everywhere_checks(cfg))
         result.checks.extend(rules_bring.checks(cfg))
-        if versions := line_versions_check():
-            result.checks.append(versions)
+        if wrong := host.trouble(cfg):
+            result.checks.append(Check("t3", "machine.settings", "you", wrong))
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
             cfg, repair=fix_mode
         )
