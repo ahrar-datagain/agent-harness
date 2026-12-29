@@ -17,7 +17,9 @@ from harness_core.skills import bundle, swap
 from . import onboarding, probes, release_check, review_hooks, rules_bring, setup_hooks, skills
 from .discovery import locations, skill_homes
 
-_PREVIOUS_TEAM = "d010eda4ed32d8b01f0fcba7ce1efc3dcb5df4a16334e2c43cfcbc28f7619f72"
+_FIRST_GUIDE = (3850, "d010eda4ed32d8b01f0fcba7ce1efc3dcb5df4a16334e2c43cfcbc28f7619f72")
+_SHIPPED_GUIDES = (_FIRST_GUIDE, (3981, "235ca5b64456225c74e2c8fba30b3623c6554fe2e7983013cc99ff884435f237"))
+_TITLE = b"# Roles and effort\n\n"
 _PREVIOUS_LEAD = (
     b"The lead is the top-level session. A change of model leaves the role unchanged.\n"
     b"Only the lead may push with the owner's authorization. Delegates return the\n"
@@ -37,6 +39,7 @@ class Plan:
     notes: list[str] = field(default_factory=list[str])
     originals: dict[Path, bytes] = field(default_factory=dict[Path, bytes], repr=False)
     expected: dict[Path, str] = field(default_factory=dict[Path, str])
+    guide: tuple[int, str] | None = None
     rules: list[settings.Change] = field(default_factory=list[settings.Change], repr=False, compare=False)
     profiles: list[setup_hooks.Profile] = field(default_factory=list[setup_hooks.Profile], repr=False)
     listening: bool = False
@@ -54,12 +57,81 @@ class Plan:
         files.atomic_write(folder / "originals.json", json.dumps(restore, indent=2).encode())
         print(f"Originals saved in {folder}. To restore, copy each file back to the path in originals.json.", flush=True)
 
+    def verify_rules(self, revision: str) -> None:
+        if any(digest(host.read(path)) != expected for path, expected in self.expected.items()):
+            raise Stop("The instructions changed before setup could verify them. Check the files and run setup again.")
+        if not self.guide:
+            return
+        path = self.prefix / "release.json"
+        record = files.read_state(path)
+        if not isinstance(record, dict) or record.get("installed_revision") != revision:
+            raise Stop("The installed program changed while setup was verifying the role guide.")
+        size, pin = self.guide
+        if record.get("setup") is True and (record.get("role_guide_size"), record.get("role_guide")) != self.guide:
+            record.update(role_guide_size=size, role_guide=pin)
+            files.atomic_write(path, json.dumps(record).encode())
+
+
+def _verified_size(text: bytes, guides: Sequence[tuple[int, str]]) -> int:
+    for size, pin in guides:
+        if 0 < size <= len(text) and digest(text[:size]) == pin:
+            return size
+        if size == len(text) + 1 and digest(text + b"\n") == pin:
+            return len(text)
+    return 0
+
+
+def _guide_end(text: bytes, guides: Sequence[tuple[int, str]], link: bytes) -> int:
+    if end := _verified_size(text, guides):
+        return end
+    body = text[len(_TITLE) :]
+    replaced = len(link) if body.startswith(link) else _verified_size(body, guides)
+    if replaced:
+        original = _TITLE + _PREVIOUS_LEAD + b"\n" + body[replaced:]
+        if end := _verified_size(original, (_FIRST_GUIDE,)):
+            return end + replaced - len(_PREVIOUS_LEAD) - 1
+    return 0
+
+
+def _replace_guide(raw: bytes, guides: Sequence[tuple[int, str]], guide: bytes, link: bytes, *, lead: bool, label: str) -> bytes:
+    left, title, rest = raw.partition(_TITLE)
+    replacement = guide if lead else link
+    if title:
+        text = title + rest
+        end = _guide_end(text, guides, link)
+        if not end or _TITLE in text[end:]:
+            raise Stop(f"Check {label}. The role guide was edited or appears more than once. Setup cannot tell which lines to replace. Nothing changed.")
+        if text.startswith(guide):
+            return raw
+        right = text[end:]
+        if not lead and (link.rstrip() in left or link.rstrip() in right):
+            replacement = b""
+        return left + replacement + right
+    if _TITLE.rstrip() in raw.splitlines():
+        raise Stop(f"Check {label}. Setup could not verify the complete role guide. Nothing changed.")
+    parts = raw.split(b"\n\n")
+    matches = [i for i, part in enumerate(parts) if part.rstrip(b"\n") == _PREVIOUS_LEAD]
+    if len(matches) > 1:
+        raise Stop(f"Check {label}. The old lead instructions appear more than once. Nothing changed.")
+    if matches:
+        at = matches[0]
+        parts[at] = replacement if at == len(parts) - 1 else replacement.removesuffix(b"\n")
+        return b"\n\n".join(parts)
+    if lead:
+        raise Stop(f"Check {label}. Setup could not verify the installed role guide. Nothing changed.")
+    return raw
+
 
 def _instructions(config: paths.HarnessPaths, source: Path, plan: Plan) -> None:
     guide = (source / "team/rules.md").read_bytes()
     leads = rules_source.leads_file(config)
     record = files.read_state(plan.prefix / "release.json") if plan.current.prefix else {}
+    current = len(guide), digest(guide)
+    guides = [current, *_SHIPPED_GUIDES]
     prior = record.get("role_guide") if isinstance(record, dict) else None
+    size = record.get("role_guide_size") if isinstance(record, dict) else None
+    if isinstance(prior, str) and type(size) is int:
+        guides.append((size, prior))
     shared = rules_bring.source(config)
     known = rules_source.said(config, "here").get("wrote", {})
     wanted = rules_bring.targets(config, *shared) if shared else {}
@@ -75,25 +147,31 @@ def _instructions(config: paths.HarnessPaths, source: Path, plan: Plan) -> None:
             if path.parent.exists():
                 edit.check_unchanged()
         except settings.PROBLEMS:
+            if path == leads:
+                raise Stop("Check leads.md. Setup cannot verify a linked, protected or unreadable role guide. Nothing changed.") from None
             plan.notes.append(f"Keep {label} {path.name} unchanged. It is linked, protected or unreadable.")
             continue
-        if path in wanted and (not raw or known.get(str(path)) == rules_source.digest(raw)):
+        if path in wanted and (not raw or raw == wanted[path].encode() or known.get(str(path)) == rules_source.digest(raw)):
             after = wanted[path].encode()
-        elif raw and (digest(raw) == _PREVIOUS_TEAM or path == leads and digest(raw) == prior):
-            after = guide if path == leads else link
-        elif path == leads and not raw:
-            after = guide
         else:
-            parts = raw.split(b"\n\n")
-            replacement = guide if path == leads else link
-            after = b"\n\n".join(replacement.rstrip() if part.rstrip(b"\n") == _PREVIOUS_LEAD else part for part in parts)
-            if path != leads and not shared and link.rstrip() not in after:
+            if path == leads and (not raw or digest(raw) == prior):
+                after = guide
+            else:
+                after = _replace_guide(raw, guides, guide, link, lead=path == leads, label=path.name if path == leads else f"{label} {path.name}")
+            if path == leads:
+                if guide not in after:
+                    raise Stop("Check leads.md. Setup could not verify the complete role guide. Nothing changed.")
+                plan.guide = current
+                if isinstance(record, dict) and record.get("setup") is True and (size, prior) != current:
+                    plan.changes.append("Verify the role guide and finish recording the installation.")
+            if path != leads and not shared and link.rstrip() not in after and guide not in after:
                 after += (b"\n\n" if after else b"") + link
-            if raw:
+            if raw and raw != guide and raw != link:
                 plan.notes.append(f"Keep personal instructions in {label} {path.name}.")
+        if after != raw or (path == leads and plan.guide):
+            plan.expected[path] = digest(after)
         if after != raw:
             edit.after = after
-            plan.expected[path] = digest(after)
             plan.rules.append(edit)
             action = "install role guidance"
             if raw:
@@ -169,17 +247,17 @@ def _build(config: paths.HarnessPaths, source: Path, revision: str, plan: Plan) 
     stage = Path(mkdtemp(prefix="setup-", dir=config.data))
     env = {key: os.environ[key] for key in ("PATH", "HOME", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "TMPDIR", "XDG_CACHE_HOME") if key in os.environ}
     env["UV_PROJECT_ENVIRONMENT"] = str(stage)
+    uv = ["uv", "--no-config"]
+    if os.environ.get("UV_OFFLINE", "").lower() in ("1", "true", "yes", "on", "y"):
+        uv.append("--offline")
     try:
-        release_check.execute(["uv", "--no-config", "venv", "--relocatable", "--python", sys.executable, str(stage)], source, env)
-        release_check.execute(
-            ["uv", "--no-config", "sync", "--frozen", "--no-editable", "--no-dev", "--link-mode", "copy", "--python", sys.executable], source, env
-        )
+        release_check.execute([*uv, "venv", "--relocatable", "--python", sys.executable, str(stage)], source, env)
+        release_check.execute([*uv, "sync", "--frozen", "--no-editable", "--no-dev", "--link-mode", "copy", "--python", sys.executable], source, env)
         release_check.execute([str(stage / "bin/harness"), "--version"], source, env)
         record = {
             "installed_revision": revision,
             "previous_revision": plan.current.revision or "",
             "setup": True,
-            "role_guide": digest((source / "team/rules.md").read_bytes()),
         }
         files.atomic_write(stage / "release.json", json.dumps(record).encode())
         return stage
@@ -226,6 +304,7 @@ def _apply(config: paths.HarnessPaths, root: Path, source: Path, candidate: bund
             for edit in plan.rules:
                 edit.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 publish_bytes(edit.path, edit.before, edit.after, edit.info, write=True, recheck=edit.check_unchanged)
+            plan.verify_rules(revision)
             active = plan.listening and bool(plan.profiles) and setup_hooks.start(config, plan.prefix)
             pending = False
             for profile in plan.profiles:
