@@ -1236,7 +1236,7 @@ def remember(state: Path, names: Collection[str], now: float) -> bool:
         with writing(state) as db:
             rows = [(name, "\t".join(x) if x != NOBODY else "", now) for name, x in leads.items()]  # fmt: skip
             db.execute(
-                """INSERT OR IGNORE INTO desk_led
+                """INSERT OR IGNORE INTO desk_led(thread, lead, at)
                    SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)""",
                 (json.dumps(rows),),
             )
@@ -1480,10 +1480,10 @@ def say(
     """Put the state of a unit in the place of the last one, and add what cannot wait. Returns the IDs of that. A hook has to say
     how long it may `wait` for the store.
 
-    What is open from before stays open. A newer state says nothing about it."""
+    What is open from before stays open. A newer state says nothing about it. A question that is `directed` is for this very one, also if
+    the report beside it names a lead."""
     thread, to = mine[1], "\t".join(lead)
     ids: list[str] = []
-    # An explicit question is for that recipient even when the accompanying report names a lead.
     route = "" if directed is None else ONCE if directed else FOLLOW
     report = FOLLOW if naming else route
     with writing(state, wait) as db:
@@ -1519,13 +1519,13 @@ def say(
             ids.append(id_ := token_hex(3))
             # harness: allow-loop-io three kinds at most, in one transaction
             db.execute(
-                "INSERT INTO desk_asks VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                "INSERT INTO desk_asks(id, thread, unit, lead, kind, text, meanwhile, at, over) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 (id_, thread, unit, to, kind, what, meanwhile, now),
             )
         kinds = [report or ("ready" if ready else "report")] if text else []
         kinds += [f"{route}:{id_}" for id_ in ids] if route else list(asks or {})
         db.executemany(
-            "INSERT INTO desk_past VALUES(?, ?, ?, ?, ?)",
+            "INSERT INTO desk_past(at, thread, unit, lead, kind) VALUES(?, ?, ?, ?, ?)",
             [(now, thread, unit, to, kind) for kind in kinds],
         )
         db.execute(
@@ -1589,7 +1589,7 @@ type _Row = tuple[str, float, float, str, float]
 def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
     """Whoever reads what is over already changes nothing. `seen` says there who has looked last at what runs, and no reader has."""
     db.execute(
-        """INSERT INTO desk_marks
+        """INSERT INTO desk_marks(what, seen, over, said, first, at)
            SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 4
            FROM json_each(?) WHERE true ON CONFLICT(what) DO UPDATE SET
            first = CASE WHEN seen < excluded.seen THEN excluded.first ELSE first END,
@@ -1808,7 +1808,7 @@ class _Shown:
         with writing(state, wait) as db:
             if self.rows:
                 _put(db, self.rows)
-                add = "INSERT OR IGNORE INTO desk_began VALUES(?, ?)"
+                add = "INSERT OR IGNORE INTO desk_began(thread, at) VALUES(?, ?)"
                 db.executemany(add, [(lead, now) for lead in self.began])
             _tell(db, self.told, now)
         if self.rows:
@@ -1846,7 +1846,7 @@ def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now
     if had == {mine} and all(world_.now(one) == mine for one in its):
         raise No("desk_yours", "You lead that already.")
     with writing(state) as db:
-        db.executemany("INSERT OR REPLACE INTO desk_heirs VALUES(?, ?, ?)", [("\t".join(one), "\t".join(mine), now) for one in its])  # fmt: skip
+        db.executemany("INSERT OR REPLACE INTO desk_heirs(old, new, at) VALUES(?, ?, ?)", [("\t".join(one), "\t".join(mine), now) for one in its])  # fmt: skip
     return had - {mine}
 
 
@@ -1863,7 +1863,7 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
         raise No("desk_no_such_thread", f"No machine {old[0]} is known here. --at takes the ID of its environment, as in the address of a message.")  # fmt: skip
     with writing(state) as db:
         db.execute(
-            "INSERT OR REPLACE INTO desk_heirs VALUES(?, ?, ?)",
+            "INSERT OR REPLACE INTO desk_heirs(old, new, at) VALUES(?, ?, ?)",
             ("\t".join(old), "\t".join(mine), now),
         )
         db.execute("DELETE FROM desk_told WHERE thread = ? AND what LIKE 'heir:%'", (mine[1],))  # fmt: skip
@@ -1872,13 +1872,15 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
 
 def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Collection[Address], now: float) -> dict[Address, list[str]]:  # fmt: skip
     """This one leads these threads from now on, by somebody's word. Returns who has led them until now, and what they are called.
-    Each of those reads it once."""
+    Each of those reads it once.
+
+    Somebody else can have chosen since `world_` was read. So the store is looked at once more before anything is written, and T3 isn't
+    asked while it is open. A thread that is new since then can be the other end of a move. There is one row for each writer and lead:
+    the same choice again keeps who led before."""
     from harness_core import who_hears
 
     if (heir := world_.now(lead)) != lead:
         raise No("desk_heir", heir_of(lead, heir))
-    # The preview and the write may straddle another assignment. Never acknowledge a stale choice
-    # or notify the wrong previous lead. No T3 reads while the transaction is open.
     selected = dict.fromkeys(threads.follow(world_.moves, who) for who in which)
     seen, heirs = set(world_.words), set(world_.heirs)
     above_: set[Address] = set()
@@ -1901,7 +1903,6 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
         if old_.startswith(LED):
             current = _assignment(old_, new_, at)
             writer = threads.follow(world_.moves, current.writer)
-            # A thread that appeared since this look can be the other end of a move.
             changed = current not in seen and (
                 writer in related
                 or writer not in world_.states
@@ -1927,9 +1928,8 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or who[1])
         rows.append((prefix + "\t".join(who), to + ("\t" + "\t".join(old) if old and old != lead else "")))  # fmt: skip
     called = unit_of(world_.titles.get(lead, ("", 0))[0]) or lead[1]
-    # One row per writer and lead. Repeating a choice keeps its predecessor. Taking it back replaces it.
     changed = db.execute(
-        """INSERT INTO desk_heirs SELECT value ->> 0, value ->> 1, ? FROM json_each(?) WHERE true
+        """INSERT INTO desk_heirs(old, new, at) SELECT value ->> 0, value ->> 1, ? FROM json_each(?) WHERE true
            ON CONFLICT(old) DO UPDATE SET at = excluded.at,
              new = CASE WHEN excluded.new <> ? THEN excluded.new ELSE new END WHERE excluded.at > at""",
         (now, json.dumps(rows), to),
@@ -2423,7 +2423,7 @@ def told(db: sqlite3.Connection, thread: str, what: Collection[str], now: float,
 
 def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float) -> None:  # fmt: skip
     db.execute(
-        "INSERT OR REPLACE INTO desk_told SELECT value ->> 0, value ->> 1, ? FROM json_each(?)",
+        "INSERT OR REPLACE INTO desk_told(thread, what, at) SELECT value ->> 0, value ->> 1, ? FROM json_each(?)",
         (now, json.dumps(list(told))),
     )
     db.execute("DELETE FROM desk_told WHERE at < ?", (now - PAST_S - KEPT_S,))

@@ -1166,7 +1166,7 @@ def _this_machine(db: Any, here: str, now: float) -> None:
     """The first look can take long. What was changed until its end was there before the list."""
     woke(db, {here: now}, now)
     db.execute(
-        "INSERT INTO machines VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
+        "INSERT INTO machines(id, name, first, heard) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
         (here, my_name(db), max(now, time.time()), now),
     )
 

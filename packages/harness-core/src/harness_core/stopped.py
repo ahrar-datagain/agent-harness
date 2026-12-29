@@ -387,7 +387,7 @@ def _blind(state: Path, slot: str, cannot: str, now: float) -> None:
     if last != (new := {f"{begin}{cannot}"} if cannot else set[str]()):
         with desk.writing(state) as db:
             db.executemany("DELETE FROM desk_told WHERE thread = '' AND what = ?", [(x,) for x in last])  # fmt: skip
-            db.executemany("INSERT OR REPLACE INTO desk_told VALUES('', ?, ?)", [(x, now) for x in new])  # fmt: skip
+            db.executemany("INSERT OR REPLACE INTO desk_told(thread, what, at) VALUES('', ?, ?)", [(x, now) for x in new])  # fmt: skip
 
 
 def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: float) -> dict[str, float]:  # fmt: skip
@@ -397,7 +397,7 @@ def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: floa
     if gone or new:
         with desk.writing(state) as db:
             db.executemany("DELETE FROM desk_told WHERE what = 'deaf' AND thread = ?", [(who,) for who in gone])  # fmt: skip
-            db.executemany("INSERT OR IGNORE INTO desk_told VALUES(?, 'deaf', ?)", [(who, now) for who in new])  # fmt: skip
+            db.executemany("INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'deaf', ?)", [(who, now) for who in new])  # fmt: skip
     return dict.fromkeys(new, now) | {who: at for who, at in since.items() if who in names}  # fmt: skip
 
 
@@ -496,7 +496,7 @@ def _owner(state: Path, world: World, rings: Collection[tuple[Ask, Hears]], now:
         return "The owner can't be told from here: account-helper is missing."
     if (since := told.get((OWNER, "ring"))) is None:
         with desk.writing(state) as db:
-            db.execute("INSERT OR IGNORE INTO desk_told VALUES(?, 'ring', ?)", (OWNER, now))  # fmt: skip
+            db.execute("INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'ring', ?)", (OWNER, now))  # fmt: skip
         return ""
     if now - since < _together(now):
         return ""
@@ -551,7 +551,7 @@ def look_again(state: Path, key: str, at: float, wait: float = 5) -> None:
     with desk.writing(state, wait) as db:
         db.execute("DELETE FROM desk_due WHERE key = ?", (key,))
         if at:
-            db.execute("INSERT INTO desk_due VALUES(?, ?)", (key, at))
+            db.execute("INSERT INTO desk_due(key, at) VALUES(?, ?)", (key, at))
     if at:
         wakes_at(state, at)
 

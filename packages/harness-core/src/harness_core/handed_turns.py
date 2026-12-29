@@ -162,7 +162,7 @@ def begins(state: Path, thread: str, now: float) -> None:
     with handed.writing(state, handed.HOOK_S) as db:
         if run:
             db.execute(
-                "INSERT OR IGNORE INTO handed_ends VALUES(?1, ?2, ?3, ?3, '', 0, '')",
+                "INSERT OR IGNORE INTO handed_ends(thread, run, began, ended, how, behind, said) VALUES(?1, ?2, ?3, ?3, '', 0, '')",
                 (thread, run, now),
             )
         db.execute(
@@ -184,7 +184,7 @@ def at_end(event: str, said: Mapping[str, Any], state: Path, thread: str, now: f
             (thread, now, how, behind, words),
         )
         db.execute(
-            """INSERT OR IGNORE INTO handed_ends
+            """INSERT OR IGNORE INTO handed_ends(thread, run, began, ended, how, behind, said)
                SELECT thread, CASE WHEN EXISTS (
                    SELECT 1 FROM handed_ends e WHERE e.thread = t.thread AND e.run = ? AND e.began = t.began AND e.how = ''
                ) THEN ? ELSE '' END, began, ended, how, behind, said FROM handed_turns t WHERE thread = ?""",
@@ -202,7 +202,8 @@ def _since(state: Path, now: float) -> float:
             return row[0]
     with handed.writing(state) as db:
         db.execute(
-            "INSERT OR IGNORE INTO handed_read VALUES(?, '', ?)", (handed.OUTCOMES, now)
+            "INSERT OR IGNORE INTO handed_read(id, thread, at) VALUES(?, '', ?)",
+            (handed.OUTCOMES, now),
         )
         return db.execute(ask, (handed.OUTCOMES,)).fetchone()[0]
 
@@ -490,7 +491,7 @@ def everywhere(
     if not recent:
         return []
     with handed.reading(state) as db:
-        rows = db.execute("SELECT * FROM handed_turns").fetchall() if db else []
+        rows = db.execute("SELECT thread, began, ended, how, behind, said, wrote FROM handed_turns").fetchall() if db else []  # fmt: skip
     turns = {row[0]: row[1:] for row in rows}
     news: list[tuple[str, float]] = []
     world = desk.world(state, here)

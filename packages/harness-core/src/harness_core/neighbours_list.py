@@ -140,7 +140,7 @@ def keep(db: Any, now: float, **said: object) -> None:
 
 def keep_all(db: Any, now: float, said: Mapping[str, object]) -> None:
     db.executemany(
-        "INSERT INTO kept VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3",
+        "INSERT INTO kept(name, at, said) VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3",
         [(name, now, text(one)) for name, one in said.items()],
     )
 
@@ -998,7 +998,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
     ]
     db.executemany(
-        """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
+        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
         sorted(better, key=lambda row: (row[2], door_of(row[4]))),
     )
@@ -1062,7 +1062,7 @@ def say(
         number = number + 1 if number else first or int(now * 1000)
         rows.append((machine, name, number, now, packed(one, now)))
     db.executemany(
-        """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
+        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5""",
         rows,
     )
@@ -1670,7 +1670,10 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         key = me, join(threads.follow(all_.moved, address(peer))), thing
         if was := over.pop(key, None):
             rows.append((*key, *was[:3], 2, was.said(json.loads(said))))
-    db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    db.executemany(
+        "INSERT OR REPLACE INTO told(me, peer, thing, since, latest, at, settled, said) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
     db.executemany(
         "UPDATE told SET settled = 2, at = ? WHERE me = ? AND peer = ? AND thing = ?",
         [(was.at, *key) for key, was in over.items()],
@@ -1681,7 +1684,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     )
     db.execute("DELETE FROM peers")
     db.executemany(
-        "INSERT INTO peers VALUES(?, ?)",
+        "INSERT INTO peers(peer, said) VALUES(?, ?)",
         [(p, text(_about(all_, address(p)))) for p in {k[1] for k in found} - {""}],
     )
     counts: dict[str, int] = defaultdict(int)

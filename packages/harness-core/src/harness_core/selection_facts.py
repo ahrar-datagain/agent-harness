@@ -260,7 +260,8 @@ def reconcile(
         result["facts_errors"] += 1
     _join(db, facts)
     db.execute(
-        "INSERT OR REPLACE INTO fact_cursor VALUES(1,?,?,?)", (after, shard, position)
+        "INSERT OR REPLACE INTO fact_cursor(id, telemetry, shard, position) VALUES(1,?,?,?)",
+        (after, shard, position),
     )
     result["facts_more"] = bool(result["facts_more"] or shard)
     result["facts_read"] = len(facts)

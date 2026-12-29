@@ -1243,7 +1243,10 @@ def _ask(config: paths.HarnessPaths, there: str, ask: Row, most: float, now: flo
 def _waited(state: Path, there: str, now: float, began: float, answered: bool, how: str) -> None:  # fmt: skip
     with suppress(sqlite3.Error, HarnessError), _writes(state) as db:
         row = now, there, time.monotonic() - began, answered, how
-        db.execute("INSERT OR REPLACE INTO packet_asked VALUES(?, ?, ?, ?, ?)", row)
+        db.execute(
+            "INSERT OR REPLACE INTO packet_asked(at, machine, took, answered, why) VALUES(?, ?, ?, ?, ?)",
+            row,
+        )
         db.execute("DELETE FROM packet_asked WHERE at < ?", (now - KEPT_S,))
 
 

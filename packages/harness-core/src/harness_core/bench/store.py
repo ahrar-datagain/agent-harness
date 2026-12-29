@@ -76,7 +76,7 @@ def writing(state: Path) -> Generator[sqlite3.Connection]:
 def spend(db: sqlite3.Connection, tokens: int, now: float) -> None:
     """Note what the sorting has taken, where it is taken: so nobody who starts it can forget to."""
     day = time.strftime("%Y-%m-%d", time.gmtime(now))
-    db.execute("INSERT INTO costs VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens", (day, tokens))  # fmt: skip
+    db.execute("INSERT INTO costs(day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens", (day, tokens))  # fmt: skip
 
 
 def packed(moment: dict[str, Any]) -> bytes:

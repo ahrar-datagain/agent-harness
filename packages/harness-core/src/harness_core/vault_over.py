@@ -173,7 +173,7 @@ def _came(conf: paths.HarnessPaths, id_: str, name: str) -> None:
     """Written down only once it is there and compared."""
     with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:  # fmt: skip
         db.execute("CREATE TABLE IF NOT EXISTS came(id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) STRICT")  # fmt: skip
-        db.execute("INSERT OR REPLACE INTO came VALUES(?, ?, ?)", (id_, name, int(time.time())))  # fmt: skip
+        db.execute("INSERT OR REPLACE INTO came(id, name, at) VALUES(?, ?, ?)", (id_, name, int(time.time())))  # fmt: skip
         db.commit()
 
 
@@ -208,7 +208,7 @@ def _typed(v: Server, conf: paths.HarnessPaths, said: Row, by: Who, at: str) -> 
     name = vault_list.changed(v, lambda: vault_list.take(v, by, said, trusts=False))["name"]  # fmt: skip
     if at:
         with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:  # fmt: skip
-            db.execute("INSERT OR IGNORE INTO typed VALUES(?, ?, ?)", (by.thread, at, name))  # fmt: skip
+            db.execute("INSERT OR IGNORE INTO typed(thread, at, name) VALUES(?, ?, ?)", (by.thread, at, name))  # fmt: skip
             db.commit()
     return name
 

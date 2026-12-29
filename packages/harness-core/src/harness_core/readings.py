@@ -538,7 +538,7 @@ def target_from(said: Mapping[str, Any]) -> Row:
 def planned(state: Path, lead: Address, units: Collection[str], target_: Row, joined: str, now: float) -> None:  # fmt: skip
     with writing(state) as db:
         db.executemany(
-            "INSERT OR REPLACE INTO reading_plans VALUES(?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO reading_plans(lead, unit, target, joined, at) VALUES(?, ?, ?, ?, ?)",
             [
                 (lead[1], unit, json.dumps(target_), joined, now)
                 for unit in units or [""]
@@ -550,7 +550,7 @@ def says(state: Path, who: Address, units: Collection[str], stops: bool, now: fl
     """No reader begins any more, or readers may begin again. A word on all of them leaves what was said of a piece by its name."""
     with writing(state) as db:
         db.executemany(
-            "INSERT OR REPLACE INTO reading_stops VALUES(?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO reading_stops(who, unit, stops, at) VALUES(?, ?, ?, ?)",
             [(who[1], unit, int(stops), now) for unit in units or [""]],
         )
 
@@ -1491,7 +1491,7 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     if not one or len(said := heard(its, one)) >= room:
         return ""
     with writing(state, desk.HOOK_S) as db:
-        db.execute("INSERT OR IGNORE INTO reading_heard VALUES(?, ?, ?)", (mine[1], one.id, now))  # fmt: skip
+        db.execute("INSERT OR IGNORE INTO reading_heard(thread, id, at) VALUES(?, ?, ?)", (mine[1], one.id, now))  # fmt: skip
     return said
 
 

@@ -395,7 +395,7 @@ def once(
                     if here or not _t3(peer)
                 ]
             )
-            add = """INSERT INTO told SELECT ?1, value ->> 0, value ->> 1, ?2, ?2, ?2, 2, '{}' FROM json_each(?3)
+            add = """INSERT INTO told(me, peer, thing, since, latest, at, settled, said) SELECT ?1, value ->> 0, value ->> 1, ?2, ?2, ?2, 2, '{}' FROM json_each(?3)
                       WHERE 1 ON CONFLICT(me, peer, thing) DO NOTHING RETURNING peer, thing"""
             new = db.execute(add, (me, now, asked)).fetchall()
     except broken():

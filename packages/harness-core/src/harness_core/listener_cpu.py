@@ -116,18 +116,21 @@ def record(
         if not step and last and ticks >= last[0]:
             return 0
         db.execute(
-            "INSERT OR REPLACE INTO sampled VALUES(?,?,?,?,?)",
+            "INSERT OR REPLACE INTO sampled(pid, started, thread, ticks, at) VALUES(?,?,?,?,?)",
             (pid, started, thread, ticks, now),
         )
         if not step or not last or ticks <= last[0]:
             return 0
         seconds = (ticks - last[0]) / os.sysconf("SC_CLK_TCK")
-        db.execute("INSERT INTO spent VALUES(?,?,?)", (thread, seconds, now))
+        db.execute(
+            "INSERT INTO spent(thread, seconds, at) VALUES(?,?,?)",
+            (thread, seconds, now),
+        )
         if (
             light
             and seconds > HEAVY
             and db.execute(
-                "INSERT OR IGNORE INTO advised VALUES(?,?)", (thread, now)
+                "INSERT OR IGNORE INTO advised(thread, at) VALUES(?,?)", (thread, now)
             ).rowcount
         ):
             return seconds
