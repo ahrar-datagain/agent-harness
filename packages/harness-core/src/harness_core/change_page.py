@@ -116,14 +116,18 @@ def records(
     config = paths.resolve()
     world = desk.world(config.state, threads.machine())
     runs = released(root, releases) if observed is None else observed
-    if not runs and not confirmed and not since:
+    if not runs and not since:
         raise Stop("There is no record here of a version that went live.")
     runs = [run for run in runs if run.seen_at >= since]
     commits = live.between(root, runs[0].old, runs[-1].new) if runs else {}
     versions = wish_to_live.first_live([(x.new, x.seen_at) for x in runs], commits)
-    for tip, (at, version) in (confirmed or {}).items():
-        if at >= since and version:
-            versions.setdefault(tip, versions.get(version, (version, at)))
+    for tip, (_, version) in (confirmed or {}).items():
+        if version in versions:
+            versions.setdefault(tip, versions[version])
+    last = previous or {}
+    for tip, row in last.items():
+        if row.get("version") and row["at"] >= since:
+            versions.setdefault(tip, (row["version"], row["at"]))
     if not versions:
         return {}, set()
     full = {c[: board.SHORT]: c for c in versions}
@@ -132,19 +136,29 @@ def records(
     for (who, unit, short), shown_one in board.for_people(config.state, world).items():
         if tip := full.get(short):
             key = world.now(who), unit, versions[tip][0]
-            if key not in latest:
-                latest.add(key)
+            if key not in latest or last.get(tip, {}).get("url"):
                 hands[tip] = who, unit, shown_one
-    last = previous or {}
-    shown = {
-        c: entry
-        for c, entry in hands.items()
-        if (not board.unnoticed(entry[2].people) or c in last)
-        and world.verdicts.get(c) != readings.FIX
-        and (
-            not last or neighbours_list.digest(entry[2]) != last.get(c, {}).get("shown")
-        )
-    }
+            latest.add(key)
+    for c, row in last.items():
+        if c in versions and row.get("title") and not row.get("shown"):
+            machine, thread = row["writer"]
+            hands.setdefault(c, ((machine, thread), "", board.Shown()))
+    shown: dict[str, tuple[threads.Address, str, board.Shown]] = {}
+    for c, entry in hands.items():
+        earlier = last.get(c, {})
+        hand = entry[2]
+        if not hand.people:
+            if earlier.get("shown") or not earlier.get("title"):
+                continue
+        elif board.unnoticed(hand.people):
+            if not earlier:
+                continue
+        elif not earlier.get("url") and world.verdicts.get(c) == readings.FIX:
+            continue
+        if earlier.get("at") != versions[c][1] or earlier.get(
+            "shown"
+        ) != neighbours_list.digest(hand):
+            shown[c] = entry
     if not shown:
         return {}, set()
     keys = {
@@ -186,6 +200,7 @@ def records(
     pages: dict[str, Row] = {}
     for c, (who, _, s) in shown.items():
         version, when = versions[c]
+        earlier = last.get(c, {})
         run = by.get(version)
         n = (
             (len(run.had) or sum(x == version for x in run.places.values()))
@@ -199,14 +214,17 @@ def records(
             at=when,
             where=where,
             version=version,
-            shown=s,
+            shown=s if s.people else board.Shown(earlier["title"]),
             ticket=wishes.get(tickets[c]),
             ways=results.get(version, {}),
             own=own.get(c, []),
             machine="" if who[0] == world.here else world.told.get(who[0], ("", 0))[0],
-            thread=who[1],
-            earlier=last.get(c, {}),
-            words=neighbours_list.digest([s.before, s.now]),
+            writer=who,
+            earlier=earlier,
+            expired=not s.people,
+            words=neighbours_list.digest([s.before, s.now])
+            if s.people
+            else earlier["words"],
         )
         if run:
             names.update(run.places)
@@ -264,9 +282,16 @@ def make(
     pattern = machine_names(names)
     sites: dict[str, dict[str, bytes]] = {}
     for c, row in pages.items():
-        site = f"changes-{project.lower()}-{date(row['at'], '%Y-%m')}"
         shown = row["shown"]
         earlier = row.get("earlier", {})
+        site = f"changes-{project.lower()}-{date(row['at'], '%Y-%m')}"
+        old_title = ""
+        if url := earlier.get("url"):
+            _, saved, address = str(url).rsplit("/", 2)
+            if not re.fullmatch(rf"changes-{project.lower()}-\d{{4}}-\d\d", saved):
+                raise Stop("The saved change page belongs to another project.")
+            site = saved
+            old_title = address.removesuffix(f"-{c[:7]}.html").replace("-", " ")
         row["replaced"] = earlier.get("replaced")
         if earlier.get("receipt") and earlier.get("words") != row.get("words"):
             row["replaced"] = earlier["receipt"]
@@ -286,6 +311,12 @@ def make(
                 )
                 row.pop("shots")
         html = draw(row, rules, pattern)
+        if html and old_title and leak.scan_text(rules, old_title).hits:
+            omitted(
+                row,
+                "The previous page address contains private text. Hand in a new title.",
+            )
+            html = ""
         if not html:
             row["withdrawn"] = True
             if earlier.get("url"):
@@ -300,11 +331,8 @@ def make(
         ):
             folder = paths.resolve().state / "changes" / site
             html = _retain(folder, row, html, pattern, rules)
-        title = (
-            unescape(html.partition("<title>")[2].partition("</title>")[0])
-            .replace("'", "")
-            .replace("’", "")
-        )
+        row["title"] = unescape(html.partition("<title>")[2].partition("</title>")[0])
+        title = row["title"].replace("'", "").replace("’", "")
         slug = re.sub("[^a-z0-9]+", "-", title.lower()).strip("-")
         slug = slug if len(slug) <= 60 else slug[:61].rpartition("-")[0] or slug[:60]
         slug = slug or "change"
@@ -373,14 +401,20 @@ def _retain(
     previous = section[0]
     images = _images(previous)
     if not images and (
-        not ("<table>" in previous or 'class="lines"' in previous)
+        (row["earlier"].get("rows") and not row.get("expired"))
+        or not ("<table>" in previous or 'class="lines"' in previous)
         or "<table>" in html
         or 'class="lines"' in html
     ):
         return html
     text = unescape(re.sub("<[^>]+>", " ", previous))
     if names.search(text) or leak.scan_text(rules, text).hits:
-        omitted(row, "Private text in the saved comparison was left out.")
+        omitted(
+            row,
+            "The saved pictures contained private text or machine names."
+            if images
+            else "Private text in the saved comparison was left out.",
+        )
         return html
     if images:
         shots: Row = dict(route="", before=[(0, name) for name in images], fold=[])

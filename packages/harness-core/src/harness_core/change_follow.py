@@ -1,5 +1,3 @@
-"""Put new live hand-ins on their monthly site before the ticket writer reports them."""
-
 import re
 import sqlite3
 import sys
@@ -80,7 +78,7 @@ def _one(
     base: str,
     confirmed: Row | None = None,
     runs: list[live.Run] | None = None,
-) -> Row:
+) -> tuple[Row, list[str]]:
     chosen, names = change_page.records(
         root,
         project,
@@ -91,15 +89,22 @@ def _one(
         observed=runs,
     )
     if not chosen:
-        return {}
+        return {}, []
     pictures = change_pictures.pictures(
         root,
         {
             c: row
             for c, row in chosen.items()
-            if not board.unnoticed(row["shown"].people)
+            if not row["expired"] and not board.unnoticed(row["shown"].people)
         },
     )
+    missing = [
+        c
+        for c, row in chosen.items()
+        if row.get("missing") and not row["earlier"].get("url")
+    ]
+    for c in missing:
+        del chosen[c]
     sites = change_page.make(project, chosen, names, pictures)
     published: Row = {}
     if len({c[:7] for c in chosen}) != len(chosen):
@@ -107,7 +112,7 @@ def _one(
             "Two hand-ins share the start of their commit number. Check the page addresses."
         )
     for site, group in sites.items():
-        # harness: allow-loop-io one send per monthly site, at most two in the 14 days of hand-ins
+        # harness: allow-loop-io one send per monthly site in the ticket writer's 60 days
         for address in change_page.publish(config.state / "changes", site, group, base):
             if not (m := _page(address, base)) or m[1] != project.lower():
                 raise Stop("The change page has an unexpected address.")
@@ -117,15 +122,21 @@ def _one(
             url=published.get(tip[:7], ""),
             omitted=row.get("omitted", ""),
             shown=neighbours_list.digest(row["shown"]),
+            title=row.get("title", ""),
+            writer=row["writer"],
+            rows=row["earlier"].get("rows", False)
+            if row["expired"]
+            else bool(getattr(row["shown"], "rows", ())),
             words=row["words"],
             receipt=row.get("receipt", row["earlier"].get("receipt")),
             replaced=row.get("replaced"),
             hide_text=row.get("hide_text", False),
             at=row["at"],
+            version=row["version"],
         )
         for tip, row in chosen.items()
         if tip[:7] in published or row.get("omitted") or row.get("withdrawn")
-    }
+    }, missing
 
 
 def follow(config: paths.HarnessPaths, now: float) -> None:
@@ -148,7 +159,7 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
     if not saved or saved.get("base", base) != base:
         ticket_writer.keeps(state, {KEY: {"since": now, "base": base}}, now)
         return
-    since = max(saved["since"], now - board.KEPT_S)
+    since = max(saved["since"], now - ticket_facts.KEPT_S)
     homes = older.repositories(state)
     key_of, _ = project_views.project_keys(state, homes)
     confirmed = defaultdict[str, Row](dict)
@@ -157,31 +168,33 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
         repo, _, tip = key.partition(" ")
         if said := answer.get("said"):
             active.add(tip[: board.SHORT])
-            if said[0] >= since:
-                confirmed[repo][tip] = said
+            confirmed[repo][tip] = said
     stamps: Row = dict(saved.get("stamps", {}))
     published: Row = {
-        c: r for c, r in saved.get("pages", {}).items() if r["at"] >= now - board.KEPT_S
+        c: r for c, r in saved.get("pages", {}).items() if r["at"] >= since
     }
     policy = config.leak_denylist.stat().st_mtime_ns
     if saved.get("policy") != policy:
         published = {c: row | {"shown": ""} for c, row in published.items()}
     all_shown = board.for_people(state, world)
     digest = neighbours_list.digest(
-        sorted((c, shown) for (_, _, c), shown in all_shown.items() if shown.people)
+        [
+            sorted(
+                (c, shown) for (_, _, c), shown in all_shown.items() if shown.people
+            ),
+            world.verdicts,
+        ]
     )
     for repo, root in homes.items():
         source = state / "live" / repo[:16] / "runs.json"
         external = config.home / ".local/share" / f"{root.name}-live" / "state.json"
         releases = external if not source.exists() and external.is_file() else None
-        if not (source.is_file() or releases or repo in confirmed) or not (
-            project := key_of([repo])
-        ):
+        if not (source.is_file() or releases) or not (project := key_of([repo])):
             continue
         try:
             runs = change_page.released(root, releases)
             stamp = [
-                runs[-1].new if runs else "",
+                neighbours_list.digest([(r.new, r.seen_at) for r in runs]),
                 digest,
                 policy,
                 project,
@@ -189,17 +202,24 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
             ]
             if stamps.get(repo) == stamp:
                 continue
-            sent = _one(
+            sent, missing = _one(
                 config,
                 root,
                 project,
                 releases,
-                published,
+                {
+                    c: row
+                    for c, row in published.items()
+                    if row.get("repo", repo) == repo
+                },
                 since,
                 base,
                 confirmed[repo],
                 runs,
             )
+            published.update({c: row | {"repo": repo} for c, row in sent.items()})
+            if missing:
+                raise Stop(f"Commit {missing[0][:12]} is missing from this checkout.")
         except (OSError, sqlite3.Error, *ticket_writer.BROKEN) as exc:
             reason = (
                 " ".join(exc.lines) if isinstance(exc, Stop) else type(exc).__name__
@@ -212,7 +232,6 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
                 folder=root,
             )
             continue
-        published.update(sent)
         who_hears.matter(state, "changes." + repo[:16], "", "")
         stamps[repo] = stamp
     urls = {c: url for c, url in saved.get("urls", {}).items() if c in active}
@@ -229,17 +248,20 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
     if found != saved:
         ticket_writer.keeps(state, {KEY: found}, now)
     lines = defaultdict[Address, dict[str, tuple[str, float]]](dict)
-    by_tip = {
-        tip[: board.SHORT]: row for tip, row in published.items() if row.get("omitted")
-    }
-    for writer, _, tip in all_shown:
-        if row := by_tip.get(tip):
-            for to in (world.now(writer), who_hears.leads(world, writer)):
-                if to:
-                    lines[to]["PAGE " + tip] = (
-                        f"{row['omitted']} See change {tip}.",
-                        row["at"],
-                    )
+    for c, row in published.items():
+        if not row.get("omitted") or not row.get("writer"):
+            continue
+        machine, thread = row["writer"]
+        writer = machine, thread
+        tip = c[: board.SHORT]
+        reason = row["omitted"]
+        if "pictures" in reason:
+            reason = (
+                "Hand in changed words with the new pair to redraw the page. " + reason
+            )
+        for to in (world.now(writer), who_hears.leads(world, writer)):
+            if to:
+                lines[to]["PAGE " + tip] = (f"{reason} See change {tip}.", row["at"])
     desk.tell_each(state, world, now, desk.NOTICED + "changes:", lines)
 
 
