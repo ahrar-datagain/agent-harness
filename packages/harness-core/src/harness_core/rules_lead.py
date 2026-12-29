@@ -6,9 +6,12 @@ writes never gets them. Whoever led once and works alone since gets them again w
 began nobody. What was said before in the same conversation goes out again in `said_once`, so this is asked at each beginning and doesn't
 need to remember anything."""
 
+import heapq
 import json
+import re
 import time
 from collections.abc import Mapping
+from operator import attrgetter
 from pathlib import Path
 from typing import Final
 
@@ -18,13 +21,15 @@ from harness_core import (
     paths,
     places,
     rules_source,
+    said_once,
     t3_runs,
     threads,
+    unsaid,
     who_hears,
     words,
 )
 
-BEGINS: Final = (places.DELEGATE, places.LAUNCH, "create_threads")
+BEGINS: Final = (places.DELEGATE, places.LAUNCH, places.BULK)
 """With these calls a thread begins to lead, whatever became of the call."""
 LEADS_S: Final = 86_400
 """So long somebody leads after the last sign of it."""
@@ -87,13 +92,69 @@ def leading(state: Path, at: Mapping[str, float]) -> set[str]:
     return out | desk.took_over(state, since) | _began(state, since)
 
 
-def text(config: paths.HarnessPaths, thread: str, begins: bool = False) -> str:
+def begins(name: str) -> bool:
+    return name.endswith(BEGINS) and (
+        name in BEGINS
+        or name == f"mcp_t3-code_{places.DELEGATE}"
+        or bool(re.fullmatch(places.MATCHER, name))
+        or bool(re.fullmatch(rf"mcp__t3[-_]code__{places.BULK}", name))
+    )
+
+
+def _source(config: paths.HarnessPaths) -> tuple[rules_source.Source, str] | None:
+    with unsaid.noted("rules"):
+        return rules_source.source(config)
+    return None
+
+
+def _matching(
+    source: rules_source.Source,
+    machine: str,
+    provider: str,
+    event: str,
+    state: Path,
+    thread: str,
+) -> str:
+    mine = source.matching(provider, machine, event)
+    extra = source.matching(rules_source.LEADS, machine, event) if thread else ()
+    if extra and event == "edit":
+        eligible = False
+        with unsaid.noted("leads"):
+            eligible = leads(state, thread, time.time())
+        if not eligible:
+            extra = ()
+    ordered = heapq.merge(mine, extra, key=attrgetter("lines"))
+    return "\n".join(said_once.foreign(rule.text) for rule in ordered)
+
+
+def at_event(config: paths.HarnessPaths, provider: str, event: str, thread: str) -> str:
+    found = _source(config)
+    return _matching(*found, provider, event, config.state, thread) if found else ""
+
+
+def text(
+    config: paths.HarnessPaths, thread: str, begins: bool = False, *, provider: str = ""
+) -> str:
     """The rules for whoever leads, if this thread does. Nothing where there are none. `begins` if it is just beginning a helper."""
     if not begins and not leads(config.state, thread, time.time()):
         return ""
-    raw = host.read(rules_source.leads_file(config))
-    rules = rules_source.current(config, raw.decode().strip()) if raw else ""
-    return "\n".join(filter(None, (rules, _whole(config.state, thread, begins))))
+    file = rules_source.leads_file(config)
+    advice = ""
+    if found := _source(config):
+        source, machine = found
+        if begins and provider:
+            advice = _matching(
+                source, machine, provider, "delegate", config.state, thread
+            )
+        rules = rules_source.written(
+            source, rules_source.LEADS, machine, file, rules_source.starting(config)
+        ).strip()
+    else:
+        raw = host.read(file)
+        rules = rules_source.current(config, raw.decode().strip()) if raw else ""
+    return "\n".join(
+        filter(None, (advice, rules, _whole(config.state, thread, begins)))
+    )
 
 
 def _whole(state: Path, thread: str, begins: bool) -> str:

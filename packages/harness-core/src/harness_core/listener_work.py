@@ -178,9 +178,7 @@ def _captains(ask: Ask) -> str:
     subjects = who_hears.subjects(world, mine, repos)
     if not subjects:
         return ""
-    lines = [
-        "Send the owner's request to the captain for that subject now. Let the captain study the code and direct the writers."
-    ]
+    lines: list[str] = []
     for who, subject in sorted(
         subjects.items(), key=lambda item: (item[1].casefold(), item[0])
     ):
@@ -208,6 +206,17 @@ def _owner_prompt(ask: Ask) -> bool:
         with unsaid.noted("captains"):
             return words.owner_prompt(os.environ["T3CODE_THREAD_ID"])
     return False
+
+
+def _routed(ask: Ask, addresses: str) -> str:
+    from harness_core import paths, rules_lead, said_once
+
+    if not _owner_prompt(ask):
+        return ""
+    advice = rules_lead.at_event(
+        paths.resolve(), ask.provider, "routed", os.environ["T3CODE_THREAD_ID"]
+    )
+    return _joined((said_once.once(advice), addresses))
 
 
 def _picture(ask: Ask) -> str:
@@ -288,12 +297,37 @@ def _same(ask: Ask) -> str:
     return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))  # fmt: skip
 
 
-def _written(ask: Ask) -> str:
-    """That a file with general rules is written by a program, and where a rule belongs instead."""
-    from harness_core import paths, radar, rules_source
+def _thread(ask: Ask) -> str:
+    from harness_core import waiting
 
-    changed = [one for call in edits(ask) for one in radar.edited_paths(call)]
-    return rules_source.by_hand(paths.resolve(), changed) if changed else ""
+    if waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+        return ""
+    return os.environ.get("T3CODE_THREAD_ID", "")
+
+
+def _written(ask: Ask) -> str:
+    from harness_core import inbox, paths, radar, rules_lead, rules_source
+
+    if ask.provider == "antigravity":
+        data = ask.payload
+        if radar.tool_failed(data) or radar.tool_failed(
+            {"tool_response": data.get("toolResponse")}
+        ):
+            return ""
+        folder = data.get("cwd") or data["workspacePaths"][0]
+        changed = radar.edited_paths(inbox.guard_input(data, True, Path(folder)))
+    else:
+        changed = [
+            one
+            for call in edits(ask)
+            if not radar.tool_failed(call)
+            for one in radar.edited_paths(call)
+        ]
+    if not changed:
+        return ""
+    config = paths.resolve()
+    advice = rules_lead.at_event(config, ask.provider, "edit", _thread(ask))
+    return _joined((rules_source.by_hand(config, changed), advice))
 
 
 def _leads(ask: Ask) -> str:
@@ -301,13 +335,16 @@ def _leads(ask: Ask) -> str:
     asks before each call of its model, and who leads is looked up once a turn, as for the others."""
     from harness_core import paths, rules_lead, waiting
 
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    if not me or waiting._helper(ask.payload) or ask.payload.get("invocationNum"):  # pyright: ignore[reportPrivateUsage]
+    if ask.event == "PreInvocation" and ask.payload.get("invocationNum"):
+        return ""
+    if not (me := _thread(ask)):
         return ""
     step = "ToolUse" in ask.event or ask.event == "PostToolBatch"
     its = [ask.payload] if ask.event == "PreToolUse" else calls(ask) if step else ()
-    begins = any(waiting.asked(call)[0].endswith(rules_lead.BEGINS) for call in its)
-    return rules_lead.text(paths.resolve(), me, begins) if begins or not step else ""
+    begins = any(rules_lead.begins(waiting.asked(call)[0]) for call in its)
+    if step and not begins:
+        return ""
+    return rules_lead.text(paths.resolve(), me, begins, provider=ask.provider)
 
 
 def _slow(ask: Ask) -> str:
@@ -614,8 +651,9 @@ type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
 _SAME: Final = ("same file", _same)
+_RULES: Final = ("rules", _written)
 # It takes 1 ms and `_waiting` 30, and after 12 the agent goes on.
-_STEP: Final = (_NEXT[0], _SAME, *_NEXT[1:])
+_STEP: Final = (_NEXT[0], _RULES, _SAME, *_NEXT[1:])
 _CAPTAINS: Final = ("captains", _captains)
 _PROMPT: Final = (
     _NEXT[0],
@@ -625,7 +663,6 @@ _PROMPT: Final = (
     ("leads", _leads),
 )
 _CHANGES: Final = (
-    ("rules", _written),
     ("migrations", _migrations),
     ("others", _others),
     ("faults", _faults),
@@ -711,7 +748,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("leads", _leads),
             *_TURN,
         ),
-        "PostToolUse": (("checks", _checks), _SAME, *_CHANGES),
+        "PostToolUse": (_RULES, ("checks", _checks), _SAME, *_CHANGES),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
         "PreToolUse": (
@@ -870,8 +907,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         if part is _captains:
             ask = ask._replace(routed=bool(text))
             more["routed"] = ask.routed
-            if ask.routed and not _owner_prompt(ask):
-                text = ""
+            if ask.routed:
+                text = _routed(ask, text)
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
         if (

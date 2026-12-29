@@ -40,6 +40,22 @@ If the desk cannot confirm any captain for this lead and project, the usual [pro
 applies. It comes at a start or, if still being made, with a later step. An order to change something also brings the writer
 [the places it is about](where.md#beside-an-order-it-stands-by-itself). Other messages can bring the code they name.
 
+## When a shared rule reaches an agent
+
+Use `when` in the [shared source](shared-rules.md#the-source) for advice that matters at one of these moments.
+The listener uses the rule's provider, machine and lead settings. Unmarked rules still go in the usual files.
+
+| `when` | What the listener observes | When the agent can read it |
+| --- | --- | --- |
+| `routed` | The owner writes to a project lead with confirmed subject captains | With the captain addresses on the first such request. The addresses come again on each owner request. A session start or an agent's report supplies neither |
+| `delegate` | A T3 request to launch a thread, delegate a task or create threads together | Claude and Codex report the call afterwards. Antigravity reports the request before the call and receives advice at the next invocation. The request alone cannot confirm that a helper started |
+| `edit` | A file named by Claude's Edit, MultiEdit or Write, a Codex patch that names an added, updated or moved file, or an Antigravity write or edit. Reported failures are skipped | After the tool or batch, at the next invocation for Antigravity. Shell commands and hand-ins supply no such event |
+
+The listener [remembers the lines it delivered](#nothing-is-said-twice) for each conversation and helper.
+It reads changes to the source on the next matching action. If the source is absent or unreadable, the listener
+can still give the addresses and place a helper. Tool advice can arrive a step later under load.
+It cannot change the arguments already chosen for a launch or stop an edit.
+
 ## Where a hook has to be a program
 
 Claude posts directly except for `SessionStart` and `PreCompact`. These two events and the Codex and T3 Antigravity hooks
