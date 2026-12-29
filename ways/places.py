@@ -1,6 +1,3 @@
-"""Somebody looks which machines have room and what holds each one up.
-Then two agents work in one project: each says what it has in hand, hears of the other, and gets a number for its migration."""
-
 import json
 import time
 from datetime import UTC, datetime, timedelta
@@ -16,6 +13,8 @@ from harness_core import (
     paths,
     places,
 )
+
+ABOUT = "Somebody looks which machines have room and what holds each one up."
 
 shop()
 harness("0-machines", "machines")

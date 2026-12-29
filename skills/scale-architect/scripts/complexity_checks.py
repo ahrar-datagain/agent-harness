@@ -1,5 +1,3 @@
-"""Offline file review. Compare one source file with its earlier version without executing either."""
-
 from __future__ import annotations
 
 import argparse
@@ -13,7 +11,6 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-# Hints, never proof of a regression. Batching, cost and side effects require observation.
 CALLS = {
     "database": "execute executemany scalar scalars fetch fetchrow fetchval find_one count_documents commit flush refresh bulk_write",
     "remote": "request urlopen post put patch publish send send_message delay apply_async produce execute_activity chat invoke",
@@ -199,7 +196,9 @@ def inspect_file(p: Path) -> list[Hit]:
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(
+        description="Offline file review. Compare one source file with its earlier version without executing either."
+    )
     cli.add_argument("file", type=Path)
     cli.add_argument("--before", type=Path)
     args = cli.parse_args()
