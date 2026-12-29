@@ -47,7 +47,7 @@ wait for it, and `seen` still says whether it has arrived.
    The same if something of point 2 comes to no end, or if `check` or `put` ends with 75, which says that nobody could look and nothing was sent. If only one of several can't be gone, the version goes out and the lead reads which one.
 4. **`put`, then `seen`.** "Out" is only what `seen` says. If it isn't running after ten minutes, the writer and the lead hear it, with the last line
    of what failed.
-5. **`look`** at once and after 1, 3 and 5 minutes, then after half an hour, one and two hours. Something counts only if it wasn't there before `put` and
+5. **`look`** at once and after 1 and 2 minutes, then after half an hour, one and two hours. Something counts only if it wasn't there before `put` and
    is still there ten seconds later.
 6. **If it is worse, `back` runs by itself,** `seen` says whether that has worked, the lead gets one line and the writer gets the piece back. If only one
    place is worse, only that place goes back. The version stays barred until a commit says `Mends: LIVE-ID` or takes it back. If it couldn't go back and is

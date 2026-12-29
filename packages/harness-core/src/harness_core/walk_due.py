@@ -43,7 +43,10 @@ def _shown(rows: Rows) -> dict[str, str]:
 
 
 def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
-    """What is due of one subject. Its ``rows`` are the runs recorded here, the oldest first."""
+    """What is due of one subject. Its ``rows`` are the runs recorded here, the oldest first. Colophon's clock counts at both
+    ends, because this machine's may be wrong. A later declaration need not have reached the ticket, and a repeat of the same
+    version without --shows doesn't cancel its earlier one either. What the newest run uses stays too: it may be going on right
+    now."""
     found: dict[str, Any] = {"subject": subject, "url": "", "versions": []}
     found |= {"live": None, "recordings": {}, "before": None, "why": ""}
     rows = [row for row in rows if row["workspace"] == service.workspace]
@@ -56,10 +59,7 @@ def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
     if (live := site["live_version_id"]) not in proven:
         why = "The live version is not one that was proven from here, so nothing is called due."
         return found | {"why": why}
-    # By Colophon's clock at both ends. This machine's may be wrong.
     before = parsedate_to_datetime(service.date) - AGE
-    # A later declaration need not have reached the ticket. A repeat of the same
-    # version without --shows does not cancel its earlier declaration either.
     pinned = {row["version_id"] for row in rows if row["state"] == "proven" and row.get("shows")}  # fmt: skip
     old = {
         one["id"]: one["created_at"]
@@ -73,7 +73,6 @@ def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
         for one, published in reversed(old.items())
     ]
     stay = [one["id"] for one in site["versions"] if one["id"] not in old]
-    # Those of the newest run stay too: it may be going on right now.
     kept = set(stay)
     in_use = _shown([row for row in rows if row["state"] == "proven" and row["version_id"] in kept] + [rows[-1]])  # fmt: skip
     named = _shown(rows)

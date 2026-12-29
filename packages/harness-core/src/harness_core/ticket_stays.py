@@ -123,7 +123,6 @@ def stay(waits: float = 0) -> None:
 
 
 def _stays(config: paths.HarnessPaths) -> None:
-    """What a person has just done can have a next step, and that isn't kept waiting."""
     began, last = time.monotonic(), 0.0
     if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):  # fmt: skip
         rests(ELSEWHERE_S)
@@ -136,8 +135,8 @@ def _stays(config: paths.HarnessPaths) -> None:
                 if not feed.program:
                     with contextlib.suppress(HarnessError, OSError):
                         feed.runs(ticket_writer.cursor(config.state, anew=feed.lost()))
-                held += feed.waits(5)
-                person = any(map(ticket_back.by_a_person, held))
+                held += (new := feed.waits(5))
+                person = any(map(ticket_back.by_a_person, new))
                 if not person and time.monotonic() - last < LOOKS_S:
                     continue
                 last = 0.0 if person else time.monotonic()

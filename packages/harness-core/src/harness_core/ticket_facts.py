@@ -155,7 +155,6 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
                 read[threads.follow(world.moves, one.writer)].append(one)
     machines = {name for name, _ in world.told.values()}
     units = {desk.unit_of(title) for title, _ in world.titles.values()} | {line.unit for line in world.lines}  # fmt: skip
-    # A name in capitals is one of ours. A word with which a sentence begins is not.
     units = {name for name in units if name.isupper() and len(name) > 2}
     pauses = _pauses(world, machines | units, kept.get(PAUSES, {}))
     leads = _Leads(world)
@@ -164,7 +163,6 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     for shift, told in world.tickets.values():
         for key, some in told.get("pages", {}).items():
             pages[key] |= {link: at + shift for link, at in some}
-        # Only --shows is urgent. Neither rechecking a page nor a new clock estimate is a declaration.
         for key, versions in told.get("walks", {}).items():
             for version, page in versions.items():
                 declarations[key].update((version, outcome, at) for outcome, (_, _, at) in page["shows"].items())  # fmt: skip
@@ -195,15 +193,13 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             seen += [one for one in read[now_] if began - _EARLY_S <= one.when < upto]
             held += () if until else asks[now_]
             steps += () if until else [(text, done) for text, done in about["steps"]]
-        # Somebody who went on to another ticket has left this one to whoever is still there.
         who = [one for one in who if one.state != ELSEWHERE] or who[-1:]
         memory = kept.get(key, {})
         ready = max((line for line in said if line.ready), key=lambda line: line.when, default=None)  # fmt: skip
         before = _line(memory.get("handed"))
         handed = max(filter(None, (ready, before)), key=lambda line: line.when, default=None)  # fmt: skip
-        other = max((line for line in said if not line.ready), key=lambda line: line.when, default=None)  # fmt: skip
+        other = max((line for line in said if not line.ready and not line.note), key=lambda line: line.when, default=None)  # fmt: skip
         if handed:
-            # What somebody shows to say how it was tried has come out of this work as well.
             pages[key] = {**dict.fromkeys(_LINK.findall(handed.seen), handed.when), **pages[key]}  # fmt: skip
         at, version = _live(runs, world, handed, memory) if handed else (0.0, "")
         hide = machines | units - {one.name for one in who}
@@ -231,7 +227,7 @@ def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: 
     """What whoever leads this work has said last about it on the desk, to its agent or about its unit, or as an answer. It counts until
     something is done here again. A last turn right after it only tidies up."""
     its = {one.address for one in who}
-    names = {key, *(one.name for one in who)} - {""}
+    names = {name + end for name in {key, *(one.name for one in who)} - {""} for end in ("", desk.NOTE)}  # fmt: skip
     above = {lead for one in its for lead in leads.of(one)} - its
     after = max(one.last for one in who) - QUIET_S
     said: list[Said] = []

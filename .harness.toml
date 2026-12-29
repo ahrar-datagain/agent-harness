@@ -69,7 +69,7 @@ aside = [
 [travels]
 # What runs on another machine without the rest of us. arch.travels_without looks whether it has all with it: docs/code-rules.md.
 trip = ["packages/harness-core/src/harness_core/trip.py:CODE"]
-ways = ["packages/harness-core/src/harness_core/trip.py:CODE", "packages/harness-core/src/harness_core/ways_away.py:CODE"]
+ways = ["packages/harness-core/src/harness_core/trip.py:CODE", "packages/harness-core/src/harness_core/ways_away.py:OWN"]
 move = ["packages/harness-core/src/harness_core/move_there.py"]
 version = ["packages/harness-core/src/harness_core/version_there.py"]
 

@@ -82,7 +82,6 @@ _ROUTE: Final = re.compile(
     r"([A-Za-z_$][\w$]*\.(?:get|post|put|patch|delete|use|all)\(\s*[\"'`][^\"'`\s]*)"
 )
 
-# Remarks and texts as they stand, so that a quote in a remark, or `#` in a text, is what it is.
 _PLAIN_PYTHON: Final = re.compile(
     r"""\#[^\n]*+
     |\"{3}[^"\\]*+(?:(?:\\.|"(?!""))[^"\\]*+)*+(?:"{3}|\Z)
@@ -91,7 +90,7 @@ _PLAIN_PYTHON: Final = re.compile(
     |'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+(?:'|(?=\n)|\Z)""",
     re.S | re.X,
 )
-"""One that nobody closes ends with its line, or with the file."""
+"""Remarks and texts, so that a quote or `#` in one is no start. Left open, it ends with line or file."""
 # A template can hold others in `${…}`. `/` begins a pattern only where nothing can be divided.
 _PLAIN_SCRIPT: Final = re.compile(
     r"""//[^\n]*+

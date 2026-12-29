@@ -165,7 +165,6 @@ class Stays(NamedTuple):
         systemctl("disable", "--now", self.unit, check=False)
         if asks("active", self.unit) not in ("inactive", "failed", "unknown"):
             raise HarnessError(self.still_on)
-        # harness: allow-private-unlink This file carries our mark, which was read just before.
         (folder() / self.unit).unlink(missing_ok=True)
         systemctl("daemon-reload")
         return True
@@ -252,7 +251,6 @@ class Timer(NamedTuple):
         if asks("active", self.service) not in gone:
             raise HarnessError(f"{self.area}_run_at_work")
         for name in present:
-            # harness: allow-private-unlink These two files carry our mark, which was read just before.
             (folder() / name).unlink(missing_ok=True)
         systemctl("daemon-reload")
         return True

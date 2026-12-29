@@ -237,6 +237,8 @@ the ancestry in every repository. The place keeps the last two versions each mac
   A machine that tried waits at least ten minutes before asking again. An answer that leaves out a name still counts as an answer.
   The page refreshes the parts and ways when the names arrive or their format changes. Hooks still read one small local file.
   The commands and the page use the same names, numbers and steps. Activity and the week's changes are read locally.
+- After a format change, the maker starts from the last readable picture and applies the new rules.
+  A machine on an earlier commit can keep its own answer without moving that starting point back.
 - Both machines must have the repositories. The sender's and receiver's `not_here` settings apply to each one.
   Only compatible versions exchange pictures. A machine running the older harness keeps using its own files.
 

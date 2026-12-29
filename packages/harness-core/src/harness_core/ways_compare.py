@@ -708,7 +708,7 @@ class _Found(NamedTuple):
 
     said: Difference
     parts: set[Any]
-    """Words of a line, a line that is gone, the kind of a new one. If each run has one, it is the same thing."""
+    """Words of a line, a line that is gone, the kind of a new one. In each run one: it is the same thing."""
     offers: set[Any]
     """What another run may ask for: it shows something else there, or the same at another place."""
     asks: set[Any]

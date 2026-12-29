@@ -87,17 +87,16 @@ stays too, unless it has a letter that only a key has."""
 
 def reason(said: str) -> str:
     """Why T3 said no, from its error output, for a line of ours. That goes to other machines and into threads, so whatever could be a
-    sign-in stays here."""
+    sign-in stays here. A warning can stand before the reason. The text is searched as a whole, before it is cut: half a key
+    wouldn't look like one."""
     from harness_core import credential_text, threads
 
     text = _COLOURS.sub("", said)
     lines = [one for line in text.splitlines() if (one := line.strip()) and not _PLACE.match(one)]  # fmt: skip
-    # A warning can stand in front of it.
     first = next((at for at, one in enumerate(lines) if _HEAD.match(one)), 0)
     said_ = [_HEAD.sub("", one, count=1) for one in lines[first:] + lines[:first]]
     if not (one := next(filter(None, said_), "")):
         return "it gave no reason"
-    # As a whole, before it is cut: half a key would not look like one.
     if credential_text.find(text):
         return "what it said looks like a password, so it stays there"
     return threads.one_line(_LONG.sub("…", one), 200).rstrip(".")
@@ -127,13 +126,13 @@ def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
 
 
 def _origin() -> tuple[str, int]:
+    """Our sign-in goes to this machine only, so any other address is refused."""
     place = paths.t3_home() / "userdata/server-runtime.json"
     try:
         origin = urlsplit(str(json.loads(place.read_text())["origin"]))
         host, port = origin.hostname, origin.port
     except OSError, ValueError, LookupError, TypeError:
         raise Changed("T3 does not say where it can be reached") from None
-    # Our sign-in goes to this machine only.
     if origin.scheme != "http" or host not in ("127.0.0.1", "localhost") or not port:
         raise Changed("T3 names an address that is not on this machine")
     return host, port
@@ -163,7 +162,7 @@ class _Line:
             raise Changed("T3 does not open the line")
 
     def _more(self) -> None:
-        # Whatever else T3 sends in the meantime, the wait for our answer ends.
+        """Whatever else T3 sends in the meantime, the wait for our answer ends."""
         if (left := self.until - time.monotonic()) <= 0:
             raise Lost("no answer in time")
         self.socket.settimeout(left)
@@ -306,13 +305,13 @@ def _understood(asked: _Session) -> None:
 
 
 def start(thread: str, environment: str, project: str) -> dict[str, Any]:
-    """Move a thread that rests. Returns T3's own state of the move."""
+    """Move a thread that rests. Returns T3's own state of the move. `Lost` means that the request is out, and that only T3's
+    state can say what became of it."""
     about = {"threadId": thread, "environmentId": environment, "projectId": project}
     with _signed_in() as asked:
         try:
             said = asked.ask("threadHandoff.start", about, START_S)
         except (OSError, ValueError, LookupError, TypeError, Changed) as error:
-            # The request is out. From here on only T3's state can say what became of it.
             raise Lost(type(error).__name__) from None
     return cast(dict[str, Any], said) if isinstance(said, dict) else {}
 
@@ -406,17 +405,17 @@ class New(NamedTuple):
     """A thread to begin, with a worktree of its own. Without a `base` it has none and begins in the folder of its project, for whoever
     only reads."""
 
-    # Both are ours, and the same ones each time: by them T3 knows an order that it has had already.
     order: str
+    """This and `thread` are ours and the same each time: by them T3 knows an order that it has had."""
     thread: str
     project: str
     title: str
     text: str
-    # In T3's own form.
     model: Mapping[str, object]
+    """In T3's own form."""
     base: str
-    # Whether T3 has to fetch the base first.
     fetch: bool
+    """Whether T3 has to fetch the base first."""
     branch: str
 
 

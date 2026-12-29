@@ -301,7 +301,6 @@ def lay(state: Path, ready: Mapping[str, list[Row]], there: Collection[str]) -> 
         files.ensure_private_dir(folder, base=state)
     said = {slot(thread): things for thread, things in ready.items()}
     for name in there - said.keys():
-        # harness: allow-private-unlink A slot in our own private state for something that is over.
         (folder / name).unlink(missing_ok=True)
 
     def calm(things: list[Row]) -> list[Row]:
@@ -326,7 +325,6 @@ def take(state: Path, thread: str) -> list[Row]:
         return []
     with open(mine, "rb") as file:
         said = file.read()
-    # harness: allow-private-unlink The slot in our own private state that this process has just renamed for itself.
     os.unlink(mine)
     return json.loads(said)
 
@@ -342,7 +340,6 @@ def read_at(state: Path, thread: str) -> float:
         when = mark.stat().st_mtime
     except FileNotFoundError:
         return 0.0
-    # harness: allow-private-unlink A mark in our own private state, for the one process that takes it.
     mark.unlink(missing_ok=True)
     return when
 
@@ -440,12 +437,11 @@ def _alive(state: Path) -> Path:
 
 
 def starts(state: Path, now: float) -> bool:
-    """Whether somebody has to start a look. Of all that ask at one moment it is one."""
+    """Whether somebody has to start a look. Of all that ask at one moment it is one. An old mark is from a look that was ended from outside."""
     mark = _alive(state)
     try:
         if 0 <= now - mark.stat().st_mtime < ALIVE_S:
             return False
-        # harness: allow-private-unlink The mark in our own private state of a look that was ended from outside.
         mark.unlink()
     except FileNotFoundError:
         pass
@@ -477,7 +473,6 @@ def goes_on(state: Path) -> None:
 
 
 def leaves(state: Path) -> None:
-    # harness: allow-private-unlink The mark in our own private state of the look that ends here.
     _alive(state).unlink(missing_ok=True)
 
 
@@ -499,7 +494,6 @@ def asked(state: Path) -> list[str]:
         os.rename(note, mine)
         with open(mine) as file:
             found.append(file.read())
-        # harness: allow-private-unlink A note in our own private state that this process has renamed for itself.
         os.unlink(mine)
     return found
 
@@ -529,7 +523,6 @@ def leaves_over(state: Path) -> None:
 
 def handed_over(state: Path) -> bool:
     try:
-        # harness: allow-private-unlink A mark in our own private state, for the one process that takes it.
         _handed(state).unlink()
     except FileNotFoundError:
         return False
@@ -731,7 +724,8 @@ def full(found: Row, now: float) -> list[str]:
 
 
 def render(found: Row, now: float, most: int = 5) -> list[str]:
-    """The lines about all machines. Nothing where no list was ever made."""
+    """The lines about all machines. Nothing where no list was ever made. What is to be settled comes first: most threads of a
+    large project share something small with many others."""
     if not found:
         return []
     rows = [(m["name"], m["heard"], m["threads"]) for m in found["machines"]]
@@ -749,7 +743,6 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
     peers = _by_peer(found["overlaps"])
     if peers:
         out.append(f"Same place as you: {len(peers)} other thread(s)")
-    # What is to be settled comes first. Most threads of a large project share something small with many others.
     for things in sorted(peers.values(), key=lambda of: not any(map(_waits, of)))[
         :most
     ]:

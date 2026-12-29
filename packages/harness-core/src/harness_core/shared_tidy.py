@@ -93,14 +93,13 @@ def reader() -> None:
 
 
 def _all(config: paths.HarnessPaths) -> bool:
-    """Whether each of them had its turn."""
+    """Whether each of them had its turn. What is no project any more has nothing to say and is dropped first."""
     mains = {str(main): main for main in shared.repositories(config).values()}
 
     def there(known: Row) -> Row:
         rows = known.get("repos", {}).items()
         return {**known, "repos": {at: row for at, row in rows if at in mains}}
 
-    # What is no project any more has nothing to say.
     shared.change(config, KEPT, there)
     for at, main in mains.items():
         last = shared.kept(config, KEPT).get("repos", {}).get(at, {})
@@ -135,15 +134,15 @@ def _note(config: paths.HarnessPaths, at: str, said: Row) -> None:
 
 
 def tidy(config: paths.HarnessPaths, main: Path) -> Row:
-    """One repository. Returns how many names there are, and which ones went with their commits, or `why` nothing was done."""
+    """One repository. Returns how many names there are, and which ones went with their commits, or `why` nothing was done.
+    Where a name can't be read nothing is done, because it may be the very one that should stay. The names are packed first.
+    What goes is one step for Git, so if anything fails, none has gone."""
     with files.exclusive_lock(shared_take.lock_of(config, main), timeout_s=LOCK_S):
         found = shared.listed(main, f"{AREA}/", decides=True)
         if found.damaged or found.doubt:
-            # Whatever can't be read may be the very name that should stay.
             return {"why": UNSURE}
         went = _elsewhere(main, found.good) if found.good else {}
         if found.good:
-            # In this order, because what goes is one step for Git. So if anything fails, none has gone.
             shared_git.pack_names(main)
             shared_git.update(
                 main, (f"delete {name} {oid}" for name, oid in went.items())
@@ -159,7 +158,8 @@ def _elsewhere(main: Path, refs: Mapping[str, str]) -> dict[Name, str]:
 
     That is a branch of the same machine as it is now, since a state of it is kept when it moves. Or it is the published line,
     or a later state. It is none of the branches here: whoever deletes one leaves nothing. And it is no open work, which is
-    taken anew every few minutes. What another machine has may be meant for others than this one."""
+    taken anew every few minutes. What another machine has may be meant for others than this one. What lies before a state lies
+    in that state. Its own commit doesn't, so of two that are the same none goes."""
     names = {name: oid for ref, oid in refs.items() if (name := shared.named(ref))}
     line = shared.published(main)
     found: dict[Name, str] = {}
@@ -168,7 +168,6 @@ def _elsewhere(main: Path, refs: Mapping[str, str]) -> dict[Name, str]:
         old = {name: oid for name, oid in own.items() if name.over}
         now = {oid for name, oid in own.items() if not name.over and name.kind == HEADS}
         commits = {*old.values()}
-        # What lies before a state lies in that state. Its own commit doesn't, so of two that are the same none goes.
         apart = shared_take.outside(
             main, commits, {*line, *now, *_parents(main, commits)}
         )

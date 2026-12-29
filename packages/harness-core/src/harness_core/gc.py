@@ -40,7 +40,8 @@ _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
 _RULE_MAX_LINES: Final = 250
 _RULE_MAX_BYTES: Final = 20_480
 _CUT_OFF_WALK_AGE_S: Final = 14 * 86_400
-_SAFE_LOCK_AGE_S: Final = 86_400  # 24h before --fix removes a dead-PID lockfile
+_SAFE_LOCK_AGE_S: Final = 86_400
+"""How old the lock of a process that is gone has to be before `--fix` removes it."""
 
 
 def _open_paths_under(prefix: str) -> set[str]:
@@ -249,7 +250,7 @@ def _remove_registered(
     """
 
     def there() -> None:
-        # Raises where the registration can't be read.
+        """Raises where the registration can't be read."""
         _ = parity.registered(slot) if slot else parity.registration(path)
 
     if missing:
@@ -270,8 +271,8 @@ def _remove_registered(
 def _remove_task_folder(
     folder: Path, *, root: Path, expected: fs.LinkFolder | None = None
 ) -> bool:
-    """Only unlink symlinks in a verified task container. Never recurse."""
-    # The registered T3 worktrees root contains a project and a task.
+    """Only unlink symlinks in a verified task container. Never recurse. The registered T3 worktrees root contains a project and
+    a task."""
     with fs.SafeDir.open(
         folder.parent, root=root, expected=expected.parent if expected else None
     ) as parent:

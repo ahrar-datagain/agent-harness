@@ -254,13 +254,14 @@ def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]],
 
 
 def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:  # fmt: skip
-    """What this machine tells the others. A named walk may precede the first list of projects."""
+    """What this machine tells the others. A named walk may precede the first list of projects. Of pages only our own, with all
+    the builds known for their exact versions. If T3 is just being replaced, or keeps no Stop, `rests` is missing, and
+    `neighbours_look` says so. All else holds."""
     known = _all(config.state)
     own: list[str] = known.get(_KEYS, {}).get("keys", [])
     keys = {*own, *heard}
     pages = {"pages": known.get(_PAGES, {}), "walks": known.get(_WALKS, {})}
     if pages["walks"]:
-        # Report only our own pages, with all the builds known for their exact versions.
         _, builds = _observations(config.state, known)
         for versions in pages["walks"].values():
             for version, page in versions.items():
@@ -277,7 +278,6 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         "orders": {one.id: text for one in open_ if (text := written(one))},
     }
     with suppress(HarnessError, sqlite3.Error, OSError):
-        # If T3 is just being replaced, or keeps no Stop, this is missing, and `neighbours_look` says so. All else holds.
         said["rests"] = {id_: rest._asdict() for id_, rest in threads.rests([one.id for one in open_]).items()}  # fmt: skip
     return said
 
@@ -438,7 +438,11 @@ def walk_runs(state: Path) -> dict[tuple[str, str, str, str, str], set[str]]:
 def published(
     state: Path, thread: str, link: str, now: float, proof: Row | None = None
 ) -> set[str]:
-    """Keep the old pairs and the facts of the proven version together. Return tickets with no known writer."""
+    """Keep the old pairs and the facts of the proven version together. Return tickets with no known writer. A recheck belongs
+    to the named tickets even outside their threads. Only a first report can advance a general link, also if its old pair has
+    aged out while the version is still known. A repeated --shows has a time of its own, and that of the version is Colophon's.
+    Only explicitly named outcomes move, and the receipts keep the history. Build evidence belongs to the version and doesn't
+    renew another ticket's declaration."""
     proof = proof or {}
     if proof and (proof["state"] != "proven" or proof["link"] != link):
         raise ValueError("Only a proven walk can be noted for the ticket.")
@@ -464,17 +468,13 @@ def published(
                 and prior["site_id"] == proof["site_id"]
             }
             if not shows:
-                # A recheck belongs to the named tickets even outside their threads.
                 tickets = {
                     key for key, prior in same.items() if prior["shows"]
                 } or tickets
         if not tickets and not same:
             return set()
         for ticket in tickets:
-            # Only a first report can advance a general link. A repeated --shows
-            # still has its own declaration time below.
             if ticket in same:
-                # Its old pair may have aged out while the version is still known.
                 pages.setdefault(ticket, [[link, same[ticket]["at"]]])
             else:
                 its = [one for one in pages.get(ticket, []) if one[0] != link]
@@ -489,7 +489,6 @@ def published(
                     proof["version_id"], {"at": now, "shows": {}, "ran": []}
                 )
                 page.update(link=link, site_id=proof["site_id"], named=bool(shows or page["shows"]))  # fmt: skip
-                # The report and each declaration have their own clocks. The version's clock is Colophon's.
                 if proof.get("published_at") is not None:
                     page["published_at"] = proof["published_at"]
                 same[ticket] = page
@@ -498,7 +497,6 @@ def published(
                     page["shows"][outcome] = [one["version"], one["words"], now]
                     if first := one.get("pin_version"):
                         page.setdefault("pins", {})[outcome] = first
-                # Only explicitly named outcomes move. The receipts keep the history.
                 for old in versions.values():
                     if old is not page and old["site_id"] == page["site_id"]:
                         old["shows"] = {i: s for i, s in old["shows"].items() if i not in named}  # fmt: skip
@@ -511,7 +509,6 @@ def published(
                     if p["shows"]
                     or (not p["named"] and p["at"] == recent.get(p["link"]))
                 }
-        # Build evidence belongs to the version. Don't renew another ticket's declaration.
         if same:
             receipts.share_walk_builds(same.values(), proof.get("ran", ()))
         neighbours_list.keep_all(db, now, {_PAGES: pages, _WALKS: walks})

@@ -110,7 +110,6 @@ def later(folder: Path, who: str) -> str:
     mark = _waits(who)
     if not who or not mark.exists() or (text := said(folder)) is None:
         return ""
-    # harness: allow-private-unlink A mark in our own private state, for the one step that reads it.
     mark.unlink(missing_ok=True)
     return text
 
@@ -288,13 +287,13 @@ def tokens(text: str) -> int:
 
 
 def _rows(parts: Sequence[where_picture.Part], many: int, letters: int, ways: Sequence[Mapping[str, Any]], all_ways: int) -> list[str]:  # fmt: skip
+    """A line for each part and each way. Of a wide part the subjects in it say more than its sentence."""
     shown = [part["main_files"][:many] for part in parts]
     doors = [str(way["steps"][0]["at"]) for way in ways]
     short = _short([*(file for some in shown for file in some), *(door.partition(":")[0] for door in doors)])  # fmt: skip
     lies = ", ".join(f"{name}/ lies in {folder}" for folder, name in short.items())
     rows = [BEGINS + (f" {screen.name(lies)}." if lies else "")]
     for part, some in zip(parts, shown, strict=True):
-        # Of a wide part the subjects in it say more than its sentence.
         within = ", ".join(where_picture.subjects(part))
         does = screen.line(within or part["does"], 200)
         if len(does) > (most := max(_SUBJECTS, letters) if within else letters):

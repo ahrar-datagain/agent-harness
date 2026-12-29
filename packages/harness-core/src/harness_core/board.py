@@ -728,7 +728,8 @@ def _inside(chosen: Settings, commit: str, out: str) -> set[str]:
 
 
 class _Out:
-    """Which commits are out. All go by their first twelve letters here."""
+    """Which commits are out. All go by their first twelve letters here. While a version is being installed there is none for a
+    moment."""
 
     def __init__(
         self, chosen: Settings, config: paths.HarnessPaths, wanted: Collection[str]
@@ -739,7 +740,6 @@ class _Out:
             self.commit, self.since, line = _line(chosen, config)
             self.has = {one[:SHORT] for one in line} & {*wanted}
         except No as exc:
-            # While a version is being installed there is none for a moment.
             self.trouble, self.passes = exc.said, exc.code == "board_no_version"
         except (HarnessError, OSError, ValueError) as exc:
             name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
@@ -756,8 +756,8 @@ class _All:
         self.world = world = desk.world(state, threads.machine())
         self.lead = world.now(chosen.lead)
         self.trouble: list[str] = []
-        # What nobody can read right now, and whether that may pass by itself.
         self.blind = [(world.trouble, True)] if world.trouble else []
+        """What nobody can read right now, and whether that may pass by itself."""
         self.lines = self._newest()
         self.mine = {world.now(line.sender) for line in self.lines}
         self.mine |= {world.now(who) for who in world.led.keys() | world.states.keys() | {word.writer for word in world.words} if who_hears.leads(world, who) == self.lead}  # fmt: skip
@@ -789,8 +789,8 @@ class _All:
     def _newest(self) -> list[desk.Line]:
         """Of each unit on this desk what was said last, also if the lead has dealt with it."""
         newest: dict[tuple[Address, str], desk.Line] = {}
-        for line in sorted(self.world.lines, key=lambda one: one.when):
-            if line.sender[1].startswith(desk.NOTICED):
+        for line in sorted(self.world.lines, key=lambda one: one.said):
+            if line.note or line.sender[1].startswith(desk.NOTICED):
                 continue
             if line.sender[1] != SENDER and self.world.now(line.lead) == self.lead:
                 newest[self.world.now(line.sender), line.unit] = line
@@ -925,12 +925,12 @@ class _All:
         return who not in self.world.states and not self.world.machines.get(who[0], "?")
 
     def _row(self, who: Address, unit: str, far: _Far, when: float, name: str = "", handed: bool = True, word: float = 0) -> _Row:  # fmt: skip
-        """One row. What is out keeps the words that were said of it when it went out."""
+        """One row. What is out keeps the words that were said of it when it went out. Whatever was said later is about the next
+        part, unless these very words couldn't go out and were asked for anew."""
         one, (at, said) = self.about(who, unit, name), self.word(who, unit, name)
         key = _fold(one.name if one else unit)
         if far.state == OUT:
             since, words, anew = self.first[far.inside]
-            # Whatever was said later is about the next part, unless these very words couldn't go out and were asked for anew.
             if said and key not in words and (key in anew or not since or at <= since):
                 words[key] = said
             said = words.get(key, "")
@@ -1028,7 +1028,9 @@ class _All:
 
 
 def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[Any]], now: float) -> Board:  # fmt: skip
-    """The whole board as it stands now. `out` is what the last one has noted of versions that are out."""
+    """The whole board as it stands now. `out` is what the last one has noted of versions that are out. Of the pieces those that
+    moved last come first, and the names decide between two of one moment, so that nothing jumps about. About what is out nobody
+    is asked for a sentence: it would be about the next part. What is no longer in any list and on no desk is forgotten."""
     if not threads.machine():
         raise No("board_no_t3", "The board is made of what the threads of T3 say, and there is no T3 here.")  # fmt: skip
     every = _All(config, chosen, out, now)
@@ -1036,11 +1038,9 @@ def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[An
     old = [row for row in rows if row.piece.state == OUT and now - row.piece.since > SHOWN_S]  # fmt: skip
     fresh = [row for row in rows if row not in old]
     pieces = [row.piece for row in fresh if row.piece.says or row.again]
-    # Those that have moved last come first. The names decide between two of one moment, so that nothing jumps about.
     pieces.sort(key=lambda one: (WAY.index(one.state), -one.since, one.name))
     bare = [row for row in fresh if not row.piece.says and not row.again]
     again = {row.piece.unit for row in fresh if row.again}
-    # A sentence that comes now would be about the next part, so nobody is asked for one about what is out.
     asks = {row.piece.unit for row in bare if row.piece.state != OUT} | again
     times = quiet(chosen)
     return Board(
@@ -1057,7 +1057,6 @@ def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[An
         trouble=every.trouble,
         blind=[what for what, _ in every.blind],
         passes=all(passes for _, passes in every.blind),
-        # What is no longer in any list and on no desk is forgotten.
         out={**out}
         if every.blind
         else {one: every.first[one] for one in sorted(every.line.has)},  # fmt: skip
@@ -1066,7 +1065,8 @@ def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[An
 
 
 def wanted(world: World, lead: Address, unit: str, mine: Address, state: Path) -> str:
-    """For whoever has said a line about a piece that a board shows, and of which nobody has said what it is."""
+    """For whoever has said a line about a piece that a board shows, and of which nobody has said what it is. What was said in
+    the last minutes the board can't know yet."""
     lead = world.now(lead)
     boards: list[tuple[list[str], list[str], float]] = []
     for shift, part in world.boards.values():
@@ -1078,7 +1078,6 @@ def wanted(world: World, lead: Address, unit: str, mine: Address, state: Path) -
         its = [row["at"] for row in _said(state)["said"] if (row["thread"], row["unit"]) == (mine[1], unit)]  # fmt: skip
         said = max(its, default=0.0)
     for names, asks, at in boards:
-        # What was said in the last minutes, the board can't know yet.
         if _fold(unit) in asks and said < at - NEW_S:
             return f"Of {unit} people only see a number on your lead's board, or what went out before. {_ASK}"
         if not said and _fold(unit) not in names:
