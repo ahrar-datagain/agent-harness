@@ -329,6 +329,60 @@ def orders(db: sqlite3.Connection, ids: Collection[str]) -> dict[str, tuple[floa
     return {id_: (at, ticket or "", tuple(json.loads(order or "{}").get(id_, ()))) for id_, at, ticket, order in db.execute(ask, (json.dumps([*ids]),))}
 
 
+def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
+    latest = dict[tuple[str, str, str], float]()
+    for row in rows:
+        if row["state"] == GO and OURS in row["reader"]:
+            latest.setdefault((row["thread"], row["unit"], row["reader"]), row["at"])
+    if not latest or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_findings'").fetchone():
+        return []
+    ask = """
+        SELECT r.id, r.thread, r.unit, r.lead, r.repo, r.base, r.tip, r.round, r.at, r.state, r.reader, r.model,
+               r.attempt, r.began, r.ended, r.until, r.target, h.at AS handed, json_extract(h.about, '$.order.' || r.id) AS placed,
+               h.about -> ('$.piece.mends.' || r.tip) AS marks
+          FROM json_each(?) k CROSS JOIN readings first ON first.id = substr(k.value ->> 2, -8)
+          CROSS JOIN readings r INDEXED BY readings_unit
+            ON r.thread = k.value ->> 0 AND r.unit = k.value ->> 1 AND r.at BETWEEN first.at AND k.value ->> 3
+          JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip AND h.unit = r.unit AND h.lead = r.lead
+         WHERE r.reader = k.value ->> 2 AND r.state IN ('go','fix') AND json_valid(h.about)
+           AND h.about ->> '$.piece.repo' = r.repo AND h.about ->> '$.piece.tip' = r.tip AND h.about ->> '$.piece.base' = r.base
+           AND json_type(h.about, '$.order.' || r.id) = 'array'
+           AND (first.at < k.value ->> 3 OR json_array_length(h.about, '$.piece.mends.' || r.tip))"""
+    history = list[Row]()
+    wanted = set[tuple[str, str]]()
+    for order in db.execute(ask, (json.dumps([[*key, at] for key, at in latest.items()]),)):
+        one = dict(order)
+        numbers: object = json.loads(one.pop("marks") or "[]")
+        if not isinstance(numbers, list) or not all(isinstance(n, str) and re.fullmatch("[a-f0-9]{8}", n) for n in cast(list[object], numbers)):
+            continue
+        one["also"] = json.loads(one.pop("placed"))
+        one["target"] = json.loads(one["target"])
+        one["found"], one["why"], one["mends"] = [], "", cast(list[str], numbers)
+        wanted.update((one["repo"], number) for number in one["mends"])
+        history.append(one)
+    if not wanted:
+        return []
+    ask = """SELECT f.repo, f.number, f.reading, f.weight, f.tip, f.writer, f.reader, f.at, length(trim(f.what))
+               FROM json_each(?) k CROSS JOIN reading_findings f ON f.repo = k.value ->> 0 AND f.number = k.value ->> 1"""
+    by_id = {one["id"]: one for one in history}
+    links = defaultdict[tuple[str, str], list[tuple[str, str]]](list)
+    for repo, number, id_, weight, tip, writer, reader, at, size in db.execute(ask, (json.dumps(sorted(wanted)),)):
+        source = by_id.get(id_)
+        if not size or not source or (source["repo"], source["tip"], source["thread"], source["reader"], source["ended"]) != (repo, tip, writer, reader, at):
+            id_ = ""
+        links[repo, number].append((id_, weight))
+    returning = set[str]()
+    for one in history:
+        evidence = list[list[str]]()
+        for number in one["mends"]:
+            matches = links[one["repo"], number]
+            if any(weight != "LOW" for _, weight in matches):
+                returning.add(one["reader"])
+            evidence.append([number, *matches[0]] if len(matches) == 1 else [number, "", ""])
+        one["mends"] = evidence
+    return [one for one in history if one["reader"] in returning]
+
+
 def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:
     found: Row = {"readings": [], "plans": [], "stops": [], "waits": []}
     with migration_view.opened(store(state), wait) as db:
@@ -356,6 +410,7 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():
             ask = "SELECT thread, tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
+            found["returns"] = _returns(db, found["readings"])
             handed = orders(db, [one["id"] for one in found["readings"]])
             for one in found["readings"]:
                 one["handed"], one["ticket"], also = handed.get(one["id"], (0.0, "", ()))
@@ -371,18 +426,22 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
     return found
 
 
+def reported(machine: str, row: Row, shift: float) -> Reading:
+    whose: Row = {"writer": (machine, row["thread"]), "when": row["at"] + shift}
+    whose |= {name: neighbours.address(row[name]) for name in ("lead", "reader")}
+    by, _, model = row["model"].partition("/")
+    whose["target"] = row.get("target") or {
+        "providerInstanceId": by,
+        "model": model,
+    }
+    whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
+    about: Row = {"ticket": ""} | row | whose | {"also": tuple(row.get("also", ()))}
+    return Reading(**{name: about[name] for name in Reading._fields})
+
+
 def _add(known: Known, machine: str, said: Row, shift: float) -> None:
     for row in said.get("readings", ()):
-        whose: Row = {"writer": (machine, row["thread"]), "when": row["at"] + shift}
-        whose |= {name: neighbours.address(row[name]) for name in ("lead", "reader")}
-        by, _, model = row["model"].partition("/")
-        whose["target"] = row.get("target") or {
-            "providerInstanceId": by,
-            "model": model,
-        }
-        whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
-        about = {"ticket": ""} | row | whose | {"also": tuple(row.get("also", ()))}
-        known.add(Reading(**{name: about[name] for name in Reading._fields}))
+        known.add(reported(machine, row, shift))
     for row in said.get("plans", ()):
         lead, when = (machine, row["lead"]), row["at"] + shift
         known.plans.append(Plan(lead, row["unit"], row["target"], row["joined"], when))

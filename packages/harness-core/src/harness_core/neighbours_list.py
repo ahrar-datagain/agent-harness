@@ -54,6 +54,7 @@ NEW: Final = (
     "which models and efforts a caller can keep for new work",
     "the before and after comparisons a reviewer gives for a change",
     "the share of the processor available to agents",
+    "orders and findings behind a return to a linked reader",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -488,6 +489,10 @@ def _readings(said: Any) -> Row:
             },
         }
 
+    def returned(row: Row) -> Row:
+        links = _list(row["mends"], lambda link: _list(link, _id_or_none))
+        return one(row) | {"mends": [[number, reading, weight] for number, reading, weight in links]}
+
     def plan(row: Row) -> Row:
         from harness_core.readings import target_from
 
@@ -526,6 +531,7 @@ def _readings(said: Any) -> Row:
     with suppress(*ODD):
         return {
             "readings": _those(said["readings"], one),
+            "returns": _those(said["returns"], returned) if isinstance(said.get("returns"), list) else [],
             "successors": _those(said.get("successors", []), successor),
             "plans": _those(said["plans"], plan),
             "stops": _those(said["stops"], stop),

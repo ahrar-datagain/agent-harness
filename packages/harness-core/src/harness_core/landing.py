@@ -2,11 +2,13 @@ import json
 import re
 import subprocess
 import time
-from collections.abc import Collection, Iterable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import cached_property
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
@@ -39,6 +41,7 @@ from harness_core.leak.repository import is_harness
 from harness_core.places_files import Stays
 
 type Row = dict[str, Any]
+type _Marks = tuple[tuple[str, tuple[str, ...]], ...]
 type _Approval = tuple[desk.Line, str, str, threads.Address, str]
 
 _KEPT, _LOOKED, _LOCK = "landing.json", "landing-looked.json", "landing.lock"
@@ -62,7 +65,8 @@ class Said(NamedTuple):
     reads: readings.Known
     words: list[who_read.Word]
     silent: dict[str, tuple[str, bool]]
-    linked: frozenset[_Approval] = frozenset()
+    linked: Mapping[_Approval, _Marks] = MappingProxyType({})
+    missing_returns: frozenset[str] = frozenset()
 
     def verdicts(self, direct: Collection[str] = ()) -> list[who_read.Word]:
         return [
@@ -84,6 +88,7 @@ class Said(NamedTuple):
             bool(world.trouble),
             {(name, itself) for name, (_, itself) in self.silent.items()},
             self.linked,
+            self.missing_returns,
         )
 
 
@@ -130,17 +135,85 @@ def _offered(r: readings.Reading, offer: Row, required: str, now: float) -> bool
     return any((a["providerInstanceId"], a["model"]) == (provider, model) for a in models)
 
 
-def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], silent: Collection[str]) -> frozenset[_Approval]:
+def _returns(
+    reads: readings.Known, words: Sequence[who_read.Word], current: neighbours_list.World, required: str, pending: set[tuple[str, str]]
+) -> dict[tuple[str, str], _Marks]:
+    world = reads.world
+    raw = defaultdict[str, set[who_read.Word]](set)
+    for w in words:
+        if w.place.startswith("reading ") and w.at > 0:
+            raw[w.place].add(w._replace(at=0))
+    seen = {r.id: r for r in reads.readings}
+    reported = Counter(r.id for r in reads.readings)
+    result = dict[tuple[str, str], _Marks]()
+    for writer, (shift, data) in world.readings.items():
+        previous = dict[threads.Address, readings.Reading]()
+        proven = dict[str, readings.Reading]()
+        marks = defaultdict[threads.Address, list[tuple[str, tuple[str, ...]]]](list)
+        copies = Counter(row["id"] for row in data.get("returns", ()))
+        unnamed = {row["id"] for row in data.get("readings", ()) if not row.get("target")}
+        for row in sorted(data.get("returns", ()), key=lambda one: one["at"]):
+            order = readings.reported(writer, row, shift)
+            old = previous.get(order.reader)
+            previous[order.reader] = order
+            known = seen.get(order.id)
+            if known and order._replace(found=known.found, why=known.why, ticket=known.ticket) != known:
+                continue
+            name = "" if writer == world.here else world.told[writer][0]
+            word = who_read.verdict(order.id, 0, order.unit, order.state, order.base, order.tip, order.reader, order.model, order.also)
+            if (
+                copies[order.id] != 1
+                or reported[order.id] > 1
+                or order.id in unnamed
+                or order.state not in (readings.GO, readings.FIX)
+                or not re.fullmatch("[0-9a-f]{8}", order.id)
+                or not 0 < order.handed <= order.when <= order.ended <= world.at
+                or order.began <= 0
+                or not order.base
+                or not row["target"]
+                or order.reader[0] not in current.offers
+                or not _offered(order, current.offers[order.reader[0]], required, world.at)
+                or raw[word.place] != {word._replace(machine=name)}
+                or world.now(order.reader) != order.reader
+                or world.now(order.writer) != order.writer
+                or order.reader == order.writer
+            ):
+                continue
+            links = row["mends"]
+            if old is None:
+                if order.reader[1] != readings.OURS + order.id or order.round != 1 or any(weight and weight != "LOW" for _, _, weight in links):
+                    continue
+            else:
+                if (
+                    old.id not in proven
+                    or old.ended > order.handed
+                    or (old.repo, old.unit, old.lead, old.writer) != (order.repo, order.unit, order.lead, order.writer)
+                    or order.round != readings.rounds(old) + 1
+                ):
+                    continue
+                if old.state == readings.GO and not any(weight != "LOW" for _, _, weight in links):
+                    continue
+                if any(not (source := proven.get(id_)) or source.reader != order.reader or weight not in readings.ALL_WEIGHTS for _, id_, weight in links):
+                    continue
+                if links:
+                    marks[order.reader].append((order.tip, tuple(number for number, _, _ in links)))
+            proven[order.id] = order
+            if (writer, order.id) in pending and order.state == readings.GO and marks[order.reader]:
+                result[writer, order.id] = tuple(marks[order.reader])
+    return result
+
+
+def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], silent: Collection[str]) -> dict[_Approval, _Marks]:
     world = reads.world
     missing = world.unread | world.unseen | world.lost.keys() | set(silent)
     known = world.machines.keys() | world.listed.keys() | world.told.keys() | missing
     pending = [(x, r) for x in world.lines if x.ready and (r := reads.of(x.tip)) and r.state == readings.GO and r.reader[0] not in known]
     if not pending:
-        return frozenset()
+        return {}
     with suppress(*readings.broken(), Stays, AttributeError):
         with neighbours.opened(state) as db:
             if db is None:
-                return frozenset()
+                return {}
             current = neighbours_list.placement(db)
         ways = dict[str, str]()
         peers = places_linked.routes(paths.resolve(), current, ways)
@@ -160,7 +233,9 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
             word = who_read.verdict(r.id, 0, r.unit, r.state, r.base, r.tip, r.reader, r.model, r.also)
             return (writer, r.id, r.tip) in reported and word._replace(machine=name) in heard
 
-        found = set[_Approval]()
+        returns = _returns(reads, words, current, required, {(r.writer[0], r.id) for _, r in pending})
+        marked = {(m, row["id"]) for m, (_, data) in world.readings.items() for row in data.get("returns", ()) if row["mends"]}
+        found = dict[_Approval, _Marks]()
         for x, r in pending:
             machine, thread = r.reader
             writer = x.sender[0]
@@ -172,14 +247,17 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
                 continue
             before = prior.get(r.id, [])
             original = min(before, key=lambda old: old.when, default=r)
-            if thread != readings.OURS + original.id or r.round != len(before) + 1 or not confirmed(r):
+            marks = returns.get((writer, r.id), ())
+            if not marks and (thread != readings.OURS + original.id or (writer, original.id) in marked):
+                continue
+            if r.round != len(before) + 1 or not confirmed(r):
                 continue
             if any(old.reader != r.reader or old.writer != r.writer or old.state != readings.FIX or not confirmed(old) for old in before):
                 continue
             if _offered(r, current.offers[machine], required, world.at):
-                found.add((x, r.repo, r.id, r.reader, r.model))
-        return frozenset(found)
-    return frozenset()
+                found[x, r.repo, r.id, r.reader, r.model] = marks
+        return found
+    return {}
 
 
 def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
@@ -188,7 +266,15 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
     reads = readings.known(state, world, now, refused | {*tips} | {x.tip for x in world.lines if x.ready and x.tip})
     silent = {x.machine: (x.why, x.itself) for x in unheard} | {name: (why, True) for name, why in world.lost.items()}
-    return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent))
+    missing = frozenset(
+        tip
+        for w in words
+        if w.yes and w.ids and w.place.startswith("reading ") and w.who[0] not in world.machines
+        if w.who[1].startswith(readings.OURS) and w.who[1] != readings.OURS + w.place.removeprefix("reading ")
+        for tip in [w.ids[0].rpartition("..")[2]]
+        if not (r := reads.of(tip)) or r.reader != w.who or w.place != f"reading {r.id}"
+    )
+    return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent), missing)
 
 
 def to_read(
@@ -235,6 +321,8 @@ class Lands:
         self.check = self.how.check if live.names_commit(self.how.check) else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
         self.out, self.checked = dict[str, Join](), set[str]()
+        self._last: Said | None = None
+        self._allowed = set[_Approval]()
         self.replaced = set[str]()
         self.earlier = set[str]()
 
@@ -284,6 +372,24 @@ class Lands:
     def _repo(self) -> str:
         return own_changes.identity(self.root)
 
+    def _proved(self, its: Said) -> set[_Approval]:
+        if self._last is not its:
+            self._last = its
+            self._allowed = {key for key, marks in its.linked.items() if not marks}
+            repairs = {key: marks for key, marks in its.linked.items() if marks and key[1] == self._repo}
+            wanted = {oid for marks in repairs.values() for oid, _ in marks if re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", oid)}
+            if wanted:
+                with suppress(*readings.broken()):
+                    here = own_changes.here(self.root, wanted)
+                    if here:
+                        raw = parity.read(
+                            self.root, "log", "--stdin", "--no-walk=unsorted", "--no-show-signature", "-z", "--format=%H%x00%B", data="\n".join(here).encode()
+                        )
+                        parts = raw.decode(errors="replace").split("\0")
+                        actual = {oid: tuple(older_git.mended(body)) for oid, body in zip(parts[::2], parts[1::2], strict=False)}
+                        self._allowed.update(key for key, marks in repairs.items() if all(actual.get(oid) == numbers for oid, numbers in marks))
+        return self._allowed
+
     def held(self, its: Said, one: Piece) -> str:
         world, reads, read = its.world, its.reads, its.reads.of(one.tip)
         units, writers = {x.unit for x in one.lines}, {world.now(x.sender) for x in one.lines}
@@ -292,9 +398,11 @@ class Lands:
         for ask in world.asks:
             if ask.kind == desk.DONT and world.open(ask) and (ask.unit in units or writers & {world.now(ask.sender), world.now(ask.lead)}):
                 return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
+        if one.tip in its.missing_returns:
+            return readings.UNKNOWN
         who = {*writers, *(world.now(x.lead) for x in one.lines)}
         if read and not (
-            its.linked and one.lines and all(x.tip == one.tip and (x, self._repo, read.id, read.reader, read.model) in its.linked for x in one.lines)
+            its.linked and one.lines and all(x.tip == one.tip and (x, self._repo, read.id, read.reader, read.model) in self._proved(its) for x in one.lines)
         ):
             who.add(read.reader)
         its_own = {x[0] for x in who} - {"", desk.PART}
