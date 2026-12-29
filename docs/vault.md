@@ -11,8 +11,8 @@ machine, and nobody has to ask for it again. What is hidden is never shown to an
 harness vault                                                     # what is in it, what for, and whether it works
 harness vault run mail-key --env MAIL_KEY -- ./send-test-mail     # one command gets it, in a variable
 harness vault run git-host --file KEY_FILE=key -- ./fetch         # or in a file that the variable names
-harness vault read shop-admin                                     # the fields that may be read, such as the user
-harness vault sign-in shop-admin                                  # a file with a session that is signed in to its page
+harness vault read site-admin                                     # the fields that may be read, such as the user
+harness vault sign-in site-admin                                  # a file with a session that is signed in to its page
 ```
 
 **Look here before you ask a person for anything.** What a person gives, also in a message, goes in here at once, and is
@@ -33,17 +33,17 @@ used by its name from then on.
 ## What a person does
 
 ```bash
-harness vault give shop-admin --kind test-account --for "the shop's test site" --page https://shop.example/login \
+harness vault give site-admin --kind test-account --for "trying the site" --page https://example.com/login \
     --text user=NAME --file password=FILE       # or --stdin password
-harness vault take-out shop-admin               # out of the vault, with all its older values
-harness vault back shop-admin                   # the value before this one. Once more goes forward again
-harness vault page shop-admin ADDRESS           # its password may be typed there too. --remove: no longer
-harness vault trust shop-admin yes              # its site may remember the browser, or no
-harness vault uses shop-admin                   # who used it, on which machine and what for
+harness vault take-out site-admin               # out of the vault, with all its older values
+harness vault back site-admin                   # the value before this one. Once more goes forward again
+harness vault page site-admin ADDRESS           # its password may be typed there too. --remove: no longer
+harness vault trust site-admin yes              # its site may remember the browser, or no
+harness vault uses site-admin                   # who used it, on which machine and what for
 harness vault uses --machine NAME               # all that a machine has used: to be changed if it is stolen
 ```
 
-**For a new password, name only that:** `harness vault give shop-admin --file password=FILE`. The page, the user, the
+**For a new password, name only that:** `harness vault give site-admin --file password=FILE`. The page, the user, the
 projects, what it is for and what you have allowed stay as they were.
 
 An agent can give and take out too, but nothing that belongs only to other projects. Only a person at a terminal can do
@@ -80,8 +80,8 @@ command prints.
 ## Sign in with a name
 
 ```bash
-harness vault sign-in shop-admin                                    # a file with a session that is signed in
-harness vault sign-in shop-admin --start URL --proof "Overview"     # begin there, and this text proves that it worked
+harness vault sign-in site-admin                                    # a file with a session that is signed in
+harness vault sign-in site-admin --start URL --proof "Overview"     # begin there, and this text proves that it worked
 ```
 
 The harness opens a browser of its own, types the password on an address of the entry, and names a file with the session. The
@@ -138,7 +138,7 @@ In a thread of T3, with the harness's hooks:
 Such an entry has the kind `unsorted` until an agent says what it is:
 
 ```bash
-harness vault sort chat-password shop-admin --kind test-account --for "the shop's test site" --field password --text user=NAME
+harness vault sort chat-password site-admin --kind test-account --for "trying the site" --field password --text user=NAME
 ```
 
 No card is ever turned back. T3 deletes its own file of a card after a while, and until then the agent that opened the

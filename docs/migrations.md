@@ -173,7 +173,7 @@ It stops as well where [nobody can say which settings hold](workspace-policy.md#
 gives them once more:
 
 ```sh
-harness migration give 1242 --for SHOP-438
+harness migration give 1242 --for EX-438
 harness migration give 1234-1240 --for mcp:launch:0123 --by "the owner"
 harness migration give < page.txt
 ```
@@ -181,7 +181,7 @@ harness migration give < page.txt
 A page has one line for each number or range, and whom or what it is for can be a ticket, a thread or any words:
 
 ```
-1234-1235 = SHOP-775
+1234-1235 = EX-775
 1242 = author columns, part two
 ```
 
@@ -202,7 +202,7 @@ the list says where it is, and on a line it leaves the list.
 
 If the file clearly belongs to another ticket or thread, its writer gets a red warning. Whoever gave the number and
 whoever it is for still get a note. The clash stays red in `status` when the file lands, until somebody releases the
-number. Only tickets like `SHOP-438` and thread IDs can be told apart like that. With other words compare for
+number. Only tickets like `EX-438` and thread IDs can be told apart like that. With other words compare for
 yourself what the list says.
 
 **Where nobody can read something, a person gives no number either.** A damaged branch, a file that nobody can open or

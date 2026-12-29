@@ -15,9 +15,9 @@ harness live no LIVE-ID WHY
 ```toml
 [live]
 # $COMMIT is what goes out, $LIVE what was there before, $PLACE only if it is for one place.
-put    = "git push production $COMMIT:refs/heads/main"
+put    = "git push live $COMMIT:refs/heads/main"
 seen   = "curl -fsS https://example.org/version"    # prints the commit that is live, or a line NAME COMMIT for each place
-back   = "git push -f production $LIVE:refs/heads/main"
+back   = "git push -f live $LIVE:refs/heads/main"
 look   = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
 quick  = "make lint"                                # whatever takes seconds and has to be right before anything is sent
 # Whatever takes minutes and has to be right, on the files of exactly this version. It runs beside the main ways, and before a piece comes onto the line.

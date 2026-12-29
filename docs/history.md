@@ -182,7 +182,7 @@ are replaced by a note such as `[github secret removed]`. One rule says what a s
 - a password in a sentence, also one of several words between quotes, a code or PIN, also in groups such
   as "482 913", and what looks like a password after a word such as "login", but not the number of a ticket such as
   ABC-1234 unless a sign gives it to that word, as in "login: ABC-1234";
-- a value beside its name, as in `api_key: …`, `password (staging): …`, `the token is …`, `bearer …` or a table, or
+- a value beside its name, as in `api_key: …`, `password (new): …`, `the token is …`, `bearer …` or a table, or
   below it if it is all of its line, also without a colon as on a screen. The value itself must look like a
   secret, so "the token is expired" stays;
 - a password before what it is: "… is the password", "use … to log in", "password … hai";
