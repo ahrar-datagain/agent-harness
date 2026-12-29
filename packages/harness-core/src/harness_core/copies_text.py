@@ -346,9 +346,6 @@ def counted(these: Mapping[str, int]) -> list[str]:
     ]
 
 
-# --- one piece ------------------------------------------------------------------------------------------------------------
-
-
 def title(piece: Row) -> str:
     """What a piece is called in a sentence."""
     if piece["kind"] == FOLDER:
@@ -541,8 +538,6 @@ def states(
         )
     return text
 
-
-# --- the list -------------------------------------------------------------------------------------------------------------
 
 _DAYS: Final = 7
 _WIDE: Final = 110

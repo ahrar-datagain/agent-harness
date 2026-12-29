@@ -134,9 +134,6 @@ def all_(config: paths.HarnessPaths, words: Sequence[str], limit_s: float, packa
         return {one.name: it for one, it in zip(those, said, strict=True)}
 
 
-# --- the package ----------------------------------------------------------------------------------------------------
-
-
 def _does(call: Sequence[str], at: Path, env: Mapping[str, str] | None = None, limit_s: float = STEP_S) -> str:  # fmt: skip
     what = " ".join(call[:4])
     try:
@@ -225,9 +222,6 @@ def _made(check: version_check.Check) -> bytes:
         raise Nobody("the package did not come back") from None
     finally:
         shutil.rmtree(to, ignore_errors=True)
-
-
-# --- put, seen, look, back ------------------------------------------------------------------------------------------
 
 
 def _store(config: paths.HarnessPaths) -> Path:

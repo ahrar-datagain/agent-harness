@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -41,27 +40,6 @@ def decode(raw: str) -> Scope:
             ):
                 raise HarnessError("parity_scope_unknown")
     return cast(Scope, data)
-
-
-def grouped(
-    ws: Path, repos: Mapping[str, Path], files: Sequence[str]
-) -> dict[str, set[str]]:
-    """The files by the repository of `repos` that is nearest above them, or by "".
-
-    Whole folder names are compared: a claim for 'api' never includes 'api-old'.
-    """
-    by_path = {path: name for name, path in repos.items()}
-    grouped: dict[str, set[str]] = {}
-    for raw in files:
-        rel = Path(raw)
-        if rel.is_absolute() or ".." in rel.parts or not raw or "\x00" in raw:
-            raise HarnessError("parity_scope_unknown")
-        full = ws / rel
-        owner = next((p for p in (full, *full.parents) if p in by_path), ws)
-        grouped.setdefault(by_path.get(owner, ""), set()).add(
-            full.relative_to(owner).as_posix()
-        )
-    return grouped
 
 
 # About a rebase, which makes all that lies above the commit it names.

@@ -354,9 +354,6 @@ def keep(config: paths.HarnessPaths, main: Path, copy: Row) -> None:
         db.execute("INSERT OR REPLACE INTO kept(name, at, said) VALUES(?, ?, ?)", row)
 
 
-# --- the machine that gives them ---------------------------------------------------------------------------------------
-
-
 def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     """What another machine asks, from the list that lies here."""
     if other := giver(config):

@@ -48,9 +48,6 @@ def no(code: str, **detail: int | str) -> HarnessError:
     return HarnessError(f"vault_{code}", detail=detail)
 
 
-# ---- Who asks --------------------------------------------------------------------------------------------------------
-
-
 class Who(NamedTuple):
     agent: str
     """The provider, or ``shell`` for a person at a terminal."""
@@ -273,9 +270,6 @@ def inside(one: str, projects: Collection[str]) -> bool:
     can have it in common with this one."""
     these = _all_of(one)
     return one in projects or any(these and these == _all_of(of) for of in projects)
-
-
-# ---- What the settings say -------------------------------------------------------------------------------------------
 
 
 class Settings(NamedTuple):

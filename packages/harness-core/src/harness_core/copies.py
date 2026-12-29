@@ -161,9 +161,6 @@ def state_of(root: Path) -> Row:
     return found
 
 
-# --- the store of file versions --------------------------------------------------------------------------------------------
-
-
 class _Look(NamedTuple):
     state: str
     why: str
@@ -380,8 +377,6 @@ def _clean(one: Any) -> Any:
     return one
 
 
-# --- a new rule ---------------------------------------------------------------------------------------------------------
-
 _NEW: Final = ".new"
 _OLD: Final = ".old"
 _FOLDERS: Final = ("files", "pieces", "lines", "old", "lists")
@@ -509,8 +504,6 @@ def _place(name: str) -> str:
     """The folder of a repository in the copy."""
     return name.removeprefix("~/").strip("/") or "home"
 
-
-# --- one repository -------------------------------------------------------------------------------------------------------
 
 LOST: Final = "Git lacks a part of it, so its files could not be read"
 
@@ -1063,9 +1056,6 @@ def _gone_since(path: Path) -> float:
         with suppress(OSError):
             return at.lstat().st_mtime
     return 0
-
-
-# --- all of them ----------------------------------------------------------------------------------------------------------
 
 
 def shown(at: Path) -> str:

@@ -159,9 +159,6 @@ def _away(dry: bool = False) -> None:
         migration_view.away("from harness_cli.rules_bring import due; due()")
 
 
-# ---- What a person has said ----------------------------------------------------------------------------------------------
-
-
 def _typed(words: str) -> str | None:
     """When the person typed these words, on any machine. Empty if nobody did, and None if there is no list of what they typed."""
     pieces = [one.strip() for one in re.split(r"…|\.\.\.", words) if one.strip()]
@@ -262,9 +259,6 @@ def _only(source: Source, part: str) -> str:
     """For whom a part is as a whole, by the comment under its heading."""
     said = [rules_source.whom({word: one.note[word] for word in OF_ALL if word in one.note and word not in rules_source.own(one, source)}) for one in source.rules if one.part == part]  # fmt: skip
     return f" ({', '.join(dict.fromkeys(filter(None, said)))})" if any(said) else ""
-
-
-# ---- What there is -------------------------------------------------------------------------------------------------------
 
 
 def _status(config: paths.HarnessPaths, source: Source, me: str) -> None:

@@ -1,26 +1,25 @@
-"""What each day brought each project here: answers and objections, tokens, changes on the line, verified work and observed releases.
+"""What each day has brought in each project, counted on this machine: answers of the person and how many of them object, tokens, and
+what went out.
 
 It holds sums, IDs of threads and commits, and no word that anybody has said. The exchange of `neighbours` takes it to the other
 machines as it is, so nobody keeps a second list. A day is one of UTC, the same on all of them."""
 
 from __future__ import annotations
 
-import sqlite3
 import time
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Container, Mapping
-from contextlib import ExitStack, suppress
+from contextlib import suppress
 from datetime import UTC, datetime
 from functools import cached_property, lru_cache
-from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, own_changes, paths, t3_runs
 from harness_core.bench import store
 from harness_core.errors import HarnessError
-from harness_core.numbers import lines, result_rows
+from harness_core.numbers import lines
 
 if TYPE_CHECKING:
     from harness_core import parity
@@ -50,35 +49,10 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _TURNS: dict.fromkeys(("thread_id", "started_at", "payload_json"), "TEXT"),
 }
 _INDEXES: Final = {_TURNS + "_thread_idx": ("thread_id",)}
-_COUNT_LIMIT: Final = 1 << 62  # The range of neighbours_list._number.
-_UNREADABLE: Final = (HarnessError, OSError, sqlite3.Error, ValueError)
-
-
-def _pair(key: str) -> str:
-    """1 when both counts are known, 0 if either is missing, NULL for bad data that SQLite would silently add."""
-    values = (
-        f"""CASE WHEN json_type(u.payload_json, '$.{key}.{name}') = 'integer'
-                 THEN CASE WHEN json_extract(u.payload_json, '$.{key}.{name}') >= 0 THEN 1 END
-                 WHEN json_extract(u.payload_json, '$.{key}.{name}') IS NULL THEN 0 END"""
-        for name in ("inputTokens", "outputTokens")
-    )
-    return f"min({', '.join(values)})"
-
-
-# T3 has no index on the time of a turn. Whoever asks for that alone reads every turn there ever was. A thread is changed by each of its
-# turns, so only the threads that were changed since then are gone through. Keep whatever was measured on a partial turn, but even
-# a fully counted last step doesn't tell us what the whole turn cost.
 _USED: Final = f"""
-    SELECT u.thread_id, u.started_at, u.run_attempt_id, u.ordinal, {t3_runs.tokens_of("u")},
-           CASE WHEN json_valid(u.payload_json) THEN
-             CASE WHEN json_extract(u.payload_json, '$.turnTokenUsage.inputTokens') IS NULL
-                  THEN min(0, {_pair("tokenUsage")})
-                  ELSE min({_pair("turnTokenUsage")},
-                           CASE WHEN json_extract(u.payload_json, '$.turnTokenUsage.otherUsage') IS NULL
-                                THEN 1 ELSE {_pair("turnTokenUsage.otherUsage")} END) END
-           END
+    SELECT u.thread_id, substr(u.started_at, 1, 10), sum({t3_runs.tokens_of("u")})
       FROM {_THREADS} t CROSS JOIN {_TURNS} u INDEXED BY {_TURNS}_thread_idx ON u.thread_id = t.thread_id
-     WHERE t.updated_at >= ?1 AND u.started_at >= ?1 AND u.started_at < ?2
+     WHERE t.updated_at >= ? AND u.started_at >= ? GROUP BY 1, 2
 """
 
 
@@ -97,15 +71,7 @@ def own(state: Path) -> Row:
 
 @lru_cache(4)
 def _own(at: Path, _: int) -> Row:
-    row = cast(Row, files.read_state(at, default={}))
-    # neighbours_look sends own() directly. Membership is local even on
-    # the first hop, before a receiver's exchange whitelist runs.
-    row.pop("_turns", None)
-    if results := result_rows.checked(
-        row.pop("results", None), row.get("projects", {}), row.get("until", "")
-    ):
-        row["results"] = results
-    return row
+    return cast(Row, files.read_state(at, default={}))
 
 
 def part(row: Mapping[str, Any], *keys: str) -> Row:
@@ -131,93 +97,26 @@ def later(day: str, days: int) -> str:
     return day_of(begins(day) + days * DAY_S)
 
 
-# Project -> day -> opaque turn -> measured tokens and whether the turn was complete.
-type TurnDays = dict[str, dict[str, tuple[int, bool]]]
-
-
 class T3(NamedTuple):
     projects: dict[str, tuple[str, str]]
     """By its ID: the title and the folder."""
     threads: dict[str, str]
     used: list[tuple[str, str, int]]
-    gaps: dict[str, set[str]]
-    turns: dict[str, TurnDays] | None = None
 
 
-def t3_of(since: str, end: str = "9", *, required: bool = False) -> T3:
+def t3_of(since: str) -> T3:
     """Tokens come from here for every provider. A machine without T3 has none."""
-    functions = ("coalesce", "json_extract", "json_type", "json_valid", "min", "substr")
-    totals, gaps = Counter[tuple[str, str]](), defaultdict[str, set[str]](set)
+    functions = ("coalesce", "json_extract", "json_valid", "substr", "sum")
     try:
-        turns: dict[str, TurnDays] = {}
-        with ExitStack() as stack:
-            columns = {
-                **_COLUMNS,
-                _TURNS: {
-                    **_COLUMNS[_TURNS],
-                    "run_attempt_id": "TEXT",
-                    "ordinal": "INTEGER",
-                },
-            }
-            query = _USED
-            try:
-                db = stack.enter_context(
-                    t3_runs.table_reader(columns, _INDEXES, functions=functions)
-                )
-            except HarnessError as exc:
-                if exc.code != "t3_run_schema":
-                    raise
-                # Older projections only identify a turn by thread and start.
-                db = stack.enter_context(
-                    t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions)
-                )
-                query = _USED.replace("u.run_attempt_id, u.ordinal", "NULL, NULL")
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions) as db:
             rows = db.execute(f"SELECT project_id, title, workspace_root FROM {_PROJECTS}").fetchall()  # fmt: skip
-            threads = dict(db.execute(f"SELECT thread_id, project_id FROM {_THREADS}"))
-            for thread, started, attempt, ordinal, used, whole in db.execute(
-                query, (since, end)
-            ):
-                day, project = started[:10], threads[thread]
-                turn = (
-                    f"{attempt}\0{ordinal}"
-                    if attempt and ordinal is not None
-                    else started
-                )
-                identity = sha256(f"{thread}\0{turn}".encode()).hexdigest()
-                today = turns.setdefault(project, {}).setdefault(day, {})
-                if (
-                    whole is None
-                    or type(used) is not int
-                    or not 0 <= used < _COUNT_LIMIT
-                ):
-                    used, whole = 0, False
-                if identity in today:
-                    # Ambiguous starts in an older projection cannot prove a correction.
-                    whole = False
-                if not whole:
-                    gaps[project].add(day)
-                today[identity] = (
-                    today.get(identity, (0, False))[0] + used,
-                    bool(whole),
-                )
-                if whole or used:
-                    totals[thread, day] += used
+            threads = db.execute(f"SELECT thread_id, project_id FROM {_THREADS}").fetchall()  # fmt: skip
+            used = db.execute(_USED, (since, since)).fetchall()
     except HarnessError as exc:
-        if required or exc.code != "t3_run_source_missing":
+        if exc.code != "t3_run_source_missing":
             raise
-        return T3({}, {}, [], {})
-    except sqlite3.Error:
-        raise HarnessError("t3_run_lookup_failed") from None
-    return T3(
-        {
-            id_: (title, (folder or "").removesuffix(migration_view.MOVED))
-            for id_, title, folder in rows
-        },
-        threads,
-        [(thread, day, n) for (thread, day), n in totals.items()],
-        dict(gaps),
-        turns,
-    )
+        return T3({}, {}, [])
+    return T3({id_: (title, folder.removesuffix(migration_view.MOVED)) for id_, title, folder in rows}, dict(threads), used)  # fmt: skip
 
 
 class _Answer(NamedTuple):
@@ -339,23 +238,19 @@ def _went_out(repo: Path, first: str, end: float) -> tuple[Row, Row]:
 class _Night:
     """One counting: what was known before, and the days that are counted anew."""
 
-    def __init__(self, config: paths.HarnessPaths, now: float) -> None:
-        self.config = config
-        self.last = cast(Row, files.read_state(file(config.state), default={}))
-        self.turns: dict[str, dict[str, dict[str, int]]] = {}
+    def __init__(self, state: Path, now: float) -> None:
+        self.state, self.last = state, own(state)
         self.same = self.last.get("rule") == RULE
         """Whether the days before were counted like these."""
-        self.end = int(now // DAY_S) * DAY_S
-        self.start = self.end - KEPT * DAY_S
-        self.until, self.oldest = day_of(self.end - 1), day_of(self.start)
+        self.end = now // DAY_S * DAY_S
+        self.until, self.oldest = day_of(self.end - 1), day_of(self.end - KEPT * DAY_S)  # fmt: skip
         self.first = self.oldest
         if self.same:
             self.first = max(self.oldest, later(self.last["until"], -AGAIN))
         self.examples = defaultdict[str, dict[str, Row]](dict)
-        self.results: dict[str, Row] = {}
         self.trouble = list[str]()
-        self.unread = defaultdict[str, set[str]](set)
-        """By project, the repositories that it had the last time and of which nobody can say anything now."""
+        self.unread = set[str]()
+        """The repositories that a project had the last time and of which nobody can say anything now."""
 
     def kept(self, last: Mapping[str, Any], new: Mapping[str, Any]) -> Row:
         """The older days stay as they were counted then, and go once they are too old."""
@@ -369,154 +264,16 @@ class _Night:
     def shown(self, whose: str, day: str, key: str) -> list[list[str]]:
         return cast(list[list[str]], part(self.examples, whose, day).get(key, []))
 
-    def _results(
-        self, key: str, title: str, folder: Path
-    ) -> tuple[dict[str, Path], Row]:
-        """Both stores can correct an earlier day. Rebuild the retained window, once per project, even on a quiet night."""
-        from harness_core.numbers import delivery, proof
-
-        row: Row = {"v": 1, "complete": True, "work": [], "live": []}
-        if not folder.is_absolute():
-            self.trouble.append(f"{title}: no project folder")
-            return {}, {**row, "complete": False}
-        try:
-            repos, broken = _repositories(str(folder))
-        except (HarnessError, OSError, ValueError) as exc:
-            repos, broken = dict[str, Path](), {folder: exc}
-        for repo, exc in broken.items():
-            self.trouble.append(f"{title}: {repo.name} can't be read ({_why(exc)})")
-        if broken:
-            row["complete"] = False
-            had = part(self.last, "projects", key).get("repos", ())
-            self.unread[key] = {*had} - repos.keys()
-        try:
-            row["work"] = proof.collect(
-                self.config, folder, repos, self.start, self.end
-            )
-        except _UNREADABLE as exc:
-            row["complete"] = False
-            self.trouble.append(f"{title}: work: {_why(exc)}")
-        try:
-            row["live"] = delivery.collect(self.config, repos, self.start, self.end)
-            if ways := delivery.comparisons(self.config, repos, self.start, self.end):
-                row["ways"] = ways
-        except _UNREADABLE as exc:
-            row["complete"] = False
-            self.trouble.append(f"{title}: releases: {_why(exc)}")
-        return repos, row
-
-    def _evidence(
-        self, known: Mapping[str, tuple[str, str]]
-    ) -> dict[str, tuple[dict[str, Path], Row]]:
-        """Work is kept by workspace, but all hand-ins are in one store. Read it once, including projects without turns."""
-        from harness_core.numbers import handins
-
-        found: dict[str, tuple[dict[str, Path], Row]] = {}
-        batch: dict[str, tuple[Path, Mapping[str, Path], list[Row]]] = {}
-        for key, (title, folder) in known.items():
-            root = Path(folder)
-            # harness: allow-loop-io each workspace has its own work store and repositories
-            repos, row = found[key] = self._results(key, title, root)
-            if root.is_absolute():
-                batch[key] = root, repos, row["work"]
-        if batch:
-            try:
-                augmented = handins.augment(self.config, batch, self.start, self.end)
-                if augmented.keys() != batch.keys():
-                    raise ValueError("hand-ins for different projects")
-            except _UNREADABLE as exc:
-                self.trouble.append(f"hand-ins: {_why(exc)}")
-                for key in batch:
-                    found[key][1]["complete"] = False
-            else:
-                for key, rows in augmented.items():
-                    found[key][1]["work"] = rows
-        return found
-
-    def _costs(
-        self,
-        key: str,
-        before: Row,
-        used: Counter[str],
-        gaps: set[str],
-        window: set[str],
-        turns: TurnDays,
-    ) -> None:
-        """Replace only identified turns. Lost rows still count once, with a gap until they return."""
-        earlier = part(self.last, "_turns", key)
-        previous = set(part(self.last, "results", key).get("gaps", ()))
-        retained: dict[str, dict[str, int]] = {}
-        self.turns[key] = retained
-        prior = part(before, "days")
-        for day in (prior.keys() | used.keys() | gaps) & window:
-            old = cast(list[Any], prior.get(day, [0, 0, 0, 0]))
-            if (
-                type(old) is not list
-                or len(old) != 4
-                or type(old[3]) is not int
-                or old[3] < 0
-            ):
-                gaps.add(day)
-                old = [0, 0, 0, 0]
-            if (
-                day not in used
-                and day not in gaps
-                and not old[3]
-                and day not in previous
-                and day not in earlier
-            ):
-                continue
-            known = part(earlier, day)
-            floor = known.pop("", 0)
-            if not known and (old[3] and old[3] != used.get(day) or day in previous):
-                # Pre-membership snapshots may overlap every fresh row. Keep
-                # the larger observation, never add them or call it complete.
-                floor = old[3]
-            now = {
-                identity: amount if whole else max(known.get(identity, 0), amount)
-                for identity, (amount, whole) in turns.get(day, {}).items()
-            }
-            if lost := known.keys() - now.keys():
-                gaps.add(day)
-                now.update((identity, known[identity]) for identity in lost)
-            total = max(floor, sum(now.values()), used[day])
-            if floor or not now and day in previous:
-                now[""] = floor
-                gaps.add(day)
-            if total >= _COUNT_LIMIT:
-                total = old[3]
-                gaps.add(day)
-            used[day] = total
-            retained[day] = now
-
     def projects(self) -> tuple[dict[str, Row], dict[str, Path]]:
-        """What T3's projects here have brought, and where their repositories lie. A lost T3 store must not stop answers, releases and Git
-        counts. A missing source supplies neither a new zero nor a withdrawal."""
-        last = part(self.last, "projects")
-        had_t3 = self.last.get("until", "") >= self.oldest and any(
-            not key.startswith(OUTSIDE) for key in last
-        )
-        t3 = t3_of(self.oldest, day_of(self.end))
-        if had_t3 and t3.turns is None:
-            self.trouble.append("T3 unavailable: retaining previously observed usage")
+        """What T3's projects here have brought, and where their repositories lie."""
+        t3, last = t3_of(self.first), part(self.last, "projects")
         tokens = defaultdict[str, Counter[str]](Counter)
-        window = {day_of(at) for at in range(self.start, self.end, DAY_S)}
-        unknown = {key for key, missing in t3.gaps.items() if not missing <= window}
-        recent = later(self.until, -_LATEST)
-        examples = list[tuple[int, str, str, str]]()
-        for thread, day, used in t3.used:
-            if not (whose := t3.threads.get(thread)):
-                continue
-            if day not in window:
-                unknown.add(whose)
-                continue
-            tokens[whose][day] += used
-            if day > recent:
-                examples.append((-used, thread, whose, day))
-        for _, thread, whose, day in sorted(examples):
-            rows = [*self.shown(whose, day, "tokens"), [thread, ""]]
-            self.show(whose, day, {"tokens": rows[:SHOWN]})
-        answers = _answers(self.config.state, self.start, t3.threads)
+        for thread, day, used in sorted(t3.used, key=lambda row: -row[2]):
+            if day <= self.until and (whose := t3.threads.get(thread)):
+                tokens[whose][day] += used
+                rows = [*self.shown(whose, day, "tokens"), [thread, ""]]
+                self.show(whose, day, {"tokens": rows[:SHOWN]})
+        answers = _answers(self.state, begins(self.oldest), t3.threads)
         said, outside, lost = defaultdict[str, dict[str, list[int]]](dict), dict[str, tuple[str, str]](), Counter[bool]()  # fmt: skip
         whose_is = Whose(t3.projects)
         for one in answers:
@@ -538,60 +295,34 @@ class _Night:
             self.trouble.append(f"{many} answers count for no project: {why}")
         found, places = dict[str, Row](), dict[str, Path]()
         known = t3.projects | outside
-        evidence = self._evidence(known)
-        for id_ in sorted(known.keys() | last.keys()):
+        for id_ in sorted({*last, *tokens, *said} & known.keys()):
+            title, folder = known[id_]
             before = part(last, id_)
-            gaps = t3.gaps.get(id_, set()) & window
-            used = tokens[id_]
-            if not id_.startswith(OUTSIDE):
-                self._costs(
-                    id_, before, used, gaps, window, (t3.turns or {}).get(id_, {})
-                )
-            if id_ in known:
-                title, _ = known[id_]
-                its, results = evidence[id_]
-            elif used:
-                title, its = before["name"], dict[str, Path]()
-                results = dict[str, Any](v=1, complete=False, work=[], live=[])
-                previous = part(self.last, "results", id_)
-                for kind in ("work", "live", "ways"):
-                    if kind in previous:
-                        results[kind] = [
-                            r
-                            for r in previous[kind]
-                            if self.start <= r["at"] < self.end
-                        ]
+            old = {day: row[-1] for day, row in part(before, "days").items()}
+            if self.same:
+                used_ = self.kept(old, tokens[id_])
             else:
+                old = {day: many for day, many in old.items() if day >= self.oldest}
+                used_ = {day: max(old.get(day, 0), tokens[id_][day]) for day in {*old, *tokens[id_]}}  # fmt: skip
+            if not (days := sorted({*used_, *said[id_]})):
                 continue
-            if id_ in unknown:
-                self.trouble.append(f"{title}: turn with an invalid day")
-            days = sorted({*used, *said[id_]})
-            if (
-                not (
-                    days
-                    or results["work"]
-                    or results["live"]
-                    or results.get("ways")
-                    or id_ in unknown
-                )
-                and results["complete"]
-            ):
-                continue
-            self.results[id_] = {
-                **results,
-                "tokens": id_ in t3.projects and id_ not in unknown,
-                "gaps": sorted(gaps),
-            }
+            try:
+                # harness: allow-loop-io the projects of this machine in which somebody works
+                its, broken = _repositories(folder)
+            except (HarnessError, OSError) as exc:
+                its, broken = dict[str, Path](), {Path(folder): exc}
+            self.trouble += [f"{title}: {repo.name} can't be read ({_why(why)})" for repo, why in broken.items()]  # fmt: skip
+            unread = {*before.get("repos", ())} - its.keys() if broken else set[str]()
+            self.unread |= unread
             places |= {name: at for name, at in its.items() if name not in places}
-            row = {day: [*said[id_].get(day, (0, 0, 0)), used[day]] for day in days}  # fmt: skip
-            repos = sorted({*its, *self.unread[id_]}) or before.get("repos", [])
-            found[id_] = {"name": title, "repos": repos, "days": row}
+            row = {day: [*said[id_].get(day, (0, 0, 0)), used_.get(day, 0)] for day in days}  # fmt: skip
+            found[id_] = {"name": title, "repos": sorted({*its, *unread}) or before.get("repos", []), "days": row}  # fmt: skip
         return found, places
 
     def repositories(self, places: Mapping[str, Path]) -> dict[str, Row]:
         """How each of them went. Of one that can't be read what was known stays, and the next run counts what is missing."""
         last, found = part(self.last, "repos") if self.same else {}, dict[str, Row]()
-        for name in set[str]().union(*self.unread.values()) - places.keys():
+        for name in self.unread - places.keys():
             known = part(last, name)
             if days := self.kept(part(known, "days"), part(known, "days")):
                 found[name] = {**known, "days": days}
@@ -618,31 +349,20 @@ def count(config: paths.HarnessPaths, now: float) -> tuple[Row, list[str]]:
     """Count the days that are over, and say what could not be read."""
     files.ensure_private_dir(file(config.state).parent, base=config.state)
     with files.exclusive_lock(file(config.state).with_name("count.lock"), timeout_s=600):  # fmt: skip
-        night = _Night(config, now)
+        night = _Night(config.state, now)
         projects, places = night.projects()
-        results = result_rows.checked(night.results, projects, night.until)
-        for key in night.results.keys() - results.keys():
-            night.trouble.append(f"{projects[key]['name']}: invalid result data")
         costs = Counter({day: one for day, one in part(night.last, "spent").items() if day >= night.oldest})  # fmt: skip
-        # The higher one: before there was this list, only what a night had sorted was noted.
         costs |= Counter(_took(config.state, night.oldest))
         row: Row = {
             **{"rule": RULE, "until": night.until},
             **{"since": night.last.get("since", night.until)},
-            # Before that nobody noted what it took to sort by hand.
             "noted": night.last.get("noted", day_of(now)),
             **{"projects": projects, "repos": night.repositories(places)},
-            **({"results": results} if results else {}),
             **{"examples": dict(night.examples), "spent": dict(costs)},
         }
 
         def write(last: Any) -> Any:
-            # What somebody has done about a number can have been noted in the meantime, and `began` counts every hour.
-            return (
-                row
-                | {"_turns": night.turns}
-                | {key: part(last, key) for key in ("acted", "began")}
-            )
+            return row | {key: part(last, key) for key in ("acted", "began")}
 
         files.update_state(file(config.state), write)
         return own(config.state), night.trouble

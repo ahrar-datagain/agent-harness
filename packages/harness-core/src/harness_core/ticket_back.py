@@ -49,9 +49,6 @@ def follow(cursor: str) -> subprocess.Popen[str]:
     return subprocess.Popen([exe, "changes", *after, "--follow", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)  # fmt: skip
 
 
-# ---- What was said ------------------------------------------------------------------------------------------------------
-
-
 def _row(said: object) -> Row:
     """What stands there as a table, or an empty one."""
     return cast(Row, said) if isinstance(said, dict) else {}
@@ -187,9 +184,6 @@ def heard(change: Row, projects: Collection[str], user: str = "") -> Row | None:
         "wanted": starts(change),
         "at": colophon_tickets.ticket_time(change["at"]),
     }
-
-
-# ---- How it reaches somebody --------------------------------------------------------------------------------------------
 
 
 def _message(one: Row) -> str:

@@ -325,9 +325,6 @@ def _clicks(rows: Sequence[tuple[str, str | None, str | None]], child: bool) -> 
     return said
 
 
-# ---- What the model gets, and what counts of its answer -----------------------------------------------------------------
-
-
 def shown(said: Sequence[Said]) -> list[Said]:
     """As many as there is room for. `said` has the newest first, and what doesn't fit any more is the oldest."""
     out, room = list[Said](), LETTERS
@@ -539,9 +536,6 @@ def line(point: Point) -> str:
     return f"{wrote} Your message says {says(point.its)}. If that is yours to do now, do it. {rest}"
 
 
-# ---- The end of a turn --------------------------------------------------------------------------------------------------
-
-
 def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided: float, holds: Callable[[], bool], ready: Callable[[], None]) -> str:  # fmt: skip
     """The line for an agent that is about to end its turn. Empty if there is none, or if it has gone into the thread as a message.
 
@@ -678,9 +672,6 @@ def _sends(me: str, said: str) -> str:
     except move_there.No, move_t3.Busy, move_t3.Changed:
         return "T3 didn't take the message"
     return ""
-
-
-# ---- What is kept -------------------------------------------------------------------------------------------------------
 
 
 def store(state: Path) -> Path:
