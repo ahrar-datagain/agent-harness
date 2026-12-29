@@ -364,7 +364,6 @@ def _tidy(state: Path, now: float) -> None:
                 its_ = one.stat().st_mtime, one.path
                 of.setdefault(one.name.rpartition(".")[0], []).append(its_)
     for path in (at for its in of.values() if now - max(its)[0] > KEPT_S for _, at in its):  # fmt: skip
-        # harness: allow-private-unlink Our own notes on a thread that nobody has seen for a month.
         Path(path).unlink(missing_ok=True)
 
 

@@ -136,7 +136,6 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
     if size <= LARGE:
         if not said or now - kept["at"] >= STAYS_S:
             who_hears.matter(config.state, PART, "", "")
-            # harness: allow-private-unlink Our own note, and the matter is over.
             note.unlink(missing_ok=True)
             return
         seen = {}

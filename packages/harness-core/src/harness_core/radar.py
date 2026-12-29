@@ -1039,7 +1039,6 @@ def release_thread_everywhere(
     cleanup.extend(_pending_slot(root, tid) for root in roots for tid in ids)
     for path in cleanup:
         try:
-            # harness: allow-private-unlink Hashed thread index or pending marker in private radar state after session release.
             path.unlink(missing_ok=True)
         except OSError as exc:
             print("warning radar cleanup " + render(exc), file=sys.stderr)

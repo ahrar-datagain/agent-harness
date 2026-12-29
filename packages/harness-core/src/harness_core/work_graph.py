@@ -326,13 +326,12 @@ class Look:
     def _collect(self) -> None:
         """Of each piece the last line, the last hand-in and its last reading, by who has it now."""
         world = self.world
-        for line in world.lines:
+        for line in sorted(world.lines, key=lambda one: one.said):
             who = threads.follow(world.moves, line.sender)
-            if line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
+            if line.note or line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
                 continue
             key = who, line.unit
-            if key not in self.lines or self.lines[key].when < line.when:
-                self.lines[key] = line
+            self.lines[key] = line
             if line.ready and line.tip:
                 self._hand(key, line.tip, line.when)
         for one in self.reads.readings:
@@ -340,9 +339,11 @@ class Look:
             if not self._works_here(who, one.lead, one.repo):
                 continue
             key = who, one.unit
-            self._hand(key, one.tip, one.when, first=True)
             if one.state == readings.FIX:
                 self.fixes[key].add(one.tip)
+            line = self.lines.get(key)
+            if not line or not line.ready or line.tip == one.tip:
+                self._hand(key, one.tip, one.when, first=True)
         for machine, (shift, said) in world.boards.items():
             for row in said.get("said", ()):
                 key = threads.follow(world.moves, (machine, row["thread"])), row["unit"]
@@ -353,11 +354,12 @@ class Look:
                 self.asks[threads.follow(world.moves, ask.sender)].append(ask)
 
     def _hand(self, key: tuple[Address, str], tip: str, when: float, *, first: bool = False) -> None:  # fmt: skip
-        """`first` is for a reading, which begins after the hand-in: of the same commit the time of the hand-in counts."""
+        """`first` is for a reading, which begins after the hand-in: of the same commit the time of the hand-in counts.
+        Hand-ins come in the order in which they were said, so the last one counts, also if a late verdict has renewed an older one."""
         last = self.hands.get(key)
         if last and last.tip == tip:
-            self.hands[key] = _Hand(tip, last.when if first else when, min(last.began, when))  # fmt: skip
-        elif not last or last.when < when:
+            self.hands[key] = _Hand(tip, last.when if first else max(last.when, when), min(last.began, when))  # fmt: skip
+        elif not first or not last or last.when < when:
             self.hands[key] = _Hand(tip, when, when)
 
     def _works_here(self, who: Address, lead: Address, repo: str = "") -> bool:
@@ -369,7 +371,7 @@ class Look:
         return repo in self.repos if repo else self.world.now(lead) in {self.lead, *self.its}  # fmt: skip
 
     def _git(self) -> None:
-        """What stands on the main line, and which commit lies on top of which. One round of questions for each repository."""
+        """Compare hand-ins with the main line, the running version and later hand-ins by the same writer in one batch per repository."""
         hands = {key: hand for key, hand in self.hands.items() if self._recent(hand)}
         tips = {hand.tip for hand in hands.values()} | {line.tip for key, line in self.lines.items() if line.tip and key[0] in self.its}  # fmt: skip
         self.missing = {hand.tip for hand in hands.values()}
@@ -386,14 +388,17 @@ class Look:
                 self.bare |= {hand.tip for hand in hands.values() if was.get(full[hand.tip], hand.when) < hand.when}  # fmt: skip
                 above = parity.outside(runs.repo, there, [runs.line]) if there else {}
                 self.above |= above
-                # Whoever hands in several pieces often puts the earlier ones anew into a later one.
                 later = self._later(hands, full)
                 own = self._own(there & above.keys())
                 self.own |= {name: (repo, runs.repo, own[one]) for name, one in full.items() if one in own}  # fmt: skip
-                pairs = {(part, new) for one, its in own.items() for new in (runs.line, *later.get(one, ())) for part in its if len(above[part]) < 2}  # fmt: skip
-                has = self._asks_git(runs.repo, runs.line, pairs)
-                # Where the project says how to see what runs, being on the line is only half the way.
                 waits = parity.outside(runs.repo, there, [runs.tip]) if runs.sees and runs.tip and runs.tip != runs.line else {}  # fmt: skip
+                pairs = set[tuple[str, str]]()
+                for one, parts in own.items():
+                    targets = {runs.line, *later.get(one, ())}
+                    if one in waits:
+                        targets.add(runs.tip)
+                    pairs.update((part, new) for part in parts if len(above[part]) < 2 for new in targets)  # fmt: skip
+                has = self._asks_git(runs.repo, runs.line, pairs)
                 landed: dict[str, list[str]] = {}
                 for name, one in full.items():
                     if one and (one not in above or _stands(has, own[one], runs.line)):
@@ -401,7 +406,9 @@ class Look:
                         landed[name] = own.get(one) or [one]
                         if runs.sees and not runs.tip:
                             self.unseen.add(name)
-                        if one in waits and one not in above:
+                        if one in waits and (
+                            one not in above or not _stands(has, own[one], runs.tip)
+                        ):
                             self.goes.add(name)
                     elif any(_stands(has, own.get(one, ()), new) for new in later.get(one, ())):  # fmt: skip
                         self.went_in.add(name)
@@ -783,13 +790,13 @@ class Look:
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
-            elif not plan and not read and hand.tip not in self.reads.waits and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
+            elif not plan and not read and not self.reads.why_waits(who.address, hand.tip) and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
                 self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")  # fmt: skip
             else:
                 stop = self.reads.stopped(self.world.now(lead), unit) if lead else None
-                why = "readers are stopped" if stop else self.reads.waits.get(hand.tip, "") or (read.why if read else "")  # fmt: skip
+                why = "readers are stopped" if stop else self.reads.why_waits(who.address, hand.tip) or (read.why if read else "")  # fmt: skip
                 from harness_core import fresh_readers
 
                 decides = fresh_readers.needs_name(why)

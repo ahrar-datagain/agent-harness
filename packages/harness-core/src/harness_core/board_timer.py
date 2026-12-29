@@ -77,7 +77,6 @@ def remove() -> bool:
     if any(user_timer.asks("active", name) not in _OFF for name in (TIMER, SERVICE)):
         raise No("board_timer_on", "The timer or a run of it is still going. Try again in a minute.")  # fmt: skip
     for name in there:
-        # harness: allow-private-unlink These two files carry our mark, which was read just before.
         (user_timer.folder() / name).unlink(missing_ok=True)
     user_timer.systemctl("daemon-reload")
     return True
