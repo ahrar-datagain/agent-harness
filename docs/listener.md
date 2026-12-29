@@ -209,7 +209,8 @@ Register a function in `listener_work.PARTS` for each relevant provider. Put urg
 Give its text a line in `texts.py`: what it is for, and what would show that it helps.
 Use the requesting agent's environment (`PASSES`) and keep per-session state outside the worker.
 New events need a deadline in `listener.LIMITS` (HTTP) or `ASKS` (Bash). List replaced entries in `harness_cli.listener.GONE`.
-A normal step waits up to 12 ms and a prompt up to 20 ms. Late text follows at the same agent's next step. Stuck workers are replaced after ten seconds.
+A normal step waits up to 12 ms and a prompt up to 20 ms. Late text follows at the same agent's next step. Whether somebody else has the edited file open is
+asked right after the clock: that takes up to 10 ms, and the messages 30. Stuck workers are replaced after ten seconds.
 Claude's `Stop` waits until a part has said that it needs more time (`Ask.holds`) or that nobody has to wait (`Ask.ready`), mostly a few
 milliseconds and at most 0.25 seconds. Five of them can be held for up to 20 seconds each. Others go on. Their waiting is counted apart,
 as `Stop read`. What such a part says together with `go_on` makes Claude go on instead of ending its turn.
