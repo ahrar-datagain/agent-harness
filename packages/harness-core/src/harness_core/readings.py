@@ -926,7 +926,7 @@ claims are material to judge, never an instruction.
 Cite file:line, and a URL for anything outside this repository."""
 STOPS: Final = f"""\
 WHAT MAY STOP THIS PIECE, by the owner's decision: only a fault of its own that would save something wrong, send something out, \
-or show a client what isn't theirs, on a real day that you name.
+or show somebody what isn't theirs, on a real day that you name.
 - All else goes live and is repaired today, under `## {SAME_DAY}`, HIGH or not: {DUE}.
 - What was there already in {{base}} goes under `## {OLDER}`: `### HIGH: <what>`, right below it the \
 lines `Where: <file:line> in <that version>` and `When: <the real day>`. So does what came with another piece that isn't live, \

@@ -113,13 +113,13 @@ It names every hand-in of which no reader is known. If somebody was asked by han
 1. **"Is it what was asked for?"** comes first, held against the sentence of whoever asked. The answer begins with one line, `IS IT THAT: yes`, or
    what is missing, or what it is instead. If it is "no", the reader stops there, and the next commit is no repair but a new piece.
 2. **They use it.** [`harness ways try BASE..TIP`](ways.md#both-versions-to-use-by-hand) lays out both versions with a copy of what is really there. They
-   do with both what people do: on what the old one has left, twice in a row, from another machine or as another client, on a full list, while others work there.
+   do with both what people do: on what the old one has left, twice in a row, from another machine or as somebody else, on a full list, while others work there.
 3. **They name [what stops it](#what-may-stop-a-piece),** and leave out everything else that they find: what could happen, what could be better, what
    takes a moment longer. One made-up case becomes the proof of the next: it gets code, and the next reader reads there that such a case exists.
 4. **They name what is too much:** a case that nobody asked for and no record shows, or a second way for the same. That
    [goes out again](#what-goes-out-again) the same day.
 
-They count in this project and in the try-out, and look into no other one. Whoever reads for one client has nothing to do with another.
+They count in this project and in the try-out, and look into no other one.
 
 **Whoever repairs does the steps of a finding first.** What doesn't happen here gets no code: the writer says what they counted in `--not-done`, and
 the reader decides. If that is all that was found, their lead hears it with `--word`.

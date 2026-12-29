@@ -2683,7 +2683,7 @@ def build_review_packet(
         "",
         "## Independent Review Rubric (Full Codebase & Architecture Access)",
         access_hdr,
-        "- Stay independent of author conclusions: verify requirements, architectural fit, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security/tenant isolation directly in code.",
+        "- Stay independent of author conclusions: verify requirements, architectural fit, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security directly in code.",
         "- Cite exact `file:line` for every finding. Distinguish confirmed defects from architectural trade-offs and open questions.",
         "",
         "## Target Scope",
