@@ -356,7 +356,7 @@ def _end(thread: str, status: str, ended: float) -> Row:
     until = t3_runs.full_until(thread) if status == "failed" else None
     answer = whys.get("error") if status == "failed" else row[0] if row else ""
     stopped_ = status == "interrupted" and "run_interrupt_request" in whys
-    if stopped_ and time.time() < ended + 60:
+    if (stopped_ or status == "cancelled") and time.time() < ended + 60:
         return {"status": "waiting"}
     return {
         "answer": str(answer or ""),
