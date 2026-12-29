@@ -75,7 +75,9 @@ def _clean(
     planned: PlannedStage | None = None,
     check_only: bool = False,
 ) -> None:
-    """The staged name records both byte digests, never a user's path or prose."""
+    """The staged name records both byte digests, never a user's path or prose. A draft is never exchanged, so only a draft can
+    be half written. After an exchange that failed only our own text goes, because the live file is the editor's. And an editor
+    may have saved again after the exchange, so there the receipt has to prove both texts."""
     with tree.directory(folder, owned=True) as stage:
         info = os.fstat(stage)
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
@@ -83,8 +85,6 @@ def _clean(
         parent_area = fs.SafeDir(folder.parent, parent)
         area = fs.SafeDir(folder, stage)
         names = os.listdir(stage)
-        # A private draft is never an exchange destination. Only this
-        # transaction's exclusively created scratch file can be incomplete.
         if planned and planned.draft and names == [planned.draft]:
             if not _DRAFT.fullmatch(planned.draft):
                 raise HarnessError("rules_stage")
@@ -105,8 +105,6 @@ def _clean(
             staged, data = _contents(stage, name)
             saved = digest(data)
             if aborted is not None:
-                # The editor owns the live bytes. Only discard our own candidate,
-                # even if a failed rename actually exchanged the files.
                 expected, candidate = aborted
                 if (
                     name != expected
@@ -117,8 +115,6 @@ def _clean(
                 ):
                     return
             elif planned is not None:
-                # The editor may have saved again after the exchange. A
-                # matching receipt proves both the candidate and the backup.
                 if name != planned.name or not (
                     saved in (before, after) or planned.is_partial(data, after)
                 ):
@@ -150,7 +146,8 @@ def publish_bytes(
     planned: PlannedStage | None = None,
     draft: str | None = None,
 ) -> None:
-    """Revalidate ownership and content both before staging and just before publication."""
+    """Revalidate ownership and content both before staging and just before publication. If an editor saved after the last
+    check, its text is put back."""
     if draft is not None and not _DRAFT.fullmatch(draft):
         raise HarnessError("rules_stage")
     config = paths.resolve()
@@ -210,7 +207,6 @@ def publish_bytes(
                     or old.st_gid != info.st_gid
                 )
             ):
-                # An editor won after the last check. Do not discard its save.
                 if _contents(parent, path.name)[1] == after:
                     swap.move_at(
                         stage, name, parent, path.name, exchange=after is not None
