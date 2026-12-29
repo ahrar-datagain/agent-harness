@@ -58,7 +58,7 @@ OURS: Final = "harness:reading:"
 """How the number of each thread begins that `fresh_readers` has begun. T3 knows it as nobody's child."""
 TRIES: Final = 2
 """So many readers of a piece may end one after the other without a verdict, whatever its commit is by then. Then its lead
-decides. A reader that refuses would refuse each new commit, and each refusal wakes the writer."""
+decides, because each one that ends so wakes the writer."""
 MOST: Final = 1000
 SOON_S: Final = 2 * 86_400
 """Of the last two days all readings are looked at and told to the others, of the time before the last one of each unit. A busy
@@ -748,14 +748,17 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
     reader whose own provider has written it is none, whoever has named it. Whoever has read a part goes on, unless the lead has
     named another one since. That has to be one of ours, because T3 brings the answer of a writer's own child to nobody but that
     writer. One that was stopped, given up or broken off isn't asked again in the same thread. Whoever has failed at this very
-    commit fails at it again, also if its own filter has stopped it. The next commit it may read: of 22 readings after a refusal
-    of the same piece, one was refused again. Whoever goes on is of the provider that is chosen now, on its own machine."""
+    commit fails at it again, also if its own filter has stopped it, so it gets that one again only if the lead has named it since.
+    The next commit it may read: of 22 readings after a refusal of the same piece, one was refused again. Whoever goes on is of
+    the provider that is chosen now, on its own machine."""
     here, now = its.world.here, its.world.now
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
     if why := _decided(its, now(lead), unit, before):
         return Step(why)
     plan, last = its.plan(now(lead), unit), its.of(piece.tip)
     named = plan.target if plan and plan.target != ANY and not another(*by, plan.target) else {}  # fmt: skip
+    led = str(named.get("providerInstanceId", ""))
+    failed = {one.model.partition("/")[0]: one.when for one in before if one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
     verdicts = [one for one in before if one.state in (GO, FIX)]
     had = [one for one in before if one.reader[1].startswith(OURS) and (not plan or one.when > plan.when)]  # fmt: skip
     last_ = {one.reader: one for one in before}
@@ -766,8 +769,7 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
             key: value for key, value in old.target.items() if key != "projectId"
         }
         named = {**(named or its_own), "environmentId": old.reader[0]}
-    failed = {one.model.partition("/")[0] for one in before if anew and one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
-    got = place(named, failed)
+    got = place(named, failed.keys() - ({led} if plan and failed.get(led, 0) < plan.when else set()))  # fmt: skip
     if not got.machine:
         return Step(_no_room(got), waits=True, until=got.until)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}  # fmt: skip
