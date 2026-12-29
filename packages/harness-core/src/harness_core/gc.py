@@ -28,6 +28,7 @@ from harness_core import (
     processes,
     radar,
     receipts,
+    t3_runs,
     telemetry,
     watchdog,
 )
@@ -367,6 +368,15 @@ def cleanup_worktrees_and_branches(
             hold = "topic_evidence_required"
         elif unknown or repo.get("unknown_claims"):
             hold = "unknown_claim"
+        its: dict[str, list[str]] = {}
+        if os.path.lexists(paths.t3_home(home=cfg.home)):
+            trees = [Path(wt["path"]) for wt in candidate_trees]
+            try:
+                its = t3_runs.working_in(
+                    {str(p) for t in trees for p in (t, t.parent)}, now=True
+                )
+            except OSError, sqlite3.Error, HarnessError:
+                hold = "t3_unreadable"
         unjudged = {
             b["branch"]
             for b in repo["branches"]
@@ -385,6 +395,7 @@ def cleanup_worktrees_and_branches(
                 or not wt["branch"]
                 or wt["owners"]
                 or str(path if root == ws else path.parent) in claimed
+                or not its.keys().isdisjoint((str(path), str(path.parent)))
             ):
                 reason = "protected_or_active_worktree"
             elif (
