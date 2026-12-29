@@ -883,8 +883,8 @@ class Room:
                 if stop.is_set():
                     return nothing("cancelled", "before_the_command", elapsed(asked))
                 with self._gate():
-                    ahead = self._ahead(ticket)
-                    may = held if ahead is None or ask.anyway else None
+                    ahead = None if ask.anyway else self._ahead(ticket)
+                    may = held if ahead is None else None
                     reason, before = self._decide(before, ask, stop, may)
                 if held:
                     return None
