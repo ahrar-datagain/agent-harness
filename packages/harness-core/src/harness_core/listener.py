@@ -24,6 +24,7 @@ from harness_core import (
     listener_checks,
     neighbours,
     paths,
+    pictures,
     places,
     rules_source,
     said_once,
@@ -101,7 +102,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     },
     "antigravity": {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
-        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
+        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file|view_file|client_view_file|read_file)$"),
         "SessionStart": _START,
         "Stop": Limit(soon=0, waits=14),
         "PreToolUse": Limit(
@@ -213,6 +214,7 @@ class Front:
             self.watcher = Watch(config)
         self.began = time.time()
         self.runs = release(config)
+        self.pictures = pictures.Pictures(config.state)
         self.asked = 0.0
         self.rules: rules_source.Watch | None = None
 
@@ -339,6 +341,7 @@ class Front:
         if identity and provider != "claude":
             identity = f"{provider}:{identity}"
         who = (identity, agent)
+        await self.pictures.step(identity, event, body)
         since = began - self.last[who] if who in self.last else None
         if event == "SessionStart" and (why := _SOURCE.search(body)) and why[1] != b"resume":
             self.told.begins(who)
@@ -540,6 +543,8 @@ class Front:
             if full:
                 saved = now
                 self.tidy()
+                hour = self.waiting < CROWD and self.hour_is_over()
+                await self.pictures.sweep(hour)
                 with suppress(OSError, HarnessError):
                     self.costs.save()
                     if self.said.follow(self.config.state):
@@ -548,7 +553,7 @@ class Front:
                     self.said.save()
                 with suppress(OSError, HarnessError):
                     await asyncio.to_thread(leftovers.look, self.config.state)
-                if self.waiting < CROWD and self.hour_is_over():
+                if hour:
                     head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()
                     self.begin(Asked("Hour", "", Limit(), ("", ""), head + b"\n", b"{}", answered=True))
             new = release(self.config)

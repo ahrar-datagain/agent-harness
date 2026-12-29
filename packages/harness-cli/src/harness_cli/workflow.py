@@ -763,7 +763,7 @@ def run_ui(argv: Sequence[str]) -> int:
         "publish",
         parents=[sub_common],
         allow_abbrev=False,
-        help="Put a finished walk on Colophon, read every file back and say which may be deleted here.",
+        help="Put a finished walk on Colophon and read every file back.",
     )
     pub_p.add_argument("folder", type=Path, nargs="?", help="The walk: an index.html and files.")
     pub_p.add_argument("--subject", default="", help="Its address for good, without a date.")

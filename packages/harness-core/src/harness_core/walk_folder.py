@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
 
+from harness_core import pictures
 from harness_core.errors import HarnessError
 from harness_core.leak import media
 from harness_core.leak.scan import regular_reader
@@ -236,10 +237,12 @@ def _unfit(path: Path, name: str, taken: set[str]) -> str:
     return "" if is_folder or path.stat().st_size <= MAX_FILE else _TOO_BIG
 
 
-def _copy(source: Path, target: Path, look: Callable[[], None]) -> tuple[tuple[int, str], str]:
+def _copy(source: Path, target: Path, look: Callable[[], None], kept: Path) -> tuple[tuple[int, str], str]:
     kind, digest, size, fits = media.suffix(target.name), hashlib.sha256(), 0, True
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(source, "rb", opener=regular_reader) as read, target.open("xb") as write:
+        if kind not in TEXTS and pictures.restored(kept, source.resolve(), os.fstat(read.fileno())):
+            raise Stop(f"{source.name} was restored for a thread while the folder was copied. Try again.")
         while size <= MAX_FILE and (piece := read.read(MIB)):
             look()
             if kind in TEXTS:
@@ -258,6 +261,7 @@ def take(
     folder: Path,
     copy: Path,
     everyone: bool,
+    kept: Path,
     recordings_apart: bool = False,
     look: Callable[[], None] = lambda: None,
 ) -> Walk:
@@ -267,6 +271,8 @@ def take(
     taken = {str(path).lower() for path in paths}
     for path in paths:
         name = path.relative_to(folder).as_posix()
+        if pictures.MEDIA.search(name) and pictures.restored(kept, path.resolve(), path.lstat()):
+            continue
         if why := _unfit(path, name, taken):
             wrong.append(f"{name if name.isprintable() else ascii(name)}: {why}")
         elif path.is_file():
@@ -286,7 +292,7 @@ def take(
     walk, total = Walk(copy, copy.with_name("recordings"), "", {}, {}), 0
     for name in names:
         target = (walk.beside if name in apart else copy) / name
-        walk.files[name], why = _copy(folder / name, target, look)
+        walk.files[name], why = _copy(folder / name, target, look, kept)
         total += walk.files[name][0]
         if total > MAX_WALK:
             raise Stop("The folder grew over 1 GB while it was copied.")
