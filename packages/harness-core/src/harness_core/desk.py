@@ -952,18 +952,22 @@ def _rests(world: World) -> None:
     for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):  # fmt: skip
         both = now_(sender), now_(to)
         said[both] = max(said[both], when)
+
+    def unanswered(writer: Address, by: Address) -> tuple[float, float]:
+        order = orders[by, writer]
+        return order if order[0] > said[writer, by] else (0, 0)
+
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
         if not lead or not world.rests(who):
             continue
-        wrote, at = orders[lead, who]
-        answered = said[who, lead]
-        if who_hears.subject_captain(world, who) and (starter := world.led.get(who)):
-            before = now_(starter)
-            (wrote, at) = max((wrote, at), orders[before, who])
-            answered = max(answered, said[who, before])
-        if wrote > answered:
+        wrote, at = unanswered(who, lead)
+        if who_hears.subject_captain(world, who) and (
+            starter := who_hears.started_by(world, who)
+        ):
+            wrote, at = max((wrote, at), unanswered(who, now_(starter)))
+        if wrote:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
             owes[who] = Ask(id_, who, unit, lead, RESTS, words, "", at, 0, world.last.get(who, world.at))  # fmt: skip

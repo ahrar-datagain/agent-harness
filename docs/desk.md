@@ -13,10 +13,13 @@ The project lead declares the project once with `harness desk take-over project`
 title `CAPTAIN · Orders · dispatch (EX-7)`. Its writers normally start there. If the project lead starts one directly,
 `WRITER · Orders · print labels` identifies the subject before the writer speaks. An exact heading like
 `Orders · print labels` also works. A normal title like `EX-7 · print labels` can use the ticket when the project's
-current assignments identify one captain for it. A title that merely mentions orders gives no one the work.
+current assignments identify one captain for it. A captain can cover several tickets. Each ticket in a heading
+such as `(EX-7, 8)` counts alongside the captain's own work record. A title that merely mentions orders gives no one the work.
 
 The first ordinary report, question or hand-in records the assignment on the same desk. A missing, stale or ambiguous
-match leaves the work with its existing lead. To settle a doubt, the captain can take the writer by ID with
+match leaves the work with its existing lead. If two captains share a subject name or ticket, a failed turn,
+a held queue or a silent machine does not give the other captain sole responsibility.
+To settle a doubt, the captain can take the writer by ID with
 `harness desk mine ID --yes`, or the writer can name the captain in a report with `--to THREAD` and, if needed,
 `--at MACHINE`. An explicitly addressed question goes only to that recipient. Moving a thread keeps the assignment.
 Starting or stopping a [ticket](ticket-starts.md) and consenting to its plan remain decisions for the person or project lead.
@@ -280,7 +283,8 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 
 **It owes you an answer** if you have written to it in its conversation and it has said nothing to you since: no report, no question, no hand-in and
 no message. If T3 itself has told you of its end, as of each child and of the first turn of a thread that you launched, that is an answer too. A
-note with `harness desk say --to` asks nothing.
+note with `harness desk say --to` asks nothing. When the project lead started a writer, a reply or completion
+sent to that lead leaves a separate request from the captain open. The captain hears about the latest unanswered request.
 **Something will wake it** as long as one of these is out: a reader at its piece, a command that it has [handed out](handed-out.md), something in the
 background, a message in its queue, or a helper of its own that works, waits for something itself or is about to be reported to it.
 Who is settled or archived, was stopped by hand or was put away until a certain time owes nothing. T3 settles a task by itself once its result is there,
@@ -487,8 +491,8 @@ tried to wake somebody or to know how they are.
 
 The first that is known counts.
 
-The same desk snapshot supplies `who_hears.subjects(world, lead, repos)` for the lead's brief and
-`who_hears.subject_captain(world, writer)` for a writer. A captain needs an open thread in the declared project,
+On the same desk snapshot, `who_hears.subjects(world, lead, repos)` lists the captains who can receive work and
+`who_hears.subject_captain(world, writer)` finds a writer's captain. A captain needs an open thread in the declared project,
 a current list and a direct relationship to that project's lead. A move follows the current address. A reader, a
 similarly named thread in another repository or an inherited ticket cannot establish a writer's subject.
 If lists arrive out of order, the receiving desk resolves ordinary messages again, keeping the original address and
