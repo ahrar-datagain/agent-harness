@@ -679,8 +679,7 @@ def _idle_tickets(its: Mapping[str, str]) -> str:
     if not its:
         return ""
     head = (
-        f"Grave faults on {len(its)} idle ticket{'s' if len(its) > 1 else ''} (`harness older`). "
-        "Send each to its captain. Without captains, one writer per ticket."
+        f"Grave faults on {len(its)} idle ticket{'s' if len(its) > 1 else ''} (`harness older`). Send each to its captain. If none, assign a visible one first."
     )
     first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
     shown = [f"{key} {its[key]}" for key in first[:8]]

@@ -124,32 +124,45 @@ def decide(
     return answer
 
 
+def _effort(target: Row, key: str = "") -> str:
+    options: Row = target.get("options", {})
+    return str(options.get(key) or next((value for name, value in options.items() if name in EFFORT_IDS), ""))
+
+
 def _replacement(before: Row, after: Row, helper: bool) -> str:
     old = start_provider.requested(before, helper)
     new = start_provider.requested(after, helper)
     if not old or not new:
         return ""
     source, destination = old["providerInstanceId"], new["providerInstanceId"]
-    if source == destination and (not old["model"] or old["model"] == new["model"]):
+    same = source == destination and (not old["model"] or old["model"] == new["model"])
+    previous, current = (_effort(old), _effort(new)) if same else ("", "")
+    if same and (not previous or previous == current):
         return ""
 
-    def label(target: Row) -> str:
+    def label(target: Row, level: str) -> str:
         instance, name = target["providerInstanceId"], target["model"]
-        if not valid_selector(str(instance), str(name or "default")):
+        if not valid_selector(str(instance), str(name or "default"), level or None):
             return "the requested target"
-        return f"{instance}/{name}" if name else instance
+        selection = f"{instance}/{name}" if name else instance
+        return f"{selection} {level}".rstrip()
 
-    return f"{label(old)} to {label(new)}"
+    return f"{label(old, previous)} to {label(new, current)}"
+
+
+def _writer_model(said: Row, requested: Row, now: float) -> Row | None:
+    instance, model = requested["providerInstanceId"], requested["model"]
+    if not model or account(said, instance, model, now):
+        return None
+    for row in said.get("fresh", {}).get("named", ()):
+        if row["providerInstanceId"] == instance and row["model"] == model:
+            return row
+    return None
 
 
 def _offered(said: Row, requested: Row, now: float) -> bool:
-    instance, model = requested["providerInstanceId"], requested["model"]
-    if not model or account(said, instance, model, now):
-        return False
-    for row in said.get("fresh", {}).get("named", ()):
-        if row["providerInstanceId"] == instance and row["model"] == model:
-            return _effort_offered(row, requested.get("options", {}))
-    return False
+    row = _writer_model(said, requested, now)
+    return row is not None and _effort_offered(row, requested.get("options", {}))
 
 
 def _effort_offered(row: Row, options: Row) -> bool:
@@ -166,16 +179,28 @@ def writer(
     required: bool = False,
 ) -> Row:
     eligible: dict[str, Row] = {}
+    matched: Row = {}
     for target in said.get("fresh", {}).get("writer", ()):
         instance = target["providerInstanceId"]
         if not account(said, instance, target["model"], now):
             eligible.setdefault(instance, target)
+            if requested and instance == requested["providerInstanceId"] and requested["model"] == target["model"]:
+                matched = target
     named = requested["providerInstanceId"] if requested else ""
-    if requested and named and (requested["model"] or requested["options"]):
+    if requested and named and (requested["model"] or requested.get("options")):
         if not requested["model"] and named in eligible:
             requested = requested | {"model": eligible[named]["model"]}
-        if _offered(said, requested, now):
-            eligible[named] = requested
+        if row := _writer_model(said, requested, now):
+            key, tiers = row["effort"], row["tiers"]
+            level = _effort(requested, key)
+            if level not in tiers:
+                level = _effort(matched or eligible.get(named, {}), key)
+            options: Row = requested.get("options", {})
+            if key and level in tiers:
+                options = {k: v for k, v in options.items() if k not in EFFORT_IDS}
+                options[key] = level
+            if _effort_offered(row, options):
+                eligible[named] = requested | {"options": options}
     if required:
         return eligible.get(provider, {})
     return eligible.get(provider) or eligible.get(named) or eligible.get(original) or next(iter(eligible.values()), dict[str, Any]())

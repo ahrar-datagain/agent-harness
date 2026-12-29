@@ -21,6 +21,7 @@ from harness_core import (
     paths,
     pulls_ask,
     readings,
+    rules_source,
     threads,
     waits,
     who_has,
@@ -28,6 +29,7 @@ from harness_core import (
     who_read,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import is_harness
 
 type Row = dict[str, Any]
 
@@ -96,6 +98,7 @@ class Piece(NamedTuple):
     why: str = ""
     kind: str = ""
     prior: Join | None = None
+    guides: bool = False
 
     @property
     def name(self) -> str:
@@ -111,6 +114,34 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     return Said(world, reads, who_read.with_verdicts(words, reads), silent)
 
 
+def to_read(state: Path, reads: readings.Known, piece: readings.Piece) -> tuple[dict[str, tuple[str, ...]], set[str]]:
+    root, now = piece.folder, reads.world.at
+    new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}
+    words, _ = who_read.known(state, now)
+    its = Said(reads.world, reads, who_read.with_verdicts(words, reads), {})
+    answers = who_read.answers(state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.answered())
+    needed = {
+        x: tuple(part.files) if len(part.parents) == 2 else ()
+        for x, part in new.items()
+        if answers[x].state in (who_read.NO, who_read.LOOK)
+        or answers[x].state == who_read.NOBODY
+        and not (len(part.parents) == 2 and live.needs_nobody(live.Plan(), part))
+    }
+    if not needed:
+        if live.plan(root).line.startswith(live.REMOTE) and (not (read := reads.of(piece.tip)) or read.state != readings.GO):
+            return {piece.tip: ()}, set()
+        desk.note(state, [f"covered.{piece.tip}"], now)
+    merged, at = set(needed), piece.tip
+    while at in new:
+        merged.discard(at)
+        at = next(iter(new[at].parents), "")
+    return needed, merged
+
+
+def approved(world: desk.World, tip: str) -> bool:
+    return world.verdicts.get(tip) == readings.GO or tip not in world.verdicts and bool(world.mark(f"covered.{tip}").seen)
+
+
 def _some(names: Sequence[str]) -> str:
     return ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
 
@@ -123,6 +154,8 @@ class Lands:
         self.check = self.how.check if live.names_commit(self.how.check) else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
         self.out, self.checked = dict[str, Join](), set[str]()
+        self.replaced = set[str]()
+        self.earlier = set[str]()
 
     def keeps(self, **new: object) -> None:
         self.kept |= new
@@ -139,10 +172,31 @@ class Lands:
         for tip, one in zip(who_has.commits_of(self.root, [x.tip for x in lines]), lines, strict=True):
             found.setdefault(tip, []).append(one)
         found.pop("", None)
+        latest = set(found)
         open_ = parity.outside(self.root, found, [line]) if found else {}
         there = [x for tip in found.keys() - open_ - self.out.keys() for x in found[tip]]
-        desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)
+        desk.landed(self.state, [x for x in there if approved(world, x.tip)], world.at)
+        self.replaced.clear()
+        returned = {tip for tip, (_, why) in self.kept.get("back", {}).items() if why in (_CLASH, _RED)}
+        returned.update(self.kept.get("replaced", ()))
+        yes = (r for r in its.reads.readings if r.state == readings.GO and r.handed >= since and r.tip in open_)
+        earlier_yes = {(world.now(r.writer), r.unit, world.now(r.lead)): r for r in sorted(yes, key=lambda r: r.handed)}
+        for x in lines:
+            old = earlier_yes.get((world.now(x.sender), x.unit, world.now(x.lead)))
+            if not old or old.tip == x.tip or old.handed >= x.said:
+                continue
+            seen, todo = set[str](), [x.tip]
+            while todo and old.tip not in seen:
+                if (part := todo.pop()) in open_ and part not in seen:
+                    seen.add(part)
+                    todo.extend(open_[part])
+            earlier = x._replace(tip=old.tip, said=old.handed, when=old.handed, at=old.at - (old.when - old.handed))
+            if old.tip in returned:
+                self.replaced.add(old.tip)
+            elif old.tip in seen and not world.dealt(earlier):
+                found.setdefault(old.tip, []).append(earlier)
         prior = {x.unit: self.out[x.tip] for x in (*its.reads.readings, *(x for x in world.lines if x.ready)) if x.tip in self.out}
+        self.earlier = found.keys() - latest
         return [Piece(tip, lines, prior=self.out.get(tip) or prior.get(lines[-1].unit)) for tip, lines in found.items() if tip in open_ or tip in self.out]
 
     def held(self, its: Said, one: Piece) -> str:
@@ -173,24 +227,43 @@ class Lands:
         return on
 
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
+        ours = bool(some) and is_harness(self.root)
         found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line) if some else {}
-        local = not self.how.line.startswith(live.REMOTE)
+        remote = self.how.line.startswith(live.REMOTE)
+        picked = set[str]()
         for one in some:
+            if all(x.key in picked for x in one.lines):
+                continue
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
             plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
             nobody = all(x and not x.target and not x.joined for x in plans)
             if one.prior and one.tip != one.prior.tip and self._git("merge-base", one.tip, one.prior.tip) != one.prior.tip:
                 one = one._replace(prior=None)
-            if (
-                not one.prior
-                and state != readings.GO
-                and (state != readings.VOID or not nobody and not (local and all(live.needs_nobody(self.how, x) for x in new.values())))
-            ):
+            if not one.prior and state in (readings.OPEN, readings.FIX):
                 continue
             mine = {(its.world.now(x.lead), x.unit) for x in one.lines}
             above = {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}
             others = {x: {who: why for who, (_, why) in on.get(x, {}).items() if who[:2] not in mine and who not in above} for x in new}
+            parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)
+            answers = who_read.answers(
+                self.state,
+                self.root,
+                parts,
+                [base],
+                its.verdicts(),
+                time.time(),
+                lets_in=not (one.prior and one.tip == one.prior.tip and state == readings.FIX),
+                answered=answered,
+            )
+            no = [x[:9] for x, a in answers.items() if a.state in (who_read.NO, who_read.LOOK)]
+            unread = [
+                x[:9] for x in new if answers[x].state == who_read.NOBODY and (not nobody or others[x]) and (remote or not live.needs_nobody(self.how, new[x]))
+            ]
+            if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):
+                continue
+            if state != readings.GO and (no or unread or remote and not nobody):
+                continue
             who, stuck = next(((who, why) for its_ in others.values() for who, why in its_.items() if why), (None, ""))
             if who:
                 title = threads.one_line(its.world.titles.get(who[0], ("", 0))[0], 60)
@@ -198,25 +271,6 @@ class Lands:
                 stuck = f"it shares commits with {who[1]}{of}: {stuck}"
             kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
-                parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)
-                answers = who_read.answers(
-                    self.state,
-                    self.root,
-                    parts,
-                    [base],
-                    its.verdicts(),
-                    time.time(),
-                    lets_in=not (one.prior and one.tip == one.prior.tip and state == readings.FIX),
-                    answered=answered,
-                )
-                if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):
-                    continue
-                no = [x[:9] for x, its_ in answers.items() if its_.state in (who_read.NO, who_read.LOOK)]
-                unread = [
-                    x[:9]
-                    for x, its_ in answers.items()
-                    if x in new and its_.state == who_read.NOBODY and (not nobody or others[x]) and not (local and live.needs_nobody(self.how, new[x]))
-                ]
                 why = (
                     f"a reader has said no to {_some(no)} in it"
                     if no
@@ -226,6 +280,8 @@ class Lands:
                 )
                 kind = _ALONG if why else ""
             title = live.titled(new) or one.name
+            if ours and (one.prior or any(rules_source.budget(path) for x in new.values() for path in x.files)):
+                one = one._replace(guides=True)
             if not why and (prior := one.prior) and self._git("merge-base", one.tip, prior.back) == prior.back:
                 one = one._replace(prior=None)
                 if any(prior.back in older_git.reverts(x.text) for x in new.values()):
@@ -233,6 +289,8 @@ class Lands:
                 else:
                     kind, why = _RED, f"the piece is missing. Run `git revert {prior.back}` or record `This reverts commit {prior.back}.` if restored by hand"
             found.append(one._replace(title=title, why=why, kind=kind))
+            if not why:
+                picked.update(x.key for x in one.lines)
         return found
 
     def all(self) -> None:
@@ -256,7 +314,7 @@ class Lands:
         handed, back = self.handed(its, line), cast(Row, self.kept.get("back", {}))
         for tip in back.keys() - {x.tip for x in handed}:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
-        self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back})
+        self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back}, replaced=sorted(self.replaced))
         red = [x for x in handed if (was := back.get(x.tip)) and was == [_at(x), _RED]]
         found = self.judged(its, line, [x for x in handed if x not in red])
         good = [x for x in found if not x.why]
@@ -266,7 +324,7 @@ class Lands:
         held = [x for x in found if x.why] + clashes
         for one in held:
             self._returns(one)
-        waits = [f"{x.name}: {x.why}." for x in held] + [f"{x.name}: it was red." for x in red]
+        waits = [f"{x.name}: {x.why}." for x in held if x.tip not in self.replaced] + [f"{x.name}: it was red." for x in red]
         if self.blocked and picked and not self.blocked.difference(refusals(self.state, self.root, new, its, self.blocked, self.kept["watch"])):
             self.keeps(waits=[f"{x.name} waits for the refused piece to come off the main line." for x in picked] + waits)
             return False
@@ -375,6 +433,11 @@ class Lands:
                 continue
             tree, *stuck = self._restore(at, one.prior.back, one.tip) if one.prior else self._merged(at, one.tip)
             if not stuck and (one.prior or not (stuck := self._undone(before, at, one.tip, tree))):
+                if one.guides and (growth := rules_source.growth(self.root, at, tree)):
+                    if at == line:
+                        why = " ".join(hit["message"] for hit in growth) + " " + growth[0]["next"]
+                        clashes.append(one._replace(kind=_RED, why=why.rstrip(".")))
+                    continue
                 at = self._commits(tree, at, one)
                 picked.append(one)
             elif at == line:
@@ -475,6 +538,10 @@ class Lands:
         return next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")
 
     def _returns(self, one: Piece) -> None:
+        if one.tip in self.earlier and one.kind in (_CLASH, _RED):
+            self.replaced.add(one.tip)
+            self.keeps(replaced=sorted(self.replaced))
+            return
         back = cast(Row, self.kept["back"])
         if one.kind and (one.kind == _RED or back.get(one.tip, ["", ""])[1] != one.kind):
             what, last = _DOES[one.kind], one.lines[-1]
@@ -489,7 +556,7 @@ class Pulls(Lands):
         self.ref, self.branch = f"refs/remotes/{self.how.line}", self.how.line.removeprefix(live.REMOTE)
         self.pulls, self.at_work = dict[str, Row](), False
         self.rejected: set[str] = set()
-        self.earlier: dict[str, str] = {}
+        self.reviewed_units: dict[str, str] = {}
         self.again: dict[str, float] = {}
 
     def one(self) -> bool:
@@ -504,7 +571,7 @@ class Pulls(Lands):
         return self.at_work
 
     def handed(self, its: Said, line: str) -> list[Piece]:
-        self.earlier = {x.tip: desk.key(x.lead[1], x.unit) for x in its.reads.readings}
+        self.reviewed_units = {x.tip: desk.key(x.lead[1], x.unit) for x in its.reads.readings}
         return [x for x in super().handed(its, line) if x.tip not in self.kept.get("merged", []) and x.tip not in self.rejected]
 
     def _remove(self, its: Said, line: str) -> bool:
@@ -522,7 +589,7 @@ class Pulls(Lands):
         return False
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:
-        keys = self.earlier | {x.tip: desk.key(x.lead[1], x.unit) for one in pieces for x in one.lines}
+        keys = self.reviewed_units | {x.tip: desk.key(x.lead[1], x.unit) for one in pieces for x in one.lines}
         now = time.monotonic()
         saved: dict[str, str] = self.kept.get("branches", {})
         expected = (saved[keys[x.tip]] for x in pieces if keys[x.tip] in saved and now >= self.again.get(x.tip, 0))
@@ -632,7 +699,7 @@ def on_way(state: Path, world: desk.World, lines: Iterable[desk.Line]) -> dict[s
     for one, repo in ready.items():
         if not (main := mains.get(repo)):
             continue
-        if world.verdicts.get(one.tip) != readings.GO:
+        if not approved(world, one.tip):
             found[one.key] = ""
             continue
         stops = (why for x in main.get("waits", ()) if (why := x.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))

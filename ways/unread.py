@@ -61,7 +61,10 @@ def call(me: str, asked: str | Callable[[], object]) -> tuple[list[str], list[Pa
 def hears(event: str, **more: object) -> None:
     body = {"session_id": "first", "hook_event_name": event, "cwd": str(SHOP), **more}
     listener_work._does(
-        {"provider": "claude", "event": event, "env": {"T3CODE_THREAD_ID": "mcp:first"}}, json.dumps(body).encode(), lambda row: print(row.get("said") or "")
+        {"provider": "claude", "event": event, "env": {"T3CODE_THREAD_ID": "mcp:first"}},
+        json.dumps(body).encode(),
+        lambda row: print(row.get("said") or "", *(said for said, _ in row.get("found", ())), sep="\n"),
+        lambda: b"[]",
     )
 
 
