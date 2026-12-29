@@ -301,7 +301,7 @@ def _ready(world: World) -> list[tuple[desk.Line, Address]]:
         if (
             not line.ready
             or world.dealt(line)
-            or world.at - line.when >= who_hears.OLD_S
+            or world.at - line.said >= who_hears.OLD_S
         ):
             continue
         hears = world.hears(line)

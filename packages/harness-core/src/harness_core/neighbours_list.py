@@ -52,6 +52,7 @@ NEW: Final = (
     "a helper's turn that nobody of its piece began",
     "when the commit of each reading was handed in",
     "since when a turn that hasn't begun waits for its start",
+    "when a hand-in was said that a verdict has renewed",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -442,6 +443,11 @@ def _desk(said: Any) -> Row:
             **{key: _texts(400)(row[key]) for key in ("text", "file")},
             **{"branch": _ref(row["branch"]), "tip": _id_or_none(row["tip"])},
             **{"ready": int(bool(row["ready"])), "at": _time(row["at"])},
+            **(
+                {"said": _time(row["said"])}
+                if 0 < row.get("said", 0) < row["at"]
+                else {}
+            ),
         }
 
     def ask(row: Row) -> Row:
