@@ -41,7 +41,11 @@ _ITS_OWN: Final = frozenset(
     "GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_CONFIG_DIR GH_HOST GH_REPO".split()
 )
 """A thread's own sign-in, which nobody reads here. Without these the checkout decides again."""
-_CALM: Final = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+_CALM: Final = {
+    "GH_PROMPT_DISABLED": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GH_NO_UPDATE_NOTIFIER": "1",
+}
 _OPEN: Final = """query($after: String) { viewer { login
   pullRequests(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
     totalCount pageInfo { hasNextPage endCursor }
@@ -61,6 +65,8 @@ _REMOTE: Final = re.compile(
     re.IGNORECASE,
 )
 """A repository's name in a remote. The host can have an alias. A company's GitHub is another one."""
+_GREEN: Final = frozenset(("SUCCESS", "NEUTRAL", "SKIPPED"))
+_AT_WORK: Final = frozenset(("", "PENDING", "EXPECTED"))
 _RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
 _HOLD: Final = re.compile(r"\bon[ -]hold until\b[\s:*_`]*(\S*)", re.IGNORECASE)
 _LABELS: Final = frozenset(("on hold", "on-hold"))
@@ -78,15 +84,55 @@ class _Silent(Exception):
     """GitHub has not answered, or not with what was asked."""
 
 
+def _surroundings() -> dict[str, str]:
+    """Those of `gh` for the account that belongs to a checkout. A service has no `~/.local/bin` in its path, and what chooses it is there."""
+    env = {name: said for name, said in os.environ.items() if name not in _ITS_OWN}
+    return env | _CALM | {"PATH": f"{Path.home() / '.local/bin'}:{env.get('PATH', '')}"}
+
+
+def _says(at: Path, *words: str) -> str | None:
+    """What a program answers there, or None if it fails or takes too long. Why that was is shown to nobody: it can name an account."""
+    with suppress(OSError, subprocess.SubprocessError):
+        done = subprocess.run(words, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ALL_S)  # fmt: skip
+        return None if done.returncode else done.stdout
+    return None
+
+
+def fetched(at: Path, branch: str) -> bool:
+    """Bring the newest of a branch from GitHub."""
+    return _says(at, "git", "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}") is not None  # fmt: skip
+
+
+def into(at: Path, branch: str) -> dict[str, Row] | None:
+    """Our last pull requests into this branch by the commit they end with, or None if GitHub doesn't answer."""
+    said = _says(at, "gh", "pr", "list", "--state", "all", "--author", "@me", "--base", branch, "--json", "number,state,headRefOid,mergeable,statusCheckRollup")  # fmt: skip
+    return None if said is None else {one["headRefOid"]: one for one in reversed(json.loads(said))}  # fmt: skip
+
+
+def checks(at: Path, pull: Row) -> tuple[list[str], bool]:
+    """Which checks don't say yes, and whether all have spoken. The jobs of GitHub Actions can begin some seconds after another check is
+    done, and before that only their suite is there. Other programs can have one that never begins."""
+    said = {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}  # fmt: skip
+    red = [name for name, its in said.items() if its not in (*_GREEN, *_AT_WORK)]
+    if red or not said or not _GREEN.issuperset(said.values()):
+        return red, False
+    ask = '[.check_suites[] | select(.app.slug == "github-actions") | .status == "completed"] | all'
+    return [], (_says(at, "gh", "api", f"repos/{{owner}}/{{repo}}/commits/{pull['headRefOid']}/check-suites", "--jq", ask) or "").strip() == "true"  # fmt: skip
+
+
+def squash(at: Path, pull: Row) -> bool:
+    """Merge it as a single commit, if it still ends with the same one. False if GitHub doesn't, or doesn't say so in time."""
+    return _says(at, "gh", "pr", "merge", str(pull["number"]), "--squash", "--match-head-commit", pull["headRefOid"]) is not None  # fmt: skip
+
+
 def _gh(at: Path, query: str, *more: str) -> Row:
     """One question, from inside a checkout. What `gh` says of a failure is shown to nobody: it can name an account. For a part
     that it may not say, a repository for example, it fails and prints all the others."""
-    env = {name: said for name, said in os.environ.items() if name not in _ITS_OWN}
     try:
         with subprocess.Popen(
             ["gh", "api", "graphql", "-f", f"query={query}", *more],
             cwd=at,
-            env=env | _CALM,
+            env=_surroundings(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

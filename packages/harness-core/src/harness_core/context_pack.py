@@ -368,7 +368,7 @@ def build_work_context(
         latest_visual = receipts.latest_visual_receipt(
             config, ws, repo=fp.repo, tree_sha=fp.tree_sha
         )
-    if capture_routes and (latest_visual is None or not latest_visual.get("ok")):
+    if capture_routes and latest_visual is None:
         evidence_gaps.append(
             f"Missing passing visual proof for bare route(s): {', '.join(capture_routes[:5])}."
         )

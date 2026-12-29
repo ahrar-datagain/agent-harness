@@ -154,7 +154,7 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         of = {_OF[part] for part in code.split(".") if part in _OF}
         if not (of & used if of else used or one["section"] != "t3"):
             continue
-        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith("rules.") else MACHINES  # fmt: skip
+        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith(("rules.", late.HOOK)) else MACHINES  # fmt: skip
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
         if news:

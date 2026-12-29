@@ -3,6 +3,7 @@
 A run that has stopped can't say so. So only its last success counts: two periods without one are late, and less than an hour
 never is. `harness doctor` shows all of it, and `harness_cli.hourly` tells whoever has to act."""
 
+import hashlib
 import json
 import os
 import shlex
@@ -38,6 +39,7 @@ HOUR_S: Final = 3600
 WEEK_S: Final = 7 * 86_400
 SILENT: Final = "late.silent."
 T3_COMMAND: Final = "late.t3_command"
+HOOK: Final = "late.hook."
 ASKS: Final = "asks."
 """How the code of a question begins."""
 
@@ -60,12 +62,21 @@ def found(config: paths.HarnessPaths) -> list[Late]:
     from harness_core import used_up, versions
 
     out: list[Late] = []
-    for part in (_timers, _cleaners, _exchange, _silent, _helpers, _t3_command, versions.late, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
+    for part in (_timers, _hooks, _cleaners, _exchange, _silent, _helpers, _t3_command, versions.late, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
         except (HarnessError, OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, subprocess.SubprocessError) as exc:  # fmt: skip
             out.append(Late(f"late.{part.__name__}", f"Nobody can say what is late here ({part.__name__}): {render(exc)}.", "See: harness doctor"))  # fmt: skip
     return out
+
+
+def _hooks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
+    """One line for each cause, and it stays as it is until that is gone."""
+    from harness_core import unsaid
+
+    for one in unsaid.found(config.state, now):
+        id_ = hashlib.sha256(one.why.encode()).hexdigest()[:8]
+        yield Late(HOOK + id_, f"Since {day(one.since)} a hook fails at its part `{one.part}`, and no agent is told: {one.why}.", f"See: harness where --show {one.at}")  # fmt: skip
 
 
 def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:

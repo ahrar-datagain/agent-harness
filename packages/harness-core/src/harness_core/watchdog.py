@@ -1,9 +1,8 @@
-"""Lightweight (<20ms, zero-blocking) loop, edit-churn, and workspace-bloat watchdog.
+"""Lightweight (<20ms, zero-blocking) loop and edit-churn watchdog.
 
 Runs in PostToolUse / SessionStart / SessionEnd hooks without ever blocking a tool call:
 - Detects >=3 consecutive identical failing tool calls and emits a 2-line advisory nudge.
 - Detects >=6 repeated edits to the same file without a passing `harness verify-changed` receipt.
-- Detects workspace/session bloat (stale merged/prunable worktrees, active failure streaks).
 - Bounded state per thread, with transient streaks cleared on SessionEnd.
 """
 
@@ -25,8 +24,6 @@ from harness_core.errors import HarnessError, render
 
 FAILURE_LOOP_THRESHOLD: Final = 3
 EDIT_CHURN_THRESHOLD: Final = 6
-_STREAK_TTL_SECONDS: Final = 4 * 3600
-_MAX_TRACKED_STREAKS: Final = 32
 _EDIT_TOOLS: Final[frozenset[str]] = frozenset(
     {"Edit", "Write", "MultiEdit", "apply_patch", "write_file", "edit_file"}
 )
@@ -35,20 +32,6 @@ _EDIT_TOOLS: Final[frozenset[str]] = frozenset(
 def thread_slot(config: paths.HarnessPaths, thread_id: str) -> Path:
     key = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()
     return config.state / "radar" / "watchdog" / (key + ".json")
-
-
-def _streaks_index(config: paths.HarnessPaths) -> Path:
-    return config.state / "radar" / "watchdog" / "streaks.json"
-
-
-def _fast_read_json(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
-    except OSError, ValueError:
-        return {}
 
 
 def _stripe(slot: Path) -> Path:
@@ -74,53 +57,6 @@ def write_slot(path: Path, data: dict[str, Any]) -> None:
     """Sub-millisecond atomic rename write without fsync (for ephemeral in-session watchdog counters)."""
     payload = json.dumps(data, separators=(",", ":")).encode()
     files.atomic_write(path, payload, durable=False)
-
-
-def _update_streak_index(
-    config: paths.HarnessPaths,
-    ws_id: str,
-    ws_name: str,
-    actor: radar.Actor,
-    *,
-    failures: int,
-    sig: str,
-    ts: int,
-) -> None:
-    idx = _streaks_index(config)
-    try:
-        files.ensure_private_dir(idx.parent, base=config.state)
-        raw = _fast_read_json(idx)
-        cur: dict[str, dict[str, Any]] = {}
-        for k, v in raw.items():
-            if isinstance(v, dict):
-                vd = cast(dict[str, Any], v)
-                updated_at = vd.get("updated_at")
-                if (
-                    isinstance(updated_at, int)
-                    and not isinstance(updated_at, bool)
-                    and ts - updated_at < _STREAK_TTL_SECONDS
-                ):
-                    cur[k] = dict(vd)
-        if failures >= FAILURE_LOOP_THRESHOLD:
-            cur[actor.thread_id] = {
-                "thread_id": actor.thread_id,
-                "provider": actor.provider,
-                "workspace_id": ws_id,
-                "workspace_name": ws_name,
-                "consecutive_failures": failures,
-                "signature": sig[:120],
-                "updated_at": ts,
-            }
-        else:
-            cur.pop(actor.thread_id, None)
-        ordered = sorted(
-            cur.items(),
-            key=lambda kv: int(kv[1].get("updated_at", 0)),
-            reverse=True,
-        )[:_MAX_TRACKED_STREAKS]
-        write_slot(idx, dict(ordered))
-    except OSError, HarnessError:
-        pass
 
 
 def _warning(exc: BaseException) -> None:
@@ -181,30 +117,16 @@ def record_tool_event(
     target: str,
     failed: bool,
     now: int | None = None,
-    shadow: str = "",
 ) -> str:
     """Update per-thread watchdog state (<2ms) and return a 2-line advisory nudge if triggered."""
     if not tool_name:
         return ""
     ws = workspace.resolve()
-    ws_id = radar.workspace_id(ws)
     ts = int(time.time()) if now is None else now
     clean_target = " ".join(target.split()).strip()[:120]
     try:
         with _locked_slot(config, actor.thread_id) as (slot, cur):
-            if shadow:
-                raw_counts = cur.setdefault("identity_shadow", {})
-                counts = cast(dict[str, int], raw_counts)
-                if (
-                    not isinstance(raw_counts, dict)
-                    or type(counts.get(shadow, 0)) is not int
-                ):
-                    _warning(HarnessError("radar_shadow_invalid"))
-                else:
-                    counts[shadow] = counts.get(shadow, 0) + 1
-            nudge = _streak(
-                config, ws, actor, cur, tool_name, clean_target, ws_id, ts, failed
-            )
+            nudge = _streak(config, ws, actor, cur, tool_name, clean_target, ts, failed)
             write_slot(slot, cur)
         return nudge
     except (OSError, HarnessError, ValueError) as exc:
@@ -219,7 +141,6 @@ def _streak(
     cur: dict[str, Any],
     tool_name: str,
     clean_target: str,
-    ws_id: str,
     ts: int,
     failed: bool,
 ) -> str:
@@ -272,21 +193,13 @@ def _streak(
         cur["updated_at"] = ts
 
     if failed:
-        if fail_streak >= FAILURE_LOOP_THRESHOLD:
-            _update_streak_index(
-                config, ws_id, ws.name, actor, failures=fail_streak, sig=sig, ts=ts
+        if fail_streak and fail_streak % FAILURE_LOOP_THRESHOLD == 0:
+            label = f"{tool_name} ({clean_target})" if clean_target else tool_name
+            nudge = (
+                f"Watchdog loop notice (advisory): {fail_streak} consecutive identical failures on {label}.\n"
+                "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a different provider via `delegate_task`."
             )
-            if fail_streak % FAILURE_LOOP_THRESHOLD == 0:
-                label = f"{tool_name} ({clean_target})" if clean_target else tool_name
-                nudge = (
-                    f"Watchdog loop notice (advisory): {fail_streak} consecutive identical failures on {label}.\n"
-                    "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a different provider via `delegate_task`."
-                )
     else:
-        if prev_fail_cnt >= FAILURE_LOOP_THRESHOLD and _streaks_index(config).is_file():
-            _update_streak_index(
-                config, ws_id, ws.name, actor, failures=0, sig="", ts=ts
-            )
         if (
             edit_streak >= EDIT_CHURN_THRESHOLD
             and edit_streak % EDIT_CHURN_THRESHOLD == 0
@@ -319,58 +232,3 @@ def clear_thread(config: paths.HarnessPaths, thread_id: str) -> None:
                 slot.unlink(missing_ok=True)
     except (OSError, HarnessError) as exc:
         _warning(exc)
-    idx = _streaks_index(config)
-    if idx.is_file():
-        try:
-
-            def _drop(raw: files.JSON) -> files.JSON:
-                if not isinstance(raw, dict):
-                    return {}
-                d = dict(raw)
-                d.pop(thread_id, None)
-                return cast(files.JSON, d)
-
-            files.update_state(idx, _drop, timeout_s=0.5)
-        except (OSError, HarnessError) as exc:
-            _warning(exc)
-
-
-def active_stuck_threads(
-    config: paths.HarnessPaths,
-    workspace: Path | None = None,
-    *,
-    now: int | None = None,
-) -> list[dict[str, Any]]:
-    """Fast O(1) read of threads with >=3 consecutive tool failures."""
-    ts = int(time.time()) if now is None else now
-    raw = files.read_state(_streaks_index(config))
-    if not isinstance(raw, dict):
-        return []
-    ws_id = radar.workspace_id(workspace.resolve()) if workspace is not None else None
-    out: list[dict[str, Any]] = []
-    for entry in raw.values():
-        if not isinstance(entry, dict):
-            continue
-        updated = entry.get("updated_at")
-        if not isinstance(updated, int) or ts - updated >= _STREAK_TTL_SECONDS:
-            continue
-        if ws_id is not None and str(entry.get("workspace_id", "")) != ws_id:
-            continue
-        raw_fails = entry.get("consecutive_failures")
-        fails = (
-            raw_fails
-            if isinstance(raw_fails, int) and not isinstance(raw_fails, bool)
-            else 0
-        )
-        if fails >= FAILURE_LOOP_THRESHOLD:
-            out.append(
-                {
-                    "thread_id": str(entry.get("thread_id", "")),
-                    "provider": str(entry.get("provider", "")),
-                    "workspace_name": str(entry.get("workspace_name", "")),
-                    "consecutive_failures": fails,
-                    "signature": str(entry.get("signature", "")),
-                    "age_min": max(0, (ts - updated) // 60),
-                }
-            )
-    return sorted(out, key=lambda r: r["consecutive_failures"], reverse=True)

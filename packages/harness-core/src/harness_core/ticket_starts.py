@@ -250,7 +250,9 @@ def begins(state: Path, said: Row) -> Row:
     now = time.time()
     with desk.writing(state) as db:
         row = (new.thread, "\t".join(desk.address(*lead)) if lead else "", now)
-        db.execute("INSERT OR IGNORE INTO desk_led VALUES(?, ?, ?)", row)
+        db.execute(
+            "INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", row
+        )
     try:
         first = move_t3.launch(new)
     except move_t3.Refused as no:

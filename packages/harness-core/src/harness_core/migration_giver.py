@@ -229,7 +229,9 @@ def _wish(
         left = [row["id"] for row in rows if not alive(row["pid"])]
         id_ = [*left, uuid.uuid4().hex][0]
         new = (id_, who, what, os.getpid())
-        db.execute("INSERT OR REPLACE INTO asked VALUES(?, ?, ?, ?)", new)
+        db.execute(
+            "INSERT OR REPLACE INTO asked(id, who, what, pid) VALUES(?, ?, ?, ?)", new
+        )
     over = "UPDATE asked SET pid = 0 WHERE id = ?"
     try:
         yield id_

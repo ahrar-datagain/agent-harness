@@ -212,7 +212,7 @@ def take(
     got = _asked(conf, lambda v, me: vault_list.take(v, me, said, trusts=trusts), me, free=True)  # fmt: skip
     if at:
         with _here(conf) as db:
-            db.execute("INSERT OR IGNORE INTO typed VALUES(?, ?, ?)", (me.thread, at, got["name"]))  # fmt: skip
+            db.execute("INSERT OR IGNORE INTO typed(thread, at, name) VALUES(?, ?, ?)", (me.thread, at, got["name"]))  # fmt: skip
             db.execute("DELETE FROM typed WHERE rowid <= (SELECT max(rowid) FROM typed) - ?", (TYPED,))  # fmt: skip
     return got | {"may": allowed, "never": me.agent in rules.never, "trusts": trusts}
 
@@ -242,7 +242,7 @@ def _renamed(conf: paths.HarnessPaths, name: str, to: str) -> None:
         with _here(conf) as db:
             if to:
                 db.execute("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", (to, name))  # fmt: skip
-                both = """INSERT INTO commands SELECT thread, ?, ref, at FROM commands WHERE name = ?
+                both = """INSERT INTO commands(thread, name, ref, at) SELECT thread, ?, ref, at FROM commands WHERE name = ?
                           ON CONFLICT DO UPDATE SET ref = excluded.ref, at = excluded.at WHERE excluded.at >= at"""
                 db.execute(both, (to, name))
             db.execute("DELETE FROM typed WHERE name = ?", (name,))
@@ -406,7 +406,7 @@ def run(
         me, now = who(conf), int(time.time())
         with _here(conf) as db:
             db.execute("DELETE FROM commands WHERE at < ?", (now - COMMANDS_S,))
-            last = "INSERT OR REPLACE INTO commands VALUES(?, ?, ?, ?)"
+            last = "INSERT OR REPLACE INTO commands(thread, name, ref, at) VALUES(?, ?, ?, ?)"
             db.execute(last, (me.thread, name, entry.version, now))
         env = {one.variable: _field(entry, one) for one in places if not one.file}
         files_ = {one.variable: _field(entry, one).encode() for one in places if one.file}  # fmt: skip

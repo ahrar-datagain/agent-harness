@@ -27,10 +27,9 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-_PIECES: Final = "what the pieces with a packet have cost"
 NEW: Final = (
     "how each machine counts its days, and since when it notes what the sorting takes",
-    _PIECES,
+    "what the pieces with a packet have cost",
     "the usage windows for each offered model, the review targets and the number of reader places",
     "why no reader is at a hand-in, and when one begins",
     "the T3 main thread reading, its time and the write log size",
@@ -55,6 +54,7 @@ NEW: Final = (
     "since when a machine can't read what stands in its list from before",
     "when a hand-in was said that a verdict has renewed",
     "whose hand-in waits for a reader",
+    "a question or a stopped thread of a kind that only a newer harness knows",
     "on which ticket a hand-in and its reading stand",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
@@ -66,8 +66,6 @@ DOOR: Final = 17 + len(NEW)
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
 door that it went through, and one that has a gap is asked for again wherever somebody has it without. Without a door it is
 from a time when nobody counted."""
-IN_TIME: Final = 18 + NEW.index(_PIECES)
-"""The door of the first version that answers in time (`in_time`). An older one would wait for the end of the question."""
 HANDED: Final = "handed"
 """The same as `handed.PART`, which a hook need not load for this."""
 REPOSITORY: Final = "repo:"
@@ -79,7 +77,7 @@ NUMBERS: Final = "numbers"
 TEXTS: Final = "texts"
 """What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
 PACKETS: Final = "packets"
-"""What the pieces have cost that began with a packet, and those that didn't (`packet`). Only whoever asks for it reads it."""
+"""Until 29 December 2026 each machine said here what its emptied conversations had cost. An older one still does. It isn't taken in here, so nobody gets it from this machine."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
@@ -142,7 +140,7 @@ def keep(db: Any, now: float, **said: object) -> None:
 
 def keep_all(db: Any, now: float, said: Mapping[str, object]) -> None:
     db.executemany(
-        "INSERT INTO kept VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3",
+        "INSERT INTO kept(name, at, said) VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3",
         [(name, now, text(one)) for name, one in said.items()],
     )
 
@@ -464,13 +462,9 @@ def _desk(said: Any) -> Row:
         }
 
     def stop(row: Row) -> Row:
-        from harness_core.desk import LIMIT, STOPPED, WENT
-
-        if row["kind"] not in (STOPPED, LIMIT, WENT):
-            raise ValueError("no such kind")
         return {
             **{"id": _id(row["id"]), "thread": _id(row["thread"])},
-            "kind": str(row["kind"]),
+            "kind": _texts(20)(row["kind"]),
             **{"unit": _texts(160)(row["unit"]), "text": _texts(400)(row["text"])},
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
@@ -836,32 +830,6 @@ def _tried(said: Row) -> Row:
     }
 
 
-def _pieces(said: Row) -> Row:
-    """What a machine has counted of its pieces: numbers, and of each the name of its project."""
-
-    def piece(row: Any) -> list[Any]:
-        *counts, project = row
-        if len(counts) != 5:
-            raise ValueError("no piece")
-        return [*map(_number, counts), _texts(80)(project)]
-
-    def begun(row: Any) -> list[int]:
-        packet, before, words = row
-        return [_number(packet), _number(before), _number(words)]
-
-    if not said:
-        return {}
-    took, longest = said["took"]
-    return {
-        "pieces": _list(said["pieces"], piece),
-        "begins": _list(said.get("begins", []), begun),
-        "missed": _table(said["missed"], _texts(40), _number),
-        "took": [_number(took), _number(longest)],
-        "asked": _table(said["asked"], _texts(80), _number),
-        "late": _number(said["late"]),
-    }
-
-
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
@@ -885,8 +853,6 @@ def plain(name: str, said: Row) -> Row:
             return _numbers(said)
         if name == TEXTS:
             return _tried(said)
-        if name == PACKETS:
-            return _pieces(said)
         if name == HANDED:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
@@ -992,7 +958,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         try:
             machine, name, number, age, raw = row
             machine, name = _id(machine), _id(name)
-            if machine == here:
+            if machine == here or name == PACKETS:
                 continue
             said = unpacked(bytes.fromhex(raw))
             made = _time(said["made"])
@@ -1012,7 +978,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
     ]
     db.executemany(
-        """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
+        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
         sorted(better, key=lambda row: (row[2], door_of(row[4]))),
     )
@@ -1076,7 +1042,7 @@ def say(
         number = number + 1 if number else first or int(now * 1000)
         rows.append((machine, name, number, now, packed(one, now)))
     db.executemany(
-        """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
+        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5""",
         rows,
     )
@@ -1684,7 +1650,10 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         key = me, join(threads.follow(all_.moved, address(peer))), thing
         if was := over.pop(key, None):
             rows.append((*key, *was[:3], 2, was.said(json.loads(said))))
-    db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    db.executemany(
+        "INSERT OR REPLACE INTO told(me, peer, thing, since, latest, at, settled, said) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
     db.executemany(
         "UPDATE told SET settled = 2, at = ? WHERE me = ? AND peer = ? AND thing = ?",
         [(was.at, *key) for key, was in over.items()],
@@ -1695,7 +1664,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     )
     db.execute("DELETE FROM peers")
     db.executemany(
-        "INSERT INTO peers VALUES(?, ?)",
+        "INSERT INTO peers(peer, said) VALUES(?, ?)",
         [(p, text(_about(all_, address(p)))) for p in {k[1] for k in found} - {""}],
     )
     counts: dict[str, int] = defaultdict(int)

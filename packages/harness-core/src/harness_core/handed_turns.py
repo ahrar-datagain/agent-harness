@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
+from operator import attrgetter
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple
@@ -162,7 +163,7 @@ def begins(state: Path, thread: str, now: float) -> None:
     with handed.writing(state, handed.HOOK_S) as db:
         if run:
             db.execute(
-                "INSERT OR IGNORE INTO handed_ends VALUES(?1, ?2, ?3, ?3, '', 0, '')",
+                "INSERT OR IGNORE INTO handed_ends(thread, run, began, ended, how, behind, said) VALUES(?1, ?2, ?3, ?3, '', 0, '')",
                 (thread, run, now),
             )
         db.execute(
@@ -184,7 +185,7 @@ def at_end(event: str, said: Mapping[str, Any], state: Path, thread: str, now: f
             (thread, now, how, behind, words),
         )
         db.execute(
-            """INSERT OR IGNORE INTO handed_ends
+            """INSERT OR IGNORE INTO handed_ends(thread, run, began, ended, how, behind, said)
                SELECT thread, CASE WHEN EXISTS (
                    SELECT 1 FROM handed_ends e WHERE e.thread = t.thread AND e.run = ? AND e.began = t.began AND e.how = ''
                ) THEN ? ELSE '' END, began, ended, how, behind, said FROM handed_turns t WHERE thread = ?""",
@@ -202,7 +203,8 @@ def _since(state: Path, now: float) -> float:
             return row[0]
     with handed.writing(state) as db:
         db.execute(
-            "INSERT OR IGNORE INTO handed_read VALUES(?, '', ?)", (handed.OUTCOMES, now)
+            "INSERT OR IGNORE INTO handed_read(id, thread, at) VALUES(?, '', ?)",
+            (handed.OUTCOMES, now),
         )
         return db.execute(ask, (handed.OUTCOMES,)).fetchone()[0]
 
@@ -490,7 +492,7 @@ def everywhere(
     if not recent:
         return []
     with handed.reading(state) as db:
-        rows = db.execute("SELECT * FROM handed_turns").fetchall() if db else []
+        rows = db.execute("SELECT thread, began, ended, how, behind, said, wrote FROM handed_turns").fetchall() if db else []  # fmt: skip
     turns = {row[0]: row[1:] for row in rows}
     news: list[tuple[str, float]] = []
     world = desk.world(state, here)
@@ -694,61 +696,56 @@ def told(found: World, turn: Turn) -> set[Address]:
     return {to for _, to in items[first:last]}
 
 
-type Order = tuple[Address, Address, float, Address]
+_ENDED: Final = attrgetter("ended")
 
 
 class History(NamedTuple):
-    pending: list[Turn]
-    problems: list[tuple[str, Turn]]
-    ordinary: list[tuple[str, Turn]]
-    announced: set[Order]
-    reported: dict[Order, float]
+    problems: list[Turn]
+    ordinary: list[Turn]
+    orders: dict[tuple[Address, Address | None, float], list[Turn]]
+    """What came of the same message to the same thread."""
 
 
 def history(found: World) -> History:
-    """Index a snapshot once. A later report can explain an older failure only
-    if it belongs to a proved, successful, non-overlapping run of that order.
-    Neither that explanation nor a count implies an individual read."""
-    if found.history is not None:
-        return found.history
-    result = History([], [], [], set(), {})
-    replies = _replies(found)
-    for turn in found.turns:
-        if not turn.complete:
-            if not turn.held:
-                result.pending.append(turn)
-            continue
-        key = turn.id
-        (result.problems if problem(turn) else result.ordinary).append((key, turn))
-        if not turn.run or not turn.launch or not turn.message:
-            continue
-        order = turn.who, turn.launch, turn.message
-        actors = (*found.read.get(key, ()), *found.read.get("notice:" + key, ()))
-        if (
-            actors
-            and not turn.history
-            and turn.ended > found.noted.get(handed.OUTCOMES, 0)
-            and not earlier_receipt(found, turn)
-        ):
-            result.announced.update((*order, found.now(actor)) for actor in actors)
-        if turn.who in replies and turn.how in ("", ENDED) and proven(found, turn):
-            for actor in told(found, turn):
-                who = (*order, found.now(actor))
-                result.reported[who] = max(result.reported.get(who, 0), turn.began)
-    for group in (result.problems, result.ordinary):
-        group.sort(key=lambda item: (item[1].ended, item[0]))
-    found.history = result
-    return result
+    """What has ended, sorted once for this look, the oldest first. There are thousands, and hardly any of them is news, so whatever takes
+    longer is asked of the few that are."""
+    if found.history is None:
+        found.history = result = History([], [], defaultdict(list))
+        for turn in found.turns:
+            if turn.complete:
+                (result.problems if problem(turn) else result.ordinary).append(turn)
+                if turn.run and turn.launch and turn.message:
+                    result.orders[turn.who, turn.launch, turn.message].append(turn)
+        result.problems.sort(key=_ENDED)
+        result.ordinary.sort(key=_ENDED)
+    return found.history
+
+
+def _announced(found: World, turn: Turn, mine: Address) -> bool:
+    """Whether they have read this very end, or a count with it."""
+    key = turn.id
+    actors = (*found.read.get(key, ()), *found.read.get("notice:" + key, ()))
+    return (
+        any(found.now(actor) == mine for actor in actors)
+        and not turn.history
+        and turn.ended > found.noted.get(handed.OUTCOMES, 0)
+        and not earlier_receipt(found, turn)
+    )
 
 
 def explained(found: World, turn: Turn, mine: Address) -> bool:
-    """Another silent answer is available at a step. A new failure is independent."""
+    """Another silent answer is available at a step. A new failure is independent. A later report can explain an older failure only if it
+    belongs to a proved, successful, non-overlapping run of that order. Neither that nor a count implies an individual read."""
     if not turn.launch or not turn.run or not turn.message:
         return False
-    order = turn.who, turn.launch, turn.message, mine
-    known = history(found)
-    return known.reported.get(order, 0) > turn.ended or (
-        turn.how != ERROR and order in known.announced
+    return any(
+        turn.how != ERROR
+        and _announced(found, one, mine)
+        or one.began > turn.ended
+        and one.how in ("", ENDED)
+        and proven(found, one)
+        and any(found.now(actor) == mine for actor in told(found, one))
+        for one in history(found).orders[turn.who, turn.launch, turn.message]
     )
 
 
@@ -835,20 +832,19 @@ def candidates(
     found: World,
     mine: Address,
     now: float,
-    group: list[tuple[str, Turn]],
+    group: list[Turn],
     *,
     at_step: bool,
 ) -> Iterator[Turn]:
-    """Oldest first within each queue. Skip acknowledged work before paging."""
-    since_ = now - handed.OLD_S
-    for key, turn in group:
+    """Oldest first within each queue. Skip acknowledged work before paging. Only at a step an old problem is still news."""
+    every = at_step and group and problem(group[0])
+    first = 0 if every else bisect_right(group, now - handed.OLD_S, key=_ENDED)
+    for turn in group[first:]:
         if nobodys(turn):
-            continue
-        if not (at_step and problem(turn)) and turn.ended <= since_:
             continue
         if not at_step and (turn.ended <= found.since or backfill(found, turn, now)):
             continue
-        check = uncertain_failure(found, turn)
+        check, key = uncertain_failure(found, turn), turn.id
         if not check and (
             found.has_read(key, mine) or found.has_read("notice:" + key, mine)
         ):
@@ -938,7 +934,7 @@ def silent(
     came: list[_Came] | None = None
     brought: list[Turn] = []
 
-    def ready(group: list[tuple[str, Turn]]) -> Iterator[Turn]:
+    def ready(group: list[Turn]) -> Iterator[Turn]:
         nonlocal soon, came
         for turn in candidates(found, mine, now, group, at_step=at_step):
             at = stuck.get(found.now(turn.who))

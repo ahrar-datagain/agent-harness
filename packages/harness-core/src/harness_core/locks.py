@@ -435,7 +435,7 @@ def remember_numbers(
         if known >= numbers:
             return known
     with open_db(config, repo, write=True) as conn:
-        ask = "INSERT OR IGNORE INTO numbers SELECT ?, value FROM json_each(?)"
+        ask = "INSERT OR IGNORE INTO numbers(folder, number) SELECT ?, value FROM json_each(?)"
         conn.execute(ask, (folder, json.dumps([*numbers])))
         ask = "SELECT number FROM numbers WHERE folder = ?"
         return {row["number"] for row in conn.execute(ask, (folder,))}
@@ -599,7 +599,9 @@ def reserve_number(
             raise ValueError(number)
         if not migration_map.digits(number):
             raise ValueError(f"not clear, {number} is too long for a number")
-        conn.execute("INSERT INTO numbers VALUES(?, ?)", (folder, number))
+        conn.execute(
+            "INSERT INTO numbers(folder, number) VALUES(?, ?)", (folder, number)
+        )
         row = {"repo": main.name, "revision": number, "parent_revision": "".join(heads)}
         row |= {"owner_thread": actor.thread_id, "provider": actor.provider}
         row |= {k: wish[k] for k in ("checkout", "slug", "base_ref", "asked")}
@@ -720,7 +722,7 @@ def give_migrations(
             line = {n for n in done if not rows[n]["places"]}
             keep = {n: w for n, w in wanted.items() if n not in line | left.keys()}
             new = json.dumps(keep)
-            ask = "INSERT OR IGNORE INTO numbers SELECT ?, key FROM json_each(?)"
+            ask = "INSERT OR IGNORE INTO numbers(folder, number) SELECT ?, key FROM json_each(?)"
             conn.execute(ask, (folder, new))
             about = (actor.provider, radar.checkout_label(workspace), int(time.time()))
             conn.execute(

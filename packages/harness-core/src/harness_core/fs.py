@@ -261,18 +261,6 @@ class SafeDir:
         )
         os.unlink(name, dir_fd=self.fd)
 
-    def write_new(self, name: str, data: bytes) -> None:
-        with os.fdopen(
-            os.open(
-                _name(name),
-                os.O_WRONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_EXCL,
-                0o600,
-                dir_fd=self.fd,
-            ),
-            "wb",
-        ) as stream:
-            stream.write(data)
-
     def overwrite(self, name: str, expected: os.stat_result, data: bytes) -> None:
         """Open without truncation. Verify identity before changing even one byte."""
         from harness_core import files

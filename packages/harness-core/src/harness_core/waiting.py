@@ -28,6 +28,7 @@ from harness_core import (
     said_once,
     t3_runs,
     threads,
+    unsaid,
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
@@ -705,22 +706,23 @@ def _shared_memory(state: Path, me: str, now: float, begins: bool, room: int) ->
     return disk_shm.notice(state, me, now, begins, room)
 
 
-# What the owner has said comes first.
-BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
-    _words,
-    _not_sent,
-    _readings,
-    desk.between,
-    _handed,
-    desk.builds_on,
-    _shared_memory,
-)
-"""What else a thread reads between two steps, after its messages. This is the one place for all of it. Each is given the
-state, the thread, the time, whether a turn begins, and how many letters are left. It says no more than that, and counts as
-shown only what it returns. One that fails takes nothing from the others."""
+BESIDE: Final[Mapping[str, Callable[[Path, str, float, bool, int], str]]] = {
+    "words": _words,
+    "not sent": _not_sent,
+    "handed out": _handed,
+    "readings": _readings,
+    "desk": desk.between,
+    "builds on": desk.builds_on,
+    "shared memory": _shared_memory,
+}
+"""What else a thread reads between two steps, after its messages: what the owner has said, then what has come of its own work, then all
+else. This is the one place for all of it. Each is given the state, the thread, the time, whether a turn begins, and how many letters are
+left. It says no more than that, and counts as shown only what it returns. One that fails takes nothing from the others."""
+AFTER_S: Final = 4
+"""So long all of them have together once the agent has its answer. Nobody waits for them then, and the listener ends a worker after ten."""
 
 
-def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str], later: list[Callable[[], str]] | None = None) -> str:  # fmt: skip
+def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str], later: list[Callable[[], str]] | None = None, cut: Callable[[str], object] = str) -> str:  # fmt: skip
     """What waits for this thread. What the others of `BESIDE` say goes into `told`: it counts as read there by then, so it is
     said also if something goes wrong here after that. What waits is only noted here at the end, and comes again. The time of
     the next look is set first, so that whatever goes wrong isn't tried again at each step. What is shown is noted last: if the
@@ -737,7 +739,7 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
         _next(state, me, now + EVERY_S, always)
         said: list[str] = kept.pop("notes", [])
         out: list[str] = []
-        with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+        with unsaid.noted("works on"):
             said += _works_on(state, me, kept, before, now, room // 3)
         with suppress(Closed), _reader() as db:
             queue, active = _queue(db, me)
@@ -783,34 +785,38 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
                 kept["read"] = {k: v for k, v in read.items() if now - v[0] < KEPT_S}
         left = room - sum(len(text) + 2 for text in [*said, *out])
 
-        def notices() -> str:
-            """If the time is over, it gives back what it has, because that counts as read already."""
-            start = time.monotonic() if later is not None else began
+        def notices(kept: Row, ends: float) -> str:
+            """If the time is over, it gives back what it has, because that counts as read already. What had no turn comes first in the next look,
+            and what was cut off in the middle after that, so nothing that is dear keeps the others out for good."""
+            missed = [one for one in kept.pop("missed", []) if one in BESIDE]
+            order, at = [*missed, *(one for one in BESIDE if one not in missed)], 0
             try:
-                for tell in BESIDE:
-                    if time.monotonic() - start > migration_view.LIMIT_S / 2:
-                        break
-                    with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+                while order and time.monotonic() < ends:
+                    with unsaid.noted(order[0]):
                         space = left - sum(len(text) + 2 for text in told)
-                        if space > 0 and (text := tell(state, me, now, first, space)):
+                        if space > 0 and (text := BESIDE[order[0]](state, me, now, first, space)):  # fmt: skip
                             told.append(text)
+                    del order[0]
             except migration_view.Late:
-                pass
+                order, at = [*order[1:], *order[:1]], -1
+            if order:
+                kept["missed"] = order
+                cut(order[at])
             return "\n\n".join(told)
 
         if later is None:
-            notices()
+            notices(kept, began + migration_view.LIMIT_S / 2)
         else:
 
             def after() -> str:
                 with _kept(state, me) as locked:
-                    return notices() if locked is not None else ""
+                    return "" if locked is None else notices(locked, time.monotonic() + AFTER_S / 2)  # fmt: skip
 
-            later.append(lambda: _in_time(after))
+            later.append(lambda: _in_time(after, AFTER_S))
     return "\n\n".join([*said, *out])
 
 
-def _in_time(ask: Callable[[], str]) -> str:
+def _in_time(ask: Callable[[], str], limit_s: float = migration_view.LIMIT_S) -> str:
     """The answer, or nothing. A T3 that is not there, is busy or has another form is no trouble of this step, so not a
     word about it here: the radar names it."""
 
@@ -820,7 +826,7 @@ def _in_time(ask: Callable[[], str]) -> str:
         except Closed:
             return ""
 
-    return migration_view.in_time(quiet, "Waiting messages")
+    return migration_view.in_time(quiet, "Waiting messages", limit_s)
 
 
 def _helper(payload: Mapping[str, Any]) -> bool:
@@ -836,8 +842,10 @@ def at_event(
     payload: Mapping[str, Any],
     state: Path,
     later: list[Callable[[], str]] | None = None,
+    cut: Callable[[str], object] = str,
 ) -> str:
-    """For a hook of a T3 thread. Whatever goes wrong or takes long here, the turn goes on without this text."""
+    """For a hook of a T3 thread. Whatever goes wrong or takes long here, the turn goes on without this text. `cut` hears at which part a
+    look ran out of time."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or _helper(payload) or not neighbours.switched_on():
         return ""
@@ -849,9 +857,11 @@ def at_event(
         """Both parts count as read by now, so what goes wrong in one doesn't take the other along."""
         mine, told = "", list[str]()
         try:
-            mine = _look(state, me, room, time.time(), always, begins, told, later)
-            _sets(payload, state, me, event)
-        except Exception, migration_view.Late:
+            with unsaid.noted("messages"):
+                mine = _look(state, me, room, time.time(), always, begins, told, later, cut)  # fmt: skip
+                _sets(payload, state, me, event)
+        except migration_view.Late:
+            cut("messages")
             if not mine and not told:
                 raise
         return "\n\n".join(filter(None, [mine, *told]))

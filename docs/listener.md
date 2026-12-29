@@ -11,14 +11,14 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | --- | --- | --- |
 | All | `SessionStart` | [The rules for whoever leads](shared-rules.md#whoever-leads-others), to them alone. Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | All | `PreToolUse` for `t3_thread_launch` and `delegate_task` | [Place a thread or helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
-| All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
+| All | `PreToolUse` for `t3_thread_send` only | Nothing is said about a message. The entry stays, because in Codex a person approves each one with its place. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands, leftovers and a picture of the program that came late |
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale, the local clock and a picture of the program that came late |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
 | T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
-| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). A reader that ends with `FIX` is held until its writer [has the findings](compact.md#a-piece-begins-with-a-small-conversation), mostly 2 to 3 seconds |
+| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
@@ -327,12 +327,32 @@ it measures increases in waited-for child CPU between samples. Parallel work add
 Running children and separate units are excluded. Only light hosts advise after more than 60 CPU seconds,
 once per hour per thread. The most specific project path supplies the suggested command, otherwise `harness run --on auto`.
 
+## What a look between two steps reads
+
+At most every 20 seconds a step looks for all that waits for its thread. The [messages](waiting-messages.md) come first and stand in the answer.
+Everything else is read once the agent has its answer, and comes with the next step (`waiting.BESIDE`): what the owner has said, what could not be
+sent, what has come back from work that was handed out, readings, the desk, commits of others, shared memory.
+
+All of that has 4 seconds together, and nothing new begins after 2. **What had no turn comes first in the next look,** and what was cut off in the
+middle after that, so nothing that is dear keeps the others out for good. `harness listener` shows for each hour how many looks ran out of time and at
+which part. If it is more than one in ten, whoever leads the harness gets one line, until it isn't any more.
+
+Before 29 December 2026 it was half a second, every look began at the front, and nobody counted. As soon as the first parts took that long on a full
+machine, no look there reached the work that had come back. Its giver heard of it after 9 to 45 minutes instead of 15 seconds.
+
 ## What it costs can't grow unseen
 
 `listener/costs.json` keeps 48 hourly totals. They include children collected later (`background`).
 An hour over 20 ms per step alerts the lead once a day with the costliest part.
 
 ## When something is wrong
+
+What goes wrong in one part of a hook costs only that part, and the rest is said as ever. Its agent goes on and can't know that something is missing, so
+`unsaid.noted` keeps for each cause the part, since when, the kind of error and the place in the code. For a store it keeps SQLite's own words as
+well, which name the table and the reason. The words of any other error can be somebody's text and stay out. What still comes after ten minutes
+is a line in `harness doctor`, and the hourly look puts it on the desk of whoever leads the harness, once, until it has been away for a day. A store in which
+somebody else is just writing doesn't count, and T3's own is named by `harness radar`. In the night of 29 December 2026 no end of a turn was
+noted on nucleus for four hours, because an unfinished version had changed the table, and nobody heard of it.
 
 An empty queue needs one indexed query. Independent notices run after the urgent checks on the same 20-second schedule.
 Hourly `waits` groups elapsed time by event. The headline divides

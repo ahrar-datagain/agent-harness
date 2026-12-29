@@ -48,7 +48,7 @@ from harness_core.leak.scan import Scanner
 from harness_core.skills import bundle, manifest, tree, validation
 from harness_core.skills.snapshot import Visit
 
-from . import hooks, review_hooks, roster_runs, rules_bring
+from . import review_hooks, roster_runs, rules_bring
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import (
@@ -732,15 +732,14 @@ def ui_policy_check(workspace: Path) -> Check:
             str(exc),
             "Correct the UI policy and run doctor again.",
         )
-    proof = policy.require_visual_proof or policy.require_visual_review
     old = [*(f"ui.{key}" for key in policy.unread), *workspace_policy.unread(workspace)]
     unread = f". Nothing reads {', '.join(old)} any more" if old else ""
     return Check(
         "workspace",
         "workspace.ui_policy",
         "ok",
-        f"UI source={Path(policy.source).name} visual={str(proof).lower()} "
-        f"review={str(policy.require_visual_review).lower()}{unread}",
+        f"UI source={Path(policy.source).name} "
+        f"visual={str(policy.require_visual_proof).lower()}{unread}",
     )
 
 
@@ -1479,12 +1478,6 @@ def run(command: str, argv: Sequence[str]) -> int:
                 "Pinned the harness checkout path for cross-folder doctor checks."
             )
     cfg = paths.resolve()
-    inbox_checks, repaired = hooks.inspect(
-        cfg,
-        repair=False,
-    )
-    result.checks.extend(inbox_checks)
-    changes.extend(repaired)
     if command == "doctor":
         if policy_check:
             result.checks.append(policy_check)

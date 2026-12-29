@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import time
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
@@ -233,7 +234,7 @@ def _answered(state: Path, its: readings.Known, lead: Address, units: Collection
             if held := desk.held(its.world, to):
                 out.append(f"{ask.unit} {held}")
             elif desk.state_of(its.world, to) not in desk.WORKS:
-                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready`.')  # fmt: skip
+                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`.')  # fmt: skip
                 out.append(f"{ask.unit} rests. This wakes them: {wakes}")
     return out
 

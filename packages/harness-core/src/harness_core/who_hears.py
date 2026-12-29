@@ -14,9 +14,10 @@ T3 or into the store."""
 import sqlite3
 import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
@@ -405,11 +406,14 @@ def bring(world: World) -> None:
         if not known.reports and not known.redirected:
             return
 
+    @cache
+    def goes(sender: Address, lead: Address, asks: bool, route: str) -> Address:
+        """The same for all that one thread has written to one lead."""
+        return brought(world, sender, lead, world.at, asks, route=route)
+
     def deliver[T: (Line, Ask)](one: T) -> T:
         original = one.original or one.lead
-        to = brought(
-            world, one.sender, original, one.when, isinstance(one, Ask), route=one.route
-        )
+        to = goes(one.sender, original, isinstance(one, Ask), one.route)
         if to == one.lead:
             return one
         return one._replace(lead=to, original=original)
@@ -874,7 +878,7 @@ def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *,
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):
             return []
         mine = db.execute(
-            """INSERT INTO desk_told VALUES(?1, ?2, ?3) ON CONFLICT(thread, what) DO UPDATE SET at = ?3
+            """INSERT INTO desk_told(thread, what, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread, what) DO UPDATE SET at = ?3
                WHERE abs(?3 - at) >= ?4""",
             (who, f"tried:{way}", now, AGAIN_S),
         )
@@ -910,7 +914,7 @@ def _new(state: Path, world: World, whom: Address, keys: Collection[str]) -> lis
     ]
 
 
-def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = OURS, *, fresh_context: bool = False, returning: bool = False, check_reply: bool = False) -> bool | None:  # fmt: skip
+def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = OURS, *, anew: Callable[[], str] | None = None, returning: bool = False, check_reply: bool = False) -> bool | None:  # fmt: skip
     """Send somebody who rests one message with these lines, each under a key of its own. True if they have all of them.
     With `check_reply`, None means T3 may still record the message. Keep the attempt for the next look.
 
@@ -924,6 +928,7 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         return False
     if not (new := _new(state, world, whom, lines)):
         return True
+    more = anew() if anew else ""
     if not fresh(world) or _stands(world, whom, returning=returning)[0] != WAKE:
         return False
     from harness_core import move_t3, move_there
@@ -937,7 +942,7 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         return False
     text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
     try:
-        flags = ("--fresh",) if fresh_context else ()
+        text, flags = (f"{text}\n\n{more}", ("--fresh",)) if more else (text, ())
         move_t3.t3("thread", "send", *flags, whom[1], "-", text=text, seconds=ANSWER_S)
     except move_t3.Busy:
         return False

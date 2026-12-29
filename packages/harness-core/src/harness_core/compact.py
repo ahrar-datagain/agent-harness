@@ -821,7 +821,10 @@ def hook() -> None:
         HarnessError,
         RecursionError,
         OverflowError,
-    ):
+    ) as exc:
+        from harness_core import unsaid
+
+        unsaid.note("compact", exc)
         reply = KEEP if event == "PreCompact" else None
     if event == "PostToolUse" and _dict(data).get("tool_name") not in EDITS:
         from harness_core import neighbours, said_once

@@ -9,8 +9,8 @@ said before, and the last one counts. Nothing is closed by itself.
 
 The list stays on the machine where the thread is. Other machines get numbers, never a text.
 
-Every step of every agent loads this file, and all that is said between two steps has half a second together. So what only
-a shown text needs is loaded where it is shown."""
+Every step of every agent loads this file, and all that is said between two steps has little time together (`waiting.AFTER_S`). So what only a
+shown text needs is loaded where it is shown."""
 
 from __future__ import annotations
 
@@ -294,7 +294,7 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
         try:
             if db.execute("PRAGMA user_version").fetchone()[0] < _FORM:
                 db.execute(
-                    """INSERT OR IGNORE INTO listed SELECT thread, at, ? FROM words
+                    """INSERT OR IGNORE INTO listed(thread, at, until) SELECT thread, at, ? FROM words
                        WHERE came = '' AND closed AND NOT EXISTS
                          (SELECT 1 FROM threads t WHERE t.thread = words.thread AND t.leads)""",
                     (time.time() + MONTH_S,),
@@ -720,7 +720,7 @@ def _take_in(
             added: set[str] = set()
             if came:
                 saved = db.execute(
-                    """INSERT OR IGNORE INTO words SELECT value ->> 0, value ->> 1, value ->> 2, 0
+                    """INSERT OR IGNORE INTO words(thread, at, came, closed) SELECT value ->> 0, value ->> 1, value ->> 2, 0
                        FROM json_each(?) RETURNING came""",
                     (json.dumps(came),),
                 )
@@ -734,10 +734,11 @@ def _take_in(
                     after = _stamp(_seconds(after) - 0.001)
                 if after < typed[-1][0]:
                     db.execute(
-                        "INSERT OR IGNORE INTO unhanded VALUES(?, ?)", (me, after)
+                        "INSERT OR IGNORE INTO unhanded(thread, since) VALUES(?, ?)",
+                        (me, after),
                     )
             db.execute(
-                "INSERT INTO threads VALUES(?, ?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE"
+                "INSERT INTO threads(thread, read, shown, told, leads) VALUES(?, ?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE"
                 " SET read = max(read, excluded.read), leads = max(leads, excluded.leads)",
                 (me, upto, shown, told, leads),
             )
@@ -940,7 +941,7 @@ def _open_ones(
             "UPDATE threads SET shown = max(shown, ?), told = ? WHERE thread = ?",
             (broke, now if said else known.told, me),
         )
-        db.executemany("INSERT OR IGNORE INTO heirs VALUES(?, ?)", [(me, one) for one in of - {me}])  # fmt: skip
+        db.executemany("INSERT OR IGNORE INTO heirs(thread, old) VALUES(?, ?)", [(me, one) for one in of - {me}])  # fmt: skip
     return said
 
 
@@ -1237,7 +1238,7 @@ def _noted(
             id_ = int(db.execute("INSERT INTO matters(title, thread, project) VALUES(?, ?, ?)", (title, me, project)).lastrowid or 0)  # fmt: skip
         if words:
             db.execute(
-                "INSERT OR IGNORE INTO about SELECT ?, value ->> 0, value ->> 1 FROM json_each(?)",
+                "INSERT OR IGNORE INTO about(matter, thread, at) SELECT ?, value ->> 0, value ->> 1 FROM json_each(?)",
                 (id_, json.dumps(words)),
             )
         holds = to or last.state
@@ -1255,7 +1256,7 @@ def _noted(
         if gave or holds not in (HEARD, WORKING):
             db.execute("DELETE FROM given WHERE matter = ?", (id_,))
         if gave:
-            db.execute("INSERT INTO given VALUES(?, ?, ?, ?, ?, ?, ?)", (id_, *gave[0], gave[1], now, me, given_to.BUSY if gave[2] else 0))  # fmt: skip
+            db.execute("INSERT INTO given(matter, machine, thread, called, at, who, began) VALUES(?, ?, ?, ?, ?, ?, ?)", (id_, *gave[0], gave[1], now, me, given_to.BUSY if gave[2] else 0))  # fmt: skip
         return {"matter": _matters(db, [id_])[0], "left": _left(db, me)}
 
 
@@ -1659,7 +1660,7 @@ def earlier(state: Path, me: str, many: int) -> list[tuple[str, str, str]]:
             now = time.time()
             _expire_listed(db, now)
             db.execute(
-                """INSERT INTO listed SELECT ?, value, ? FROM json_each(?) WHERE true
+                """INSERT INTO listed(thread, at, until) SELECT ?, value, ? FROM json_each(?) WHERE true
                    ON CONFLICT(thread, at) DO UPDATE SET until = max(until, excluded.until)""",
                 (me, now + MONTH_S, json.dumps([at for _, at in rows])),
             )
@@ -1728,7 +1729,7 @@ def pack(state: Path, thread: str, on: str, now: float) -> None:
             if said != before:
                 db.execute("DELETE FROM packed WHERE of = ?", (thread,))
                 _put(db, thread, said)
-            db.execute("INSERT OR REPLACE INTO going VALUES(?, ?, ?)", (thread, on, now))  # fmt: skip
+            db.execute("INSERT OR REPLACE INTO going(thread, called, at) VALUES(?, ?, ?)", (thread, on, now))  # fmt: skip
         with _opened(state) as db:
             if db is None or _packed(db, thread) != said:
                 raise HarnessError("words_not_set_aside")
@@ -1782,7 +1783,7 @@ def _whole(
 
 
 def _put(db: sqlite3.Connection, of: str, said: Mapping[Word, str]) -> None:
-    db.executemany("INSERT OR REPLACE INTO packed VALUES(?, ?, ?, ?)", [(*word, of, text) for word, text in said.items()])  # fmt: skip
+    db.executemany("INSERT OR REPLACE INTO packed(thread, at, of, said) VALUES(?, ?, ?, ?)", [(*word, of, text) for word, text in said.items()])  # fmt: skip
 
 
 def _packed(db: sqlite3.Connection, of: str) -> dict[Word, str]:
@@ -1849,7 +1850,10 @@ def went(state: Path, thread: str, machine: str, there: str, now: float) -> None
     """The list has arrived there. From now on this machine only says where it is."""
     with _writing(state) as db:
         row = (thread, machine, there, now)
-        db.execute("INSERT OR REPLACE INTO went VALUES(?, ?, ?, ?)", row)
+        db.execute(
+            "INSERT OR REPLACE INTO went(thread, machine, there, at) VALUES(?, ?, ?, ?)",
+            row,
+        )
         _settled(db, thread)
 
 
@@ -1944,14 +1948,17 @@ def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
         if not db.execute(ask, (file.stem,)).fetchone():
             first = _lay(db, new, there.project if there else "", texts, bare, matters)
             db.execute(
-                """INSERT INTO given SELECT ? + key, value ->> 0, value ->> 1, value ->> 2, value ->> 3, ?, value ->> 4
+                """INSERT INTO given(matter, machine, thread, called, at, who, began) SELECT ? + key, value ->> 0, value ->> 1, value ->> 2, value ->> 3, ?, value ->> 4
                      FROM json_each(?) WHERE json_array_length(value) > 0""",
                 (first, new, json.dumps(gave)),
             )
             db.execute("UPDATE went SET machine = '', there = ? WHERE there = ?", (new, old))  # fmt: skip
-            db.execute("INSERT INTO arrived VALUES(?, ?, ?)", (file.stem, new, now))
             db.execute(
-                "INSERT INTO threads VALUES(?, '', '', 0, 1) ON CONFLICT(thread) DO UPDATE SET leads = 1",
+                "INSERT INTO arrived(move, thread, at) VALUES(?, ?, ?)",
+                (file.stem, new, now),
+            )
+            db.execute(
+                "INSERT INTO threads(thread, read, shown, told, leads) VALUES(?, '', '', 0, 1) ON CONFLICT(thread) DO UPDATE SET leads = 1",
                 (new,),
             )
     file.unlink(missing_ok=True)
@@ -1977,11 +1984,13 @@ def _lay(
         for table, key in (("about", "matter"), ("notes", "matter"), ("given", "matter"), ("matters", "id")):  # fmt: skip
             db.execute(f"DELETE FROM {table} WHERE {key} IN (SELECT value FROM json_each(?))", (json.dumps([*old]),))  # fmt: skip
         db.execute("UPDATE words SET closed = 1 WHERE thread = ?", (thread,))
-    db.executemany("INSERT OR REPLACE INTO brought VALUES(?, ?, ?)", texts)
-    db.executemany("INSERT INTO words VALUES(?, ?, ?, 0) ON CONFLICT(thread, at) DO UPDATE SET closed = 0", bare)  # fmt: skip
+    db.executemany(
+        "INSERT OR REPLACE INTO brought(thread, at, said) VALUES(?, ?, ?)", texts
+    )
+    db.executemany("INSERT INTO words(thread, at, came, closed) VALUES(?, ?, ?, 0) ON CONFLICT(thread, at) DO UPDATE SET closed = 0", bare)  # fmt: skip
     first = int(db.execute("SELECT coalesce(max(id), 0) FROM matters").fetchone()[0]) + 1  # fmt: skip
     of = [*enumerate(matters, first)]
-    db.executemany("INSERT INTO matters VALUES(?, ?, ?, ?)", [(id_, title, thread, project) for id_, (title, _, _) in of])  # fmt: skip
-    db.executemany("INSERT OR IGNORE INTO about VALUES(?, ?, ?)", [(id_, *word) for id_, (_, words, _) in of for word in words])  # fmt: skip
+    db.executemany("INSERT INTO matters(id, title, thread, project) VALUES(?, ?, ?, ?)", [(id_, title, thread, project) for id_, (title, _, _) in of])  # fmt: skip
+    db.executemany("INSERT OR IGNORE INTO about(matter, thread, at) VALUES(?, ?, ?)", [(id_, *word) for id_, (_, words, _) in of for word in words])  # fmt: skip
     db.executemany("INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", [(id_, *note_) for id_, (_, _, notes) in of for note_ in notes])  # fmt: skip
     return first

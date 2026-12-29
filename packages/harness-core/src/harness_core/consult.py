@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -1231,10 +1230,9 @@ def build_consult_packet(
             artifact_errors.append(historical_receipt_mismatch)
         if v_rec is not None:
             visual_ctx["visual_id"] = str(v_rec["visual_id"])
-            caps = cast(list[dict[str, Any]], v_rec.get("captures", []))
-            arts_ok, art_errs = receipts.verify_capture_artifacts_on_disk(caps)
-            if not arts_ok:
-                artifact_errors.extend(art_errs)
+            caps = cast(list[dict[str, Any]], v_rec["captures"])
+            if gone := receipts.pictures_gone(caps):
+                artifact_errors.extend(gone)
             else:
                 kind_order = {"compare": 0, "spec": 1, "fold": 2, "full": 3}
                 for cap in caps:
@@ -1272,21 +1270,8 @@ def build_consult_packet(
                             )
         for raw_sp in screenshot_paths:
             p = Path(raw_sp).expanduser()
-            if p.is_symlink() or not p.is_file():
-                artifact_errors.append(
-                    f"Attached screenshot is missing or symlink: {raw_sp}"
-                )
-                continue
-            try:
-                data = p.read_bytes()
-            except OSError:
-                artifact_errors.append(f"Attached screenshot unreadable: {raw_sp}")
-                continue
-            valid_png, _w, _h = receipts.is_valid_png_bytes(data)
-            if not valid_png:
-                artifact_errors.append(
-                    f"Attached screenshot is not a valid non-empty PNG: {raw_sp}"
-                )
+            if not p.is_file() or receipts.png_size(p.read_bytes()) is None:
+                artifact_errors.append(f"Attached screenshot is no PNG: {raw_sp}")
                 continue
             sp = str(p.resolve())
             if sp not in seen_shots and "\r" not in sp and "\n" not in sp:
@@ -1362,27 +1347,7 @@ def build_consult_packet(
                     "- **MISSING VISUAL PROOF:** `--visual` was requested, but NO verified visual receipt exists for the current tree SHA."
                 )
             if v_rec is not None:
-                _add_line(
-                    f"- Visual Receipt: `{v_rec['visual_id']}` (capture_ok={v_rec['ok']}, review_verdict={v_rec['review_verdict']})"
-                )
-                for cap in cast(list[dict[str, Any]], v_rec.get("captures", []))[:8]:
-                    dom = cast(dict[str, Any], cap.get("dom") or {})
-                    heads = ", ".join(cast(list[str], dom.get("headings", []))[:4])
-                    tabs = ", ".join(cast(list[str], dom.get("top_nav_items", []))[:6])
-                    side = ", ".join(cast(list[str], dom.get("sidebar_items", []))[:6])
-                    _add_line(
-                        f"  - Route `{cap['route']}` ({cap.get('viewport', '')}): HTTP {cap.get('status_code', 0)}, "
-                        f"auth_redirect={cap.get('auth_redirected', False)}, "
-                        f"console_errors={len(cast(list[Any], cap.get('console_errors', [])))}, "
-                        f"page_errors={len(cast(list[Any], cap.get('page_errors', [])))}, "
-                        f"overflow={dom.get('horizontal_overflow', False)}, broken_images={dom.get('broken_images', 0)}"
-                    )
-                    if heads:
-                        _add_line(f"    headings: {heads[:160]}")
-                    if tabs:
-                        _add_line(f"    top_nav: {tabs[:160]}")
-                    if side:
-                        _add_line(f"    sidebar: {side[:160]}")
+                _add_line(f"- Visual Receipt: `{v_rec['visual_id']}`")
             if traps:
                 _add_line("- **Default-View Query-Param Traps Detected:**")
                 for tr in traps[:6]:
@@ -1400,41 +1365,6 @@ def build_consult_packet(
             _add_line(
                 "  4. State explicit `VISUAL_PASS` or `VISUAL_CHANGES_REQUESTED` with concrete visual defects."
             )
-
-    dispatch_record: dict[str, Any] | None = None
-    capture = (
-        v_rec
-        if force_visual
-        or visual_receipt_id.strip()
-        or visual_ctx.get("affected_routes")
-        else None
-    )
-    author_model_used = str(pick.get("author_model", ""))
-    binds = (
-        capture is not None
-        and not is_second_opinion
-        and pick["cross_provider"]
-        and receipts.resolve_model_families(actor.provider, model=author_model_used)
-        == receipts.resolve_model_families(
-            pick["author_provider"], model=author_model_used
-        )
-        and not visual_ctx["artifact_errors"]
-        and capture["state"] == "captured"
-        and bool(capture.get("ok"))
-        and str(capture.get("review_verdict", "")) != "fail"
-        and capture["manifest_sha"]
-        and radar.owns_thread(actor, capture["author_thread"])
-        and normalize_provider(capture["author_provider"]) == pick["author_provider"]
-    )
-    if capture is not None and binds:
-        command = ["harness", "ui", "record", "--receipt", capture["visual_id"], "--verdict", "RESULT", "--reviewer", str(pick["reviewer_provider"]), "--model", str(pick["reviewer_model"]), "--reviewer-run-id", "RUN_ID"]  # fmt: skip
-        _add_line(
-            "Replace RUN_ID with the ID of your own run. Identity is self-declared."
-        )
-        _add_line(
-            "Record your verdict on the pictures from your own reviewer thread. Replace RESULT with pass or fail."
-        )
-        _add_line(f"`{shlex.join(command)} --dispatch-id ")
 
     brief = "\n".join(brief_lines)
     brief_for_scan = "\n".join(scan_lines)
@@ -1476,23 +1406,6 @@ def build_consult_packet(
             "Fix or redact sensitive terms before delegating."
         )
 
-    elif capture is not None and binds:
-        dispatch_record = receipts.create_review_dispatch(
-            config,
-            ws,
-            actor,
-            author_provider=pick["author_provider"],
-            author_model=author_model_used,
-            target_provider=pick["reviewer_provider"],
-            target_model=pick["reviewer_model"],
-            kind="visual",
-            receipt_id=capture["visual_id"],
-            repo=capture["repo"],
-            tree_sha=capture["tree_sha"],
-            manifest_sha=capture["manifest_sha"],
-        )
-        brief += f"{dispatch_record['dispatch_id']}`"
-
     delegate_payload = {
         "role": "review" if not is_second_opinion else "research",
         "mode": "async",
@@ -1511,8 +1424,6 @@ def build_consult_packet(
         "selection": pick,
         "context": review_ctx,
         "visual_proof": visual_ctx,
-        "dispatch": dispatch_record,
-        "dispatch_id": dispatch_record["dispatch_id"] if dispatch_record else "",
         "delegate_task": delegate_payload,
         "brief": brief,
     }

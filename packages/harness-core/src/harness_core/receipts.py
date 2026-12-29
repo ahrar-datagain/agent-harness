@@ -18,18 +18,15 @@ import os
 import re
 import secrets
 import sqlite3
-import stat
-import struct
 import subprocess
 import time
 import warnings
-import zlib
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
-from urllib.parse import unquote, urlparse
+from typing import TYPE_CHECKING, Any, Final, cast
+from urllib.parse import unquote
 
 from harness_core import (
     files,
@@ -37,7 +34,6 @@ from harness_core import (
     paths,
     radar,
     sensors,
-    t3_runs,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -138,35 +134,6 @@ CREATE INDEX IF NOT EXISTS visual_receipts_tree
 CREATE INDEX IF NOT EXISTS visual_receipts_time
   ON visual_receipts(created_at);
 
-CREATE TABLE IF NOT EXISTS review_dispatches(
-  dispatch_id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL DEFAULT 'review',
-  receipt_id TEXT NOT NULL DEFAULT '',
-  work_id TEXT NOT NULL DEFAULT '',
-  contract_gen INTEGER NOT NULL DEFAULT 0,
-  repo TEXT NOT NULL,
-  tree_sha TEXT NOT NULL,
-  manifest_sha TEXT NOT NULL DEFAULT '',
-  author_provider TEXT NOT NULL,
-  author_model TEXT NOT NULL DEFAULT '',
-  author_thread TEXT NOT NULL DEFAULT '',
-  target_provider TEXT NOT NULL,
-  target_model TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL DEFAULT 'dispatched',
-  reviewer_provider TEXT NOT NULL DEFAULT '',
-  reviewer_model TEXT NOT NULL DEFAULT '',
-  reviewer_thread TEXT NOT NULL DEFAULT '',
-  reviewer_run_id TEXT NOT NULL DEFAULT '',
-  verdict TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL,
-  completed_at INTEGER NOT NULL DEFAULT 0
-) STRICT;
-CREATE INDEX IF NOT EXISTS review_dispatches_lookup
-  ON review_dispatches(repo, tree_sha, created_at DESC);
-CREATE INDEX IF NOT EXISTS review_dispatches_work
-  ON review_dispatches(work_id, contract_gen, created_at DESC);
-CREATE INDEX IF NOT EXISTS review_dispatches_created ON review_dispatches(created_at);
-
 CREATE INDEX IF NOT EXISTS visual_rejected
   ON visual_receipts(repo, tree_sha, created_at) WHERE review_verdict='fail';
 
@@ -228,76 +195,14 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_DDL)
             conn.execute("BEGIN IMMEDIATE")
-            disp_cols = {
-                str(r["name"])
-                for r in conn.execute("PRAGMA table_info(review_dispatches)").fetchall()
-            }
-            if "receipt_id" not in disp_cols:
-                conn.execute(
-                    "ALTER TABLE review_dispatches ADD COLUMN receipt_id TEXT NOT NULL DEFAULT ''"
-                )
-            if "author_model" not in disp_cols:
-                conn.execute(
-                    "ALTER TABLE review_dispatches ADD COLUMN author_model TEXT NOT NULL DEFAULT ''"
-                )
-            for name in (
-                "issuer_thread",
-                "issuer_provider",
-                "issuer_model",
-                "evaluator_identity_source",
+            has = {r["name"] for r in conn.execute("PRAGMA table_info(receipts)")}
+            for column, kind in (
+                ("unselected_importers", "INTEGER"),
+                ("proof_plan_json", "TEXT"),
+                ("trees_json", "TEXT"),
             ):
-                if name not in disp_cols:
-                    conn.execute(
-                        f"ALTER TABLE review_dispatches ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
-                    )
-            vis_cols = {
-                str(r["name"])
-                for r in conn.execute("PRAGMA table_info(visual_receipts)").fetchall()
-            }
-            verification_cols = {
-                r["name"] for r in conn.execute("PRAGMA table_info(receipts)")
-            }
-            if "unselected_importers" not in verification_cols:
-                conn.execute(
-                    "ALTER TABLE receipts ADD COLUMN unselected_importers INTEGER"
-                )
-            if "proof_plan_json" not in verification_cols:
-                conn.execute("ALTER TABLE receipts ADD COLUMN proof_plan_json TEXT")
-            if "trees_json" not in verification_cols:
-                conn.execute("ALTER TABLE receipts ADD COLUMN trees_json TEXT")
-            for table, columns in (
-                ("receipts", verification_cols),
-                ("visual_receipts", vis_cols),
-            ):
-                if "author_model" not in columns:
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN author_model TEXT")
-                if "author_ids_json" not in columns:
-                    conn.execute(
-                        f"ALTER TABLE {table} ADD COLUMN author_ids_json TEXT NOT NULL DEFAULT '[]'"
-                    )
-            for column, kind in (("host_model", "TEXT"), ("host_model_at", "INTEGER")):
-                if column not in vis_cols:
-                    conn.execute(
-                        f"ALTER TABLE visual_receipts ADD COLUMN {column} {kind}"
-                    )
-            for column in ("issuer_ids_json", "reviewer_ids_json"):
-                if column not in disp_cols:
-                    conn.execute(
-                        f"ALTER TABLE review_dispatches ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
-                    )
-            for col_name, col_ddl in (
-                ("state", "TEXT NOT NULL DEFAULT 'captured'"),
-                ("manifest_sha", "TEXT NOT NULL DEFAULT ''"),
-                ("author_thread", "TEXT NOT NULL DEFAULT ''"),
-                ("reviewer_thread", "TEXT NOT NULL DEFAULT ''"),
-                ("reviewer_run_id", "TEXT NOT NULL DEFAULT ''"),
-                ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
-            ):
-                if col_name not in vis_cols:
-                    conn.execute(
-                        f"ALTER TABLE visual_receipts ADD COLUMN {col_name} {col_ddl}"
-                    )
-            _number_capture_verdicts(conn)
+                if column not in has:
+                    conn.execute(f"ALTER TABLE receipts ADD COLUMN {column} {kind}")
             put_rules_in(conn, RULES)
             try:
                 os.chmod(path, 0o600)
@@ -789,34 +694,6 @@ def _prune_conn(conn: sqlite3.Connection, *, now: int) -> None:
         )
 
 
-def _source_actor(actor: radar.Actor) -> tuple[str, str]:
-    from harness_core import consult
-
-    return consult.detect_author_model(), json.dumps(sorted(radar.actor_ids(actor)))
-
-
-def _source_fields(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "author_model": row["author_model"] if "author_model" in row.keys() else None,
-        "author_ids": json.loads(row["author_ids_json"])
-        if "author_ids_json" in row.keys()
-        else [],
-    }
-
-
-def _host_showed(row: sqlite3.Row) -> dict[str, Any]:
-    """The model the host showed for a capture when its verdict was given, and when that was.
-
-    Empty text: it was asked and could not show one. None: it was not asked, because the
-    capture saved its model, has no assigned verdict, or got one from an older build.
-    """
-    known = "host_model" in row.keys()
-    return {
-        "host_model": row["host_model"] if known else None,
-        "host_model_at": row["host_model_at"] if known else None,
-    }
-
-
 def _proof_fields(row: sqlite3.Row) -> dict[str, Any]:
     """Older versions leave the column out, even if an upgrade has added it already."""
     if "proof_plan_json" not in row.keys() or row["proof_plan_json"] is None:
@@ -858,7 +735,6 @@ def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
                 )
 
     return {
-        **_source_fields(row),
         **_proof_fields(row),
         "receipt_id": str(row["receipt_id"]),
         "repo": str(row["repo"]),
@@ -931,20 +807,16 @@ def save_receipt(
         if s.get("status", "failed") in ("passed", "failed")
     ]
 
-    model, author_ids = _source_actor(actor)
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         try:
             conn.execute(
-                """INSERT INTO receipts(author_model, author_ids_json,
-                     receipt_id, repo, tree_sha, targets_hash, files_digest, policy_hash,
+                """INSERT INTO receipts(receipt_id, repo, tree_sha, targets_hash, files_digest, policy_hash,
                      run_tests, ok, targets_json, sensor_findings_json, steps_json,
                      duration_ms, thread_id, provider, created_at, unselected_importers, proof_plan_json,
                      trees_json
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    model,
-                    author_ids,
                     receipt_id,
                     fingerprint.repo,
                     fingerprint.tree_sha,
@@ -1568,33 +1440,12 @@ def resolve_model_families(
     return offered if named <= offered else None
 
 
-def possible_families(provider: str, *, model: str = "") -> frozenset[str] | None:
-    """Every model family that whoever left this record can be of. None when it can be any.
-
-    Where the host and the saved model settle it, that is the one family. Otherwise it is
-    each vendor the host offers, and the one the model names: a judge of none of them is
-    of another family, whatever ran. A host that is not recognised, or a model that
-    routes to others, can have run anything.
-    """
-    offered = _host_vendors(provider)
-    if offered is None or any(t in model.lower() for t in _MULTI_MODEL_HOST_TOKENS):
-        return None
-    settled = resolve_model_families(provider, model=model)
-    return settled or offered | _infer_families_from_model(model)
-
-
 def is_known_provider(name: str) -> bool:
     """Return True iff `name` is a recognised host (never blank/unknown/unlisted/multi-model router).
 
     Its family can still depend on the model: see `resolve_model_families`.
     """
     return _host_vendors(name) is not None
-
-
-def same_host(left: str, right: str) -> bool:
-    """Whether two provider names are one recognised host. The model plays no part."""
-    vendors = _host_vendors(left)
-    return vendors is not None and vendors == _host_vendors(right)
 
 
 def is_cross_provider_pair(
@@ -1621,441 +1472,6 @@ def is_cross_provider_pair(
     if af is None or rf is None or not af or not rf:
         return False
     return af.isdisjoint(rf)
-
-
-def is_independent_reviewer_actor(
-    *,
-    author_provider: str,
-    reviewer_provider: str,
-    author_thread: str = "",
-    reviewer_thread: str = "",
-    reviewer_run_id: str = "",
-    caller_thread: str = "",
-    author_model: str = "",
-    reviewer_model: str = "",
-    author_families: Sequence[str] = (),
-    reviewer_families: Sequence[str] = (),
-    require_distinct_thread: bool = True,
-) -> bool:
-    """True when model families are verified & disjoint AND reviewer identity is strictly distinct from author.
-
-    A manually supplied `reviewer_run_id` NEVER overrides a same-thread check or substitutes for a
-    distinct reviewer thread.
-    """
-    _ = reviewer_run_id
-    if not is_cross_provider_pair(
-        author_provider,
-        reviewer_provider,
-        author_model=author_model,
-        reviewer_model=reviewer_model,
-        author_families=author_families,
-        reviewer_families=reviewer_families,
-    ):
-        return False
-    at = author_thread.strip()
-    rt = reviewer_thread.strip()
-    ct = caller_thread.strip()
-    if require_distinct_thread and (not at or not rt):
-        return False
-    reviewer_ids = radar.owner_ids(rt)
-    if at and at in reviewer_ids:
-        return False
-    return not ct or ct in reviewer_ids
-
-
-@dataclass(frozen=True)
-class _ReviewSubject:
-    kind: str
-    repo: str
-    tree_sha: str
-    manifest_sha: str
-    receipt_id: str = ""
-
-    @classmethod
-    def capture(cls, rec: Mapping[str, Any]) -> _ReviewSubject:
-        return cls(
-            kind="visual",
-            repo=rec["repo"],
-            tree_sha=rec["tree_sha"],
-            manifest_sha=rec["manifest_sha"],
-            receipt_id=rec["visual_id"],
-        )
-
-    def matches(self, dispatch: Mapping[str, Any]) -> bool:
-        return bool(self.manifest_sha) and all(
-            dispatch.get(key) == value for key, value in asdict(self).items()
-        )
-
-
-RunModels = Mapping[tuple[str, float], t3_runs.ModelAt | None]
-
-
-@dataclass(frozen=True, order=True)
-class _Note:
-    """What one author saved about itself at one time: where it ran, and on what model."""
-
-    role: str
-    thread: str
-    provider: str
-    model: str
-    seen_at: int
-
-    def read(self) -> tuple[str, int] | None:
-        """Its own thread at its own time, when the host must say what the record does not.
-
-        A record with a model, with no thread or time, or on a host whose name settles
-        or cannot settle the family needs no read.
-        """
-        if (
-            not self.thread
-            or self.seen_at <= 0
-            or self.model.strip().lower() not in ("", "unknown")
-            or not is_known_provider(self.provider)
-            or resolve_model_families(self.provider) is not None
-        ):
-            return None
-        return self.thread, self.seen_at
-
-    def resolve(self, runs: RunModels) -> tuple[str, frozenset[str] | None]:
-        """The model this record proves, and every family it can be of (`possible_families`).
-
-        The host is believed only for a run on the record's own host.
-        """
-        asked = self.read()
-        run = runs.get(asked) if asked is not None else None
-        proved = run is not None and same_host(self.provider, run.instance)
-        model = run.model if run is not None and proved else self.model
-        return model, possible_families(self.provider, model=model)
-
-
-def _capture_note(capture: Mapping[str, Any]) -> _Note:
-    """What a capture's author left. A verdict keeps what the host showed of it then.
-
-    From then on the host is not asked about this capture again (`_host_showed`): what
-    was known when the verdict was given belongs to it, and a host that forgets a run
-    later takes nothing away.
-    """
-    shown = capture.get("host_model")
-    return _Note(
-        "capture",
-        str(capture["author_thread"]),
-        str(capture["author_provider"]),
-        str(shown or capture["author_model"] or ""),
-        int(capture.get("created_at") or 0) if shown is None else 0,
-    )
-
-
-def _read_runs(notes: Iterable[_Note]) -> RunModels:
-    """One read for every record that saved no model, however many there are."""
-    pairs = sorted({pair for note in notes if (pair := note.read())})
-    return t3_runs.models_at(pairs) if pairs else {}
-
-
-def _actor_aliases(raw: object) -> frozenset[str]:
-    if not isinstance(raw, str) or not raw:
-        return frozenset()
-    try:
-        values = json.loads(raw)
-    except ValueError as exc:
-        raise HarnessError("review_dispatch_mismatch") from exc
-    if not isinstance(values, list) or not all(
-        isinstance(v, str) and v.strip() for v in cast(list[Any], values)
-    ):
-        raise HarnessError("review_dispatch_mismatch")
-    return frozenset(cast(list[str], values))
-
-
-LEGACY_VERDICT: Final = "verdict_recorded_before_independence_checks"
-# What to do about a refusal, as a token: error text carries no free prose.
-VERDICT_NEXT_STEP: Final[dict[str, str]] = {
-    "lineage_unknown": "name_the_model_explicitly_or_record_from_a_thread_the_host_knows",
-    "review_dispatch_outdated": "issue_a_new_dispatch_with_this_build",
-    "reviewer_run_id_required": "pass_--reviewer-run-id_with_the_id_of_your_own_run",
-    "reviewer_run_id_invalid": "the_run_id_is_your_run_not_a_thread_or_the_placeholder",
-}
-
-
-def _lineage_conflict(
-    author: frozenset[str] | None, reviewer: frozenset[str] | None
-) -> str:
-    """Unknown lineage is its own answer. Only known, overlapping families are a self review."""
-    if not author or not reviewer:
-        return "lineage_unknown"
-    return "" if author.isdisjoint(reviewer) else "self_review_rejected"
-
-
-def _refusal(code: str, **detail: Any) -> HarnessError:
-    hint = VERDICT_NEXT_STEP.get(code)
-    return HarnessError(code, detail={**detail, **({"hint": hint} if hint else {})})
-
-
-def _verdict_error(
-    dispatch: Mapping[str, Any],
-    reviewer_thread: str,
-    run_id: str,
-    reviewer_ids: frozenset[str],
-) -> str:
-    """The one independence check.
-
-    A local assignment binds declarations to each other. It authenticates nobody.
-    Whoever only dispatches is excluded by its IDs, and the author's family by the author.
-    """
-    issuer = str(dispatch.get("issuer_thread") or "").strip()
-    issuer_ids = _actor_aliases(dispatch.get("issuer_ids_json"))
-    if not issuer or issuer not in issuer_ids:
-        return "review_dispatch_outdated"
-    if reviewer_thread not in reviewer_ids:
-        return "review_dispatch_mismatch"
-    excluded = issuer_ids | {str(dispatch.get("author_thread") or "").strip()}
-    excluded -= {""}
-    target = resolve_model_families(
-        dispatch["target_provider"], model=dispatch["target_model"]
-    )
-    if not reviewer_ids.isdisjoint(excluded):
-        return "self_review_rejected"
-    conflict = _lineage_conflict(
-        resolve_model_families(
-            dispatch["author_provider"],
-            model=str(dispatch.get("author_model") or ""),
-        ),
-        target,
-    )
-    if conflict:
-        return conflict
-    run = run_id.strip()
-    if not run:
-        return "reviewer_run_id_required"
-    if run == "RUN_ID" or run in excluded or run in reviewer_ids:
-        return "reviewer_run_id_invalid"
-    return ""
-
-
-def _complete_dispatch(
-    conn: sqlite3.Connection,
-    dispatch_id: str,
-    subject: _ReviewSubject,
-    *,
-    author_provider: str,
-    author_thread: str,
-    caller_provider: str,
-    caller_thread: str,
-    reviewer_provider: str,
-    reviewer_model: str,
-    reviewer_thread: str,
-    reviewer_run_id: str,
-    verdict: str,
-    now: int,
-) -> sqlite3.Row:
-    """Consume one assignment inside the transaction that records its outcome."""
-    if not dispatch_id:
-        raise HarnessError("review_dispatch_required")
-    row = conn.execute(
-        "SELECT * FROM review_dispatches WHERE dispatch_id = ?", (dispatch_id,)
-    ).fetchone()
-    detail = {"dispatch_id": dispatch_id}
-    if row is None:
-        raise HarnessError("review_dispatch_not_found", detail=detail)
-    if row["state"] != "dispatched":
-        raise HarnessError("review_dispatch_already_used", detail=detail)
-    from harness_core import work
-
-    if verdict == "pass" and not all(
-        map(work.usable_id, (caller_thread, reviewer_thread))
-    ):
-        raise HarnessError("review_caller_unidentified", detail=detail)
-    if (
-        not caller_thread.strip()
-        or not same_host(caller_provider, reviewer_provider)
-        or not is_independent_reviewer_actor(
-            author_provider=row["author_provider"],
-            author_model=str(row["author_model"] or "")
-            if "author_model" in row.keys()
-            else "",
-            reviewer_provider=reviewer_provider,
-            author_thread=row["author_thread"],
-            reviewer_thread=reviewer_thread,
-            caller_thread=caller_thread,
-            reviewer_model=reviewer_model,
-        )
-    ):
-        raise HarnessError("self_review_rejected", detail=detail)
-    if (
-        not subject.matches(dict(row))
-        or not same_host(row["target_provider"], reviewer_provider)
-        or not row["target_model"]
-        or row["target_model"] != reviewer_model
-        or (author_provider and not same_host(row["author_provider"], author_provider))
-        or (author_thread and row["author_thread"] != author_thread)
-    ):
-        raise HarnessError("review_dispatch_mismatch", detail=detail)
-    reviewer_ids = radar.owner_ids(reviewer_thread)
-    error = _verdict_error(dict(row), reviewer_thread, reviewer_run_id, reviewer_ids)
-    if error:
-        raise _refusal(error, **detail)
-    updated = conn.execute(
-        """UPDATE review_dispatches SET state='completed', reviewer_provider=?,
-               reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?, reviewer_ids_json=?,
-               evaluator_identity_source='self_declared'
-           WHERE dispatch_id=? AND state='dispatched'""",
-        (
-            reviewer_provider,
-            reviewer_model,
-            reviewer_thread,
-            reviewer_run_id,
-            verdict,
-            now,
-            json.dumps(sorted(reviewer_ids)),
-            dispatch_id,
-        ),
-    )
-    if updated.rowcount != 1:
-        raise HarnessError("review_dispatch_already_used", detail=detail)
-    return row
-
-
-def create_review_dispatch(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    *,
-    repo: str,
-    tree_sha: str,
-    author_provider: str,
-    author_model: str = "",
-    target_provider: str,
-    target_model: str = "",
-    kind: str = "review",
-    receipt_id: str = "",
-    manifest_sha: str = "",
-    now: int | None = None,
-) -> dict[str, Any]:
-    """Persist an immutable evaluator/reviewer dispatch record before delegating review."""
-    ts = int(time.time()) if now is None else now
-    clean_author = author_provider.strip() or "unknown"
-    clean_target = target_provider.strip() or "unknown"
-    kind = kind.strip()
-    receipt_id = receipt_id.strip()
-    if (
-        kind not in {"review", "visual"}
-        or not repo.strip()
-        or not tree_sha.strip()
-        or not manifest_sha.strip()
-        or not actor.thread_id.strip()
-        or not target_model.strip()
-        or (kind == "review") != (not receipt_id)
-    ):
-        raise HarnessError("review_dispatch_incomplete")
-    from harness_core import work
-
-    actor = work.identified(actor)
-    target_families = resolve_model_families(clean_target, model=target_model)
-    conflict = _lineage_conflict(
-        resolve_model_families(clean_author, model=author_model), target_families
-    )
-    if conflict == "lineage_unknown" or not is_known_provider(actor.provider):
-        raise _refusal("lineage_unknown")
-    if conflict or not same_host(actor.provider, clean_author):
-        raise HarnessError("self_review_rejected")
-    issuer_model = author_model.strip()
-    author_thread = actor.thread_id
-    issuer_ids = radar.actor_ids(actor)
-    seed = (
-        f"disp:{kind}:{repo}:{tree_sha}:"
-        f"{manifest_sha}:{clean_author}:{clean_target}:{ts}:{secrets.token_hex(4)}"
-    )
-    dispatch_id = "disp-" + _sha256_bytes(seed.encode("utf-8"))[:16]
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        if kind == "visual":
-            visual = conn.execute(
-                """SELECT author_thread, author_provider, author_ids_json, state, ok, review_verdict
-                   FROM visual_receipts WHERE visual_id=?""",
-                (receipt_id,),
-            ).fetchone()
-            if (
-                visual is None
-                or visual["author_thread"] not in issuer_ids
-                or not same_host(visual["author_provider"], clean_author)
-                or visual["state"] != "captured"
-                or not visual["ok"]
-                or visual["review_verdict"] != "pending"
-            ):
-                raise HarnessError("review_dispatch_mismatch")
-            author_thread = visual["author_thread"]
-            issuer_ids = issuer_ids | _actor_aliases(visual["author_ids_json"])
-        conn.execute(
-            """DELETE FROM review_dispatches WHERE rowid IN (
-                 SELECT rowid FROM review_dispatches WHERE created_at < ?
-                   AND NOT EXISTS (SELECT 1 FROM capture_verdicts v
-                                    WHERE v.dispatch_id=review_dispatches.dispatch_id)
-                 ORDER BY created_at LIMIT ?)""",
-            (ts - RETENTION_DAYS * 86_400, _PRUNE_STRIDE),
-        )
-        conn.execute(
-            """INSERT INTO review_dispatches(
-                 dispatch_id, kind, receipt_id, repo, tree_sha,
-                 manifest_sha, author_provider, author_model, author_thread,
-                 issuer_thread, issuer_provider, issuer_model, issuer_ids_json, target_provider, target_model, state, created_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dispatched', ?)""",
-            (
-                dispatch_id,
-                kind,
-                receipt_id,
-                repo.strip(),
-                tree_sha.strip(),
-                manifest_sha.strip(),
-                clean_author,
-                author_model.strip(),
-                author_thread,
-                actor.thread_id,
-                actor.provider,
-                issuer_model,
-                json.dumps(sorted(issuer_ids)),
-                clean_target,
-                target_model.strip(),
-                ts,
-            ),
-        )
-    return {
-        "dispatch_id": dispatch_id,
-        "kind": kind,
-        "receipt_id": receipt_id,
-        "repo": repo.strip(),
-        "tree_sha": tree_sha.strip(),
-        "manifest_sha": manifest_sha.strip(),
-        "author_provider": clean_author,
-        "author_model": author_model.strip(),
-        "author_thread": author_thread,
-        "issuer_thread": actor.thread_id,
-        "issuer_provider": actor.provider,
-        "issuer_model": issuer_model,
-        "target_provider": clean_target,
-        "target_model": target_model.strip(),
-        "state": "dispatched",
-        "created_at": ts,
-    }
-
-
-def get_review_dispatch(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    dispatch_id: str,
-) -> dict[str, Any] | None:
-    if not dispatch_id.strip():
-        return None
-    with open_db(config, workspace, write=False) as conn:
-        if conn is None:
-            return None
-        try:
-            row = conn.execute(
-                "SELECT * FROM review_dispatches WHERE dispatch_id = ?",
-                (dispatch_id.strip(),),
-            ).fetchone()
-        except sqlite3.Error:
-            return None
-        if row is None:
-            return None
-        return {k: row[k] for k in row.keys()}
 
 
 # harness: commands-about run
@@ -2182,216 +1598,27 @@ def _normalize_visual_route(route: str) -> str:
 
 
 def _row_to_visual_receipt(row: sqlite3.Row) -> dict[str, Any]:
-    keys = set(row.keys())
     return {
-        **_source_fields(row),
-        **_host_showed(row),
         "visual_id": str(row["visual_id"]),
         "repo": str(row["repo"]),
         "tree_sha": str(row["tree_sha"]),
-        "targets_hash": str(row["targets_hash"]),
-        "policy_hash": str(row["policy_hash"]),
         "base_url": str(row["base_url"]),
         "routes": cast(list[str], json.loads(str(row["routes_json"]))),
         "captures": cast(list[dict[str, Any]], json.loads(str(row["captures_json"]))),
         "spec_refs": cast(list[dict[str, Any]], json.loads(str(row["spec_refs_json"]))),
-        "ok": bool(row["ok"]),
-        "state": str(row["state"])
-        if "state" in keys
-        else ("captured" if row["ok"] else "failed"),
-        "manifest_sha": str(row["manifest_sha"]) if "manifest_sha" in keys else "",
-        "review_verdict": str(row["review_verdict"]),
-        "author_provider": str(row["author_provider"]),
-        "author_thread": str(row["author_thread"])
-        if "author_thread" in keys
-        else str(row["thread_id"]),
-        "reviewer_provider": str(row["reviewer_provider"]),
-        "reviewer_model": str(row["reviewer_model"]),
-        "reviewer_thread": str(row["reviewer_thread"])
-        if "reviewer_thread" in keys
-        else "",
-        "reviewer_run_id": str(row["reviewer_run_id"])
-        if "reviewer_run_id" in keys
-        else "",
-        "dispatch_id": str(row["dispatch_id"]) if "dispatch_id" in keys else "",
-        "cross_provider": bool(row["cross_provider"]),
-        "review_summary": str(row["review_summary"]),
         "thread_id": str(row["thread_id"]),
         "created_at": int(row["created_at"]),
-        "updated_at": int(row["updated_at"]),
     }
 
 
-_PNG_CHANNELS: Final[dict[int, int]] = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
-_PNG_VALID_DEPTHS: Final[dict[int, tuple[int, ...]]] = {
-    0: (1, 2, 4, 8, 16),
-    2: (8, 16),
-    3: (1, 2, 4, 8),
-    4: (8, 16),
-    6: (8, 16),
-}
-_ADAM7_PASSES: Final[tuple[tuple[int, int, int, int], ...]] = (
-    (0, 0, 8, 8),
-    (4, 0, 8, 8),
-    (0, 4, 4, 8),
-    (2, 0, 4, 4),
-    (0, 2, 2, 4),
-    (1, 0, 2, 2),
-    (0, 1, 1, 2),
-)
 _VIEWPORT_DIM_RE: Final = re.compile(r"^(\d{3,4})x(\d{3,4})$")
 
 
-def _expected_png_raw_size(
-    width: int, height: int, bit_depth: int, color_type: int, interlace: int
-) -> int:
-    channels = _PNG_CHANNELS[color_type]
-    if interlace == 0:
-        row_bytes = (width * channels * bit_depth + 7) // 8
-        return height * (1 + row_bytes)
-    total = 0
-    for x0, y0, dx, dy in _ADAM7_PASSES:
-        pw = (width - x0 + dx - 1) // dx
-        ph = (height - y0 + dy - 1) // dy
-        if pw > 0 and ph > 0:
-            row_bytes = (pw * channels * bit_depth + 7) // 8
-            total += ph * (1 + row_bytes)
-    return total
-
-
-_MAX_PNG_RAW_BYTES: Final = 128 * 1024 * 1024
-"""The most that a picture may have once it is unpacked."""
-
-
-def _validate_png_scanline_filters(
-    raw: bytes, width: int, height: int, bit_depth: int, color_type: int, interlace: int
-) -> bool:
-    channels = _PNG_CHANNELS[color_type]
-    if interlace == 0:
-        row_stride = 1 + (width * channels * bit_depth + 7) // 8
-        for y in range(height):
-            if raw[y * row_stride] > 4:
-                return False
-        return True
-    pos = 0
-    for x0, y0, dx, dy in _ADAM7_PASSES:
-        pw = (width - x0 + dx - 1) // dx
-        ph = (height - y0 + dy - 1) // dy
-        if pw > 0 and ph > 0:
-            row_stride = 1 + (pw * channels * bit_depth + 7) // 8
-            for _ in range(ph):
-                if raw[pos] > 4:
-                    return False
-                pos += row_stride
-    return pos == len(raw)
-
-
-def is_valid_png_bytes(data: bytes) -> tuple[bool, int, int]:
-    """Verify full RFC-2083 PNG integrity: signature, chunk CRCs, unique IHDR, PLTE, bounded IDAT scanline filters, and IEND."""
-    n = len(data)
-    if n < 45 or not data.startswith(_PNG_SIGNATURE):
-        return (False, 0, 0)
-    pos = 8
-    width = 0
-    height = 0
-    bit_depth = 0
-    color_type = -1
-    interlace = 0
-    saw_ihdr = False
-    saw_plte = False
-    saw_idat = False
-    idat_ended = False
-    saw_iend = False
-    idat_chunks: list[bytes] = []
-
-    while pos + 12 <= n:
-        length = struct.unpack(">I", data[pos : pos + 4])[0]
-        ctype = data[pos + 4 : pos + 8]
-        data_start = pos + 8
-        data_end = data_start + length
-        crc_end = data_end + 4
-        if crc_end > n:
-            return (False, 0, 0)
-        cdata = data[data_start:data_end]
-        expected_crc = struct.unpack(">I", data[data_end:crc_end])[0]
-        if (zlib.crc32(ctype + cdata) & 0xFFFFFFFF) != expected_crc:
-            return (False, 0, 0)
-
-        if not saw_ihdr:
-            if ctype != b"IHDR" or length != 13:
-                return (False, 0, 0)
-            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(
-                ">IIBBBBB", cdata
-            )
-            if (
-                width <= 0
-                or height <= 0
-                or width > 16384
-                or height > 32768
-                or color_type not in _PNG_CHANNELS
-                or bit_depth not in _PNG_VALID_DEPTHS[color_type]
-                or comp != 0
-                or filt != 0
-                or interlace not in (0, 1)
-            ):
-                return (False, 0, 0)
-            saw_ihdr = True
-        elif ctype == b"IHDR":
-            return (False, 0, 0)
-        elif ctype == b"PLTE":
-            # At most once, and never for grayscale: https://www.rfc-editor.org/rfc/rfc2083#section-4.1.2
-            if (
-                saw_plte
-                or saw_idat
-                or color_type in (0, 4)
-                or length == 0
-                or length % 3 != 0
-                or length // 3 > (1 << bit_depth if color_type == 3 else 256)
-            ):
-                return (False, 0, 0)
-            saw_plte = True
-        elif ctype == b"IDAT":
-            if idat_ended:
-                return (False, 0, 0)
-            saw_idat = True
-            idat_chunks.append(cdata)
-        elif ctype == b"IEND":
-            if length != 0 or crc_end != n:
-                return (False, 0, 0)
-            saw_iend = True
-            pos = crc_end
-            break
-        else:
-            # With bit 5 at 0 it is critical, so it can't be passed over: https://www.rfc-editor.org/rfc/rfc2083#section-3.3
-            if (ctype[0] & 0x20) == 0:
-                return (False, 0, 0)
-            if saw_idat:
-                idat_ended = True
-        pos = crc_end
-
-    if not saw_ihdr or not saw_iend or not idat_chunks or pos != n:
-        return (False, 0, 0)
-    if color_type == 3 and not saw_plte:
-        return (False, 0, 0)
-    expected_raw = _expected_png_raw_size(
-        width, height, bit_depth, color_type, interlace
-    )
-    if expected_raw <= 0 or expected_raw > _MAX_PNG_RAW_BYTES:
-        return (False, 0, 0)
-    try:
-        decomp = zlib.decompressobj()
-        raw = decomp.decompress(b"".join(idat_chunks), expected_raw + 1)
-        if not decomp.eof or decomp.unconsumed_tail or decomp.unused_data:
-            return (False, 0, 0)
-    except zlib.error:
-        return (False, 0, 0)
-    if len(raw) != expected_raw:
-        return (False, 0, 0)
-    if not _validate_png_scanline_filters(
-        raw, width, height, bit_depth, color_type, interlace
-    ):
-        return (False, 0, 0)
-    return (True, int(width), int(height))
+def png_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height out of the head of a PNG, or None for any other file."""
+    if data[:8] != _PNG_SIGNATURE or data[12:16] != b"IHDR" or len(data) < 24:
+        return None
+    return int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
 
 
 def fold_dims_match_viewport(width: int, height: int, viewport: str) -> bool:
@@ -2402,164 +1629,14 @@ def fold_dims_match_viewport(width: int, height: int, viewport: str) -> bool:
     return any(width == vw * dpr and height == vh * dpr for dpr in (1, 2, 3))
 
 
-_fold_dims_match_viewport = fold_dims_match_viewport
-
-
-def verify_file_descriptor_safe(
-    raw_path: str,
-    expected_sha: str,
-    *,
-    check_png: bool = False,
-    expected_viewport: str = "",
-) -> tuple[bool, str, tuple[int, int]]:
-    """Descriptor-relative TOCTOU-safe artifact verifier (modeled on `ux/evaluate.py:artifacts`).
-
-    Opens parent directory and file with `O_NOFOLLOW`, checks regular file, single hard link
-    (`st_nlink == 1`), current-user ownership (`st_uid == os.getuid()`), non-zero size, exact
-    SHA-256 digest, and optional RFC-2083 PNG + viewport dimension match.
-    """
-    p = Path(raw_path)
-    if not p.name or p.name in (".", "..") or "/" in p.name or "\\" in p.name:
-        return (False, f"Invalid artifact filename: {raw_path}", (0, 0))
-    parent = p.parent
-    dir_fd = -1
-    file_fd = -1
-    try:
-        dir_fd = os.open(parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-        d_stat = os.fstat(dir_fd)
-        if not stat.S_ISDIR(d_stat.st_mode):
-            return (False, f"Artifact parent is not a directory: {raw_path}", (0, 0))
-        if hasattr(os, "getuid") and d_stat.st_uid != os.getuid():
-            return (
-                False,
-                f"Artifact parent directory ownership mismatch: {raw_path}",
-                (0, 0),
-            )
-        file_fd = os.open(
-            p.name,
-            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-            dir_fd=dir_fd,
-        )
-        f_stat = os.fstat(file_fd)
-        if not stat.S_ISREG(f_stat.st_mode) or f_stat.st_size <= 0:
-            return (
-                False,
-                f"Artifact missing or non-regular/empty file: {raw_path}",
-                (0, 0),
-            )
-        if f_stat.st_nlink != 1:
-            return (
-                False,
-                f"Artifact has unexpected hard-link count ({f_stat.st_nlink}): {raw_path}",
-                (0, 0),
-            )
-        if hasattr(os, "getuid") and f_stat.st_uid != os.getuid():
-            return (False, f"Artifact file ownership mismatch: {raw_path}", (0, 0))
-        if f_stat.st_size > 64 * 1024 * 1024:
-            return (
-                False,
-                f"Artifact exceeds 64 MiB safety ceiling: {raw_path}",
-                (0, 0),
-            )
-        with os.fdopen(file_fd, "rb") as stream:
-            file_fd = -1
-            data = stream.read()
-    except OSError:
-        return (False, f"Artifact missing, symlink, or unreadable: {raw_path}", (0, 0))
-    finally:
-        if file_fd >= 0:
-            try:
-                os.close(file_fd)
-            except OSError:
-                pass
-        if dir_fd >= 0:
-            try:
-                os.close(dir_fd)
-            except OSError:
-                pass
-
-    actual_sha = hashlib.sha256(data).hexdigest()
-    sha_ok = actual_sha == expected_sha.strip().lower()
-    if check_png:
-        valid_png, w, h = is_valid_png_bytes(data)
-        if not valid_png:
-            suffix = "" if sha_ok else " (and digest mismatch)"
-            return (
-                False,
-                f"Artifact is not a valid decodable PNG ({w}x{h}){suffix}: {raw_path}",
-                (0, 0),
-            )
-        if not sha_ok:
-            return (
-                False,
-                f"Artifact digest mismatch (tampered/modified): {raw_path}",
-                (w, h),
-            )
-        if expected_viewport and not _fold_dims_match_viewport(w, h, expected_viewport):
-            return (
-                False,
-                f"Screenshot dimensions {w}x{h} do not match viewport {expected_viewport}: {raw_path}",
-                (w, h),
-            )
-        return (True, "", (w, h))
-    if not sha_ok:
-        return (
-            False,
-            f"Artifact digest mismatch (tampered/modified): {raw_path}",
-            (0, 0),
-        )
-    return (True, "", (0, 0))
-
-
-def verify_capture_artifacts_on_disk(
-    captures: Sequence[Mapping[str, Any]],
-) -> tuple[bool, list[str]]:
-    """Verify every recorded PNG exists on disk (descriptor-relative), is decodable, matches SHA256, and matches viewport dims."""
-    errors: list[str] = []
-    artifact_count = 0
-    for cap in captures:
-        route = str(cap.get("route", ""))
-        cap_vp = str(cap.get("viewport", "")).strip().lower()
-        shots = cap.get("screenshots")
-        if not isinstance(shots, list) or not shots:
-            errors.append(f"Route {route or '?'} has no screenshot artifacts recorded.")
-            continue
-        for item in cast(list[Any], shots):
-            if not isinstance(item, Mapping):
-                errors.append(f"Malformed screenshot record for route {route or '?'}.")
-                continue
-            item_map = cast(Mapping[str, Any], item)
-            raw_path = str(item_map.get("path", "")).strip()
-            expected_sha = str(item_map.get("sha256", "")).strip().lower()
-            kind = str(item_map.get("kind", "")).strip().lower()
-            shot_vp = str(item_map.get("viewport", "")).strip().lower()
-            if not raw_path or not expected_sha:
-                errors.append(
-                    f"Missing screenshot path or sha256 for route {route or '?'}."
-                )
-                continue
-            eff_vp = ""
-            if kind in ("fold", "spec"):
-                if cap_vp and shot_vp and shot_vp != cap_vp:
-                    errors.append(
-                        f"Conflicting viewport metadata on {kind} screenshot "
-                        f"(capture={cap_vp}, artifact={shot_vp}): {raw_path}"
-                    )
-                    continue
-                eff_vp = cap_vp or shot_vp
-            ok_file, err_msg, _dims = verify_file_descriptor_safe(
-                raw_path,
-                expected_sha,
-                check_png=True,
-                expected_viewport=eff_vp,
-            )
-            if not ok_file:
-                errors.append(err_msg)
-                continue
-            artifact_count += 1
-    if artifact_count == 0 and not errors:
-        errors.append("Visual receipt contains zero verified screenshot artifacts.")
-    return (len(errors) == 0, errors)
+def pictures_gone(captures: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Which pictures of a receipt aren't on this disk any more, in words."""
+    shots = [(c["route"], str(s["path"])) for c in captures for s in c["screenshots"]]
+    return [
+        f"The picture of {route} isn't there any more: {path}."
+        for route, path in shots
+        if not Path(path).is_file()
+    ]
 
 
 def _prune_visual_receipts(
@@ -2568,22 +1645,16 @@ def _prune_visual_receipts(
     workspace: Path,
     now: int,
 ) -> None:
-    cutoff = now - RETENTION_DAYS * 86400
-    expired_rows = conn.execute(
-        "SELECT visual_id FROM visual_receipts WHERE created_at < ? AND state != 'started'",
-        (cutoff,),
-    ).fetchall()
-    overflow_rows = conn.execute(
-        """SELECT visual_id FROM (
-             SELECT visual_id,
-                    ROW_NUMBER() OVER (PARTITION BY repo ORDER BY created_at DESC, rowid DESC) AS rn
-             FROM visual_receipts
-             WHERE state != 'started'
-           ) WHERE rn > ?""",
-        (MAX_VISUAL_RECEIPTS,),
-    ).fetchall()
-    stale_ids = {str(r["visual_id"]) for r in expired_rows} | {
-        str(r["visual_id"]) for r in overflow_rows
+    stale_ids = {
+        str(r["visual_id"])
+        for r in conn.execute(
+            """SELECT visual_id FROM (
+                 SELECT visual_id, created_at,
+                        ROW_NUMBER() OVER (PARTITION BY repo ORDER BY created_at DESC, rowid DESC) AS rn
+                 FROM visual_receipts
+               ) WHERE created_at < ? OR rn > ?""",
+            (now - RETENTION_DAYS * 86400, MAX_VISUAL_RECEIPTS),
+        )
     }
     if stale_ids:
         _remove_artifacts(
@@ -2595,345 +1666,52 @@ def _prune_visual_receipts(
         )
 
 
-def _compute_visual_manifest_sha(
-    *,
-    repo: str,
-    tree_sha: str,
-    base_url: str,
-    routes: Sequence[str],
-    captures: Sequence[Mapping[str, Any]],
-) -> str:
-    payload = {
-        "repo": repo,
-        "tree_sha": tree_sha,
-        "base_url": base_url,
-        "routes": list(routes),
-        "captures": [
-            {
-                "route": str(c.get("route", "")),
-                "viewport": str(c.get("viewport", "")),
-                "ok": bool(c.get("ok")),
-                "requested_url": str(c.get("requested_url", "")),
-                "final_url": str(c.get("final_url", "")),
-                "query_bypass": bool(c.get("query_bypass", False)),
-                "shots": [
-                    {
-                        "kind": str(s.get("kind", "")),
-                        "sha256": str(s.get("sha256", "")),
-                    }
-                    for s in cast(list[dict[str, Any]], c.get("screenshots", []))
-                ],
-            }
-            for c in captures
-        ],
-    }
-    return _sha256_bytes(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    )
-
-
 def save_visual_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
     actor: radar.Actor,
     *,
+    visual_id: str,
     fingerprint: TreeFingerprint,
     base_url: str,
     routes: Sequence[str],
     captures: Sequence[Mapping[str, Any]],
-    spec_refs: Sequence[Mapping[str, Any]] = (),
-    ok: bool,
-    author_provider: str = "",
-    visual_id: str = "",
-    state: str = "",
-    now: int | None = None,
+    spec_refs: Sequence[Mapping[str, Any]],
+    author_provider: str,
+    now: int,
 ) -> dict[str, Any]:
-    """Persist a deterministic Tree-SHA visual proof receipt."""
-    ts = int(time.time()) if now is None else now
-    norm_routes = sorted({_normalize_visual_route(r) for r in routes if r.strip()})
-    vid = visual_id.strip()
-    if not vid:
-        seed = (
-            f"vis:{fingerprint.repo}:{fingerprint.tree_sha}:"
-            f"{','.join(norm_routes)}:{ts}:{secrets.token_hex(4)}"
-        )
-        vid = "vis-" + _sha256_bytes(seed.encode("utf-8"))[:16]
-    eff_state = state.strip().lower()
-    if not eff_state:
-        eff_state = (
-            "started" if (not ok and not captures) else ("captured" if ok else "failed")
-        )
-    manifest = (
-        _compute_visual_manifest_sha(
-            repo=fingerprint.repo,
-            tree_sha=fingerprint.tree_sha,
-            base_url=base_url.strip(),
-            routes=norm_routes,
-            captures=captures,
-        )
-        if captures
-        else ""
-    )
-    eff_author = author_provider.strip() or actor.provider or "unknown"
-    model, author_ids = _source_actor(actor)
+    """Keep the pictures of the changed pages for this tree. The table still has the columns for a verdict on them, because an
+    older release that somebody goes back to makes an index of them."""
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
-        conn.execute(
-            """INSERT INTO visual_receipts(author_model, author_ids_json,
+        added = conn.execute(
+            """INSERT INTO visual_receipts(
                  visual_id, repo, tree_sha, targets_hash, policy_hash,
                  base_url, routes_json, captures_json, spec_refs_json,
-                 ok, state, manifest_sha, review_verdict, author_provider,
-                 author_thread, reviewer_provider, reviewer_model,
-                 reviewer_thread, reviewer_run_id, dispatch_id,
-                 cross_provider, review_summary, thread_id, created_at, updated_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, '', '', '', '', '', 0, '', ?, ?, ?)""",
+                 ok, author_provider, thread_id, created_at, updated_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) RETURNING *, rowid AS number""",
             (
-                model,
-                author_ids,
-                vid,
+                visual_id,
                 fingerprint.repo,
                 fingerprint.tree_sha,
                 fingerprint.targets_hash,
                 fingerprint.policy_hash,
-                base_url.strip(),
-                json.dumps(norm_routes, separators=(",", ":")),
+                base_url,
+                json.dumps(
+                    sorted({_normalize_visual_route(r) for r in routes}),
+                    separators=(",", ":"),
+                ),
                 json.dumps(list(captures), separators=(",", ":")),
                 json.dumps(list(spec_refs), separators=(",", ":")),
-                1 if ok else 0,
-                eff_state,
-                manifest,
-                eff_author,
+                author_provider,
                 actor.thread_id,
-                actor.thread_id,
-                ts,
-                ts,
+                now,
+                now,
             ),
-        )
-        max_row = conn.execute("SELECT MAX(rowid) FROM visual_receipts").fetchone()
-        if max_row is not None and max_row[0] is not None:
-            if int(max_row[0]) % _PRUNE_STRIDE == 0:
-                _prune_visual_receipts(conn, config, workspace, ts)
-        row = conn.execute(
-            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
         ).fetchone()
-        assert row is not None
-        return _row_to_visual_receipt(row)
-
-
-def _visual_manifest_matches(rec: Mapping[str, Any]) -> bool:
-    return rec["manifest_sha"] == _compute_visual_manifest_sha(
-        repo=rec["repo"],
-        tree_sha=rec["tree_sha"],
-        base_url=rec["base_url"],
-        routes=rec["routes"],
-        captures=rec["captures"],
-    )
-
-
-_REVIEWER_FIELDS: Final = (
-    "reviewer_thread",
-    "reviewer_provider",
-    "reviewer_model",
-    "reviewer_run_id",
-)
-
-
-def _assignment_problem(
-    dispatch: Mapping[str, Any] | None,
-    rec: Mapping[str, Any],
-) -> str:
-    """Checks shared by every kind when a recorded verdict is used."""
-    if not dispatch:
-        return "review_dispatch_required"
-    if dispatch.get("evaluator_identity_source") != "self_declared":
-        return LEGACY_VERDICT
-    if dispatch["state"] != "completed" or any(
-        dispatch[key] != rec[key] for key in _REVIEWER_FIELDS
-    ):
-        return "review_dispatch_mismatch"
-    try:
-        return _verdict_error(
-            dispatch,
-            rec["reviewer_thread"],
-            rec["reviewer_run_id"],
-            _actor_aliases(dispatch.get("reviewer_ids_json")),
-        )
-    except HarnessError as exc:
-        return exc.code
-
-
-def _verdict_problem(
-    rec: Mapping[str, Any],
-    dispatch: Mapping[str, Any] | None,
-) -> str:
-    """Why a capture's recorded pass does not count now. Empty when it does."""
-    if not rec["cross_provider"] or rec["review_verdict"] != "pass":
-        return "review_dispatch_required"
-    subject = _ReviewSubject.capture(rec)
-    problem = _assignment_problem(dispatch, rec)
-    if problem or not dispatch:
-        return problem
-    if not (
-        subject.matches(dispatch)
-        and dispatch["verdict"] == "pass"
-        and dispatch["author_thread"] == (rec["author_thread"] or rec["thread_id"])
-        and same_host(dispatch["author_provider"], rec["author_provider"])
-        and same_host(dispatch["target_provider"], rec["reviewer_provider"])
-        and dispatch["target_model"] == rec["reviewer_model"]
-        and is_independent_reviewer_actor(
-            author_provider=rec["author_provider"],
-            author_model=str(dispatch.get("author_model", "")),
-            reviewer_provider=rec["reviewer_provider"],
-            reviewer_model=rec["reviewer_model"],
-            author_thread=dispatch["author_thread"],
-            reviewer_thread=rec["reviewer_thread"],
-        )
-    ):
-        return "review_dispatch_mismatch"
-    return ""
-
-
-def _problem_note(problem: str, what: str) -> str:
-    """The code of a verdict that does not count, and the next step where there is one."""
-    if problem == LEGACY_VERDICT:
-        return f"{problem}: request a new {what} of a fresh capture"
-    if problem == "lineage_unknown":
-        return f"{problem}: a model family could not be established, name the model explicitly and request a new {what}"
-    return problem
-
-
-def _review_matches_capture(
-    rec: Mapping[str, Any],
-    dispatch: Mapping[str, Any] | None,
-) -> bool:
-    """Check the persisted assignment again at the point of use."""
-    return not _verdict_problem(rec, dispatch)
-
-
-def record_visual_review(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    visual_id: str,
-    verdict: str,
-    reviewer_provider: str,
-    reviewer_model: str = "",
-    author_provider: str = "",
-    summary: str = "",
-    reviewer_thread: str = "",
-    reviewer_run_id: str = "",
-    caller_thread: str = "",
-    caller_provider: str = "",
-    dispatch_id: str = "",
-    require_independent: bool = False,
-    now: int | None = None,
-) -> dict[str, Any]:
-    """Record a visual verdict. Only a scoped dispatch can prove independence. The pictures and the host's record of the run are
-    read before the store is locked for writing, and the receipt is compared again under the lock, before either change. Without
-    a run that proves a model the answer is what the capture saved. A capture takes one verdict: another conclusion needs a new
-    capture."""
-    visual_id = visual_id.strip()
-    detail = {"visual_id": visual_id}
-    verdict = verdict.strip().lower()
-    if verdict not in ("pass", "fail"):
-        raise HarnessError("invalid_visual_verdict", detail={"verdict": verdict})
-    if not visual_id:
-        raise HarnessError("visual_receipt_not_found", detail=detail)
-    ts = int(time.time()) if now is None else now
-    reviewer_provider = reviewer_provider.strip() or "unknown"
-    reviewer_model = reviewer_model.strip()
-    reviewer_thread = reviewer_thread.strip() or caller_thread.strip()
-    reviewer_run_id = reviewer_run_id.strip()
-    dispatch_id = dispatch_id.strip()
-    rec = latest_visual_receipt(config, workspace, visual_id=visual_id)
-    if rec is None:
-        raise HarnessError("visual_receipt_not_found", detail=detail)
-    if verdict == "pass":
-        if rec["state"] == "captured" and rec["review_verdict"] == "fail":
-            raise HarnessError(
-                "review_shopping_rejected",
-                detail={
-                    **detail,
-                    "hint": "A rejected capture cannot be overridden to pass; fix the defect and record a fresh capture.",
-                },
-            )
-        if rec["state"] != "captured" or not rec["ok"] or not rec["captures"]:
-            raise HarnessError("visual_receipt_incomplete", detail=detail)
-        valid, errors = verify_capture_artifacts_on_disk(rec["captures"])
-        if rec["manifest_sha"] and not _visual_manifest_matches(rec):
-            valid = False
-            errors.append("Visual manifest digest mismatch.")
-        if not valid:
-            raise HarnessError(
-                "visual_receipt_incomplete", detail={**detail, "errors": errors[:3]}
-            )
-        if require_independent and not dispatch_id:
-            raise HarnessError("review_dispatch_required", detail=detail)
-        if not dispatch_id and rec["dispatch_id"]:
-            raise HarnessError("review_dispatch_required", detail=detail)
-    if author_provider.strip() and not same_host(
-        author_provider, rec["author_provider"]
-    ):
-        raise HarnessError("review_author_mismatch", detail=detail)
-    select = "SELECT * FROM visual_receipts WHERE visual_id = ?"
-    shown: str | None = None
-    if dispatch_id and rec["author_model"] is not None:
-        note = _capture_note(rec)
-        if note.read():
-            model = note.resolve(_read_runs([note]))[0]
-            shown = model if model != note.model else ""
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        if dispatch_id:
-            _complete_dispatch(
-                conn,
-                dispatch_id,
-                _ReviewSubject.capture(rec),
-                author_provider=rec["author_provider"],
-                author_thread=rec["author_thread"] or rec["thread_id"],
-                caller_provider=caller_provider,
-                caller_thread=caller_thread,
-                reviewer_provider=reviewer_provider,
-                reviewer_model=reviewer_model,
-                reviewer_thread=reviewer_thread,
-                reviewer_run_id=reviewer_run_id,
-                verdict=verdict,
-                now=ts,
-            )
-        current = conn.execute(select, (visual_id,)).fetchone()
-        if current is None or _row_to_visual_receipt(current) != rec:
-            raise HarnessError("review_receipt_changed", detail=detail)
-        if rec["review_verdict"] != "pending":
-            raise HarnessError("review_dispatch_already_used", detail=detail)
-        conn.execute(
-            """UPDATE visual_receipts
-                SET review_verdict=?, reviewer_provider=?, reviewer_model=?,
-                    reviewer_thread=?, reviewer_run_id=?, dispatch_id=?,
-                    cross_provider=?, review_summary=?, updated_at=?,
-                    host_model=?, host_model_at=?
-                WHERE visual_id=?""",
-            (
-                verdict,
-                reviewer_provider,
-                reviewer_model,
-                reviewer_thread,
-                reviewer_run_id,
-                dispatch_id,
-                int(bool(dispatch_id)),
-                " ".join(summary.split())[:400],
-                ts,
-                shown,
-                None if shown is None else ts,
-                visual_id,
-            ),
-        )
-        if not conn.execute(
-            """SELECT 1 FROM capture_verdicts
-               WHERE kind=? AND receipt_id=? AND review_verdict=?""",
-            ("visual", visual_id, verdict),
-        ).fetchone():
-            raise HarnessError("review_verdict_not_recorded", detail=detail)
-        return _row_to_visual_receipt(conn.execute(select, (visual_id,)).fetchone())
+        if added["number"] % _PRUNE_STRIDE == 0:
+            _prune_visual_receipts(conn, config, workspace, now)
+        return _row_to_visual_receipt(added)
 
 
 def latest_visual_receipt(
@@ -3021,176 +1799,6 @@ def dynamic_template_matches(template: str, concrete: str) -> bool:
     return j == len(c_segs)
 
 
-_dynamic_template_matches = dynamic_template_matches
-
-
-def is_authenticated_capture_pass(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    rec: Mapping[str, Any] | None,
-) -> bool:
-    """Return True iff `rec` carries an authenticated independent passing review dispatch."""
-    if rec is None or str(rec.get("review_verdict", "")).strip().lower() != "pass":
-        return False
-    disp_id = str(rec.get("dispatch_id", "")).strip()
-    if not disp_id:
-        return False
-    try:
-        return _review_matches_capture(
-            rec, get_review_dispatch(config, workspace, disp_id)
-        )
-    except HarnessError as exc:
-        if exc.code in (
-            "work_provenance_incomplete",
-            "review_dispatch_mismatch",
-        ):
-            return False
-        raise
-
-
-class Rejection(NamedTuple):
-    """A rejection of the pictures of one tree that still stands."""
-
-    rejected_id: str
-    rejected_by: str
-    rejected_summary: str
-    repo: str
-
-    def reason(self) -> str:
-        return (
-            f"visual review {self.rejected_id} on {self.repo} was rejected by"
-            f" {self.rejected_by or 'unknown'}. It stands until that tree changes or a"
-            " newer independent visual review passes it."
-        )
-
-
-_CAPTURE_FIELDS: Final = (
-    "repo, tree_sha, review_verdict, cross_provider, dispatch_id, manifest_sha, "
-    "reviewer_provider, review_summary"
-)
-
-
-def _capture_rules() -> dict[str, str]:
-    """An old writer updates the same column, and an old cleaner deletes the same row."""
-    fields = ", ".join("NEW." + f for f in _CAPTURE_FIELDS.split(", "))
-    same = "kind='visual' AND repo=OLD.repo AND tree_sha=OLD.tree_sha"
-    rules = {
-        "keep_capture_assignment": """BEFORE DELETE ON review_dispatches
-            WHEN EXISTS (SELECT 1 FROM capture_verdicts WHERE dispatch_id=OLD.dispatch_id)
-            BEGIN SELECT RAISE(IGNORE); END""",
-        "visual_verdict_prune": f"""AFTER DELETE ON visual_receipts
-            WHEN OLD.review_verdict IN ('pass','fail')
-            BEGIN
-              UPDATE capture_verdicts SET detached=1
-                WHERE kind='visual' AND receipt_id=OLD.visual_id;
-              DELETE FROM capture_verdicts WHERE {same} AND detached=1 AND seq < COALESCE(
-                CASE WHEN EXISTS (SELECT 1 FROM capture_verdicts WHERE {same}
-                                  AND review_verdict='pass' AND detached=0)
-                     THEN (SELECT seq FROM capture_verdicts WHERE {same}
-                            AND review_verdict='fail' ORDER BY seq DESC LIMIT 1)
-                END, 9223372036854775807);
-            END""",
-    }
-    for action, event in (
-        ("insert", "INSERT"),
-        ("update", "UPDATE OF review_verdict"),
-    ):
-        rules[f"visual_verdict_{action}"] = f"""AFTER {event} ON visual_receipts
-                WHEN NEW.review_verdict IN ('pass','fail')
-                BEGIN
-                  INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
-                  VALUES ('visual', NEW.visual_id, {fields});
-                END"""
-    return rules
-
-
-RULES.update(_capture_rules())
-
-
-def _number_capture_verdicts(conn: sqlite3.Connection) -> None:
-    """Install under BEGIN IMMEDIATE. Only the original order is known for legacy rows."""
-    if conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='keep_capture_assignment'"
-    ).fetchone():
-        return
-    conn.execute("""CREATE TABLE IF NOT EXISTS capture_verdicts(
-        seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, receipt_id TEXT NOT NULL,
-        repo TEXT NOT NULL, tree_sha TEXT NOT NULL, review_verdict TEXT NOT NULL,
-        cross_provider INTEGER NOT NULL, dispatch_id TEXT NOT NULL, manifest_sha TEXT NOT NULL,
-        reviewer_provider TEXT NOT NULL, review_summary TEXT NOT NULL,
-        detached INTEGER NOT NULL DEFAULT 0, UNIQUE(kind, receipt_id)
-    ) STRICT""")
-    conn.execute("""CREATE INDEX IF NOT EXISTS capture_verdict_order
-        ON capture_verdicts(kind,repo,tree_sha,review_verdict,cross_provider,seq)""")
-    conn.execute("""CREATE INDEX IF NOT EXISTS capture_assignment
-        ON capture_verdicts(dispatch_id)""")
-    conn.execute("""CREATE INDEX IF NOT EXISTS capture_detached
-        ON capture_verdicts(kind,repo,tree_sha,detached,seq)""")
-    conn.execute("""CREATE INDEX IF NOT EXISTS capture_rejected
-        ON capture_verdicts(kind,repo,tree_sha,seq) WHERE review_verdict='fail'""")
-    conn.execute("""CREATE INDEX IF NOT EXISTS capture_live_pass
-        ON capture_verdicts(kind,repo,tree_sha) WHERE review_verdict='pass' AND detached=0""")
-    conn.execute(f"""INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
-        SELECT 'visual', visual_id, {_CAPTURE_FIELDS} FROM visual_receipts c
-        WHERE review_verdict IN ('pass','fail') AND NOT EXISTS (
-          SELECT 1 FROM capture_verdicts WHERE kind='visual' AND receipt_id=c.visual_id)
-        ORDER BY updated_at, created_at, rowid""")
-
-
-def standing_rejection(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    repo: str,
-    tree_sha: str,
-    capture: Mapping[str, Any] | None = None,
-    holds: bool = False,
-) -> Rejection | None:
-    """The newest rejection of the pictures of this tree, as long as no newer independent pass was given for them.
-
-    `capture` is the caller's own evidence, and `holds` says whether its pass is still an independent one. If that is the pass that
-    would clear the rejection and it doesn't hold, the rejection stands."""
-    try:
-        with open_db(config, workspace) as conn:
-            if conn is None:
-                return None
-            numbered = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
-            ).fetchone()
-            row = _newest_rejection(conn, repo, tree_sha) if numbered else None
-        if not numbered:
-            with open_db(config, workspace, write=True) as conn:
-                row = _newest_rejection(conn, repo, tree_sha)
-    except sqlite3.Error as exc:
-        raise HarnessError("receipt_read_failed") from exc
-    if row is None:
-        return None
-    rejected, by, summary, at, passed_at, passed = row
-    own = capture is not None and passed == capture.get("visual_id")
-    if at > (passed_at or 0) or (own and not holds):
-        return Rejection(rejected, by, summary, repo)
-    return None
-
-
-def _newest_rejection(conn: sqlite3.Connection, repo: str, tree_sha: str) -> Any:
-    """The newest rejection of these pictures, and beside it the newest independent pass."""
-    return conn.execute(
-        """WITH mine AS (SELECT * FROM capture_verdicts
-             WHERE kind='visual' AND repo=? AND tree_sha=?),
-           passed AS (SELECT m.seq, m.receipt_id FROM mine m
-             JOIN review_dispatches d ON d.dispatch_id=m.dispatch_id
-             WHERE m.review_verdict='pass' AND m.cross_provider=1
-               AND d.state='completed' AND d.verdict='pass' AND d.kind='visual'
-               AND d.evaluator_identity_source='self_declared'
-               AND d.receipt_id=m.receipt_id AND d.manifest_sha=m.manifest_sha
-             ORDER BY m.seq DESC LIMIT 1)
-           SELECT f.receipt_id, f.reviewer_provider, f.review_summary, f.seq,
-                  (SELECT seq FROM passed), (SELECT receipt_id FROM passed)
-             FROM mine f WHERE f.review_verdict='fail' ORDER BY f.seq DESC LIMIT 1""",
-        (repo, tree_sha),
-    ).fetchone()
-
-
 def lookup_fresh_visual_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -3201,218 +1809,70 @@ def lookup_fresh_visual_receipt(
     required_dynamic_routes: Sequence[str] = (),
     required_viewports: Sequence[str] = (),
     required_spec_routes: Sequence[str] = (),
-    require_review: bool = False,
-    require_cross_provider: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Validate whether the latest visual receipt for `(repo, tree_sha)` satisfies all proof invariants.
-
-    Returns `(receipt_if_valid, reasons)`. A newer failed capture or a `fail` visual review
-    verdict always invalidates earlier passing visual proof, and a `fail` verdict on the same
-    `(repo, tree_sha)` stands across re-captures until a newer independent pass (`standing_rejection`).
-    """
+    """The newest pictures of this tree if they show every page that is asked for, and else what is missing."""
     ts = int(time.time()) if now is None else now
     rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
     if rec is None:
         return None, [
             f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."
         ]
-
+    receipt = f"Visual receipt {rec['visual_id']}"
     reasons: list[str] = []
-    if ts - int(rec["created_at"]) > max_age_s:
-        reasons.append(
-            f"Visual receipt {rec['visual_id']} is stale (older than {max_age_s}s)."
-        )
-    if not rec["ok"]:
-        reasons.append(
-            f"Latest visual receipt {rec['visual_id']} failed capture checks (HTTP/console/page/auth/redirect/spec error)."
-        )
-    problem = "review_dispatch_mismatch"
-    if rec["review_verdict"] == "pass" and _visual_manifest_matches(rec):
-        problem = _verdict_problem(
-            rec,
-            get_review_dispatch(config, workspace, rec["dispatch_id"]),
-        )
-    if rec["review_verdict"] == "fail":
-        reasons.append(
-            f"Visual receipt {rec['visual_id']} was rejected by reviewer "
-            f"({rec['reviewer_provider'] or 'unknown'}): {rec['review_summary'] or 'VISUAL_CHANGES_REQUESTED'}."
-        )
-    else:
-        standing = standing_rejection(
-            config,
-            workspace,
-            repo=repo,
-            tree_sha=tree_sha,
-            capture=rec,
-            holds=not problem,
-        )
-        if standing is not None:
-            reasons.append(f"Earlier {standing.reason()}")
-    if require_review and rec["review_verdict"] != "pass":
-        reasons.append(
-            f"Visual receipt {rec['visual_id']} has review_verdict={rec['review_verdict']!r} "
-            "(expected 'pass' from multimodal visual review)."
-        )
-    if require_cross_provider and problem:
-        reasons.append(
-            f"Visual receipt {rec['visual_id']} lacks a matching independent review"
-            f" ({_problem_note(problem, 'review')})."
-        )
+    if ts - rec["created_at"] > max_age_s:
+        reasons.append(f"{receipt} is stale (older than {max_age_s}s).")
+    captures = cast(list[dict[str, Any]], rec["captures"])
+    reasons.extend(pictures_gone(captures))
 
-    captures = cast(list[dict[str, Any]], rec.get("captures", []))
-    artifacts_ok, art_errors = verify_capture_artifacts_on_disk(captures)
-    if not artifacts_ok:
-        reasons.extend(art_errors)
-
-    def _capture_url_destination_valid(cap: Mapping[str, Any]) -> bool:
-        if (
-            not cap.get("ok")
-            or cap.get("auth_redirected")
-            or cap.get("query_bypass")
-            or cap.get("unexpected_redirect")
-            or cap.get("redirected")
-            or cap.get("navigated_during_capture")
-        ):
-            return False
-        req_u = str(cap.get("requested_url", "")).strip()
-        fin_u = str(cap.get("final_url", "")).strip()
-        c_route = _normalize_visual_route(str(cap.get("route", "")))
-        source = str(cap.get("source", "")).strip().lower()
-        if source == "attached":
-            if not req_u and not fin_u:
-                return True
-            if not req_u.startswith(("http://", "https://")) and not fin_u.startswith(
-                ("http://", "https://")
-            ):
-                return (
-                    req_u == fin_u
-                    and _normalize_visual_route(req_u) == c_route
-                    and "?" not in req_u
-                    and "#" not in req_u
-                    and ";" not in req_u
-                )
-        if not req_u.startswith(("http://", "https://")) or not fin_u.startswith(
-            ("http://", "https://")
-        ):
-            return False
-        if any(ch in req_u or ch in fin_u for ch in ("?", "#", ";")):
-            return False
-        try:
-            pr = urlparse(req_u)
-            pf = urlparse(fin_u)
-            pr_scheme = pr.scheme.lower()
-            pf_scheme = pf.scheme.lower()
-            pr_host = (pr.hostname or "").lower()
-            pf_host = (pf.hostname or "").lower()
-            pr_port = (
-                pr.port
-                if pr.port is not None
-                else (443 if pr_scheme == "https" else 80)
-            )
-            pf_port = (
-                pf.port
-                if pf.port is not None
-                else (443 if pf_scheme == "https" else 80)
-            )
-        except ValueError:
-            return False
-        if not pr_host or not pf_host or not pr.netloc or not pf.netloc:
-            return False
-        if (pr_scheme, pr_host, pr_port) != (pf_scheme, pf_host, pf_port):
-            return False
-        if (
-            _normalize_visual_route(pr.path) != _normalize_visual_route(pf.path)
-            or _normalize_visual_route(pf.path) != c_route
-        ):
-            return False
-        return True
-
-    req_norm = sorted(
-        {_normalize_visual_route(r) for r in required_routes if r.strip()}
-    )
-    req_dyn = sorted(
-        {_normalize_visual_route(r) for r in required_dynamic_routes if r.strip()}
-    )
-    req_vps = sorted({v.strip().lower() for v in required_viewports if v.strip()})
-    req_specs = {_normalize_visual_route(r) for r in required_spec_routes if r.strip()}
-    if req_norm or req_dyn:
-        valid_caps_by_route: dict[str, list[dict[str, Any]]] = {}
-        for cap in captures:
-            c_route = _normalize_visual_route(str(cap.get("route", "")))
-            if _capture_url_destination_valid(cap):
-                shots = cast(list[dict[str, Any]], cap.get("screenshots", []))
-                kinds = {str(s.get("kind", "")) for s in shots}
-                if "fold" in kinds:
-                    valid_caps_by_route.setdefault(c_route, []).append(cap)
-
-        missing_routes: list[str] = []
-        missing_vps: list[str] = []
-        missing_specs: list[str] = []
-        for r in req_norm:
-            caps_for_r = valid_caps_by_route.get(r, [])
-            if not caps_for_r:
-                missing_routes.append(r)
-                continue
-            caps_by_vp = {
-                str(c.get("viewport", "")).strip().lower(): c for c in caps_for_r
-            }
-            if req_vps:
-                for vp in req_vps:
-                    if vp not in caps_by_vp:
-                        missing_vps.append(f"{r}@{vp}")
-            if r in req_specs:
-                vps_to_check = req_vps if req_vps else sorted(caps_by_vp)
-                for vp in vps_to_check:
-                    c = caps_by_vp.get(vp)
-                    if c is None:
-                        continue
-                    c_kinds = {
-                        str(s.get("kind", ""))
-                        for s in cast(list[dict[str, Any]], c.get("screenshots", []))
-                    }
-                    if not (
-                        "spec" in c_kinds
-                        and c.get("spec_status") in ("captured", "attached")
-                    ):
-                        missing_specs.append(f"{r}@{vp}" if vp else r)
-        for dyn_tmpl in req_dyn:
-            matched_caps = [
-                c
-                for c_route, caps_list in valid_caps_by_route.items()
-                if _dynamic_template_matches(dyn_tmpl, c_route)
-                for c in caps_list
+    shown: dict[str, dict[str, set[str]]] = {}
+    for cap in captures:
+        kinds = {str(s["kind"]) for s in cap["screenshots"]}
+        if "fold" in kinds:
+            route = _normalize_visual_route(str(cap["route"]))
+            shown.setdefault(route, {})[str(cap["viewport"]).strip().lower()] = kinds
+    sizes = sorted({v.strip().lower() for v in required_viewports if v.strip()})
+    specs = {_normalize_visual_route(r) for r in required_spec_routes if r.strip()}
+    missing: dict[str, list[str]] = {"routes": [], "sizes": [], "specs": []}
+    for route in sorted({_normalize_visual_route(r) for r in required_routes}):
+        at = shown.get(route, {})
+        if not at:
+            missing["routes"].append(route)
+            continue
+        missing["sizes"] += [f"{route}@{size}" for size in sizes if size not in at]
+        if route in specs:
+            missing["specs"] += [
+                f"{route}@{size}"
+                for size in sizes or sorted(at)
+                if size in at and "spec" not in at[size]
             ]
-            if not matched_caps:
-                missing_routes.append(dyn_tmpl)
-                continue
-            if req_vps:
-                matched_vps = {
-                    str(c.get("viewport", "")).strip().lower() for c in matched_caps
-                }
-                for vp in req_vps:
-                    if vp not in matched_vps:
-                        missing_vps.append(f"{dyn_tmpl}@{vp}")
-        if missing_routes:
-            reasons.append(
-                f"Visual receipt {rec['visual_id']} does not cover required route(s): "
-                + ", ".join(missing_routes)
-            )
-        if missing_vps:
-            reasons.append(
-                f"Visual receipt {rec['visual_id']} is missing required viewport capture(s): "
-                + ", ".join(missing_vps)
-            )
-        if missing_specs:
-            reasons.append(
-                f"Visual receipt {rec['visual_id']} is missing configured Colophon design-spec comparison for route(s): "
-                + ", ".join(missing_specs)
-            )
-
-    if reasons:
-        return None, reasons
-    return rec, []
+    for template in sorted(
+        {_normalize_visual_route(r) for r in required_dynamic_routes}
+    ):
+        there = {
+            size
+            for route, at in shown.items()
+            if dynamic_template_matches(template, route)
+            for size in at
+        }
+        if not there:
+            missing["routes"].append(template)
+            continue
+        missing["sizes"] += [
+            f"{template}@{size}" for size in sizes if size not in there
+        ]
+    for what, said in (
+        ("routes", "does not cover required route(s)"),
+        ("sizes", "is missing required viewport capture(s)"),
+        (
+            "specs",
+            "is missing configured Colophon design-spec comparison for route(s)",
+        ),
+    ):
+        if missing[what]:
+            reasons.append(f"{receipt} {said}: " + ", ".join(missing[what]))
+    return (None, reasons) if reasons else (rec, [])
 
 
 def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result | None:
@@ -3451,7 +1911,7 @@ def save_walk(
     """Record one walk sent to Colophon, before it is sent, and again in the same ``row`` once proven."""
     with open_db(config, workspace, write=True) as conn:
         return conn.execute(
-            "INSERT INTO walks VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE"
+            "INSERT INTO walks(id, subject, walk_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE"
             " SET walk_json = excluded.walk_json, updated_at = excluded.updated_at"
             " RETURNING id",
             (row, subject, json.dumps(walk), int(time.time())),
