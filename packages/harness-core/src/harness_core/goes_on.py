@@ -269,12 +269,6 @@ _LEFT: Final = f"""
                AND {_json("x", "providerInstanceId")} = {_json("t", "modelSelection.instanceId")}))
      ORDER BY r.requested_at, r.ordinal
 """
-# The providers whose own filter has stopped one of these threads.
-_FILTERED: Final = f"""
-    SELECT DISTINCT {_json("f", "providerInstanceId")}
-      FROM json_each(?) k CROSS JOIN {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx CROSS JOIN {_RUNS} f ON f.run_id = e.run_id
-     WHERE e.thread_id = k.value AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})
-"""
 # When an account of each provider was empty last, whichever thread has found that. The index has only these errors.
 _EMPTY: Final = f"""
     SELECT {_json("r", "providerInstanceId")} by, max(r.completed_at)
@@ -754,12 +748,6 @@ def room() -> Room:
     catalog = limits_read.fresh(paths.resolve(), Catalog(), empty, ROOM)
     lines = roster_advice.Advice(catalog).policy.orders["writer"]["lines"]
     return Room(catalog, lines, empty)
-
-
-def filtered(names: Collection[str]) -> set[str]:
-    """The providers whose own filter has stopped one of these threads of this machine."""
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        return {str(by) for (by,) in db.execute(_FILTERED, (json.dumps([*names]),))}
 
 
 # ---- What to do ---------------------------------------------------------------------------------------------------------

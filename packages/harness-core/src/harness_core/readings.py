@@ -744,19 +744,21 @@ def read_before(its: Known, mine: Address, lead: Address, unit: str, piece: Piec
 
 def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], place: Callable[[Row, set[str]], Place], *, anew: bool = False) -> Step:  # fmt: skip
     """Which reader may have this commit now. `place` says who has room: the preferred target if there is one, and never one of these
-    providers. Whoever has read a part of it goes on. With `anew` it is one in the place of another, so that one doesn't."""
+    providers. A reader whose own provider has written it is none, whoever has named it.
+
+    Whoever has read a part of it goes on, on their machine and with the provider that is chosen now, unless the lead has named another one
+    since. Only one of ours: T3 brings the answer of a writer's own child to nobody but that writer, and only for what they have asked
+    themselves. One that was stopped or given up, or has broken off, isn't asked again in the same thread. With `anew` it is one in the place
+    of another, so that one doesn't go on. A provider that has failed at this very commit fails at it again, also if its own filter has
+    stopped it. The next commit it may read: of 22 readings after a refusal of the same piece, one was refused again."""
     here, now = its.world.here, its.world.now
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
     if why := _decided(its, now(lead), unit, before):
         return Step(why)
     plan, last = its.plan(now(lead), unit), its.of(piece.tip)
-    # A reader whose own provider has written it is none, whoever has named it.
     named = plan.target if plan and plan.target != ANY and not another(*by, plan.target) else {}  # fmt: skip
     verdicts = [one for one in before if one.state in (GO, FIX)]
-    # Whoever has read a part of it goes on, unless the lead has named another reader since. Only one of ours: T3 brings the answer of
-    # a writer's own child to nobody but that writer, and only for what they have asked themselves.
     had = [one for one in before if one.reader[1].startswith(OURS) and (not plan or one.when > plan.when)]  # fmt: skip
-    # One that was stopped or given up, or has broken off, isn't asked again in the same thread.
     last_ = {one.reader: one for one in before}
     had = [one for one in had if last_[one.reader].state != VOID or last_[one.reader].why in (NOTHING, NAMELESS)]  # fmt: skip
     old = had[-1] if had and not anew and (not verdicts or had[-1].when >= verdicts[-1].when) else None  # fmt: skip
@@ -765,15 +767,11 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
             key: value for key, value in old.target.items() if key != "projectId"
         }
         named = {**(named or its_own), "environmentId": old.reader[0]}
-    # Whom its lead has named may try again, and nobody else whose filter has stopped a reader of this piece. Whoever has just failed
-    # at this very commit fails at it again.
     failed = {one.model.partition("/")[0] for one in before if anew and one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
-    barred = _barred(before, here) - {str(named.get("providerInstanceId", ""))} | failed
-    got = place(named, barred)
+    got = place(named, failed)
     if not got.machine:
         return Step(_no_room(got), waits=True, until=got.until)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}  # fmt: skip
-    # Whoever goes on is of the provider that is chosen now, on its own machine.
     same = old and (old.reader[0], old.target["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])  # fmt: skip
     ended = _ended(its, now(lead), unit, before)
     return Step(
@@ -800,19 +798,6 @@ def _no_room(got: Place) -> str:
     """For whoever waits for a reader, and in the same words for their lead."""
     until = f"the next one can begin at {clock(got.until)}, and does so by itself" if got.until else "nobody knows when one has, and it is tried again every few minutes"  # fmt: skip
     return f"no reader has room right now: {until}. {threads.one_line(got.why, 300).rstrip('.')}"
-
-
-def _barred(before: Collection[Reading], here: str) -> set[str]:
-    """The providers whose own filter has stopped a reader of this piece on this machine. All of them if that can't be read."""
-    from harness_core import goes_on
-
-    names = {one.reader[1] for one in before if one.state == VOID and one.reader[0] == here}  # fmt: skip
-    if not names - {""}:
-        return set()
-    try:
-        return goes_on.filtered(names - {""})
-    except broken():
-        return {*goes_on.NAMES}
 
 
 def empty(its: Known, at: float) -> dict[tuple[str, str], float]:
