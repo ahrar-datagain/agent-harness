@@ -49,6 +49,7 @@ class _Known:
     olds: dict[Address, list[Address]] = field(default_factory=lambda: defaultdict[Address, list[Address]](list))
     words: dict[Address, tuple[float, Address, list[Address]]] = field(default_factory=dict[Address, tuple[float, Address, list[Address]]])
     began: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    project_desks: set[Address] = field(default_factory=set[Address])
     whole: set[Address] = field(default_factory=set[Address])
     captains: set[Address] = field(default_factory=set[Address])
     awaiting_moves: set[str] = field(default_factory=set[str])
@@ -91,15 +92,23 @@ def _known(world: World) -> _Known:
         if old != new:
             found.heirs.pop(new, None)
             found.heirs[old] = when, new
-    whole = {_heir(found.heirs, old, None) for old in found.heirs if desk.is_project(old)}
-    found.leads |= dict.fromkeys(whole, NOBODY)
+    for part in found.heirs:
+        if not desk.is_project(part):
+            continue
+        lead = found.heirs[part][1]
+        while lead not in found.project_desks:
+            found.project_desks.add(lead)
+            if lead not in found.heirs:
+                break
+            lead = found.heirs[lead][1]
     for old, lead in world.led.items():
         now = _now(world, old)
         if found.leads.get(now, NOBODY) == NOBODY:
             found.leads[now] = lead
         there(lead, world.noted.get(old, 0))
+    found.leads.update(dict.fromkeys(found.project_desks, NOBODY))
     found.began = {**found.leads}
-    found.whole = whole
+    whole = found.whole = found.project_desks - found.heirs.keys()
     world.known = found
     for when, who, lead, before in sorted(world.words):
         now, lead = _now(world, who), _now(world, lead)
@@ -172,7 +181,7 @@ def _known(world: World) -> _Known:
     for one in (*world.lines, *world.asks):
         original = one.original or one.lead
         found.desks.add(_now(world, original))
-        if one.lead != original:
+        if one.lead != original or (one.route == desk.FOLLOW and _now(world, one.sender) in found.project_desks):
             found.redirected = True
     found.desks.update(_now(world, new) for _, _, new in world.heirs)
     found.desks.update(_now(world, x.lead) for x in world.words)
@@ -426,6 +435,13 @@ def together(world: World, mine: Address, to: Address) -> bool:
     return _shared(world, mine, to) is True
 
 
+def _outside(world: World, lead: Address, to: Address) -> bool:
+    if lead not in _known(world).project_desks:
+        return False
+    owner = whose(world, lead)
+    return owner != to and not any(whose(world, (desk.PART, repo)) == owner for repo in _place(world, to)[1])
+
+
 def _succeeds(world: World, to: Address, old: Address) -> bool:
     heirs, who = _known(world).heirs, _now(world, old)
     seen: set[Address] = set()
@@ -534,6 +550,8 @@ def brought(world: World, x: Address, lead: Address, when: float, asks: bool = F
         named = known.reports.get(writer)
         if named and route == desk.FOLLOW:
             return named
+        if route == desk.FOLLOW and _outside(world, writer, whose(world, lead)):
+            return NOBODY
         return lead
     _, to, olds = word
     if route == desk.FOLLOW or lead == NOBODY:
@@ -686,6 +704,8 @@ def _whole(world: World, one: Address, me: Address | None, waited: float) -> Hea
         if how:
             return Hears(who, how, why, passed)
         passed.append((who, why))
+        if me and desk.is_thread(me) and desk.is_project(there):
+            break
     return Hears(None, OWNER, "Nobody else can hear it", passed, _patience(passed))
 
 
@@ -740,6 +760,8 @@ YOU_LEAD: Final = "you lead there"
 def _up(world: World, who: Address | None, me: Address | None, waited: float) -> Hears:
     seen, passed = set[Address](), list[tuple[Address, str]]()
     while who != NOBODY:
+        if passed and me and _outside(world, me, who or NOBODY):
+            break
         if who is None:
             place = me or (passed[-1][0] if passed else None)
             one = belongs(world, world.repos.get(place, ()) if place else ())
@@ -775,7 +797,7 @@ def hears(world: World, lead: Address, at: float | None = None, x: Address | Non
             if other != NOBODY and other not in seen:
                 seen.add(other)
                 before = _up(world, other, me, waited)
-                if before.whom:
+                if before.whom and not any(_outside(world, place, before.whom) for place, _ in found.passed):
                     return before._replace(passed=[*found.passed, *before.passed])
     return found
 
@@ -792,6 +814,13 @@ def also(world: World, giver: Address, x: Address) -> bool:
     if subject_captain(world, x):
         return False
     who = whose(world, giver)
+    owner = _now(world, x)
+    if owner not in _known(world).project_desks:
+        owner = leads(world, x) or NOBODY
+        if owner == NOBODY and (repos := _place(world, x)[1]):
+            owner = whose(world, belongs(world, repos))
+    if _outside(world, owner, who):
+        return False
     return hears(world, giver, x=x).whom == who != of(world, x).whom
 
 
@@ -806,7 +835,7 @@ def news(world: World, one: Line | Ask) -> Hears:
 def nobody_yet(world: World, one: Line | Ask) -> bool:
     found = news(world, one)
     if not found.whom:
-        return True
+        return not (one.lead == NOBODY and one.original and has_read(world, one, NOBODY))
     late = isinstance(one, Ask) and one.kind in RINGS and world.at - one.when >= HOUR_S
     return late and found.how in (WAKE, UNKNOWN) and not has_read(world, one, found.whom)
 
@@ -818,6 +847,8 @@ def return_to(world: World, who: Address, waited: float = 0) -> Address:
         found = of(world, who, waited=waited)
         if found.whom:
             return found.whom
+        if any(place in _known(world).whole for place, _ in found.passed):
+            return who
         passed = [who, *(x for x, _ in found.passed)]
         for place in passed:
             if repos := world.repos.get(place):
@@ -867,12 +898,18 @@ def rings(world: World, found: Hears, kind: str, x: Address, age: float, waited:
     return due and by[0] == world.here
 
 
-def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
+def _receipt(world: World, news: Line | Ask, whom: Address) -> bool:
     known, who = _known(world), _now(world, whom)
-    if any(world.mark(desk.read_by(news, one)).seen >= news.at for one in (who, *known.olds.get(who, ()))):
+    return any(world.mark(desk.read_by(news, one)).seen >= news.at for one in (who, *known.olds.get(who, ())))
+
+
+def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
+    if whom == news.lead == NOBODY and news.original:
+        return isinstance(news, Line) and not news.ready and _receipt(world, news, news.original)
+    if _receipt(world, news, whom):
         return True
     name = news.key if isinstance(news, Line) else news.id
-    anybody = known.read.get(name, 0) < news.at <= world.mark(name).seen
+    anybody = _known(world).read.get(name, 0) < news.at <= world.mark(name).seen
     return anybody and same(world, news.original or news.lead, whom)
 
 
