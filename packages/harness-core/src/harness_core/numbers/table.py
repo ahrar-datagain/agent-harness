@@ -1,9 +1,3 @@
-"""The four numbers of all machines together: one row for each project, this week against the week before, and how sure that is.
-
-Lower is better in all four. A difference counts only if days in another order would show one as large in fewer than 1 of 40 cases
-(`sure.shuffled`). Whatever could make a week look better although it isn't doesn't count: a day that one of its machines hasn't told
-yet, a day after which nothing went out, a fork."""
-
 from __future__ import annotations
 
 import datetime
@@ -30,37 +24,25 @@ NOTHING: Final = "nothing to count"
 CHANCE: Final = sure.CHANCE
 WEEK: Final = 7
 LATE: Final = 2
-"""For so many days everybody waits for a machine that is there and hasn't told them. After that it has stopped counting, and the others are
-held against themselves without it. Otherwise one that nobody looks after would leave all of them without a number for good."""
 MUCH: Final = 0.1
-"""If one that has stopped used at least so much of a project's tokens, their sum says nothing without it."""
 FEW: Final = 10
-"""With fewer cases in both weeks a project isn't shown."""
 ENOUGH: Final = 20
-"""With fewer cases in one of the two weeks nothing is called better or worse."""
 ALL: Final = "All projects together"
 GOES: Final = 60
-"""After so many days on which nobody has acted on a number, it goes."""
 
 
 _TEN_STEPS: Final = 1
-"""An agent reads about so many million tokens in ten steps."""
 
 
 class Kind(NamedTuple):
     title: str
     of: str
-    """What its cases are."""
     said: str
     keys: tuple[str, ...]
-    """What is divided by what on each day, or the one list of hours."""
     times: float = 1
     lag: int = 0
-    """So many days later it is known."""
     share: bool = False
     least: float = 0
-    """A smaller value can be true of small changes, or others have done the work from another project: tokens are counted where the threads
-    are. So it is shown, but nothing is called better or worse from one side of it to the other."""
 
     def case(self, day: Row) -> Case:
         return tuple(day["hours"]) if self.keys == ("hours",) else (day[self.keys[0]], day[self.keys[1]])  # fmt: skip
@@ -69,7 +51,6 @@ class Kind(NamedTuple):
         return round(sum(sum(one) if self.keys == ("hours",) else one[1] for one in cases))  # fmt: skip
 
     def value(self, cases: Sequence[Case]) -> float | None:
-        """None at all for a change that is there: somebody else has made it, and so there is no number."""
         if self.keys == ("hours",):
             return _middle(cases)
         above, whole = (sum(one[n] for one in cases) for n in (0, 1))
@@ -78,12 +59,10 @@ class Kind(NamedTuple):
         )
 
     def alike(self, one: float, other: float) -> bool:
-        """Whether two values can be held against each other."""
         return (one < self.least) == (other < self.least)
 
 
 def _middle(cases: Sequence[Case]) -> float | None:
-    """The middle value of all hours, as exactly as the steps in which they were counted."""
     steps = [sum(some) for some in zip(*cases, strict=True)]
     if not (half := sum(steps) / 2):
         return None
@@ -129,13 +108,10 @@ KINDS: Final[dict[str, Kind]] = {
         share=True,
     ),
 }
-"""repaired: a model read 106 of them without knowing which, and 47 were real repairs."""
 _NO_NUMBER: Final = "Nothing to count in this week."
 _NO_HOURS: Final[list[int]] = [0] * (len(days.HOURS) + 1)
 _EMPTY: Final[Row] = {**dict.fromkeys(("answers", "objections", "unsorted", "tokens", "changes", "counted", "judged", "repaired"), 0), "hours": _NO_HOURS}  # fmt: skip
-"""`counted` are those of the changes that a machine has told which still counts. Of the others nobody says hours or repairs."""
 _NAMED: Final = "name:"
-"""So a project without Git is found on two machines. It stands in no list of repositories."""
 
 
 @dataclass
@@ -144,22 +120,14 @@ class Project:
     repos: set[str]
     until: str
     missing: dict[str, set[str]] = field(default_factory=dict[str, set[str]])
-    """By machine: the days on which it was there and that it hasn't told yet. They count for nobody."""
     blank: dict[str, set[str]] = field(default_factory=dict[str, set[str]])
-    """By number: the days that don't count for it because of that."""
     stopped: dict[str, str] = field(default_factory=dict[str, str])
-    """By machine that no longer counts: the last day it has told. What it did has no part in what is compared."""
     days: dict[str, Row] = field(default_factory=dict[str, Row])
     keys: tuple[str, ...] = tuple(KINDS)
-    """What is counted of it."""
     began: list[Row] = field(default_factory=list[Row])
-    """What each machine knows of the conversations that began in it (`began`)."""
     examples: list[tuple[str, str, Row]] = field(default_factory=list[tuple[str, str, Row]])  # fmt: skip
-    """The machine, the day, and what stands for that day."""
 
     def cases(self, key: str, end: str, many: int) -> list[tuple[str, Case]]:
-        """Of so many days up to this one, those on which there was anything. Before its first tokens nobody knows what a
-        project has cost."""
         kind = KINDS[key]
         first = min((day for day, row in self.days.items() if row["tokens"]), default="9")  # fmt: skip
         since = later(end, 1 - many)
@@ -188,7 +156,6 @@ type Said = Mapping[str, Machine]
 
 
 def silent(config: paths.HarnessPaths, now: float) -> list[str]:
-    """The machines that were there in the last week and have never counted: a Mac has no timer for it. What was done there is in no number."""
     with neighbours.opened(config.state) as db:
         if not db:
             return []
@@ -198,7 +165,6 @@ def silent(config: paths.HarnessPaths, now: float) -> list[str]:
 
 
 def everywhere(config: paths.HarnessPaths, now: float) -> dict[str, Machine]:
-    """What each machine has counted, by its ID."""
     here, found = threads.machine(), dict[str, Machine]()
     with neighbours.opened(config.state) as db:
         if db:
@@ -211,12 +177,10 @@ def everywhere(config: paths.HarnessPaths, now: float) -> dict[str, Machine]:
 
 
 def _same(one: set[str], other: set[str]) -> bool:
-    """One project can be a part of the other one's folder. Two that have a repository in common aren't one for that."""
     return len(one & other) > min(len(one), len(other)) / 2
 
 
 def _untold(one: Machine, newest: str) -> set[str]:
-    """The days since its last count on which it was still there. While it was off, nobody can have worked on it."""
     day, found = later(one.said["until"], 1), set[str]()
     while day <= min(newest, days.day_of(one.heard)):
         found.add(day)
@@ -233,12 +197,9 @@ def _answered(one: Row) -> bool:
 
 
 type _Part = tuple[str, str, Row]
-"""What a machine has told of a project: the machine, the project's ID there, and the row."""
 
 
 def together(said: Said) -> list[Project]:
-    """A project on several machines is one, known by its repositories. Answers and tokens add up. What went out is taken from the
-    machine that has looked most often in the last week, because the others have seen the same changes later or not at all."""
     if not said:
         return []
     newest, found = max(one.said["until"] for one in said.values()), list[tuple[Project, list[_Part]]]()  # fmt: skip
@@ -262,9 +223,6 @@ def together(said: Said) -> list[Project]:
 
 
 def _worked(project: Project, parts: Sequence[_Part], said: Said, untold: Mapping[str, set[str]]) -> None:  # fmt: skip
-    """Answers and tokens, added up over the machines that count. Whoever hasn't told anything of these two weeks has no part in
-    them. The tokens of one with a large part count as far as they go, and after that nobody knows the sum: without it that
-    would look small."""
     since = later(project.until, 1 - 2 * WEEK - KINDS["repaired"].lag)
     used = Counter[str]()
     for id_, _, one in parts:
@@ -289,8 +247,6 @@ def _worked(project: Project, parts: Sequence[_Part], said: Said, untold: Mappin
 
 
 def _out(project: Project, repo: str, said: Said, untold: Mapping[str, set[str]], newest: str) -> None:  # fmt: skip
-    """What went out of one repository. The days that nobody has told yet count for nobody. If they are too many, the repository
-    has no part in it. As long as one of those who have it still counts, the others can sleep."""
     parts, last = _went_out(said, repo, newest)
     if not parts:
         return
@@ -321,10 +277,6 @@ def _out(project: Project, repo: str, said: Said, untold: Mapping[str, set[str]]
 
 
 def _went_out(said: Said, repo: str, newest: str, lag: int = 0) -> tuple[list[tuple[str, Row]], str]:  # fmt: skip
-    """The days of a repository, each from one machine, and up to which day anybody knows them. If a project has moved, the days before the
-    new place knew it come from the old one, and if a machine has stopped, those after it from another one. What was counted by another
-    rule can't be held against ours. What is known only so many days later (`lag`) no machine knows of its own last days, but another one can
-    know it by now."""
     has = {id_: days.part(one.said, "repos", repo, "days") for id_, one in said.items() if one.said.get("rule", 1) == days.RULE}  # fmt: skip
     since, found, told = later(newest, 1 - WEEK), list[tuple[str, Row]](), list[tuple[str, str]]()  # fmt: skip
 
@@ -341,8 +293,6 @@ def _went_out(said: Said, repo: str, newest: str, lag: int = 0) -> tuple[list[tu
 
 
 def all_(projects: Iterable[Project]) -> Project:
-    """The answers of a person in all projects. A version of the harness reaches all at once, and a project may be too young to have a
-    week before. The other numbers differ too much between projects to be one."""
     rows, answers = [*projects], ("answers", "objections", "unsorted")
     found = Project(ALL, set(), max((one.until for one in rows), default=""), keys=("objections",))  # fmt: skip
     for one in rows:
@@ -421,7 +371,6 @@ def amount(value: float | None) -> str:
 
 
 def shown(project: Project) -> bool:
-    """Whether enough has happened in it. Answers that nobody has sorted yet have happened too."""
     since = later(project.until, -2 * WEEK)
     waiting = sum(row["unsorted"] for day, row in project.days.items() if day > since)
     many = {key: one.cases + one.cases_before for key in project.keys if (one := number(project, key))}  # fmt: skip
@@ -430,7 +379,6 @@ def shown(project: Project) -> bool:
 
 
 def gone(said: Said) -> dict[str, str]:
-    """By number: the day on which it goes, because nobody has acted on it for 60 days."""
     rows = [one.said for one in said.values()]
     since = min((row["since"] for row in rows), default="")
     if not since:
@@ -440,7 +388,6 @@ def gone(said: Said) -> dict[str, str]:
 
 
 def versions(config: paths.HarnessPaths) -> tuple[Path | None, list[tuple[str, float]]]:  # fmt: skip
-    """Where the harness itself is developed on this machine, if it is, and the versions of it that went out, the oldest first."""
     kept = cast(Row, files.read_state(config.state / "checkout.json", default={}))
     at = Path(kept["path"]) if isinstance(kept.get("path"), str) else None
     try:
@@ -450,7 +397,6 @@ def versions(config: paths.HarnessPaths) -> tuple[Path | None, list[tuple[str, f
 
 
 def data(config: paths.HarnessPaths) -> dict[str, Any]:
-    """All of it, for `--json` and for a page: one small record for each project."""
     said = everywhere(config, time.time())
     ends, known = gone(said), together(said)
     until = max((one.said["until"] for one in said.values()), default="")
@@ -534,7 +480,6 @@ def _day(kind: Kind, row: Row) -> float | None:
 
 
 def line(numbers: Mapping[str, Number]) -> str:
-    """One line about a project, for a person."""
     names = {"objections": "objections", "tokens": "tokens", "hours": "hours until it is out", "repaired": "changes that had to be mended"}  # fmt: skip
     of = {word: [names[key] for key, one in numbers.items() if one.verdict == word] for word in (WORSE, BETTER)}  # fmt: skip
     said = [f"{word} in {' and '.join(some)}" for word, some in of.items() if some]
@@ -599,7 +544,6 @@ def date(day: str) -> str:
 
 
 def outstanding(found: Mapping[str, Any]) -> list[str]:
-    """At most three lines on what stands out, the worse ones first."""
     rows = [(one["project"], number_) for one in found["projects"] for number_ in one["numbers"].values() if number_["verdict"] in (WORSE, BETTER)]  # fmt: skip
     rows.sort(key=lambda row: (row[1]["verdict"] != WORSE, -abs((row[1]["value"] or 0) - row[1]["before"]) / max(1e-9, row[1]["before"])))  # fmt: skip
     return [f"{screen.name(name)}: {number_['sentence']}" for name, number_ in rows[:3]]

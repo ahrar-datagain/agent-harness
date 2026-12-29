@@ -1,5 +1,3 @@
-"""Where a thread or helper starts. Only an explicit auto can move work without a worktree."""
-
 import os
 import re
 import subprocess
@@ -52,18 +50,12 @@ DELEGATE: Final = "delegate_task"
 BULK: Final = "create_threads"
 MATCHER: Final = f"^mcp__t3[-_]code([-_]direct)?__({LAUNCH}|{DELEGATE})$"
 PER_AGENT: Final = 0.35
-"""The processors that a running agent uses for its own commands: 22 agents used seven on 25 December 2026."""
 NEAR: Final = 0.1
-"""If another machine has only so little less to do than this one, the way there isn't worth it."""
 BUSY: Final = 1.0
-"""Prefer another eligible machine when the projected processor demand exceeds this level."""
 READER_LIMIT: Final = 80
-"""Leave the last fifth of every window for leads."""
 FULL: Final = 97
 TIGHT: Final = 90
-"""From so many percent of a limit an account counts as used up, or as nearly so."""
 FRESH_S: Final = 60
-"""By then a thread that was put somewhere is in the list as one that runs there."""
 _RUNS: Final = ("running", "starting", "preparing")
 KEPT: Final = 300
 KEPT_S: Final = 7 * 86_400
@@ -78,16 +70,13 @@ _BOUND: Final = (
     "outputSchema",
     "reviewPullRequest",
 )
-"""With one of these the thread hangs on this machine, or nobody has looked yet whether it does."""
 
 
 class _Unknown(Stays):
-    """There is no evidence for changing the caller's destination."""
+    pass
 
 
 class _Order(NamedTuple):
-    """What stays the same if the preferred machine cannot take this call."""
-
     call: Row
     strategy: Row
     route: str
@@ -107,7 +96,6 @@ def decide(
     *,
     pinned: bool = False,
 ) -> Row | None:
-    """Apply the owner's preference even when the destination is fixed and placement has no work to do."""
     tool = str(payload.get("tool_name", ""))
     if re.fullmatch(MATCHER, tool) or re.fullmatch(rf"mcp__t3[-_]code__{BULK}", tool):
         tool = tool.rsplit("__", 1)[-1]
@@ -213,7 +201,6 @@ def writer(
 
 
 def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: str, call: Row, thread: str, now: float) -> Row | None:  # fmt: skip
-    """One snapshot for the whole call, including a batch with different projects and providers."""
     if not wish.provider:
         return None
     try:
@@ -490,7 +477,6 @@ def _local_call(call: Row, row: Row) -> Row:
 
 
 def _answer(call: Row, row: Row, auto: bool) -> Row | None:
-    """Replay the selected target and destination together on a retry."""
     warning = row.get("warning", "")
     if selected := row.get("selected"):
         call = start_provider.apply(call, selected, row["tool"] == DELEGATE)
@@ -527,7 +513,6 @@ def _answer(call: Row, row: Row, auto: bool) -> Row | None:
 
 
 def _previous(placed: Collection[Row], request: Row) -> Row | None:
-    """A retry on another machine would start a second task. Older entries are all launches."""
     if request["asked"]:
         for one in placed:
             if (
@@ -544,7 +529,6 @@ def _previous(placed: Collection[Row], request: Row) -> Row | None:
 
 
 def _first(db: Any, key: str, thread: str, now: float) -> bool:
-    """Check and claim the hourly advice in the same short write transaction."""
     seen = migration_view.kept(db, key).get(key, {})
     told = {k: v for k, v in seen.items() if now - v < AGAIN_S}
     if thread in told:
@@ -554,9 +538,6 @@ def _first(db: Any, key: str, thread: str, now: float) -> bool:
 
 
 def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> Row:
-    """Write down what was decided for a call. Only one decision counts, and another try may have made it meanwhile. A late
-    answer has changed nothing in the call. A start here counts in the next burst. Without a decision the id can be used again
-    once there is room, and with one a second try doesn't turn to this machine as long as its number is known."""
     with neighbours.writing(config.state, 1) as db:
         kept = migration_view.kept(db, "placed")
         was: list[Row] = kept.get("placed", [])
@@ -595,7 +576,6 @@ def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> 
 
 
 def used(said: Row, instance: str, model: str, now: float) -> float | None:
-    """The source already resolved model and vendor scopes with the roster's rules."""
     from harness_core import limits_read, roster_advice
 
     if instance not in said.get("providers", ()):
@@ -633,7 +613,6 @@ def account(said: Row, instance: str, model: str, now: float, limit: int = FULL)
 
 
 def running(all_: World, *, readers: bool = False) -> Counter[str]:
-    """Count once per snapshot, outside the reservation lock."""
     if readers:
         from harness_core import goes_on
 
@@ -653,8 +632,6 @@ def processor_counts(
     runs: Counter[str],
     pending: Collection[Row] = (),
 ) -> Counter[str]:
-    """Charge each live agent and promise to its host. Reader slots stay per login. A report can arrive between the clock and
-    the list of the caller. Its load counts, and gives that login no new start."""
     counts = Counter(
         {
             m: n
@@ -668,7 +645,6 @@ def processor_counts(
 
 
 def promises(ratings: Mapping[str, Row], pending: Collection[Row]) -> Counter[str]:
-    """Only starts still reserved in this store. Running agents already use measured RAM."""
     return _on_hosts(ratings, Counter(row["to"] for row in pending))
 
 
@@ -695,7 +671,6 @@ def _main(offer: Row, now: float) -> float | None:
 
 
 def load(offer: Row, count: int, *, helper_at: float | None = None) -> float:
-    """Projected share of processors after one more start, including this one."""
     cores = offer.get("cores", 0)
     cpu = (
         offer["busy"] / 100 + PER_AGENT * (count + 1) / cores if cores else float("inf")
@@ -708,8 +683,6 @@ def load(offer: Row, count: int, *, helper_at: float | None = None) -> float:
 
 
 class Rank(NamedTuple):
-    """Order among eligible machines. A preference cannot hide a full or silent host."""
-
     busy: bool
     full: bool
     away: bool
@@ -734,10 +707,6 @@ def rank(
     nearby: bool = False,
     measured: float = 0.0,
 ) -> Rank:
-    """How well a machine fits. An offer can have fresh numbers of the CPU and the account when its sample has expired, or when
-    its sender is older. Use of the CPU and waiting for it are two things. The agents at work are in the measured use already,
-    so only promises and this start come on top, over all logins of the host. The share of free memory only ranks and admits
-    nobody. What is scarcest breaks close calls."""
     pressure = max(measured, load(said, count))
     state = rating["state"]
     over = pressure > BUSY
@@ -780,7 +749,6 @@ def rank(
 
 
 def reservations(db: Any, now: float) -> dict[str, Row]:
-    """Short promises here, including requests from every other sender. Never relayed as thread data."""
     kept = migration_view.kept(db, "reservations").get("reservations", {})
     return {
         key: row for key, row in kept.items() if -FRESH_S < now - row["at"] < FRESH_S
@@ -788,7 +756,6 @@ def reservations(db: Any, now: float) -> dict[str, Row]:
 
 
 def release(config: paths.HarnessPaths, reservation: str) -> None:
-    """Only a definite refusal frees a place early. A lost reply may have launched the thread."""
     if not reservation:
         return
     now = time.time()
@@ -825,10 +792,6 @@ def _reserve(
     allow_full: bool = False,
     ratings: Mapping[str, Row] | None = None,
 ) -> _Choice:
-    """Serialize only recounting and claiming. No Git, T3, network or policy callbacks under the lock. Names and ratings are
-    worked out before the lock. That busy processors are allowed says nothing about memory or I/O, which may have run short
-    since the sender ranked. With no other machine left, one that turns out to be full on arrival gets the same answer as one
-    that was known to be full before."""
     runs = running(all_)
     readers = running(all_, readers=True) if reading else Counter[str]()
     if ratings is None:
@@ -947,7 +910,6 @@ def _local_limits(config: paths.HarnessPaths, *, writers: bool = False) -> Row:
 
 
 def _local_sample(config: paths.HarnessPaths, all_: World, here: str) -> None:
-    """The local minute reading can be newer than the last shared offer, even on an idle machine."""
     if own := all_.offers.get(here):
         with suppress(*neighbours.broken(), LookupError, TypeError):
             sample = machine_sample.cached(config)
@@ -956,7 +918,6 @@ def _local_sample(config: paths.HarnessPaths, all_: World, here: str) -> None:
 
 
 def current(config: paths.HarnessPaths, all_: World, here: str) -> None:
-    """During a rolling upgrade the last local report may predate model-scoped offers."""
     if own := all_.offers.get(here):
         updates = _local_limits(config) if not own.get("capacity") else {}
         if host.settings(config).get("listener", {}).get("light") is True:
@@ -977,8 +938,6 @@ def admit(
     allow_busy: bool = False,
     allow_full: bool = False,
 ) -> None:
-    """The receiving machine has the final say, including its own concurrent starts. A fallback needs the least free space too.
-    A newer sample can take an offer back, and never loosens its limits."""
     if not reservation or len(reservation) > 80:
         raise Stays("it needs a placement reservation")
     with neighbours.opened(config.state) as db:
@@ -1053,7 +1012,6 @@ def admit(
 def still(
     config: paths.HarnessPaths, target: Row, now: float, *, reservation: str
 ) -> str:
-    """Reserve just before a reader starts. A local start confirms its existing reservation."""
     try:
         admit(
             config, target, now, reservation=reservation, reading=True, allow_busy=True
@@ -1074,7 +1032,6 @@ def remote_project(
     now: float,
     provider: str = "",
 ) -> tuple[str, Row]:
-    """A ticket with no checkout here starts at the receiver's own base. Reserve there before handing it out."""
     with neighbours.opened(config.state) as db:
         if not db:
             raise Stays("no list of machines here")
@@ -1298,7 +1255,6 @@ def reader(
 
 
 def _helper_model(target: Row, parent: Row) -> Row:
-    """T3 inherits the instance and model separately. A different instance needs a model of its own."""
     own = parent.get("instanceId")
     instance = target.get("providerInstanceId")
     if driver := target.get("driverKind"):
@@ -1318,7 +1274,6 @@ def _helper_model(target: Row, parent: Row) -> Row:
 
 
 def _local_project(all_: World, here: str, requested: str) -> str:
-    """An id copied from a previous launch can belong to any peer, including a busy one."""
     mine = all_.offers[here]
     if any(one["id"] == requested for one in mine["projects"]):
         return requested
@@ -1347,10 +1302,6 @@ def _place(
     pending: Collection[Row] = (),
     wish: start_provider.Preference = start_provider.Preference(),
 ) -> Row:
-    """Find the machine for a new thread and begin there. A named place goes by the id of the project over there, and not by
-    ours. A start here needs the same base and the same warning as a trip, and takes a place also if the processors are busy. A
-    small lead counts only between two of the same kind. A busy machine is asked again only if all others have no room. The
-    newest limits here may say something else than the last offer."""
     call, strategy, route, worktree, parent, here, now, end = order
     rules = places_files.rules(config)
     own, model = threads.about(thread)
@@ -1462,8 +1413,6 @@ def _place(
         return load(all_.offers[k], runs[k], helper_at=now if parent else None)
 
     def cannot(id_: str) -> str:
-        """Project and account checks cost no reservation. A named route remains advice only. The id and the folder here are
-        known also for a project without Git."""
         said = all_.offers.get(id_, {})
         if id_ == here:
             if why := neighbours_place.resources(all_, here, now):
@@ -1713,7 +1662,6 @@ def _send(
     allow_full: bool,
     selected: Row | None,
 ) -> tuple[Row, places_files.Parcel]:
-    """T3 owns the task of a helper, its place in the Lineage and its end, so that goes on with the tool that was called."""
     call, strategy, _, worktree, parent, here, now, end = order
     its = set(project["repos"])
     parcel = prepared.for_peer(repo for k, repo in repos.items() if k not in its)
@@ -1811,7 +1759,6 @@ def _line(
 
 
 def _starts(repos: Mapping[str, Path], strategy: Row, end: float) -> dict[str, str]:
-    """Resolve each repository once. Even queued fetches share the same four seconds."""
     until = min(end, time.monotonic() + FETCH_S)
     ref = str(strategy.get("baseRef") or "")
     origin = strategy.get("startFromOrigin") is not False
@@ -1825,9 +1772,6 @@ def _starts(repos: Mapping[str, Path], strategy: Row, end: float) -> dict[str, s
 
 
 def _commit(repo: Path, ref: str, origin: bool) -> str:
-    """The commit that T3 would begin from here. With `origin` it is the newest one of the server, if that has this branch. An
-    old copy has to do without a network, and `cached_start` says how old it is. Without this branch T3 begins from what is
-    checked out there."""
     branch = ref.removeprefix("refs/heads/").removeprefix("origin/")
     tried = [ref] if ref else []
     if origin:
@@ -1846,7 +1790,6 @@ def _commit(repo: Path, ref: str, origin: bool) -> str:
 
 
 def _fetch(repo: Path, branch: str) -> None:
-    """The newest of the server, as T3 asks for it as well. If it doesn't answer, what was known last counts."""
     ask = (
         "git",
         "-C",

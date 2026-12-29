@@ -1,8 +1,3 @@
-"""Both versions of a piece, ready to be used by whoever reads it, and what the new one answers differently.
-
-`ways` compares two versions and puts all of it away. Here it stays, because somebody goes on with it by hand: each version is built and has a
-home of its own, in which its way `real` has put a copy of what is really there."""
-
 import json
 import os
 import shlex
@@ -29,15 +24,12 @@ from harness_core.leak import repository
 from harness_core.run_service import Stop
 
 REAL: Final = "real"
-"""The way that works on a copy of what is really there. Where a project has it, only this one is gone here."""
 KEPT_S: Final = 3600
-"""Since somebody has used it last. One has almost a gigabyte, and a machine can have sixty readings a day."""
 SHOWN: Final = 40
 _SSH: Final = '#!/bin/sh\necho "ssh: no other machine can be reached from a try-out" >&2\nexit 255\n'
 
 
 def lay(root: Path, range_: str, who: str, stop: Stop) -> str:
-    """Whoever asks again gets the same one, with all that they have done in it."""
     config, began = paths.resolve(), time.monotonic()
     old, new = _both(config, root, *range_.partition("..")[::2])
     at = _all(config) / f"{new[:9]}-{sha256(f'{old} {who}'.encode()).hexdigest()[:4]}"
@@ -89,7 +81,6 @@ def clear(config: paths.HarnessPaths) -> None:
 
 
 def _end(room: Path) -> None:
-    """What somebody has started in there and forgotten. Each has its home in the room, or stands in it."""
     for one in Path("/proc").glob("[0-9]*"):
         with suppress(OSError):
             if os.fsencode(room) in (one / "environ").read_bytes() or (one / "cwd").readlink().is_relative_to(room):  # fmt: skip
@@ -97,7 +88,6 @@ def _end(room: Path) -> None:
 
 
 def _both(config: paths.HarnessPaths, root: Path, *names: str) -> list[str]:
-    """The numbers of both ends. What only another machine has comes here first."""
     found = [ways.commit_of(root, one) for one in names]
     if all(names) and not all(found):
         words = shared_get.words_of(config, names)
@@ -110,8 +100,6 @@ def _both(config: paths.HarnessPaths, root: Path, *names: str) -> list[str]:
 
 
 def _git(root: Path, commit: str, line: str, to: Path) -> None:
-    """Many programs ask Git where they are. It comes only after the build, which can refuse to run in a checkout. What is published there is the
-    version before."""
     env, clone = calm_git.environment(root), to.with_suffix(".git")
     repository.git(root, "clone", "-q", "--shared", "--no-checkout", str(root), str(clone), env=env)  # fmt: skip
     if (to / ".git").exists():
@@ -123,8 +111,6 @@ def _git(root: Path, commit: str, line: str, to: Path) -> None:
 
 
 def _own(at: Path, name: str, gone: ways_go.Gone, env: dict[str, str]) -> dict[str, str]:  # fmt: skip
-    """The environment of a version, with the home of the first copy that went and all that this one has left there. A program that has to be
-    started gets an empty one, as it does each time in `ways`."""
     first = gone.trips[name == "new"][0] if gone.trips else None
     home = at / f"{name}-home"
     if first and first.port:

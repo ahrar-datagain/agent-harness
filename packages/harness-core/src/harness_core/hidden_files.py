@@ -1,10 +1,3 @@
-"""Changes that Git was told not to show.
-
-`git update-index --skip-worktree` and `--assume-unchanged` mark a file, and from then on `git status` and `git diff` are silent
-about it, whatever stands in it. People do that for settings of their own machine. So whoever takes open files along finds them
-only if he asks for the marks too. Git has no switch that ignores them for one question. That is why it gets a copy of its index
-without them. In the repository nothing changes."""
-
 import os
 import shutil
 import stat
@@ -21,7 +14,6 @@ from harness_core.leak.repository import OID, git
 from harness_core.skills import tree
 
 LISTED: Final = "ls-files", "-v", "--stage", "-z"
-"""The question whose answer `marked` reads: a letter for the marks, mode, object and stage, and the path."""
 NOT_COMPARED: Final = (
     "Git could not compare it. Check file access and any required filter"
 )
@@ -32,11 +24,9 @@ class Marked(NamedTuple):
     assumed: list[str]
     unreadable: set[str]
     removed: Mapping[str, str] | None = None
-    """Excluded gitlinks staged for deletion. Keep Git from opening them as untracked repositories."""
 
 
 def _mode(path: Path) -> int | None:
-    """Zero for an absent path, None when we cannot tell. Git can skip an inaccessible directory and still succeed."""
     try:
         parity.checked_path(path.parent, allow_missing=True)
         return path.lstat().st_mode
@@ -66,8 +56,6 @@ def _pointer(path: Path, keys: list[tuple[int, ...]], prefix: str = "") -> Path:
 
 
 def _location(at: Path) -> tuple[Path, tuple[int, ...]]:
-    """One link in Git's name is allowed only if its backlink proves the same alias.
-    Check the target and the remaining components separately. Never run Git through the link."""
     if not at.is_absolute():
         raise parity.UnsafeCheckout(at)
     root = Path(at.anchor)
@@ -97,13 +85,6 @@ def _location(at: Path) -> tuple[Path, tuple[int, ...]]:
 def index_stamp(
     at: Path, *, main: Path | None = None, moving: bool = False
 ) -> IndexStamp:
-    """Prove the registration before looking at files and again afterwards.
-
-    A copy starts at Git's registered name, a move can start at the physical folder. In both cases
-    the slot has to name precisely that checkout. A submodule or ordinary repository gets no exception.
-    Git makes a relative way back into the real name in `worktree list`. The times of the folders above don't count, because
-    another worktree changes them too.
-    """
     keys: list[tuple[int, ...]] = []
     root, alias = _location(at) if main or moving else (parity.checked_path(at), ())
     directory = tree.key(root.lstat())
@@ -162,9 +143,6 @@ def index_stamp(
 
 
 def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]]:
-    """Checked-out gitlinks and those we could not inspect. An empty folder can mean an uninitialised submodule. What is a file
-    or a link by now shows in the status, and is never entered. If the checkout went away, a repository around it would answer,
-    so the answer has to name this one."""
     heads: dict[str, str] = {}
     unknown: set[str] = set()
     for path in paths:
@@ -194,7 +172,6 @@ def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]
 
 
 def marked(at: Path, rows: Iterable[str]) -> Marked:
-    """Ignore absent skip-worktree entries in a sparse checkout. A path we cannot inspect must still be named."""
     found = Marked([], [], set())
     for row in rows:
         about, _, path = row.partition("\t")
@@ -222,10 +199,6 @@ def ask(
     warned: list[str] | None = None,
     skip: set[str] | None = None,
 ) -> tuple[str, set[str]]:
-    """Compare marked and ordinary files together. A broken filter must not hide the rest of the checkout. The status can tell
-    an edit by the size alone, without trying the filter. So those files are compared once more. Another kind of file or other
-    permissions can end the comparison early too, so such a file stays unknown. If that fails, the first answer still has all
-    the others, also what is staged."""
     with shown(at, these, keep=these.unreadable, hide=skip) as env:
         try:
             raw = own_changes.ask(at, *args, env=env, warned=warned)
@@ -274,7 +247,6 @@ def ask(
 
 
 def _filtered(at: Path, paths: Iterable[str], env: Mapping[str, str]) -> set[str]:
-    """Only regular files need the filter. Git compares a link's target even if its name matches the same pattern."""
     how = "config", "--bool", "-z", "--get-regexp", r"^filter\..*\.required$"
     settings = os.fsdecode(git(at, *how, missing=True)).split("\0")
     required = dict(row.split("\n", 1) for row in settings if row)
@@ -300,13 +272,6 @@ def shown(
     keep: set[str] | None = None,
     hide: set[str] | None = None,
 ) -> Generator[Mapping[str, str]]:
-    """Ask Git with a private index, even when the retry must keep every mark. A later `git status` can move the time of the
-    index on without looking at marked files. So their entries are put back without what was known of the disk, and from the
-    copy, in case somebody has staged more. For an empty file only the marks go: it can't change at the same size, and it can
-    come from `git add -N`. An ordinary file gets a mark if its filter fails, only in this copy. The copy keeps the time of the
-    index, because Git goes by it for files that were changed at the same moment. `git diff` then leaves out what differs only
-    in time. It would write that down even with `--no-optional-locks`, so the lock is taken: a write would start the hooks of
-    the project."""
     if not any(these) and not hide:
         yield {}
         return
@@ -368,8 +333,6 @@ def shown(
 
 
 def _apart(at: Path, kind: str, real: Path) -> dict[str, str]:
-    """The environment for a Git that knows nothing of the project. Whatever writes an index starts the hooks that are set up
-    in the folder of a repository or in anybody's settings, and to look at files must start nothing."""
     for name in ("objects", "refs"):
         (at / name).mkdir(parents=True)
     (at / "HEAD").write_text("ref: refs/heads/none\n")

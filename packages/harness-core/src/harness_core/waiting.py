@@ -1,10 +1,3 @@
-"""Messages in T3's queue, and advice after a sender reports progress to a lead.
-
-T3 gives a thread one queued message for each turn, and a turn can last for hours. Once one has waited for five minutes,
-every automatic message to that thread is queued as well. So nobody notices, and it grows.
-
-Nothing here changes T3's store. What a message says is shown to its own thread only, and never leaves this machine."""
-
 from __future__ import annotations
 
 import hashlib
@@ -34,23 +27,17 @@ from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
 EVENTS: Final = ("PostToolUse",)
-"""Claude: after a card, which must not depend on whether the listener is there. What waits for a thread is brought by the listener, after each step."""
 ACP_EVENTS: Final = ("PostToolUse",)
-"""Antigravity takes no text after a tool. The listener delivers it at the next call of the model."""
 STEP: Final = "AfterStep"
-"""Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
 CODEX_EVENTS: Final = ("PostToolUse",)
 SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments")
 CARD: Final = "request_secret"
-"""What a person types into this one goes into the vault (`vault_take`)."""
 CALLS: Final = "tool_call"
-"""T3's own tool for those of its tools that an agent has not loaded. It has their name and what they are given."""
 EVERY_S: Final = 20
 AGAIN_S: Final = 600
 OLD_S: Final = 900
 KEPT_S: Final = 30 * 86_400
 ROOM: Final = {"claude": 9000, "": 6000}
-"""How many letters a hook may say. Claude cuts at 10,000, and Codex at about 2,500 tokens."""
 MOST: Final = 20
 
 _RUNS: Final = "orchestration_v2_projection_runs"
@@ -70,7 +57,6 @@ _INDEXES: Final = {
     _RUNS + "_thread_status_idx": ("thread_id", "status"),
     _RUNS + "_recovery_idx": ("status", "thread_id"),
 }
-# With these a task can be told apart: its thread, and the thread that waits for its end.
 _OF_TASKS: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: _COLUMNS[_RUNS],
     _MESSAGES: dict.fromkeys(("message_id", "thread_id", "run_id", "role", "updated_at", "payload_json"), "TEXT"),
@@ -91,17 +77,13 @@ def _json(row: str, name: str) -> str:
 
 
 def _with(row: str) -> str:
-    """With which provider and model something is to run, and nothing if that can't be read."""
     return f"{_json(row, 'modelSelection.instanceId')} || '/' || {_json(row, 'modelSelection.model')}"
 
 
 KEEPS: Final = f"""coalesce({_json("m", "followsThreadSelection")}, 0) = 0
            AND coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL"""
-"""T3 keeps the provider that the thread had when such a one came. All others follow the thread."""
 _EDITED: Final = f"""CASE WHEN {_json("m", "updatedAt")} <> {_json("m", "createdAt")}
              AND coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL THEN {_json("m", "updatedAt")} END"""
-"""When its sender has changed it. T3's own word of something that has ended grows by itself."""
-# The text itself is read only for those that are shown now.
 _QUEUE: Final = f"""
     SELECT r.run_id, r.requested_at, m.message_id, json_array({_json("r", "queueHeld")}, {_json("r", "explicitQueue")},
            {_json("r", "steerWhenReadyRunId")}, {_json("m", "createdBy")}, {_json("m", "senderThreadId")},
@@ -137,7 +119,6 @@ _ALL: Final = f"""
       LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
      WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'queued'
 """
-"""Each message, and whether nobody works there. In the words of the index, or SQLite won't take it."""
 _WORKS: Final = f"""
     SELECT r.thread_id, {_json("r", "providerInstanceId")}, {_json("r", "startedAt")},
            (SELECT i.updated_at FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
@@ -146,26 +127,22 @@ _WORKS: Final = f"""
       FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
      WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'running'
 """
-"""When each turn that runs has begun, and when it was last done with a command or a change of a file."""
 
 
 _FRESH: Final = "it asks for a fresh session"
 _DATA: Final = "whoever has sent it waits for a result as data"
 _TASK: Final = "it is a task of its own, and whoever gave it waits for the result"
-"""T3 calls every message to a child of another thread one. Only this can be done before its turn."""
 _ALONE: Final = (
     "nobody can read here what it is",
     "it is the result of something that this thread has started",
     *(_FRESH, _DATA, _TASK),
 )
-"""T3 takes none of these into a turn that runs. If it was dropped, its sender would wait in vain."""
 _COMMAND: Final = re.compile(r"/[\w:-]+(\s|$)")
 _CHANGED: Final = f"""
     SELECT {_with("r")} <> (SELECT {_with("x")} FROM {_RUNS} x INDEXED BY {_RUNS}_thread_status_idx
             WHERE x.thread_id = r.thread_id AND x.status = 'failed' AND x.run_id <> r.run_id ORDER BY x.ordinal DESC LIMIT 1)
       FROM {_RUNS} r WHERE r.run_id = ?
 """
-"""Whether the turn of a message runs with something else than the one that failed before it."""
 
 
 _DROP: Final = f"""
@@ -178,13 +155,11 @@ _DROP: Final = f"""
       LEFT JOIN {_TASKS} s ON s.subagent_id = {_json("r", "delegatedTaskId")} AND s.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
      WHERE r.run_id = ?
 """
-"""The message of a task, and how many turns T3 counts to it. In the words of the index as well."""
 _CALLED: Final = f"""
     SELECT {_json("m", "delegatedCompletion.taskIds")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND {_json("m", "delegatedCompletion")} IS NOT NULL
        AND instr({_json("m", "text")}, '[cancelled]')
 """
-"""What T3 has told a thread since then of tasks that ended, if it calls one cancelled."""
 _NEVER: Final = f"""
     SELECT s.subagent_id, coalesce({_json("s", "remoteChild.environmentId")}, ''), coalesce(s.child_thread_id, {_json("s", "remoteChild.threadId")}),
            s.started_at, {_json("s", "title")}, coalesce(m.message_id, ''), coalesce(m.run_id <> r.run_id, 0),
@@ -199,14 +174,9 @@ _NEVER: Final = f"""
        AND CASE WHEN s.child_thread_id IS NULL THEN {_json("s", "result")} = '(The thread in the linked environment ended without a reply.)'
              ELSE r.status = 'cancelled' AND {_json("r", "startedAt")} IS NULL END
 """
-"""Those of them that never began, and nobody has stopped: their message has left the queue."""
 
 
 class One(NamedTuple):
-    """A message that waits. `alone` says why nobody but T3 can deliver it, and `with_` how many attachments it has. `first`
-    is how it begins, `left` is with which provider and model it would run, if the thread no longer works with that, and
-    `changed` is when its sender has changed it, or 0."""
-
     run: str
     at: float
     message: str
@@ -225,7 +195,7 @@ class One(NamedTuple):
 
 
 class Closed(HarnessError):
-    """T3's store is not there, is busy or has another form. The radar names that, and nothing else is one of these."""
+    pass
 
 
 @contextmanager
@@ -249,8 +219,6 @@ def _seconds(text: object) -> float:
 
 
 def _queue(db: Any, thread: str) -> tuple[list[One], str]:
-    """What waits for a thread, the oldest first, and the turn that runs there. What a message would bring back is compared with
-    what the turn or the thread runs with, whichever is newer."""
     if not db.execute(f"SELECT 1 FROM {_RUNS} INDEXED BY {_RUNS}_thread_status_idx WHERE thread_id=? AND status='queued' LIMIT 1", (thread,)).fetchone():  # fmt: skip
         return [], ""
     active, *goes = db.execute(_ACTIVE, (thread,)).fetchone() or ("", None, None)
@@ -271,21 +239,16 @@ def _queue(db: Any, thread: str) -> tuple[list[One], str]:
 
 
 def folder(state: Path) -> Path:
-    """Beside it lies what the installer keeps of the hooks themselves."""
     return state / "waiting/threads"
 
 
 def _file(state: Path, thread: str, kind: str) -> Path | None:
-    """A file for each thread, by its own name, because a line of shell asks for it before Python starts."""
     if not re.fullmatch(r"[\w.:%@=+-]{1,200}", thread):
         return None
     return folder(state) / f"{thread}.{kind}"
 
 
 def gate(root: Path) -> str:
-    """Nearly all tool calls end here after a millisecond. The two files say by their times whether it is too early, so no
-    other program has to be started. If the first one cannot be written, nobody knows, and Python looks. `>|` writes also
-    where somebody has forbidden a plain `>` to write over a file."""
     import shlex
 
     return (
@@ -296,7 +259,6 @@ def gate(root: Path) -> str:
 
 
 def _looked(state: Path, me: str) -> tuple[float, bool]:
-    """When this thread was last looked after, and whether a hook does so at every step."""
     at = _file(state, me, "next")
     with suppress(OSError):
         if at:
@@ -306,8 +268,6 @@ def _looked(state: Path, me: str) -> tuple[float, bool]:
 
 
 def unheard(state: Path) -> set[str]:
-    """The providers of which a thread here has worked on for a quarter of an hour since we last looked after it. We look at its
-    steps, so its hooks don't reach us, and it hears nothing of what waits for it. Nobody else would notice."""
     of = dict.fromkeys(("run_id", "type", "status", "updated_at"), "TEXT")
     columns = {_RUNS: _COLUMNS[_RUNS], _ITEMS: {**of, "ordinal": "INTEGER"}}
     indexes = {_RUNS + "_recovery_idx": ("status", "thread_id"), _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}  # fmt: skip
@@ -320,7 +280,6 @@ def unheard(state: Path) -> set[str]:
 
 
 def _next(state: Path, me: str, when: float, always: bool) -> None:
-    """Leave the thread alone until then."""
     if at := _file(state, me, "next"):
         with open(at, "a") as file:
             if always and not file.tell():
@@ -330,7 +289,6 @@ def _next(state: Path, me: str, when: float, always: bool) -> None:
 
 @contextmanager
 def _kept(state: Path, me: str) -> Generator[Row | None]:
-    """What this thread has been shown. None if another hook of it is at it just now."""
     import fcntl
 
     at = _file(state, me, "json")
@@ -356,8 +314,6 @@ def _kept(state: Path, me: str) -> Generator[Row | None]:
 
 
 def _tidy(state: Path, now: float) -> None:
-    """Of threads that nobody has seen for a month nothing is kept. All files of one go together: some are only written
-    once, and stay in use."""
     of: dict[str, list[tuple[float, str]]] = {}
     with os.scandir(folder(state)) as inside:
         for one in inside:
@@ -369,13 +325,6 @@ def _tidy(state: Path, now: float) -> None:
 
 
 def _others(me: str, before: float) -> tuple[bool, set[str]]:
-    """Whether another hook on this machine shows this thread its queue, and what it has shown.
-
-    host.toml names where such a one keeps that: `[waiting] others = ["~/FOLDER"]`, with one `THREAD.json` for each thread
-    that has `last_read` and `shown`. It counts if it has looked whenever this one has. So it does not matter for which
-    projects, folders or providers it is there, and this one speaks again if it ever stops. Before the first look nobody can say
-    whether such a one is only about to begin. That it looks is what counts, in whatever form it keeps them. With damaged
-    settings nothing is left out: to say something twice is better than not at all."""
     from harness_core import host, paths
 
     places: list[Path] = []
@@ -427,8 +376,6 @@ def _whose(left: str) -> str:
 
 
 def _now(one: One) -> bool:
-    """Whether a task is no more than the words of an agent who can be told what came of it. Left in the queue such ones pile up, and
-    what comes later waits for hours. The verdict of a reading counts only as the end of its own turn."""
     if one.alone != _TASK or one.by != "agent" or one.with_:
         return False
     from harness_core import readings
@@ -437,9 +384,6 @@ def _now(one: One) -> bool:
 
 
 def _ways(one: One, active: str) -> str:
-    """T3 says "cancelled" of a dropped task to whoever leads this thread, so it goes out with `drop`. One that asks for nothing
-    gets no answer, or two children would answer each other for ever. T3 shows what was taken into the turn, and nowhere what
-    was dropped."""
     if one.alone and not _now(one):
         return f"Leave this one in the queue. T3 gives it a turn of its own after this one, because {one.alone}."
     maybe = ""
@@ -472,14 +416,10 @@ def _ways(one: One, active: str) -> str:
 
 
 def _seen(note: list[float] | None) -> float:
-    """When we have shown a message ourselves, or 0. If T3 or another hook has shown it, nobody here knows when. A version from
-    before noted its own time then, so a time counts only with the third number of `_show`."""
     return note[0] if note and len(note) > 2 else 0
 
 
 def _unread(one: One, shown: Mapping[str, list[float]]) -> bool:
-    """Also what its sender has changed since. By the time and not by the text: that is read only once it is shown. If nobody knows
-    when, one that was ever changed counts as unread."""
     return one.run not in shown or one.changed > _seen(shown[one.run])
 
 
@@ -499,7 +439,6 @@ def _show(
     now: float,
     state: Path,
 ) -> tuple[list[str], bool]:
-    """Each one in full once, as many as there is room for, and whether more are to come at once."""
     new = [one for one in queue if _unread(one, shown)]
     out: list[str] = []
     if first := new[:MOST]:
@@ -530,7 +469,6 @@ def _show(
 def _again(
     queue: list[One], active: str, shown: dict[str, list[float]], now: float
 ) -> list[str]:
-    """One line for what was shown and still waits, once for each such message in a turn."""
     still = [one for one in queue if one.run in shown and (not one.alone or _now(one))]  # fmt: skip
     if not still or now - max(shown[one.run][1] for one in still) < AGAIN_S:
         return []
@@ -547,7 +485,6 @@ def _again(
 
 _WORKS_ON: Final = frozenset(("preparing", "starting", "running"))
 _CALLED_S: Final = 3600
-"""So long after T3 has called a helper cancelled we still say that it works on."""
 
 
 def _called(db: Any, me: str, since_: float) -> set[str]:
@@ -558,18 +495,12 @@ def _called(db: Any, me: str, since_: float) -> set[str]:
 
 
 def _just_called(me: str, before: float) -> bool:
-    """T3 puts most of these into a turn that runs, and the next step is to say what is true. This costs 2 ms."""
     with suppress(ValueError, sqlite3.Error, HarnessError), t3_runs.table_reader(_OF_TASKS, _BY_TASK, functions=_FUNCTIONS) as db:  # fmt: skip
         return bool(_called(db, me, before))
     return False
 
 
 def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: int) -> list[str]:  # fmt: skip
-    """That a helper works on of which T3 has just said "cancelled". T3 says so of each message that leaves a queue without a turn of
-    its own, also if the helper has taken it into the turn that runs. Of one that somebody has stopped nothing is said here. As long as
-    another machine hasn't said how its helper is since then, that stays open, and so does what there is no room for. On another
-    machine nobody sees the turn here, but T3 says there what it says of a turn without an end. How the helper is comes from the
-    same look, because it may have been stopped a second ago. What another machine has shown to its thread nobody knows here."""
     told, open_ = ({id_: when for id_, when in kept.get(part, {}).items() if now - when < 2 * _CALLED_S} for part in ("works", "open"))  # fmt: skip
     with t3_runs.table_reader(_OF_TASKS, {**_BY_TASK, _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}, functions=_FUNCTIONS) as db:  # fmt: skip
         new = (_called(db, me, max(before - 60, now - _CALLED_S)) | open_.keys()) - told.keys()  # fmt: skip
@@ -608,7 +539,6 @@ def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: 
 
 
 def _anew(state: Path, me: str, run: str) -> str:
-    """This message as it stands now, with what to do with it. From here on that is what was read."""
     now, shown = time.time(), dict[str, list[float]]()
     with _kept(state, me) as kept, _reader() as db:
         queue, active = _queue(db, me)
@@ -619,9 +549,6 @@ def _anew(state: Path, me: str, run: str) -> str:
 
 
 def drop(run: str) -> tuple[bool, str]:
-    """Take a message that was read and done out of the queue of its own thread, without T3 calling the helper cancelled to whoever
-    leads it. Whether it is out now, and what to say to whoever did it. What was done is what was shown. If nobody here knows
-    when that was, only one that was never changed can go."""
     from harness_core import move_t3, paths
 
     if not (me := os.environ.get("T3CODE_THREAD_ID", "")):
@@ -638,7 +565,6 @@ def drop(run: str) -> tuple[bool, str]:
             return (*its, _seconds(changed) > seen, str(text or ""))
 
     def may(what: Literal["go", "hush"]) -> bool:
-        """Not a task that has had another turn, or is new by now: it ends with that, and whoever gave it is to hear of it."""
         return bool(row := stands()) and row[1] == ("queued" if what == "go" else "cancelled") and not row[6] and (what == "go" or row[5] == 1)  # fmt: skip
 
     no = f"T3 can't be asked for that right now. Drop it with {_call('cancel', queuedRunId=run)}."
@@ -715,18 +641,10 @@ BESIDE: Final[Mapping[str, Callable[[Path, str, float, bool, int], str]]] = {
     "builds on": desk.builds_on,
     "shared memory": _shared_memory,
 }
-"""What else a thread reads between two steps, after its messages: what the owner has said, then what has come of its own work, then all
-else. This is the one place for all of it. Each is given the state, the thread, the time, whether a turn begins, and how many letters are
-left. It says no more than that, and counts as shown only what it returns. One that fails takes nothing from the others."""
 AFTER_S: Final = 4
-"""So long all of them have together once the agent has its answer. Nobody waits for them then, and the listener ends a worker after ten."""
 
 
 def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str], later: list[Callable[[], str]] | None = None, cut: Callable[[str], object] = str) -> str:  # fmt: skip
-    """What waits for this thread. What the others of `BESIDE` say goes into `told`: it counts as read there by then, so it is
-    said also if something goes wrong here after that. What waits is only noted here at the end, and comes again. The time of
-    the next look is set first, so that whatever goes wrong isn't tried again at each step. What is shown is noted last: if the
-    time is over before, nothing counts as shown that nobody has read."""
     began = time.monotonic()
     before, _ = _looked(state, me)
     if not first and 0 <= now - before < EVERY_S and not _just_called(me, before):
@@ -786,8 +704,6 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
         left = room - sum(len(text) + 2 for text in [*said, *out])
 
         def notices(kept: Row, ends: float) -> str:
-            """If the time is over, it gives back what it has, because that counts as read already. What had no turn comes first in the next look,
-            and what was cut off in the middle after that, so nothing that is dear keeps the others out for good."""
             missed, ran = [one for one in kept.pop("missed", []) if one in BESIDE], "messages"  # fmt: skip
             order = [*missed, *(one for one in BESIDE if one not in missed)]
             try:
@@ -818,8 +734,6 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
 
 
 def _in_time(ask: Callable[[], str], limit_s: float = migration_view.LIMIT_S) -> str:
-    """The answer, or nothing. A T3 that is not there, is busy or has another form is no trouble of this step, so not a
-    word about it here: the radar names it."""
 
     def quiet() -> str:
         try:
@@ -831,7 +745,6 @@ def _in_time(ask: Callable[[], str], limit_s: float = migration_view.LIMIT_S) ->
 
 
 def _helper(payload: Mapping[str, Any]) -> bool:
-    """A helper inside the turn. Its thread would never read what it was told."""
     root = payload.get("rootConversationId")
     return bool(
         payload.get("agent_id") or (root and root != payload.get("conversationId"))
@@ -845,8 +758,6 @@ def at_event(
     later: list[Callable[[], str]] | None = None,
     cut: Callable[[str], object] = str,
 ) -> str:
-    """For a hook of a T3 thread. Whatever goes wrong or takes long here, the turn goes on without this text. `cut` hears at which part a
-    look ran out of time."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or _helper(payload) or not neighbours.switched_on():
         return ""
@@ -855,7 +766,6 @@ def at_event(
     room = ROOM["claude" if event == "PostToolBatch" else ""]
 
     def said() -> str:
-        """Both parts count as read by now, so what goes wrong in one doesn't take the other along."""
         mine, told = "", list[str]()
         try:
             with unsaid.noted("messages"):
@@ -914,7 +824,6 @@ _SENT: Final = frozenset({"delivery", "threadId"})
 
 
 def _answer(said: object, deep: int = 0, has: frozenset[str] = _SENT) -> Row:
-    """What T3 has answered, however the provider hands it on."""
     if isinstance(said, dict):
         row = cast(Row, said)
         if has <= row.keys():
@@ -931,7 +840,6 @@ def _answer(said: object, deep: int = 0, has: frozenset[str] = _SENT) -> Row:
 
 
 def given(said: object) -> Row:
-    """What a tool was given, also where a provider hands it on as a text."""
     if isinstance(said, str):
         with suppress(ValueError, RecursionError):
             said = json.loads(said)
@@ -939,7 +847,6 @@ def given(said: object) -> Row:
 
 
 def asked(payload: Mapping[str, Any]) -> tuple[str, Row]:
-    """Which tool was called and what it was given, also through T3's own `tool_call`."""
     call = given(payload.get("toolCall"))
     name = str(payload.get("tool_name") or call.get("name") or "")
     args = given(payload.get("tool_input") or call.get("args"))
@@ -952,7 +859,6 @@ _NOTHING: Final = "Nothing to do."
 
 
 def _apart(args: Row, got: Row) -> str:
-    """Why this message is to have a turn of its own, by what was asked for and what T3 has made of it."""
     if args.get("freshContext"):
         return _FRESH
     if args.get("outputSchema") is not None:
@@ -972,7 +878,6 @@ _URGENT: Final = re.compile(
 
 
 def _report(state: Path, me: str, to: threads.Address, text: str, now: float) -> str:
-    """Once per sender per day, after delivery. Keep only the day, never the message."""
     if _URGENT.search(text) or not (_COMMIT.search(text) or _HAND_IN.search(text)):
         return ""
     from harness_core import screen, who_hears
@@ -1003,7 +908,6 @@ def _report(state: Path, me: str, to: threads.Address, text: str, now: float) ->
 
 
 def _theirs(state: Path, me: str, now: float) -> str:
-    """That others lead those to whom this one writes. It is looked at once an hour, and said once a day."""
     from harness_core import leading
 
     with _kept(state, me) as kept:
@@ -1016,7 +920,6 @@ def _theirs(state: Path, me: str, now: float) -> str:
 
 
 def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
-    """If the time is over at one part, it is over for the next one too."""
     name, args = asked(payload)
     if not name.endswith(SENDS):
         return ""
@@ -1035,8 +938,6 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
 
 
 def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
-    """That the recipient stands still because its account is empty. T3 only says that a turn has begun, and that one ends at
-    once. With room again a message lets it go on."""
     if got.get("delivery") not in ("started", "queued"):
         return ""
     from harness_core import who_hears
@@ -1079,7 +980,6 @@ def _own(alone: str) -> str:
 
 
 def _queued(state: Path, args: Row, got: Row) -> str:
-    """One line: when it is read, and what is left to do for whoever has sent it, which is mostly nothing."""
     if got.get("delivery") != "queued" or not isinstance(got.get("runId"), str):
         return ""
     to, run, here = str(got["threadId"]), str(got["runId"]), threads.machine()
@@ -1118,7 +1018,6 @@ def _queued(state: Path, args: Row, got: Row) -> str:
 
 
 def _elsewhere(state: Path, machine: str, thread: str) -> bool:
-    """Whether a thread on another machine is shown its queue at every step, as far as that machine has said it."""
     from harness_core.neighbours_list import THREADS, own
 
     with suppress(*neighbours.broken()), neighbours.opened(state, 0.1) as db:
@@ -1129,7 +1028,6 @@ def _elsewhere(state: Path, machine: str, thread: str) -> bool:
 
 
 def after_sent(payload: Mapping[str, Any], state: Path) -> str:
-    """The same for the listener, also for what went through T3's own `tool_call`."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or not asked(payload)[0].endswith(SENDS) or not neighbours.switched_on():  # fmt: skip
         return ""
@@ -1137,7 +1035,6 @@ def after_sent(payload: Mapping[str, Any], state: Path) -> str:
 
 
 def _kept_of(state: Path, thread: str, what: Literal["shown", "read"]) -> Row:
-    """What this thread has been shown of its queue: what T3 still has there, by its turn, or all of the last weeks, by its message."""
     with suppress(OSError, ValueError, AttributeError):
         if at := _file(state, thread, "json"):
             its: object = json.loads(at.read_bytes()).get(what)
@@ -1146,17 +1043,11 @@ def _kept_of(state: Path, thread: str, what: Literal["shown", "read"]) -> Row:
 
 
 def held() -> set[str]:
-    """The threads of this machine in whose queue T3 holds something back."""
     with _reader() as db:
         return {row[0] for row in db.execute(_ALL) if row[3]}
 
 
 def everywhere(state: Path) -> Row:
-    """How many wait for each thread of this machine that it hasn't been shown, since when, and whether they are held. Which
-    threads are shown their queue at every step, and for which something waits that would take them back to a provider they have
-    left. No text and no sender: this goes to the other machines. A queue without an active reader counts too: only an explicit
-    hold prevents a wake. Whoever was stopped has done nothing about what they were shown last. After the clock was set back
-    nobody would look after some threads until it is as late again, so their time is put to now."""
     with _reader() as db:
         rows = db.execute(_ALL).fetchall()
     held = {id_ for id_, _, _, blocked, idle, _ in rows if blocked or idle}
@@ -1203,14 +1094,12 @@ def _named(row: Row, now: float) -> str:
 
 
 def late(rows: Collection[Row], now: float) -> list[Row]:
-    """The threads whose oldest message has waited for long, the longest first."""
     return sorted(
         (row for row in rows if now - row["at"] > OLD_S), key=lambda row: row["at"]
     )
 
 
 def render(rows: Collection[Row], now: float, most: int = 10) -> list[str]:
-    """For `harness radar`."""
     if not (found := late(rows, now)):
         return []
     out = [f"Messages wait in T3's queue for longer than 15 min: {len(found)} threads"]
@@ -1231,12 +1120,9 @@ def brief(rows: Collection[Row], now: float, most: int = 3) -> list[str]:
 
 
 _DESK_S: Final = 3600
-"""Whatever has waited for so long is read by nobody who works."""
 
 
 def unread(state: Path, now: float) -> None:
-    """What nobody reads on this machine lies on one desk, that of whoever leads the project, until it is read or dropped. Everybody
-    who began a conversation there was told of it before, and in 97 of 100 cases nobody looked."""
     from harness_core import who_hears
 
     here, look = threads.machine(), threads.look(now)
@@ -1267,7 +1153,6 @@ def unread(state: Path, now: float) -> None:
 
 
 def hook() -> None:
-    """After a step of Claude or Codex, and after a message was sent. It can only say something, and never stops anything."""
     event, state = sys.argv[2], Path(sys.argv[3]).parent
     acp = sys.argv[4:5] == ["acp"]
     agent = "".join(sys.argv[5 if acp else 4 :][:1])
@@ -1302,8 +1187,6 @@ def hook() -> None:
 
 
 def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> str:
-    """Antigravity names the folders of its window, and its hook runs in none of them. A provider may put a status of its own
-    around an answer, so a status alone is none."""
     from harness_core import vault_take
 
     folders = cast(list[object], payload.get("workspacePaths") or [""])
@@ -1316,8 +1199,6 @@ def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> st
 
 
 def tell(state: Path, me: str, text: str) -> bool:
-    """Say something to this thread at its next step: from a program of ours beside it that has just finished, or because
-    Antigravity takes no text after a tool and reads it at the next call of the model, which comes right after."""
     for _ in range(30 if me else 0):
         with _kept(state, me) as kept:
             if kept is not None:

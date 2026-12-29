@@ -1,9 +1,3 @@
-"""What a thread is told about others that change the same place, on whichever machine they are.
-
-A hook reads this. So it imports little, asks neither Git nor T3 nor another machine, and waits for nobody. What it reads
-was found by `neighbours_look`, which it starts in the background. It never stops anybody and sends no messages: the
-threads talk to each other themselves."""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,32 +38,19 @@ CREATE TABLE IF NOT EXISTS pulls(
   me TEXT NOT NULL, url TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(me, url)
 ) STRICT, WITHOUT ROWID;
 """
-"""`told.at` is when it was said, -1 if it lies ready for the thread, and 0 is an overlap that was there before anybody could
-say it, so it is only listed. So is one without a time: it is too small to interrupt anybody.
-`told.settled` is 1 once both have heard from each other, and 2 once they no longer change the same place.
-`lines` has the machines by their names in host.toml. `lines.rest` is how long one is left alone after the last try.
-`pulls.at` is when a thread was told of a forgotten pull request, with the same -1."""
 READY: Final = -1.0
-"""What lies ready for a thread that has not read it yet."""
 CLASH: Final = "clash"
 APART: Final = "apart"
-"""What Git says of the lines of two threads that work on one machine. Where nobody can know it nothing is said."""
 CROWD: Final = 20
-"""More threads than this at one place are named as a crowd. Nobody settles anything with each of them."""
 ALIVE_S: Final = 20
-"""A look that has not said for so long that it is there was ended."""
 SILENT_S: Final = 1800
-"""After so long without a word from a machine, a line about a thread there says so."""
 HEARS_S: Final = 86_400
-"""What a machine said of itself so long ago says nothing about it any more."""
 FULL: Final = "its disk is too full:"
-"""So begins the answer of a machine that can't take part in the exchange because of that."""
 MORE: Final = "see `harness radar`"
 _MOST: Final = 3
 
 
 def validate(raw: Mapping[str, Any]) -> Row:
-    """The ``[neighbours]`` table. `ignore` has files that everybody touches, by their name or path, also with ``*``, and with ``#`` one part of a file."""
     if wrong := next((key for key in raw if key != "ignore"), ""):
         raise HarnessError(
             "workspace_policy_invalid", detail={"key": f"neighbours.{wrong}"}
@@ -102,22 +83,17 @@ def opened(state: Path, wait: float = 1) -> Generator[sqlite3.Connection | None]
 
 
 def broken() -> tuple[type[Exception], ...]:
-    """What can go wrong with a list that is busy, damaged or closed. Asked for only once something has, because most
-    hooks need no store."""
     import sqlite3
 
     return sqlite3.Error, OSError, ValueError, HarnessError
 
 
 def why(exc: Exception) -> str:
-    """Why the list cannot be shown, for a person."""
     kind = "is busy" if "locked" in str(exc) else "cannot be read"
     return f"The list of who works where {kind} ({type(exc).__name__}). It is made anew by the next look."
 
 
 def name_here(state: Path) -> str:
-    """What the others call this machine in the `[machines.NAME]` of their host.toml. Empty as long as nobody has said it.
-    What a machine calls itself often says nothing to anybody, and on a laptop it changes with the network."""
     try:
         with opened(state, 0.1) as db:
             return migration_view.kept(db, "called").get("called", "") if db else ""
@@ -126,7 +102,6 @@ def name_here(state: Path) -> str:
 
 
 def name_of(state: Path, address: str) -> str:
-    """The machine that calls here from this address, or the address if none has met this one from there."""
     ask = "SELECT m.name FROM kept k, json_each(k.said) a JOIN machines m ON m.id = a.value WHERE k.name = 'comes_from' AND a.key = ?"
     with suppress(*broken()), opened(state, 0.1) as db:
         if db and (row := db.execute(ask, (address,)).fetchone()):
@@ -147,12 +122,9 @@ def since(seconds: float) -> str:
 
 
 ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
-"""An environment or a thread of T3. Whatever else somebody has written there could end the command that is made of it."""
 
 
 def send(machine: str, thread: str, state: str, *, forward: bool = False) -> str:
-    """How to write to a thread, in the form that T3's own tool takes, or that nobody does so now. `state` is how it was last
-    heard of. Where nobody knows that, it is empty."""
     from harness_core import threads
 
     if state == threads.WAITS:
@@ -169,12 +141,9 @@ def send(machine: str, thread: str, state: str, *, forward: bool = False) -> str
 
 
 HELD: Final = "it waits for a person, so send it nothing now"
-"""T3 refuses a message to a turn that waits for an answer. One that has ended its turn would begin another one past the
-question, or stay here although a person has just been asked to move it."""
 
 
 def _where(things: Collection[Mapping[str, Any]]) -> str:
-    """The places by file, no more than fit in a line."""
     files: dict[tuple[str, str], list[str]] = {}
     for thing in things:
         files.setdefault((thing["repo"], thing["path"]), []).append(thing["place"])
@@ -189,7 +158,6 @@ def _where(things: Collection[Mapping[str, Any]]) -> str:
 
 
 def called(row: Mapping[str, Any]) -> str:
-    """A thread by its own title. Some are a paragraph, and the beginning says what it is about."""
     title = str(row["title"])
     return f'"{title if len(title) <= 90 else title[:89].rstrip() + "…"}"'
 
@@ -214,12 +182,10 @@ def state_of(peer: Mapping[str, Any], now: float) -> str:
 
 
 def numbered(thing: Row) -> bool:
-    """Whether it is one number for two migrations."""
     return thing["place"].startswith("migration ")
 
 
 def _lines(things: Collection[Row]) -> str:
-    """What Git says of the lines of two threads, and no more than that."""
     if clash := [thing for thing in things if thing.get("lines") == CLASH]:
         return f"Your lines would clash in {_where(clash)}. "
     if all(thing.get("lines") == APART for thing in things):
@@ -228,8 +194,6 @@ def _lines(things: Collection[Row]) -> str:
 
 
 def about(things: list[Row], now: float) -> list[str]:
-    """What is said about one other thread, in two lines: the place, and how to deal with that thread. The second one is the same for
-    its next place, and so it isn't said again (`said_once`)."""
     from harness_core import said_once, threads
 
     peer, place = things[0], _where(things)
@@ -268,7 +232,6 @@ def _joined(peer: str, thing: str, who: str | None) -> Row:
 
 
 def _by_peer(things: Iterable[Row]) -> dict[str, list[Row]]:
-    """A crowd is no thread, so each place of one stands for itself."""
     found: dict[str, list[Row]] = {}
     for one in things:
         found.setdefault(one["peer"] or f"\t{one['repo']}\t{one['path']}", []).append(
@@ -286,7 +249,6 @@ def _news(state: Path) -> Path:
 
 
 def lying(state: Path) -> set[str]:
-    """The slots of the threads for which something lies ready."""
     try:
         return {name for name in os.listdir(_news(state)) if name.endswith(".json")}
     except FileNotFoundError:
@@ -294,10 +256,6 @@ def lying(state: Path) -> set[str]:
 
 
 def lay(state: Path, ready: Mapping[str, list[Row]], there: Collection[str]) -> None:
-    """Lay ready what each thread is to be told. A hook takes it from there, because opening a store is most of its time.
-
-    `there` are the slots that lay ready before. One that says the same is left alone, and one for something that is over
-    goes away. When somebody was last heard is not worth writing each time. After a while it is, because it is shown."""
     folder = _news(state)
     if ready:
         files.ensure_private_dir(folder, base=state)
@@ -318,7 +276,6 @@ def lay(state: Path, ready: Mapping[str, list[Row]], there: Collection[str]) -> 
 
 
 def take(state: Path, thread: str) -> list[Row]:
-    """What lies ready for a thread, for the first one that asks."""
     at = _news(state) / slot(thread)
     mine = f"{at}.{os.getpid()}"
     try:
@@ -336,7 +293,6 @@ def _read(state: Path, thread: str) -> Path:
 
 
 def read_at(state: Path, thread: str) -> float:
-    """When a thread has read of its pull requests last, for the one that writes it down. Nothing if nobody knows it."""
     mark = _read(state, thread)
     try:
         when = mark.stat().st_mtime
@@ -347,9 +303,6 @@ def read_at(state: Path, thread: str) -> float:
 
 
 def news(state: Path, me: Collection[str], now: float) -> str:
-    """What this thread has not been told yet. It is told once, whichever hook asks first. A crowd isn't told any more, but may
-    still lie there from before. Where an answer is expected comes first, and the rest is only named once. When the pull
-    requests were read counts for the next day, and the next comparison may be long after that, so it is noted here."""
     said = [one for thread in me for one in take(state, thread)]
     peers = _by_peer(one for one in said if one["peer"])
 
@@ -376,11 +329,6 @@ def news(state: Path, me: Collection[str], now: float) -> str:
 def once(
     state: Path, me: str, held: Iterable[tuple[str, str, bool]], now: float
 ) -> set[tuple[str, str]]:
-    """Of the files that others hold on this machine by their claims, those that are to be said now.
-
-    Each has the thread, the file and whether both work in one folder. Where they do, it is said at once, and once.
-    Otherwise a look finds out whether they change the same place. Without a list, or without looks, all are said, as
-    before there was one."""
     rows = {(peer, path): here for peer, path, here in held}
     if not _t3(me) or not store(state).is_file():
         return {*rows}
@@ -410,15 +358,10 @@ def _t3(thread: str) -> bool:
 
 
 def begin() -> None:
-    """Look again in the background. Whoever started it does not wait."""
     migration_view.away("from harness_core.neighbours_look import reader; reader()")
 
 
 def wants(state: Path, folder: str, now: float) -> bool:
-    """Note that something may have changed in a folder, and say whether a look is to be started for it.
-
-    One look takes all folders that were noted meanwhile. So of many threads that ask at one moment one starts it. The note
-    comes first, so that whoever ends at this moment either has it or isn't taken for alive."""
     notes(state, folder)
     return starts(state, now)
 
@@ -439,7 +382,6 @@ def _alive(state: Path) -> Path:
 
 
 def starts(state: Path, now: float) -> bool:
-    """Whether somebody has to start a look. Of all that ask at one moment it is one. An old mark is from a look that was ended from outside."""
     mark = _alive(state)
     try:
         if 0 <= now - mark.stat().st_mtime < ALIVE_S:
@@ -456,7 +398,6 @@ def starts(state: Path, now: float) -> bool:
 
 
 def alive(state: Path) -> None:
-    """Whoever looks says so again and again, and with which process."""
     mark = _alive(state)
     try:
         if time.time() - mark.stat().st_mtime < ALIVE_S / 4 and mark.stat().st_size:
@@ -467,7 +408,6 @@ def alive(state: Path) -> None:
 
 
 def goes_on(state: Path) -> None:
-    """Before something that takes a while. Only whoever stays has said that it is here, and only that one says it again."""
     mark = _alive(state)
     with suppress(FileNotFoundError):
         if mark.read_text() == str(os.getpid()):
@@ -488,8 +428,6 @@ def noted(state: Path) -> list[Path]:
 
 
 def asked(state: Path) -> list[str]:
-    """The folders that were noted since the last look. Each note is gone before it is read, so whoever notes the folder from
-    then on leaves a new one, and nothing falls in between."""
     found: list[str] = []
     for note in noted(state):
         mine = f"{note}.{os.getpid()}"
@@ -505,9 +443,6 @@ def _handed(state: Path) -> Path:
 
 
 def hands_over(state: Path, now: float) -> bool:
-    """Leave the comparing to the process that looks here, if there is one: it has read nearly all of it already. The word for
-    it is left before the mark is looked at: whoever ends takes away their mark first, and then looks whether the word is
-    there."""
     mark = _alive(state)
     try:
         if not 0 <= now - mark.stat().st_mtime < ALIVE_S:
@@ -519,7 +454,6 @@ def hands_over(state: Path, now: float) -> bool:
 
 
 def leaves_over(state: Path) -> None:
-    """Something is to be compared again by the next one that looks here, also if nobody does just now."""
     _handed(state).touch(0o600)
 
 
@@ -532,7 +466,6 @@ def handed_over(state: Path) -> bool:
 
 
 def switched_on() -> bool:
-    """The same switch as for the rest of the radar."""
     return os.environ.get("HARNESS_RADAR", "1").strip().lower() not in (
         "0",
         "false",
@@ -544,18 +477,14 @@ def switched_on() -> bool:
 _CHANGES: Final = frozenset(
     "Bash Edit MultiEdit Write NotebookEdit apply_patch shell exec_command run_command write_file edit_file".split()
 )
-"""Tools that can change a file. All others only read, so nobody has to look after them."""
 
 
 def _call(payload: Mapping[str, Any]) -> Row:
-    """The call of a tool as Antigravity has it."""
     call: object = payload.get("toolCall")
     return cast(Row, call) if isinstance(call, dict) else {}
 
 
 def _edited(payload: Mapping[str, Any], folder: str) -> Path:
-    """The folder of the file that was edited, where the hook knows it. A shell command can have changed any. Only a patch has
-    to be read, and most hooks have no time to load what can do that."""
     if payload.get("tool_name") == "apply_patch":
         from harness_core import radar
 
@@ -569,10 +498,6 @@ def _edited(payload: Mapping[str, Any], folder: str) -> Path:
 
 
 def at_event(payload: Mapping[str, Any], state: Path, tells: bool = True) -> str:
-    """For a hook of a T3 thread. Whatever goes wrong or takes long here, the turn goes on without this text.
-
-    Without `tells` nobody would read what is said now, so it waits for the next hook. A helper inside the turn has no address
-    of its own, and its thread would never read what it was told."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
     folders: object = payload.get("workspacePaths")
     folder = payload.get("cwd") or (
@@ -585,7 +510,6 @@ def at_event(payload: Mapping[str, Any], state: Path, tells: bool = True) -> str
     helper = payload.get("agent_id") or (root and root != payload.get("conversationId"))
 
     def said() -> str:
-        """First the note. If it can't be written, what lies ready stays there."""
         now = time.time()
         if not tool or tool in _CHANGES:
             if wants(state, str(_edited(payload, folder).resolve()), now):
@@ -605,8 +529,6 @@ def named(rows: Iterable[tuple[Any, ...]], now: float) -> list[str]:
 
 
 def overview(state: Path, me: Collection[str], now: float) -> Row:
-    """For `harness radar` and `harness brief`: every machine, and what this thread shares with others. A list that cannot
-    be read stops nobody: then `trouble` says why."""
     try:
         return _overview(state, me, now)
     except broken() as exc:
@@ -667,13 +589,11 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
 
 
 def _waits(thing: Row) -> bool:
-    """It was told, and the two have not talked about it yet. Where they need not, nobody waits."""
     told = thing["peer"] and thing["told"] and not thing.get("light")
     return bool(told and not thing["settled"])
 
 
 def short(found: Row, now: float, always: bool = True) -> list[str]:
-    """The same in one or two lines, for a brief. Without `always` only what this thread should know."""
     if not found:
         return []
     others = [
@@ -707,8 +627,6 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
 
 
 def full(found: Row, now: float) -> list[str]:
-    """The disks of other machines that are too full, where nobody was told. What was heard long ago says nothing any more:
-    such a machine is named as not reached."""
     of = {
         m["name"]: m["full"]
         for m in found.get("machines", [])
@@ -726,8 +644,6 @@ def full(found: Row, now: float) -> list[str]:
 
 
 def render(found: Row, now: float, most: int = 5) -> list[str]:
-    """The lines about all machines. Nothing where no list was ever made. What is to be settled comes first: most threads of a
-    large project share something small with many others."""
     if not found:
         return []
     rows = [(m["name"], m["heard"], m["threads"]) for m in found["machines"]]

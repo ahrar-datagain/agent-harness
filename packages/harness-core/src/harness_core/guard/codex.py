@@ -1,5 +1,3 @@
-"""Ask Codex which registrations it will run. Never edit its trust store, and never judge what stands there."""
-
 import json
 import os
 import selectors
@@ -24,8 +22,6 @@ _PROXIES = tuple(
 
 
 class NotHere(OSError):
-    """There is no Codex on this machine, so nobody can be asked and nothing is worth a wait."""
-
     def __str__(self) -> str:
         return "the program `codex` isn't here, neither on the PATH nor in ~/.local/bin"
 
@@ -41,9 +37,6 @@ def listings(
     timeout: float = 15,
     alone: bool = False,
 ) -> list[dict[str, Any]]:
-    """One native query across all requested workspaces, including nested repositories. `alone` it knows nothing but `home`:
-    not the folder of whoever asks, no other home, and no way out of this machine. Codex may fetch nothing for this, or it would
-    ask Git for lists of plugins. At the end it has a second to clear up by itself."""
     if not (program := shutil.which("codex")):
         raise NotHere
     # https://learn.chatgpt.com/docs/app-server — initialize once, then hooks/list.
@@ -151,13 +144,6 @@ def listings(
 
 
 def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]:
-    """What Codex says of the hooks of the user, asked in a folder of our own that is gone afterwards.
-
-    Started in its real home Codex opens its databases there, reads the sign-in and looks for news on the network, only to
-    list hooks. Here it finds a copy of `hooks.json` and what a person has decided about its entries, and nothing else. A
-    hash depends on the entry and not on its folder, so the answer is the same. The keys are those of the copy. Plugins and apps
-    are off, because they would come from the network. Codex names its entries by the folder's real path, and what it still
-    writes at its end is no fault. A folder that is an hour old was left by one that was ended from outside."""
     file, conf = home / "hooks.json", home / "config.toml"
     text = conf.read_text("utf-8") if os.path.lexists(conf) else ""
     known = _table(tomllib.loads(text))
@@ -189,7 +175,6 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
 
 
 def _toml(value: str | int) -> str:
-    """As in JSON, only that TOML knows no pairs of escapes for one sign, and wants one for DEL."""
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 

@@ -161,7 +161,6 @@ def out(*words: str) -> str:
     return subprocess.check_output(["git", *words], cwd=SHOP, text=True).strip()
 
 
-# Two parts of a ticket went out, and a third commit only names it as something to rest on.
 place = HOME / ".local/state/agent-harness/live" / out("rev-list", "--max-parents=0", "HEAD")[:16]  # fmt: skip
 place.mkdir(parents=True, exist_ok=True, mode=0o700)
 runs: list[dict[str, object]] = []

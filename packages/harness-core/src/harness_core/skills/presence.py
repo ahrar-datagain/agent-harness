@@ -1,5 +1,3 @@
-"""Classify once per physical destination and expose evidence per requested scope."""
-
 from collections.abc import Callable, Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
@@ -31,18 +29,11 @@ class Change(NamedTuple):
     final: Status
     action: str = "none"
     backups: tuple[Path, ...] = ()
-    """Each folder that was taken out of the place and is kept."""
 
 
 def separate(
     homes: Sequence[Home], protected: Sequence[Path], agents: Collection[Path] = ()
 ) -> dict[Path, str]:
-    """Each home's folder with its kind.
-
-    No home may be, hold or lie inside another home or a protected folder. Nor
-    may a protected folder and one of ``agents``, where a skill that is kept
-    would be one that an agent reads.
-    """
     for folder in (folder.resolve() for folder in protected):
         if any(folder.is_relative_to(a) or a.is_relative_to(folder) for a in agents):
             raise HarnessError("skill_state_exposed")
@@ -125,7 +116,6 @@ def _checkout_link(
     verify: Callable[[], None],
     write: bool,
 ) -> Change:
-    """A link that works is enough for use, and only one with its own receipt is ever changed. A skill that this checkout doesn't have can be of another branch, so its link goes only if nothing is there."""
     retired = dest.path.name not in spec.skills
     recovering = bool(record and record.pending)
     if record and record.identity.mode != "link":
@@ -195,7 +185,6 @@ def _checkout_link(
     return Change(Status("ok"), action)
 
 
-# On a volume without handles a copy of ours can't be told from another folder, so it waits.
 def _uncertain(old: Identity | None, record: Receipt | None) -> bool:
     nameless = old is not None and old.mode == "copy" and old.copy_id is None
     return nameless and record is not None and record.identity.mode == "copy"

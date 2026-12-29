@@ -1,10 +1,3 @@
-"""Who may start heavy work on this machine.
-
-One decision at a time is made under the gate, a file lock that is held only while one caller decides. The
-decision charges cores, memory and disk together against a ceiling that belongs to the machine. What holds
-the room afterwards is the run itself. A private checkout being removed still holds its disk.
-"""
-
 import errno
 import fcntl
 import json
@@ -47,7 +40,6 @@ from harness_core.run_service import (
     way_out,
 )
 
-# The order in every line. A look is what nobody has started by hand.
 PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check", "look")
 WHY: Final = {
     "in_line": "others are before this one",
@@ -66,7 +58,6 @@ WHY: Final = {
     "settings_invalid": "host.toml is not valid at this moment",
     "run_unknown": "nobody can say what one of the runs takes. `harness machines --details` says which, and what ends it",
 }
-"""What a run waits for, in words, by the reason that it hears."""
 WINDOW_S: Final = 0.5
 STALE_S: Final = 10.0
 USER_SLICE: Final = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
@@ -84,14 +75,10 @@ SETTINGS: Final = (
     "pause_file",
     "end",
 )
-"""All have to be there, and "off" means no limit. Without the last one the file was cut off."""
-# Optional. A machine that says `false` takes no part in a set that is shared out to several.
 SHARED: Final = "shared_sets"
 CAN: Final = "can"
-"""Optional: words for what not every machine has, such as a small database. A run asks for them."""
 WORD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
 NOISE: Final = 0.5
-"""A core is never quite idle, also with nothing to do. So much counts as idle for whoever needs all."""
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
 _GROUPS: Final = Path("/sys/fs/cgroup")
@@ -105,8 +92,6 @@ _LABEL: Final = re.compile(r"[A-Za-z0-9 ._:/@+-]{0,80}")
 
 @dataclass(frozen=True)
 class Ceiling:
-    """What this machine gives to all runs together. It belongs to the machine, never to a caller."""
-
     size: Size
     pause: Path | None
     max_load: float = math.inf
@@ -121,8 +106,6 @@ class Ceiling:
 
 @dataclass(frozen=True)
 class Reading:
-    """One look at the machine. `idle` is processor time since boot, so two looks give a rate."""
-
     at: float
     idle: float
     cpus: int
@@ -135,7 +118,6 @@ class Reading:
 
 
 def cpu_ids(text: str) -> frozenset[int]:
-    """The processors named by a list such as `20-31` or `0,2,4-7`. Empty if it is no such list."""
     found: set[int] = set()
     for part in text.split(","):
         match = re.fullmatch(r"(\d{1,4})(?:-(\d{1,4}))?", part)
@@ -146,7 +128,6 @@ def cpu_ids(text: str) -> frozenset[int]:
 
 
 def _limit(room: Mapping[str, Any], key: str, least: float, most: float) -> float:
-    """One number, or infinity for a limit that nobody wants."""
     if room[key] == OFF and key not in ("cores", "memory_gb", "disk_gb"):
         return math.inf
     value: Any = room[key]
@@ -162,17 +143,10 @@ def _wrong(key: str, reason: str, **more: str) -> HarnessError:
 
 
 def ceiling(config: paths.HarnessPaths) -> Ceiling:
-    """Read `[room]` in host.toml. Without it nothing runs, and every setting has to be there.
-
-    So a file that was cut off, or a name with a slip in it, is a refusal and never a wider limit.
-    """
     return _ceiling(config, host.settings(config).get("room"))
 
 
 def _ceiling(config: paths.HarnessPaths, row: object) -> Ceiling:
-    """The room on a disk is looked at when a run asks, because work may lie on any file system. A limit that is set and can't
-    be measured here is refused. So is one with which a run of the full size could never start, because it would wait for
-    ever."""
     if row is None:
         raise HarnessError("room_not_set")
     if not isinstance(row, dict):
@@ -247,12 +221,10 @@ def _ceiling(config: paths.HarnessPaths, row: object) -> Ceiling:
 
 
 def _idle(cores: int, kept: float) -> float:
-    """The processors that a run and an idle reserve need. All of a machine are never idle, so some have to be over."""
     return cores + kept + NOISE if kept else cores
 
 
 def proposal(config: paths.HarnessPaths) -> str:
-    """The lines for a machine that has none. They give a quarter of it."""
     state = config.state
     disk = os.statvfs(next(at for at in (state, *state.parents) if at.exists()))
     given: dict[str, object] = {
@@ -267,15 +239,11 @@ def proposal(config: paths.HarnessPaths) -> str:
 
 
 def set_up(config: paths.HarnessPaths) -> None:
-    """Write host.toml where there is none. In one that is there somebody may be writing, so nobody adds to it. It is there
-    whole or not at all: an empty one would be taken for somebody's own."""
     config.host_toml.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     files.atomic_write(config.host_toml, proposal(config).encode(), replace=False)
 
 
 def paused(config: paths.HarnessPaths) -> bool:
-    """Whether another project holds our starts now, for small work that takes no room and still waits for that. Without a
-    `[room]` nobody can, and where it can't be read nobody knows."""
     try:
         with _free(ceiling(config).pause) as free:
             return not free
@@ -291,8 +259,6 @@ def look(
     table: bool = False,
     folder: Path | None = None,
 ) -> dict[str, Any]:
-    """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size. It also says what
-    the disk and the checks need, for a machine on which nobody ever begins a session."""
     full: dict[str, Any] = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state), "t3": listener_cost.pressure(config.state, readers=True)}  # fmt: skip
     if table:
         from harness_core import machine_sample
@@ -322,7 +288,6 @@ def look(
 
 
 def _online() -> frozenset[int]:
-    """The processors of this machine by their numbers, which may have gaps."""
     try:
         return cpu_ids(_ONLINE.read_text().strip()) or frozenset(range(_count()))
     except OSError:
@@ -338,24 +303,16 @@ def _memory() -> int:
 
 
 def idle_ticks(stat: str, only: frozenset[int]) -> int:
-    """Idle time since boot of these processors, or of all. Waiting for a disk leaves a core free for others."""
     rows = [line.split() for line in stat.splitlines() if line.startswith("cpu")]
     names = {f"cpu{number}" for number in only} or {"cpu"}
     return sum(int(row[4]) + int(row[5]) for row in rows if row[0] in names)
 
 
 def disk_wait(text: str) -> float:
-    """The share of the last minute, in percent, in which somebody waited for a disk."""
     return float(text.split("avg60=", 1)[1].split()[0])
 
 
 def waits_of_others(whole: float, groups: Path = _GROUPS, units: Sequence[Path] = _UNITS) -> float:  # fmt: skip
-    """The share of the last minute in which somebody waited for a disk who isn't a service that says that it can wait. A clean-up has
-    `IOSchedulingClass=idle`, and what it waits for is nobody's trouble.
-
-    Several wait at the same moment, so all parts together are more than the whole. The others get their share of it, and never less
-    than whoever of them has waited longest. One that has just ended counts for nothing, nor does one that this kernel doesn't
-    count."""
 
     @cache
     def can_wait(name: str) -> bool:
@@ -387,7 +344,6 @@ def read_machine(
     cpus: frozenset[int] = frozenset(),
     most_wait: float = math.inf,
 ) -> Reading:
-    """Who waits for the disk is only looked at where it would stop somebody (`most_wait`)."""
     lines = Path("/proc/meminfo").read_text().splitlines()
     available = next(int(x.split()[1]) for x in lines if x.startswith("MemAvailable:"))
     disk = os.statvfs(folder)
@@ -414,7 +370,6 @@ def idle_cores(before: Reading, now: Reading) -> float:
 def used_since(
     start: float, looks: Mapping[float, Mapping[str, int]], alive: Collection[str]
 ) -> float:
-    """Processor time in seconds that runs have used since this look and are over by now, as far as it was seen."""
     if start not in looks:
         return 0
     last: dict[str, int] = {}
@@ -426,12 +381,10 @@ def used_since(
 
 
 def _coming(held: Sequence[Run]) -> int:
-    """Memory that runs were promised and don't hold yet. What they hold is missing in every reading already."""
     return sum(max(0, run.size.memory - run.resident) for run in held)
 
 
 def _unused(held: Sequence[Run], before: Reading, now: Reading) -> float:
-    """What was promised but has not yet appeared in the measured CPU usage."""
     span = now.at - before.at
     expected = 0.0
     for run in held:
@@ -451,16 +404,6 @@ def obstacle(
     cleaning: int = 0,
     anyway: bool = False,
 ) -> str:
-    """Why this run may not start now, or an empty text. All of it is charged in one decision.
-
-    A running job was promised its whole size. What it does not use yet looks free in every
-    reading, so it is taken off before anybody else is let in. Of the disk, what it has written
-    already is counted twice, which errs on the full side, and so is what it was promised on another
-    file system, because two that look different can share their free space. The load and the last
-    minute have seen a young run only in part. The last minute comes last, because it may be unknown.
-
-    `anyway` leaves out what only makes a run slower.
-    """
     held = [run for run in runs if run.alive]
     if any(run.unknown for run in held):
         return "run_unknown"
@@ -503,11 +446,6 @@ def obstacle(
 
 
 def against_sessions(user: Path) -> float | None:
-    """How many times the share of a login session a run gets on a core they both want. None if unreadable.
-
-    A run gives way only inside its own service manager. Outside, the manager as a whole competes.
-    A session has 100 unless somebody sets it.
-    """
     try:
         weight = int((user / f"user@{os.getuid()}.service/cpu.weight").read_text())
     except OSError, ValueError:
@@ -523,7 +461,6 @@ def against_sessions(user: Path) -> float | None:
 
 @contextmanager
 def _free(path: Path | None) -> Generator[bool]:
-    """Whether no other project holds our starts. The file stays locked until the block is over."""
     if path is None:
         yield True
         return
@@ -555,13 +492,10 @@ def _unreadable(path: Path, error: OSError) -> HarnessError:
 
 @dataclass
 class Cleanup:
-    """A reservation for a private folder. Only the trip knows how to remove the folder."""
-
     marker: Path | None = None
     defer: bool = False
 
     def reserve(self, room: Path, run: str, ask: Ask) -> None:
-        """The way to the service stays, also after its connection has died."""
         (room / "runs" / run / "trip").symlink_to(ask.folder.absolute())
         if not self.defer:
             return
@@ -597,8 +531,6 @@ class Room:
         self.settle()
 
     def settle(self) -> None:
-        """Read what this machine gives now. Whoever waits does it again before each decision. A run may be where its caller is
-        kept and where this machine wants runs. It is counted, started and measured on the same processors."""
         services, read = self.given
         tables = host.settings(self.config)
         self.limits = _ceiling(self.config, tables.get("room"))
@@ -615,7 +547,6 @@ class Room:
     def _space(
         self, folder: Path, now: Reading | None = None
     ) -> tuple[int | None, int]:
-        """Cap free and total bytes independently. Before the first reading only the total matters."""
         free = now.disk if now is not None else None
         if now is not None and now.disk_total is not None:
             total = now.disk_total
@@ -643,8 +574,6 @@ class Room:
         return now, total
 
     def _possible(self, size: Size, folder: Path, *, check_disk: bool = True) -> None:
-        """Refuse what this machine could never give. A decision with a fresh reading checks the disk then. If the caller and
-        the machine leave each other no processor, nothing is possible either."""
         if missing := self.needs - self.limits.can:
             raise HarnessError("machine_lacks", detail={"word": min(missing)})
         if not folder.is_dir():
@@ -674,7 +603,6 @@ class Room:
             yield
 
     def _earlier(self, now: Reading) -> Reading | None:
-        """Only reuse the start of a measurement, never a decision, and only on the very same processors."""
         try:
             boot, cpus, rows = json.loads((self.folder / "sample").read_bytes())
             if cpus != sorted(self.cpus) or boot != _BOOT.read_text():
@@ -690,8 +618,6 @@ class Room:
         return None
 
     def _remember(self, before: Reading, now: Reading) -> None:
-        """The last two are kept, because the newest is often too young for whoever comes right after a question. Without it a
-        caller measures for itself."""
         rows = [(r.at, r.idle, r.usage) for r in (now, before)]
         try:
             data = json.dumps([_BOOT.read_text(), sorted(self.cpus), rows])
@@ -707,19 +633,6 @@ class Room:
         *,
         keep: bool = True,
     ) -> float | None:
-        """Cores idle on average over the last minute, from what callers have seen. Kept only under the gate.
-
-        What a run used that is over by now counts as idle: its cores are free again, and whoever gets them is charged
-        for them. Otherwise a core that one run leaves to the next would count twice for up to a minute.
-
-        Each look is kept for two minutes, so a line that moves need not measure anew. Until one is a minute old, the load of
-        the kernel has to do, or nothing is known.
-        Callers on different processors look at different ones. An older harness leaves `used` out when it writes. The manager
-        forgets a run that has ended well, so whoever saw it a moment ago says for the last time what it used. Without a look
-        that is a minute old, the kernel's own minute counts. That one also has whoever waits for a disk, so it says too few
-        cores rather than too many. It knows nothing of some processors alone, and there the first run after a quiet time waits.
-        If some callers are kept to other processors, nobody knows on which ones a run was that is over.
-        """
         path, boot = self.folder / "looks", _BOOT.read_text().strip()
         mine = ",".join(map(str, sorted(self.cpus)))
         every: dict[str, list[tuple[float, float]]] = {}
@@ -763,8 +676,6 @@ class Room:
 
     @contextmanager
     def _ticket(self, purpose: Purpose) -> Generator[Path]:
-        """A numbered place in line, held by a lock of the waiting process itself. A place that nobody holds is cleared by
-        whoever looks next."""
         line = self.folder / "waiting"
         with self._gate():
             taken = [
@@ -787,7 +698,6 @@ class Room:
                 os.close(fd)
 
     def _ahead(self, mine: Path) -> Path | None:
-        """The nearest living caller before this one. Dead ones are cleared. Only under the gate."""
         names = sorted(
             name for name in os.listdir(mine.parent) if _TICKET.fullmatch(name)
         )
@@ -801,8 +711,6 @@ class Room:
         return None
 
     def cleaning(self, runs: Sequence[Run]) -> dict[str, tuple[int, str]]:
-        """Count the disk once, even when a service ends during the reading. Never delete through a marker. What was left behind
-        is in the measured use of the disk already."""
         active = {run.name for run in runs if run.alive}
         found: dict[str, tuple[int, str]] = {}
         for name in os.listdir(self.folder):
@@ -836,8 +744,6 @@ class Room:
         begun: Callable[[], None] = lambda: None,
         cleanup: Cleanup | None = None,
     ) -> Outcome:
-        """Wait for a place, then run. `begun` is called right after the one moment. Once it has a place it goes on: what
-        couldn't be given back is cleared by the next caller."""
         outside()
         work, argv = ask.work, ask.work.command.argv
         if not argv or not all(argv[:1]) or any("\0" in word for word in argv):
@@ -870,12 +776,6 @@ class Room:
     def _line(
         self, ask: Ask, stop: Stop, tell: Callable[[str], None], held: list[Started]
     ) -> Outcome | None:
-        """Wait in line until a service of ours is in `held`, or say why there is none.
-
-        The first look is taken on joining the line, so the front need not start by measuring, and without a manager this refuses
-        at once. All in line hear what is in the way, and only the first one starts, or one that asks for it `anyway`. When the
-        patience has ended one look may still be finished, but not one after another.
-        """
         first = self.read(ask.folder, self.services.runs())
         before = self._earlier(first) or first
         asked, late = time.monotonic(), False
@@ -909,11 +809,6 @@ class Room:
     def _decide(
         self, before: Reading, ask: Ask, stop: Stop, held: list[Started] | None
     ) -> tuple[str, Reading]:
-        """What is in the way of a start, under the gate: with what this machine says now, not when somebody began to wait.
-
-        With nothing in the way the first in line starts, and is in `held`. Nobody else has that list. Settings that somebody is just
-        writing are a refusal only when the patience ends, and a first look at other processors is taken again.
-        """
         cpus, self.unsettled = self.cpus, None
         try:
             self.settle()
@@ -957,7 +852,6 @@ class Room:
         minute: float | None,
         reason: str,
     ) -> None:
-        """Use this look's manager data. Do not ask it again or reserve anything."""
         from harness_core import machine_fit
 
         if (
@@ -1005,8 +899,6 @@ class Room:
         sample: dict[str, Any] | None = None,
         folder: Path | None = None,
     ) -> dict[str, Any]:
-        """Measure the job's filesystem when known. The queue and cleanup markers always live in the room. A hint ranks machines
-        for any size. Only `_decide` can give a place, with the tools and the file system that are really there."""
         folder = self.folder if folder is None else folder
         runs = self.services.runs()
         now = self.read(folder, runs)
@@ -1114,7 +1006,6 @@ class Room:
 
 
 def _until_gone(path: Path, left: float, stop: Stop) -> None:
-    """Watch one caller, not the line. Whoever wakes decides again from the start."""
     until = time.monotonic() + left
     while time.monotonic() < until and not stop.wait(0.25):
         if unheld(path):

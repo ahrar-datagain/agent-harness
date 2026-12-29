@@ -1,5 +1,3 @@
-"""Serialize writers and exchange a complete file with a privately staged one."""
-
 import hashlib
 import os
 import re
@@ -29,8 +27,6 @@ def stage_name(before: bytes | None, after: bytes | None) -> str:
 
 @dataclass(frozen=True, repr=False)
 class PlannedStage:
-    """Proof of a staged exchange and, for older receipts, a reconstructed candidate."""
-
     name: str
     candidate: bytes | None = None
     draft: str | None = None
@@ -45,7 +41,6 @@ class PlannedStage:
 
 
 def check_staging(path: Path, planned: PlannedStage) -> None:
-    """Run the same recovery checks as a retry, without removing anything."""
     with tree.directory(path.parent, owned=True) as parent:
         _clean(parent, staging(path), path, planned=planned, check_only=True)
 
@@ -75,9 +70,6 @@ def _clean(
     planned: PlannedStage | None = None,
     check_only: bool = False,
 ) -> None:
-    """The staged name records both byte digests, never a user's path or prose. A draft is never exchanged, so only a draft can
-    be half written. After an exchange that failed only our own text goes, because the live file is the editor's. And an editor
-    may have saved again after the exchange, so there the receipt has to prove both texts."""
     with tree.directory(folder, owned=True) as stage:
         info = os.fstat(stage)
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
@@ -146,8 +138,6 @@ def publish_bytes(
     planned: PlannedStage | None = None,
     draft: str | None = None,
 ) -> None:
-    """Revalidate ownership and content both before staging and just before publication. If an editor saved after the last
-    check, its text is put back."""
     if draft is not None and not _DRAFT.fullmatch(draft):
         raise HarnessError("rules_stage")
     config = paths.resolve()

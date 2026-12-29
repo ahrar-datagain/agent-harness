@@ -21,7 +21,6 @@ STEPS = {
     "machine": ("machines", "disk", "move", "gc", "copies status", "history status", "compact status", "listener texts", "live"),  # fmt: skip
     "people": ("rules", "roster", "vault list", "creds list", "memory status", "ways", "ways last", "hooks loss status", "doctor"),  # fmt: skip
 }  # fmt: skip
-"""Each of these is one person's hour. They don't need one another."""
 
 PAGE = """from fastapi import FastAPI
 
@@ -56,7 +55,6 @@ def go(name: str) -> None:
 
 
 def reconcile() -> None:
-    """Replace a quiet file before anybody starts another run."""
     from invented import ENV, ROOT, put
 
     home = SHOP.parent / "quiet"
@@ -84,7 +82,6 @@ reconcile()
 with ThreadPoolExecutor() as beside:
     list(beside.map(go, STEPS))
 
-# After seeing the first-use advice, the lead counts the finished days and reads the report.
 history = HOME / ".config/agent-harness/history.toml"
 history.parent.mkdir(parents=True, exist_ok=True)
 history.write_text('time_zone = "UTC"\nreaders = ["any"]\n')

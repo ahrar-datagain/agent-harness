@@ -1,5 +1,3 @@
-"""Product binary decisions. A suffix alone never grants an exception."""
-
 from pathlib import PurePosixPath
 
 _MAGIC: tuple[tuple[bytes, str], ...] = (
@@ -29,7 +27,6 @@ _MEDIA = frozenset(" ".join(s for _, s in _MAGIC).split()) | frozenset(
 
 
 def signature(head: bytes) -> str:
-    """Return possible suffixes, or an empty string for other formats."""
     if len(head) < 12:
         return ""
     if head.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and len(head) >= 33:

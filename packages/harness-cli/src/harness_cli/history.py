@@ -58,7 +58,6 @@ _HINTS = {
     "state_lock_busy": "Another history run is at work.",
     "history_paused": "Somebody holds the room of this machine, for example a release. The nightly run tries it again.",
 }
-# The usual exit status for "try again later".
 _AGAIN = 75
 _LATER = ("history_changing", "history_first_run", "history_paused")
 _SNIPPET = 220
@@ -154,7 +153,6 @@ def _snippet(text: str, words: Sequence[str], most: int = _SNIPPET) -> str:
 
 @contextmanager
 def _stopping() -> Generator[Callable[[], bool]]:
-    """A request to stop ends the run between two steps. A second one ends it at once."""
     asked: list[int] = []
 
     def ask(number: int, _: object) -> None:
@@ -175,7 +173,6 @@ def _homes() -> Homes:
 
 
 def _unread(unread: Mapping[str, int], most: int | None = None) -> list[str]:
-    """The sources with entries that could not be read, one line each."""
     lines = [f"  {n} in {name}" for name, n in sorted(unread.items())]
     if most is not None and len(lines) > most:
         lines[most:] = [f"  and {len(lines) - most} more: harness history status"]

@@ -1,5 +1,3 @@
-"""Constrained front matter and portable Markdown checks, after the strict leak scan."""
-
 import html
 import re
 from bisect import bisect_right
@@ -14,7 +12,6 @@ from harness_core.errors import HarnessError
 from .header import TextIssue as TextIssue
 from .header import frontmatter as frontmatter
 
-# Native identifiers and orchestrator families. The adapter catalog may add names.
 _IDENTIFIERS = frozenset(
     """
     MultiEdit NotebookEdit WebFetch WebSearch AskUserQuestion TodoWrite ToolSearch

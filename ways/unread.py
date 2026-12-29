@@ -29,14 +29,12 @@ ABOUT = "Everything that an everyday answer reads is broken: each file is closed
 
 stays.load("harness_core", "harness_cli")
 processes.apart = lambda command, **_: subprocess.Popen(command if "import make" in str(command) else ["true"])  # fmt: skip
-"""Nothing goes on here once an answer is over, except the map that `harness where` waits for."""
 SAID, FILES = HOME.parent / "said", list[Path]()
 BROKE = re.compile("internal_error|Traceback|itself broke")
 SAYS_SO = re.compile(r"can.?t|could ?n.t|could not|unread|unknown|not (be )?read|denied|damaged|invalid|missing|unset|nobody (can|knows)|unavailable|Error", re.I)  # fmt: skip
 
 
 def call(me: str, asked: str | Callable[[], object]) -> tuple[list[str], list[Path]]:
-    """The lines that it says and the files that it reads, in a fork of this program, so that nothing has to be loaded again."""
     if not (child := os.fork()):
         signal.alarm(30)
         os.environ["T3CODE_THREAD_ID"] = f"mcp:{me}"
@@ -59,20 +57,17 @@ def call(me: str, asked: str | Callable[[], object]) -> tuple[list[str], list[Pa
 
 
 def hears(event: str, **more: object) -> None:
-    """What a hook tells an agent."""
     body = {"session_id": "first", "hook_event_name": event, "cwd": str(SHOP), **more}
     listener_work._does({"provider": "claude", "event": event, "env": {"T3CODE_THREAD_ID": "mcp:first"}}, json.dumps(body).encode(), lambda row: print(row.get("said") or ""))  # fmt: skip
 
 
 def there() -> None:
-    """What a lead reads on another machine after this one has looked."""
     comes("environment-here", HOME / "far", tells())
     world = desk.world(HOME / "far", "environment-far")
     print(world.trouble, *world.blind, *world.asks, *world.lines, *world.titles.values(), sep="\n")  # fmt: skip
 
 
 def widen(data: Any, new: str) -> None:
-    """Beside the last entry of each list and each table come others: each lacks one thing, or has a `new` word where a word stands."""
     its = [*data.values()] if isinstance(data, dict) else data if isinstance(data, list) else []  # fmt: skip
     for one in its:
         widen(one, new)
@@ -82,8 +77,6 @@ def widen(data: Any, new: str) -> None:
 
 
 def breaks(files: list[Path], new: str) -> None:
-    """Lists have entries that lack something, and settings end one line sooner. Or it all comes from a newer version, with a `new` word and
-    one more column, and another machine tells of something that nobody here knows."""
     if new:
         widen(its := tells(), new)
         comes("environment-far", paths.resolve().state, its | {new: {}})
@@ -107,7 +100,6 @@ def breaks(files: list[Path], new: str) -> None:
 
 
 def gone(these: list[str], there: list[str]) -> list[str]:
-    """Which of these lines aren't there any more, not even in other words. Of a word the first four letters count."""
     words = {*re.findall(r"\b\w{1,4}", " ".join(there))}
     return [one for one in these if len((its := {*re.findall(r"\b\w{1,4}", one)}) - words) > 0.3 * len(its)]  # fmt: skip
 

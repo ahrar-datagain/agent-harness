@@ -7,7 +7,6 @@ ABOUT = "Somebody asks what was decided: a note is written, found, replaced and 
 
 shop()
 t3(("first", "The prices", ""))
-# Claude Code makes this folder when it saves its first note about a project.
 notes = HOME / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(SHOP)) / "memory"
 notes.mkdir(parents=True)
 

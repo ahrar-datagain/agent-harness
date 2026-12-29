@@ -1,8 +1,3 @@
-"""`harness work place`: who already changes what new work is about, before a thread is opened for it.
-
-It reads the list of who works where, and what each machine has said of itself there. It asks no other machine, starts
-nothing and keeps nothing. Whoever asked decides."""
-
 import glob
 import json
 import math
@@ -32,7 +27,6 @@ from harness_core.paths import HarnessPaths
 from harness_core.threads import Address
 
 FRESH_S: Final = 900
-"""A machine that was not heard for so long may have changed more than the list says, and its room as well."""
 MEMORY_GB: Final = 4
 DISK_GB: Final = 10
 MOST: Final = 3
@@ -48,7 +42,6 @@ def _busy(wait: float | None = None) -> float:
 
 
 def _memory() -> int:
-    """What is free, in GB. -1 where nobody can say."""
     with suppress(OSError, StopIteration, ValueError):
         rows = Path("/proc/meminfo").read_text().splitlines()
         free = next(row for row in rows if row.startswith("MemAvailable:"))
@@ -57,7 +50,6 @@ def _memory() -> int:
 
 
 def origin_tip(repo: Path, name: str) -> tuple[str, bool]:
-    """The cached commit and whether the shared place supplied it. A direct fetch can have moved it since."""
     from harness_core import who_has
 
     if "\n" in name:
@@ -76,7 +68,6 @@ def _confirmation(reports: Row, git: Path, base: str, tip: str) -> tuple[float, 
 
 
 def _oldest(checks: list[tuple[float, bool]]) -> Row:
-    """For a project with several copies the oldest one counts. One failed visit is enough to say so."""
     if not checks:
         return {}
     return {
@@ -86,7 +77,6 @@ def _oldest(checks: list[tuple[float, bool]]) -> Row:
 
 
 def caution(base: str, checked: Row, now: float) -> str:
-    """Even an old copy starts a worktree. Say how old, without waiting for a visit."""
     at = checked.get("confirmed", 0)
     if not 0 < at <= now:
         return f"Using the local copy of {base}. Its last confirmation time is unknown."
@@ -106,7 +96,6 @@ def _reports(config: HarnessPaths) -> Row:
 def cached_start(
     config: HarnessPaths, repos: Iterable[Path], strategy: Row, now: float
 ) -> Row:
-    """The known base of a worktree, including an automatic choice that stays on this machine."""
     from harness_core import parity
 
     ref = str(strategy.get("baseRef") or "").removeprefix(parity.REMOTE)
@@ -131,8 +120,6 @@ def cached_start(
 
 
 def _base(git: Path) -> tuple[str, bool, str]:
-    """The name to start from and whether T3 should fetch it. A relayed name works even without a remote. In the format
-    `reftable` the file HEAD is only a placeholder."""
     kind, _, name = (git / "HEAD").read_text().strip().partition("ref: refs/heads/")
     if name == ".invalid" and (git / "reftable").is_dir():
         from harness_core import parity
@@ -146,8 +133,6 @@ def _base(git: Path) -> tuple[str, bool, str]:
 
 
 def _taken(config: HarnessPaths) -> Row:
-    """Whether agents of other machines may be put here, and whether only if no other one has room. Every machine says it for
-    itself. Where that can't be understood, nobody is put there."""
     from harness_core import host, places_files
 
     with suppress(HarnessError, places_files.Stays):
@@ -162,8 +147,6 @@ def _taken(config: HarnessPaths) -> Row:
 
 
 def disk_room(config: HarnessPaths, *, sample: Row | None = None) -> int:
-    """Whole GiB available for a start. Never round a nearly full backing drive up across a threshold. The numbers of the disk
-    are always new, also if the drive has gone from the settings. If it can't be read, only new starts are refused."""
     from harness_core import host
 
     if sample is not None:
@@ -196,9 +179,6 @@ def offer(
     ids: Mapping[str, str],
     failed: Collection[str] = (),
 ) -> tuple[Row, dict[str, str], list[str]]:
-    """What this machine has for new work, what the repositories of its projects are called on every machine, and those of
-    which nobody can say it. One that has just failed is not asked again for that. A repository that can't be read is named by
-    the look itself, and the others of the project count. The share is rounded, so that not every look says something new."""
     from harness_core import limits_read, listener_cost, machine_share, roster_advice
     from harness_core.catalog import Catalog
 
@@ -251,11 +231,8 @@ def offer(
 def _named(
     ws: Path, repos: Sequence[tuple[str, Path]], asked: Sequence[str]
 ) -> list[Row]:
-    """The files and folders as their repositories have them: from the workspace, or else from one of its repositories, or
-    else by the name alone. `id` is empty where there is none or more than one, and `like` says how many there are."""
 
     def inside(way: Path) -> tuple[str, str] | None:
-        """Of a repository in another one the inner one has it."""
         way = Path(os.path.normpath(way))
         fits = [(len(str(at)), id_, at) for id_, at in repos if way.is_relative_to(at)]
         if not fits or not way.exists():
@@ -286,7 +263,6 @@ def _named(
 def _holders(
     named: Sequence[Row], all_: World, ids: Collection[str]
 ) -> dict[Address, dict[str, set[str]]]:
-    """Who changes which of the named files, or something in a named folder, and where in it."""
     found: dict[Address, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     wanted = {
         (id_, os.path.normpath(one["path"])): one
@@ -312,8 +288,6 @@ def _words(text: str) -> Counter[str]:
 
 
 def _alike(all_: World, some: Collection[Address], what: str) -> list[Address]:
-    """The three of these whose title, files and functions sound most like the sentence. A word that many have says
-    little, and so does one of very many."""
     texts = {who: [str(all_.people[who]["title"])] for who in some}
     for (_, path), by in all_.changes.items():
         for who in by.keys() & texts.keys():
@@ -336,7 +310,6 @@ def _alike(all_: World, some: Collection[Address], what: str) -> list[Address]:
 
 
 def match(said: Row, ids: Collection[str]) -> tuple[Row | None, str]:
-    """Only a unique best match covering more than half of the combined repositories."""
     wanted = set(ids)
     best: Row | None = None
     score = 0.5
@@ -358,7 +331,6 @@ def project_of(said: Row, ids: Collection[str]) -> Row | None:
 
 
 def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) -> str:
-    """Why a machine can take no new work now. Empty if it can."""
     said, heard = all_.offers.get(id_, {}), all_.machines[id_][2]
     if id_ != here and now - heard > FRESH_S:
         return f"last heard {neighbours.since(now - heard)} ago"
@@ -376,8 +348,6 @@ def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) 
 
 
 def resources(all_: World, id_: str, now: float) -> str:
-    """Machine resources needed for any new work, also checked on arrival. An older machine may name the drive behind it only in
-    its sample."""
     said = all_.offers.get(id_, {})
     if not said or not 0 <= now - all_.machines[id_][2] <= FRESH_S:
         return "no recent offer of room"
@@ -407,8 +377,6 @@ def _machines(
     excluded: Mapping[str, str] | None = None,
     pending: Collection[Row] = (),
 ) -> list[Row]:
-    """Preview the same processor, account and machine policy used at reservation time. An older offer still has the projects,
-    the limits and the processors of now."""
     from harness_core import machine_table, places
 
     rows: list[Row] = []
@@ -492,9 +460,6 @@ def place(
     excluded: Mapping[str, str] | None = None,
     pending: Collection[Row] = (),
 ) -> Row:
-    """`held` by somebody, `free`, or `unknown` with the reasons in `lacks`. Then who, where, and the call for it. A file that
-    many change says little about who is near. The call has the project and the base of here, and the hook turns them into those
-    of the other machine. What belongs together stays together among the machines that have most room."""
     people = {
         who: row
         for who, row in all_.people.items()
@@ -572,14 +537,11 @@ def place(
 
 
 def _is_apart(why: str, whose: set[str] | None, ids: Collection[str]) -> bool:
-    """Whether what a machine could not read is no matter here: surely another repository, or settings, of which the last
-    ones go on. A name says nothing, because two projects can each have a repository of that name."""
     surely = bool(whose) and "" not in whose and whose.isdisjoint(ids)
     return surely or why.startswith(SETTINGS) or why.endswith(GOES_ON)
 
 
 def _machine(all_: World, id_: str) -> tuple[str, float, float]:
-    """Its name, and when it was heard first and last. Its threads can be known before it is."""
     return all_.machines.get(id_, (id_, 0.0, 0.0))
 
 
@@ -596,7 +558,6 @@ def _who(all_: World, who: Address, held: Mapping[str, Collection[str]]) -> Row:
 
 
 def _start(at: str, project: Row, held: Sequence[Row], asked: Row, now: float) -> Row:
-    """What T3's own tool takes. What others have named is in quotes there, and never a part of an instruction."""
     said = [asked["what"]]
     said += [f"Ticket: {asked['ticket']}"] if asked["ticket"] else []
     paths_ = [one["path"] for one in asked["files"]]
@@ -628,7 +589,6 @@ def _start(at: str, project: Row, held: Sequence[Row], asked: Row, now: float) -
 
 
 def _way(one: Row) -> str:
-    """How to reach whoever has it. A message to a child that is done would give it a new task."""
     if not one["finished"]:
         return neighbours.send(one["environment"], one["thread"], one["state"])
     on = f' on the branch "{one["branch"]}"' if one["branch"] else ""
@@ -639,8 +599,6 @@ def _way(one: Row) -> str:
 
 
 def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
-    """The thread that asks is no neighbour of what it begins. A repository that can't be read is named in `lacks`. What was
-    asked gets one line each, because a terminal shows it as it is."""
     from harness_core import places, radar, start_provider, threads
 
     now = time.time()
@@ -729,7 +687,6 @@ def _line(one: Row, now: float) -> str:
 
 
 def _changes(one: Row, asked: Row) -> str:
-    """What somebody has of what was asked for."""
     said = [f"has {asked['ticket']}"] if one["ticket"] == asked["ticket"] != "" else []
     many = len(asked["files"])
     if holds := one["holds"]:

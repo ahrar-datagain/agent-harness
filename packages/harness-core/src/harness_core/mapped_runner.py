@@ -1,5 +1,3 @@
-"""Observe real test progress separately from noisy or buffered command output."""
-
 import json
 import os
 import re
@@ -17,7 +15,6 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from harness_core.processes import finish_group
 
-# Per-file summaries are a capability floor. The matrix is coverage, not an allowlist.
 NODE_SUMMARY_FLOOR = (22, 10, 0)
 NODE_CI_LINES = (22, 24, 26)
 NODE_REPORTER = Path(__file__).with_name("_verify_plugins") / "node_progress.mjs"
@@ -67,8 +64,6 @@ class StepResult:
         *,
         stream_complete: bool = False,
     ) -> StepResult:
-        """Only positive events for this selection count, even on a failed run. A mapped command ends with all of them already.
-        One that is missing, or a failed question for the version of Node, doesn't."""
         observed = executed or set()
         attempt: ExecutionAttempt = {
             "status": self.status,
@@ -90,7 +85,6 @@ class StepResult:
         return replace(self, execution=evidence)
 
     def after_retry(self, first: StepResult) -> StepResult:
-        """Both attempts use the same immutable plan and selection order."""
         if first.execution is None or self.execution is None:
             return self
         execution: Execution = {
@@ -100,8 +94,6 @@ class StepResult:
         return replace(self, execution=execution)
 
     def to_dict(self) -> dict[str, Any]:
-        """What these read beside the files (imports, settings, plugins) isn't in a pair of source files, so nothing is
-        compared."""
         row = {**asdict(self), "ok": self.ok}
         if self.execution is None:
             row.pop("execution")
@@ -122,7 +114,6 @@ class _Progress:
     workers: dict[str, float] = field(default_factory=dict[str, float])
 
     def consume(self, block: bytes) -> None:
-        """The oldest worker sets the limit: progress in another file can't keep one alive that hangs."""
         *frames, self.pending = (self.pending + block).split(b"\n")
         if len(self.pending) > 65536:
             raise ValueError("Invalid progress frame")
@@ -162,7 +153,6 @@ class _Progress:
 
 @contextmanager
 def _defer_termination(progress: _Progress) -> Generator[None]:
-    """Never interrupt Popen between creating the session and returning its PID."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -186,8 +176,6 @@ def _defer_termination(progress: _Progress) -> Generator[None]:
 
 
 def _finish(child: subprocess.Popen[Any], progress: _Progress) -> None:
-    """Ending the leader and waiting for it is no waiting for a grandchild. Once it is gone the group is only looked at, and
-    never gets a signal again."""
     finish_group(child)
     if not progress.termination:
         return
@@ -203,8 +191,6 @@ def _finish(child: subprocess.Popen[Any], progress: _Progress) -> None:
 
 
 def run_tool(cmd: list[str], repo: Path, timeout: int) -> tuple[bool, str, str]:
-    """Keep the caller's signal pending until the tool and its children are gone. It asks the same pipes again and again, with
-    one limit for all, and looks for signals in between."""
     progress = _Progress()
     with (
         _defer_termination(progress),
@@ -241,8 +227,6 @@ def _monitor(
     progress: _Progress,
     output: bytearray,
 ) -> bool:
-    """Return whether the job timed out. Keep draining both pipes until exit. The leader keeps its number until its group is
-    cleared, even if a descendant keeps a pipe open after the tests have ended."""
     assert child.stdout is not None
     with selectors.DefaultSelector() as selector:
         selector.register(reader, selectors.EVENT_READ)
@@ -282,7 +266,6 @@ def _monitor(
 
 
 def project_env(repo: Path, executable: str = "") -> dict[str, str]:
-    """Remove inherited import roots and prefer this checkout's own tools."""
     env = os.environ.copy()
     foreign = {Path(sys.prefix) / "bin"}
     if active := env.pop("VIRTUAL_ENV", None):
@@ -334,7 +317,6 @@ def run_pytest(
 def run_node(
     repo: Path, label: str, command: list[str], tests: list[str], idle: float
 ) -> StepResult:
-    """The program that was chosen is asked for its version, because projects beside each other can have different ones."""
     cmd = [
         *command,
         "--test-reporter=spec",
@@ -392,7 +374,6 @@ def _run(
     idle: float,
     env: dict[str, str],
 ) -> StepResult:
-    """Run one batch in a private process group with an inherited event pipe."""
     started = time.monotonic()
     progress = _Progress()
     output = bytearray()

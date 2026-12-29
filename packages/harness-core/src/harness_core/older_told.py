@@ -1,8 +1,3 @@
-"""Who hears of a known fault: whoever opens the file in which it is, before they change it, and by a message whoever has it now.
-
-What stands where lies in one small file, which every machine writes anew when something has changed. A step reads only that. That nobody
-is told a thing twice is the work of `said_once`, which knows what stands in each conversation."""
-
 import json
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -16,7 +11,6 @@ from harness_core.older import GRAVE, WEIGHTS, Open
 from harness_core.threads import Address
 
 _SHOWN: Final = 5
-"""So many faults of one file are named, the gravest first. The ticket has all of them."""
 
 
 def _file(state: Path) -> Path:
@@ -24,7 +18,6 @@ def _file(state: Path) -> Path:
 
 
 def places(state: Path, world: desk.World) -> None:
-    """What stands where, for the steps of this machine."""
     by = defaultdict[str, dict[str, list[Any]]](dict)
     for one in sorted(older.open_(state, world), key=lambda one: (WEIGHTS.index(one.weight), one.id)):  # fmt: skip
         if one.path and one.repo:
@@ -41,10 +34,6 @@ def line(one: Open) -> str:
 
 
 def at_file(state: Path, folder: Path, used: str, changed: str) -> str:
-    """The known faults in the files that this step has changed, and for one that it has only opened, that there are grave ones. Of the letters
-    that conversations would have read in three days 98 % were about files that they never changed. `used` and `changed` are what the
-    tools were given. Nothing in most steps, after a look for a few hundred names in a short text. Two projects can have a file
-    of one name, so only those count that this folder works in."""
     with suppress(OSError, ValueError):
         data = files.read_bytes(_file(state))
         there: Mapping[str, Mapping[str, Sequence[Sequence[Any]]]] = json.loads(data or b"{}")  # fmt: skip
@@ -79,7 +68,6 @@ def _said(path: str, its: Sequence[Open]) -> list[str]:
 
 
 def sends(state: Path, world: desk.World, who: Address, what: str, text: str, now: float) -> bool:  # fmt: skip
-    """One message to a thread on any machine, once for the same `what`. False if it can't hear anything now."""
     if who_hears.reach(world, who).how not in (who_hears.STEP, who_hears.WAKE):
         return False
     with suppress(HarnessError):
@@ -89,7 +77,6 @@ def sends(state: Path, world: desk.World, who: Address, what: str, text: str, no
 
 
 def given(key: str, its: Sequence[older.Fault], due: bool, several: bool = False) -> str:  # fmt: skip
-    """What whoever has these faults now reads. `several` work on this ticket, and none of them is known to change these files."""
     head = (
         f"A reader has found this in {key}, on which several of you work. Whoever has written it takes it, and the others leave it:"
         if several

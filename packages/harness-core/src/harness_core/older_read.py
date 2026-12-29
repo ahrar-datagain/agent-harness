@@ -1,5 +1,3 @@
-"""What readers say of faults: out of a new answer in T3, a page that it names, or a file. Only the author of a message is its reader."""
-
 import json
 import os
 import re
@@ -31,7 +29,6 @@ class Said(NamedTuple):
     file: str = ""
     id: str = ""
     thread: str = ""
-    """Where it stands. That is another one than the reader's if it was sent to somebody."""
     first: bool = False
     provider: str = ""
 
@@ -48,9 +45,7 @@ class Finding(NamedTuple):
     source: str = ""
     known: str = ""
     piece: str | None = None
-    """The number or the name of the piece with which it is due the same day, empty if the reader names none."""
     out: bool = False
-    """It is about lines that nobody needs."""
 
 
 class Heading(NamedTuple):
@@ -67,7 +62,6 @@ class Report(NamedTuple):
 
 
 _GONE: Final = "GONE"
-"""What readers wrote before a point that was repaired. Now only the commit that names it says that."""
 _FIELD: Final = re.compile(
     r"(?:(?<=\s)|^)[*_]{0,2}(Where|When|From|With|Cause|Under|Ticket|Repair|Who|Until)[*_]{0,2}:[*_]{0,2}\s+"
 )
@@ -77,7 +71,6 @@ _BEGINS: Final = re.compile(
 )
 _NEAR: Final = re.compile(rf"^(.{{0,60}}?)[\s(*]*\b{_W}\b(\W*)(.*)$", re.S)
 _PASSING: Final = re.compile(r"(?=.*\w)(?!\W*[\w-]*\d[\w-]*\W*$).*[\w'’]\s*$", re.S)
-"""What stands before a weight that is named in passing, as in "two of the LOW ones". Behind a number or a sign it is one."""
 _LETTER: Final = re.compile(
     r"(?i)(?<![\w-])(critical|high|medium|low)(?=[*`]*\s*[:—–)\]])"
 )
@@ -99,11 +92,9 @@ _CAME: Final = re.compile(r"([A-Z][A-Z0-9_]*-\d+|(?i:[a-f0-9]{7,64}))\b")
 _LAST: Final = re.compile(r"\s+\([^()]*\)[.\s]*$")
 _LINK: Final = re.compile(r"\[([^\[\]]*)\]\((?:file://)?([^()\s]*)\)")
 _STAYS: Final = re.compile(rf"\s*#|\s*(?:[-*+]|\d+[.)])\s+\W*{_W}\b")
-"""A heading, or a point that is about such a line."""
 _PIECE: Final = re.compile(
     r"(?:(?:([A-Z][A-Z0-9_]*)-)?(\d+)|([^:·]{2,60}?))[\s*]*:[\s*]*(\S.*)", re.S
 )
-"""The number of its ticket, or the name of a piece that has none. A point can also begin with "404 for" or "UTF-8: "."""
 
 
 _FRONT: Final = re.compile(r"^[\s•,.;:·—–-]+")
@@ -122,15 +113,11 @@ def _tidy(text: str) -> str:
 
 
 def _linked(link: re.Match[str]) -> str:
-    """Two files can have the same name, and often only the address behind it says which one is meant."""
     before, there, _ = link[2].partition(f"/{link[1].partition(':')[0]}")
     return f"{before}/{link[1]}" if there and "/" not in link[1] else link[1]
 
 
 def _finding(row: str, none: bool = False) -> Finding | None:
-    """One entry in whatever form a reader has given it. It counts if it has a weight or a place, and nobody has to say more. With a place
-    alone it is a MEDIUM, because somebody has to look at it. Below a "None" only a weight counts: what else stands there was looked at and
-    is in order."""
     row = _LINK.sub(_linked, row)
     row = _LETTER.sub(lambda hit: hit[0].upper(), row[:80]) + row[80:]
     if hit := _BEGINS.match(row):
@@ -186,8 +173,6 @@ def _finding(row: str, none: bool = False) -> Finding | None:
 
 
 def _piece(what: str, known: set[str], rows: int) -> tuple[str, str]:
-    """The piece that a point names, and its words. Without a colon after it a number is none, and whoever counts their points begins
-    with 1."""
     if hit := _PIECE.match(what):
         key, number, name, after = hit.groups()
         if number and (key or number in known or int(number) > rows):
@@ -198,8 +183,6 @@ def _piece(what: str, known: set[str], rows: int) -> tuple[str, str]:
 
 
 def parse(text: str, file: bool = False, own: bool = True) -> Report:
-    """What stands under `## OLDER`, `## SAME DAY` and `## TOO MUCH`. A file can also hold the findings alone, or one group with a heading. The word about a
-    piece often stands right below its last point, and is no part of that."""
     said = read_words.said(text, own)
     ready = {one.line for one in said} | {*read_words.odd(text)}
     text = "\n".join("" if n in ready and not _STAYS.match(line) else line for n, line in enumerate(text.split("\n"), 1))  # fmt: skip
@@ -278,7 +261,6 @@ _ANSWERS: Final = f"""
    AND (m.streaming OR EXISTS(SELECT 1 FROM json_each(?2) w WHERE instr(m.payload_json,w.value))
         OR (m.role='user' AND instr(m.payload_json,'"delegatedCompletion"')))
 """
-"""Marks in the first message, the order, are only examples. A user can be an agent with a verdict."""
 _CHILDREN: Final = f"""
  SELECT c.subagent_id,c.child_thread_id,CASE WHEN json_valid(c.payload_json) THEN
         json_extract(c.payload_json,'$.result','$.remoteChild.environmentId','$.remoteChild.threadId','$.executedModel','$.model') END
@@ -300,17 +282,11 @@ def _ask(until: float, sql: str, *args: str) -> list[tuple[Any, ...]]:
 
 _BUDGET: Final = 5.0
 _STRETCH: Final = 4 * 3600
-"""A day took 13 seconds on the busiest store. Begin with a sixth of it and adapt to the actual cost."""
 
 
 def messages(
     here: str, before: Row, now: float, marks: Sequence[str]
 ) -> tuple[list[Said], Row]:
-    """What agents have said with one of these marks in it, from whoever it is. Several ask for it, each with a cursor of their own.
-
-    One half open interval per look. Save its end only with the findings it brought. The first start is kept also if no day has
-    fitted into the time yet. Only a timeout makes a stretch shorter: a good one has to get ahead too, though most of its time
-    may go for the start."""
     start = before.get("at", now - 86400)
     if start > now:
         return [], before
@@ -418,8 +394,6 @@ def _stretch(
 
 
 class Page(NamedTuple):
-    """A page as it stands now, when it was written, and whose it is."""
-
     path: str
     at: float
     text: str
@@ -429,19 +403,11 @@ class Page(NamedTuple):
 _PAGE: Final = re.compile(r"(?<![\w./~-])(?:file://)?((?:~|/[\w@.+-]+)(?:/[\w@.+-]+)+\.md)\b")  # fmt: skip
 _PAGE_SIZE: Final = 2 << 20
 WATCHED_S: Final = 3 * 86_400
-"""So long a page is looked at again after somebody has named it. One that wasn't written since then is no news."""
 
 
 def pages(
     kept: dict[str, list[Any]], said: Iterable[Said], here: str, now: float
 ) -> tuple[list[Page], str]:
-    """The pages that these messages name with their folder, each one again when it has changed, and why some can't be read. Every
-    fifth report has its last word only there.
-
-    Whoever asks keeps `kept` with their cursor: by path whose it is, when it was named last, how it looked, and whether that is
-    sure. Messages come with it only if ".md" is among their marks. A folder can have two names. An order names a page before it
-    is there: then it belongs to whoever got the order, and else to whoever sends it in. Only an order for it and an answer with
-    it are sure. Whoever passes it on has it only until then."""
     for one in sorted(said, key=lambda one: one.at):
         for path in dict.fromkeys(_PAGE.findall(one.text)):
             path = os.path.realpath(Path(path).expanduser())

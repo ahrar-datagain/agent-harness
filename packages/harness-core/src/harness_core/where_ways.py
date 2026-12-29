@@ -1,9 +1,3 @@
-"""The ways through a program: which of its steps (`where_steps`) hang together, and in which order.
-
-What makes one way out of several steps is the data that they hand on. Whoever makes what another one needs comes before it. That is
-counted for each two tables over all steps: if those who write comments read the page they stand on, and those who write a page never
-read a comment, the page comes first. So no single step decides, and no model is asked for the order."""
-
 import math
 import re
 from collections import Counter, defaultdict
@@ -16,36 +10,25 @@ from harness_core.where_facts import CHANGES, MAKES, READS, REMOVES
 from harness_core.where_steps import CALL, EVENT, INSIDE, PAGE, ROUTE, Link, Step
 
 MOST: Final = 8
-"""So many steps a way has at most. A person can't take in more, and the others are in the graph all the same."""
 FEWEST: Final = 3
 MAYBE, ALSO = 18, 5
-"""From so many of its own steps a way is chosen, and from so many of others."""
 _LOOKS: Final = 2
-"""So many steps of a way only look at something."""
 _SHARE: Final = 0.1
-"""What holds more than this share of everything is several ways: nobody can tell them from the weightiest doors in it."""
 MANY: Final = 20
-"""So many can be ways at most. Whoever tells them leaves out what is none."""
 WRITES: Final = (MAKES, CHANGES, REMOVES)
 _CLEAR: Final = 0.25
 _FINE: Final = (1.0, 1.2, 1.4, 1.7, 2.0, 2.5, 3.0, 4.0)
 _ONLY_LOOKS: Final = 0.3
-"""Whoever asks an address with GET wants to see something. What is written on the way there isn't what they came for."""
 
 
 _ALIKE: Final = 0.3
-"""How much a common word in two names counts beside what is handed on between them."""
 
 
 _SAYS: Final = 0.3
-"""With less than this between two of the data nobody can say which of them comes first."""
 
 
 class Deed(NamedTuple):
-    """One thing that is done with data, whichever door somebody comes in by."""
-
     doors: list[Step]
-    """The one that is used most comes first."""
     what: str
     data: str
     worth: float
@@ -53,22 +36,18 @@ class Deed(NamedTuple):
     reads: frozenset[str]
     makes: frozenset[str]
     uses: int
-    """So many steps lead here."""
 
 
 class Way(NamedTuple):
     data: list[str]
-    """What it is about, in the order in which it comes to be."""
     deeds: list[Deed]
     all_: list[Deed]
     worth: float
     maybe: list[Deed]
-    """What the steps can be chosen from, the weightiest first. Some of it belongs to another way and is needed on this one too."""
     at: dict[str, int]
 
 
 def _telling(steps: Sequence[Step], whats: Collection[str]) -> dict[str, float]:
-    """How much it says that a step does this with some data: the fewer do it, the more."""
     many = Counter(one for step in steps for one in {one for what in whats for one, w in step.does[what].items() if w > _CLEAR})  # fmt: skip
     whole = math.log(max(len(steps), 3))
     return {one: math.log(max(len(steps), 3) / n) / whole for one, n in many.items()}
@@ -79,14 +58,12 @@ def _looks(step: Step) -> bool:
 
 
 def _named(label: str, one: str) -> float:
-    """Whether the code itself calls the door after this data: `/lists/{id}/find/start` is about the lists, and not about what is started."""
     said = {word.removesuffix("s") for word in re.split(r"[^a-z0-9]+", where_map.apart(label).lower()) if len(word) > 2}  # fmt: skip
     of = [word.removesuffix("s") for word in re.split(r"[^a-z0-9]+", where_map.apart(one).lower()) if len(word) > 2]  # fmt: skip
     return 1 + sum(any(word == other or len(word) > 4 and other.startswith(word) for other in said) for word in of) / max(len(of), 1)  # fmt: skip
 
 
 def _about(step: Step) -> str:
-    """The data that it only reads, if its name says that and nothing of what it writes."""
     if any(_named(step.label, one) > 1 for what in WRITES for one, w in step.does[what].items() if w > _CLEAR):  # fmt: skip
         return ""
     much, one = max(((_named(step.label, one), one) for one, w in step.does[READS].items() if w > _CLEAR), default=(1.0, ""))  # fmt: skip
@@ -94,9 +71,6 @@ def _about(step: Step) -> str:
 
 
 def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
-    """Group doors by the place that does the work in each repository. A door named for what it reads can have its own purpose
-    even when it shares a writer. Average over all doors so that what only one does counts less. Data that many other steps
-    change also says little about why somebody came."""
     writes, reads = _telling(steps, WRITES), _telling(steps, (READS,))
     demand = Counter(one for step in steps for one, w in step.does[READS].items() if w > _CLEAR)  # fmt: skip
     callers = Counter(link.b for link in links)
@@ -127,7 +101,6 @@ def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
         high = max((w for what in WRITES for w in does[what].values()), default=0.0)
 
         def rank(what: str, one: str, w: float) -> float:
-            """What was made here and what many need is what it's there for."""
             much = w * w * math.log(2 + demand[one]) * _named(doors[0].label, one)
             return much * 1.6 if what == MAKES else much * (0.2 + writes.get(one, 1.0) ** 2)  # fmt: skip
 
@@ -143,7 +116,6 @@ def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
 
 
 def _hang(all_: Sequence[Deed]) -> tuple[where_parts.Links, dict[tuple[str, str], float], Counter[str]]:  # fmt: skip
-    """How much each two of the data have to do with each other, how much one needs another one before it, and how many need each."""
     demand = Counter(one for deed in all_ for one in deed.reads - deed.makes)
     many = Counter(one for deed in all_ for one in deed.writes)
     whole = max(len(all_), 3)
@@ -167,7 +139,6 @@ def _hang(all_: Sequence[Deed]) -> tuple[where_parts.Links, dict[tuple[str, str]
 
 
 def _alike(data: Collection[str]) -> where_parts.Links:
-    """Those with a rare word of their name in common mostly belong together too: `issue_comments` and `issue_links`."""
     words = {one: {word.removesuffix("s") for word in re.split(r"[^a-z0-9]+", where_map.apart(one).lower()) if len(word) > 2} for one in data}  # fmt: skip
     having: dict[str, list[str]] = defaultdict(list)
     for one in sorted(data):
@@ -182,8 +153,6 @@ def _alike(data: Collection[str]) -> where_parts.Links:
 
 
 def _in_order(some: Collection[str], needs: Mapping[tuple[str, str], float], demand: Counter[str]) -> list[str]:  # fmt: skip
-    """What has to be there first comes first: always the one that needs least of what is left. Of two that need as little it is the
-    one that more others need."""
 
     def before(one: str, other: str) -> float:
         a, b = needs.get((one, other), 0.0), needs.get((other, one), 0.0)
@@ -198,8 +167,6 @@ def _in_order(some: Collection[str], needs: Mapping[tuple[str, str], float], dem
 
 
 def _weight(deed: Deed, demand: Counter[str]) -> float:
-    """How much would be missing without it: what many need, and where many come in. Where a person or another program comes in
-    counts more than what starts inside."""
     kind = {MAKES: 1.5, CHANGES: 1.0, READS: 0.5, REMOVES: 0.4}[deed.what]
     kind *= 0.4 if all(step.kind == EVENT for step in deed.doors) else 1.0
     return math.sqrt(deed.worth) * kind * math.log(2 + demand[deed.data]) * (1 + math.log(1 + len(deed.doors) + deed.uses))  # fmt: skip
@@ -209,15 +176,12 @@ _PARAMETER: Final = re.compile(r"/(?:\{[^/]*\}|\[[^/]*\]|:[^/]+)")
 
 
 def _needs_first(a: Deed, b: Deed) -> bool:
-    """`/lists/{id}/rows` needs what `POST /lists` has made."""
     makes = {door.label.partition(" ")[2] for door in a.doors if door.label.startswith("POST ")}  # fmt: skip
     asks = {door.label.rpartition(" ")[2] for door in b.doors if door.kind in (PAGE, ROUTE)}  # fmt: skip
     return any(one[: hit.start()] in makes for one in asks for hit in _PARAMETER.finditer(one))  # fmt: skip
 
 
 def _before(a: Deed, b: Deed, at: Mapping[str, int], calls: Collection[tuple[str, str]]) -> float:  # fmt: skip
-    """How much says that `a` comes before `b`, and not the other way round. Whoever makes something comes before all that finds
-    it there. To look at something and to clear it away comes last."""
     says = 1.0 * len(a.makes & (b.reads | b.writes) - b.makes)
     says += (
         1.0 if a.data in b.reads and a.data not in b.makes and a.what == MAKES else 0.0
@@ -237,13 +201,10 @@ _WHEN: Final = {MAKES: 0, CHANGES: 1, READS: 2, REMOVES: 3}
 
 
 def _proved(a: Deed, b: Deed, calls: Collection[tuple[str, str]]) -> bool:
-    """The code itself says that `a` comes before `b`: it calls it, or makes what the address of `b` asks for."""
     return _needs_first(a, b) or any((one.key, other.key) in calls for one in a.doors for other in b.doors)  # fmt: skip
 
 
 def in_order(some: Sequence[Deed], at: Mapping[str, int], calls: Collection[tuple[str, str]], told: bool = False) -> list[Deed]:  # fmt: skip
-    """The order against which the least speaks. There are so few that all of them can be weighed. If somebody has told them in this order
-    already, only what the code proves counts against it."""
     many = len(some)
 
     def much(n: int, m: int) -> float:
@@ -264,7 +225,6 @@ def in_order(some: Sequence[Deed], at: Mapping[str, int], calls: Collection[tupl
 
 
 def _story(some: Collection[str], mine: Sequence[Deed], needs: Mapping[tuple[str, str], float], demand: Counter[str], calls: Collection[tuple[str, str]]) -> Way:  # fmt: skip
-    """The steps that tell what happens to this data, from where it comes in to where it goes out."""
     order = _in_order(some, needs, demand)
     at = {one: n for n, one in enumerate(order)}
     left = sorted(mine, key=lambda deed: deed.doors[0].key)
@@ -274,7 +234,6 @@ def _story(some: Collection[str], mine: Sequence[Deed], needs: Mapping[tuple[str
     looks = 0
 
     def worth(deed: Deed) -> float:
-        """What says the same as another one that is there already is worth less."""
         return much[id(deed)] * 0.6 ** of[deed.data] * 0.5 ** both[deed.what, deed.data]
 
     while left and len(chosen) < MOST:
@@ -291,7 +250,6 @@ def _story(some: Collection[str], mine: Sequence[Deed], needs: Mapping[tuple[str
 
 
 def _also(ways: Sequence[Way], all_: Sequence[Deed], demand: Counter[str]) -> list[Way]:
-    """What belongs to another way and needs what this one is about: a page is published on one, and opened on another."""
     found: list[Way] = []
     for way in ways:
         made = {deed.data for deed in way.deeds if deed.what == MAKES}
@@ -307,8 +265,6 @@ def _also(ways: Sequence[Way], all_: Sequence[Deed], demand: Counter[str]) -> li
 
 
 def ways(steps: Sequence[Step], links: Sequence[Link]) -> list[Way]:
-    """What people do with this program, the ways that most of it is there for first. Only what is handed on holds steps
-    together: one writes it, and one reads it."""
     all_ = deeds(steps, links)
     pairs, needs, demand = _hang(all_)
     handed = {one for deed in all_ for one in deed.writes} & {one for deed in all_ for one in deed.reads}  # fmt: skip

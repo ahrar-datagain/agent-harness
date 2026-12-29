@@ -129,7 +129,6 @@ def _say(name: str, state: str, said: str, notes: Sequence[str]) -> None:
 
 
 def _propose(root: Path) -> None:
-    """The ways that are found in the code, as something to begin with. The first who asks waits until they are."""
     with suppress(HarnessError, OSError):
         ways_found.keep(root)
     if found := ways_found.ways(root):

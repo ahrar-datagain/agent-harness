@@ -1,15 +1,3 @@
-"""The other end of a move: what happens on the machine that a thread or a project goes to.
-
-This file is sent along and runs there from memory, so it needs nothing of the harness that is installed there, and an
-older one does no harm. It imports only what Python brings. The session-start hook uses the same file, so a folder that
-nobody has completed yet is completed by the thread that stands in it.
-
-A move lies in a waiting folder of its own until T3 has written the thread here. Up to then nothing outside of it is
-changed, apart from hidden names in Git, and `undo` takes away exactly what this move brought. After that `complete` gives
-everything its place: checkouts, notes, branches, links. Each thing gets its name only once it is whole, never in
-the place of something else, and every step can be repeated.
-"""
-
 import contextlib
 import errno
 import fcntl
@@ -38,15 +26,12 @@ from urllib.parse import quote
 
 NOTE: Final = ".harness-move"
 MOVED: Final = "_moved"
-"""As `radar.MOVED`, which a file that is sent along can't ask."""
 AREA: Final = "refs/harness-move"
 KEPT: Final = "refs/keep/moved"
 _BLOCK: Final = 1 << 20
 _GIT_S: Final = 900.0
 _ZERO: Final = "0" * 40
 _REPORTS: Final = "Subagents this thread started before it moved"
-"""So T3 0.1.17 begins what it adds about a thread's helpers, in one or more entries in a row."""
-# A session start takes about 10,000 characters from a hook, and Radar has something to say as well.
 _GREETING: Final = 8500
 _LISTS: Final = 4000
 _QUOTED: Final = 4000
@@ -54,7 +39,6 @@ _LEAST: Final = 1000
 _ASKED: Final = 500
 _UNANSWERED: Final = 4
 NAMED: Final = 10
-# A session start gives its hooks five seconds, and Radar needs some of them.
 _HOOK_S: Final = 2.5
 _OWN: Final = (
     "-c",
@@ -64,18 +48,15 @@ _OWN: Final = (
 )
 
 
-# How every message begins that we write into a thread.
 HARNESS: Final = "[harness move] "
 _called = ""
-"""By whoever asked, see `here`."""
 
 
 class No(Exception):
-    """Why it does not go on, in one sentence for the person who asked."""
+    pass
 
 
 def here() -> str:
-    """What people call this machine: the name in the settings of whoever asked. Its own one often says nothing to them."""
     return _called or socket.gethostname()
 
 
@@ -84,7 +65,6 @@ SCAN_SETTINGS: Final = (
     "core.checkStat=default",
     "core.untrackedCache=false",
 )
-"""An edit can have the old size and time, and a folder in Git's list can have got other rights since."""
 
 
 def run_git(
@@ -95,10 +75,6 @@ def run_git(
     check: bool = True,
     scan: bool = False,
 ) -> str:
-    """Git without hooks, questions and settings of the caller's own environment. And only what a commit says itself of
-    its parents counts, as in `leak.repository.offline`, which a file that is sent along can't ask. What goes in goes as bytes:
-    a path can have a letter in it that Python would take for the end of a line. What Git says at a scan isn't passed on,
-    because a private path or the output of a filter can be in it."""
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     clean |= {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null/none"}
     clean |= {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
@@ -139,7 +115,6 @@ _SYSTEM_ERRORS: Final = frozenset(map(os.strerror, errno.errorcode))
 
 
 def scan_problem(line: str) -> bool:
-    """Git can skip a whole folder or just name a tracked file and a system error, yet exit successfully."""
     return line.startswith(
         (
             "warning: could not open directory",
@@ -152,7 +127,6 @@ def scan_problem(line: str) -> bool:
 
 
 def place(text: str) -> Path:
-    """A path as the other machine names it: absolute, or below the home folder with `~/`."""
     return Path.home() / text[2:] if text.startswith("~/") else Path(text)
 
 
@@ -162,9 +136,6 @@ def state() -> Path:
 
 
 def t3_home(given: str, home: Path) -> Path:
-    """The folder of T3, by T3CODE_HOME and HOME. This is the one place for the whole harness, as `t3_program` is.
-
-    Every agent of T3 inherits T3CODE_HOME. With it a trial in a home of its own would reach the real T3, so that is refused."""
     if not given:
         return home / ".t3"
     place = home / given[2:] if given.startswith("~/") else Path(given)
@@ -186,8 +157,6 @@ def _private(folder: Path) -> Path:
 
 
 def printable(name: str) -> str:
-    """A name in a line of text, as everything that a move says or notes has it. Nothing in it can end the line, and no
-    output refuses it: Linux takes any byte in a name, and Python keeps one that is no UTF-8 as half a character."""
 
     def shown(one: str) -> str:
         code = ord(one)
@@ -205,7 +174,6 @@ def write(path: Path, value: object) -> None:
 
 
 def read(path: Path) -> dict[str, Any]:
-    """What a file of ours says, or nothing if it is not there or was cut off."""
     try:
         found = json.loads(path.read_text())
     except OSError, ValueError:
@@ -223,8 +191,6 @@ def _done(move: str) -> Path:
 
 @contextlib.contextmanager
 def _alone(what: str, seconds: float = 120) -> Generator[None]:
-    """One at a time at this thing: a move, a repository, the folder of a project, or the notes of this machine. Whoever had it
-    before has taken the file away. Then what we hold is no longer the lock."""
     path = _private(state() / "arriving") / f".{what}.lock"
     until = time.monotonic() + seconds
     while True:
@@ -245,12 +211,10 @@ def _alone(what: str, seconds: float = 120) -> Generator[None]:
 
 
 def _key(place: Path) -> str:
-    """One name for a place, however its path is written."""
     return hashlib.sha256(os.path.realpath(place).encode()).hexdigest()[:16]
 
 
 def _asked(sql: str, *values: object) -> list[tuple[Any, ...]] | None:
-    """Rows of T3's own store, read only. None if it cannot be read, or has another form than we know."""
     store = _t3() / "userdata/statev2.sqlite"
     try:
         with contextlib.closing(
@@ -262,7 +226,6 @@ def _asked(sql: str, *values: object) -> list[tuple[Any, ...]] | None:
 
 
 def same_place(one: str | Path, other: str | Path) -> bool:
-    """Also if the two have different names for one folder, as with a home folder that is mounted twice."""
     try:
         return os.path.samefile(one, other)
     except OSError:
@@ -270,7 +233,6 @@ def same_place(one: str | Path, other: str | Path) -> bool:
 
 
 def _put(source: Path, target: Path, move: str) -> None:
-    """What is ready gets its place, whole or not at all. From another disk it is copied beside it first."""
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         source.rename(target)
@@ -293,7 +255,6 @@ def _put(source: Path, target: Path, move: str) -> None:
 
 
 def _discard(ready: Path, move: str) -> None:
-    """What has its place by now leaves the waiting folder at one stroke, so half of it is never taken for something."""
     gone = _stage(move) / f"gone-{secrets.token_hex(4)}"
     ready.rename(gone)
     _away(gone)
@@ -320,7 +281,6 @@ def _project_id(folder: Path, rows: Iterable[tuple[str, str, str]]) -> str:
 
 
 def moved(project: Path) -> Path:
-    """Where T3 puts the threads that come to a project with several repositories."""
     return project.with_name(project.name + MOVED)
 
 
@@ -335,7 +295,6 @@ def _nearest(path: Path) -> Path:
 
 
 def _signed_in(instance: str, model: str) -> str:
-    """Why an agent of this account could not answer here. Empty if it can."""
     seen = read(_t3() / "caches" / f"{instance}.json")
     where = f"on {here()}"
     if not seen or not seen.get("enabled") or not seen.get("installed"):
@@ -350,7 +309,6 @@ def _signed_in(instance: str, model: str) -> str:
 
 
 def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
-    """All that has to be known before anything is sent. Changes nothing."""
     project = place(job["project"])
     rows = _projects()
     with ThreadPoolExecutor(8) as pool:
@@ -381,8 +339,6 @@ def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 
 
 def t3_owns_store(place: Path) -> bool:
-    """Whether a T3 holds the store in this folder. It keeps this lock as long as it runs, and a client that gets it may
-    change the store (`serverOwnership.ts`). It is only looked at, as T3's own `isServerOwnershipHeld` does."""
     lock = (place / "server-owner.sqlite").resolve().as_uri() + "?mode=ro"
     try:
         with contextlib.closing(sqlite3.connect(lock, uri=True, timeout=0)) as db:
@@ -393,11 +349,6 @@ def t3_owns_store(place: Path) -> bool:
 
 
 def running_t3() -> str:
-    """The program file of the T3 that runs for this home. Empty if none runs or nobody can say which it is.
-
-    A standalone server is its own command. For the desktop app use the launcher it writes at startup, since running
-    the app itself would open another window. Linux marks an executable removed during an update as deleted. A number that a
-    stopped server has left can be that of another home's t3, so the store has to belong to this one."""
     home = _t3()
     data = home / "userdata"
     pid = read(data / "server-runtime.json").get("pid")
@@ -424,15 +375,10 @@ def running_t3() -> str:
 
 
 def t3_program() -> str:
-    """Which `t3` is asked. This is the one place for the whole harness, because this file has to do without the rest of it.
-
-    The one in the path can be older than the T3 that runs, for example if that came with an app. It refuses the newer store then,
-    and nothing reaches a thread. So it only counts where no T3 runs."""
     return running_t3() or shutil.which("t3") or str(Path.home() / ".local/bin/t3")
 
 
 def _reaches(environment: str) -> bool:
-    """Whether a thread here can write to one on that machine. Without its number nobody can."""
     if not environment or environment == _environment():
         return bool(environment)
     try:
@@ -452,8 +398,6 @@ def _reaches(environment: str) -> bool:
 
 
 def asks(thread: str) -> bool:
-    """Whether a question of this thread to a person is open. T3 takes the next message that its command sends for the
-    answer. Its run counts as running all the while, so only T3's list of questions says it."""
     rows = _asked(
         "SELECT 1 FROM orchestration_v2_projection_runtime_requests"
         " WHERE thread_id = ? AND kind = 'user_input' AND status = 'pending'",
@@ -465,7 +409,6 @@ def asks(thread: str) -> bool:
 
 
 def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
-    """A message from the harness into a thread of this machine. It wakes a thread that rests."""
     thread, text = job["thread"], job["text"]
     if thread.startswith("-") or not text.startswith(HARNESS):
         raise No("This is no message from the harness to a thread.")
@@ -486,9 +429,6 @@ def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
 
 
 def _says(what: bytes, *command: str) -> bool:
-    """What the harness that is installed here can do, by the help of a command. One that knows `finish` completes a
-    folder when its thread begins, and without it an agent that comes by a click would find an empty one. One that takes
-    helpers tells a thread that arrives who its lead is."""
     tool = shutil.which("harness") or str(Path.home() / ".local/bin/harness")
     try:
         done = subprocess.run(
@@ -516,8 +456,6 @@ def _about_repo(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _names(repo: Path) -> list[str]:
-    """Every branch and name with its commit. Those of T3 and of a move that is under way are gone again soon, so what
-    only they hold is not here."""
     rows = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
     return [
         one
@@ -535,7 +473,6 @@ def worktrees(repo: Path) -> list[str]:
 
 
 def _used(repo: Path, branch: str, but: Path | None = None) -> str:
-    """The folder that stands on this branch, if there is one."""
     folder = ""
     for line in worktrees(repo):
         if line.startswith("worktree "):
@@ -561,8 +498,6 @@ def _take(source: IO[bytes], size: int, into: Path, digest: str) -> None:
 
 
 def prepare(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
-    """Receive everything first, then build it in the waiting folder, and nowhere else. If anything fails, nothing of it
-    stays. Who arrived before this move began is somebody else, also on the same branch."""
     note: dict[str, Any] = job["note"]
     move: str = note["move"]
     if _stage(move).exists():
@@ -597,8 +532,6 @@ def _moved_id(note: Mapping[str, Any]) -> str:
 
 
 def _fetch(repo: Path, bundle: Path, area: str) -> None:
-    """Git checks what it fetched against every folder of the repository, and fails while somebody just makes one: another
-    thread that arrives, or a new one of T3. A moment later it works."""
     quiet = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
     for wait in (0.2, 0.5, 1.5, 0):
         try:
@@ -611,8 +544,6 @@ def _fetch(repo: Path, bundle: Path, area: str) -> None:
 
 
 def _build(note: Mapping[str, Any], stage: Path, number: int) -> None:
-    """One repository: its commits under hidden names, and for a project of several the finished checkout. What was here before
-    was not sent again, so it gets its name here."""
     row = note["repos"][number]
     repo, area = Path(row["home"]), f"{AREA}/{note['move']}/{number}"
     bundle = stage / f"{number}.bundle"
@@ -655,7 +586,6 @@ def _whole_tree(folder: Path, row: Mapping[str, Any]) -> bool:
 
 @contextlib.contextmanager
 def private_index(folder: Path) -> Generator[dict[str, str]]:
-    """Each look has its own index, also for two looks in the same process."""
     index = Path(run_git(folder, "rev-parse", "--absolute-git-dir")) / "index"
     if not index.is_file(follow_symlinks=False):
         raise No(f"{folder.name}: Git's index could not be checked.")
@@ -671,7 +601,6 @@ def private_index(folder: Path) -> Generator[dict[str, str]]:
 
 
 def work_tree(folder: Path, *, before_write: Callable[[], None] | None = None) -> str:
-    """The files of a checkout as they lie there, as the number of a tree. Its own index stays as it is."""
     with private_index(folder) as env:
         run_git(folder, "add", "--all", env=env, scan=True)
         if before_write:
@@ -680,7 +609,6 @@ def work_tree(folder: Path, *, before_write: Callable[[], None] | None = None) -
 
 
 def may_have(repo: Path, row: Mapping[str, Any]) -> None:
-    """A branch here only ever moves forward. Refused if it holds work that the thread does not have."""
     branch = row["branch"]
     old = _tip(repo, f"refs/heads/{branch}") if branch else ""
     if not old or old == row["commit"]:
@@ -693,7 +621,6 @@ def may_have(repo: Path, row: Mapping[str, Any]) -> None:
 
 
 def _threads_folder(project: Path) -> None:
-    """The empty Git folder beside a project with several repositories, as T3 can only move into a repository."""
     folder = moved(project)
     with _alone(_key(folder)):
         stands = os.path.lexists(folder)
@@ -731,7 +658,6 @@ def _title(project: Path) -> str:
 
 
 def _enter(folder: Path, title: str) -> None:
-    """Make a folder a project of T3 here, with T3's own command."""
     argv = [t3_program(), "project", "add", str(folder), f"--title={title}"]
     try:
         done = subprocess.run(
@@ -748,8 +674,6 @@ def _enter(folder: Path, title: str) -> None:
 def _note_place(
     one: str, home: str, old: Iterable[Mapping[str, str]] = (), folder: Path = Path()
 ) -> Path:
-    """The same path if it can be there, else the same place below this home folder, else a folder for such notes. What
-    lay in the thread's own folder lies in its new one."""
     path = Path(one)
     for up in (way for row in old for way in (row["path"], row.get("real"))):
         if up and path.is_relative_to(up):
@@ -762,7 +686,6 @@ def _note_place(
 
 
 def _unpack_notes(stage: Path) -> None:
-    """Our own machine packed it. A link that leads out of the notes is a link there too."""
     packed = stage / "notes.tar"
     if packed.exists():
         with tarfile.open(packed) as tar:
@@ -773,7 +696,6 @@ def _unpack_notes(stage: Path) -> None:
 def _lay_notes(
     note: Mapping[str, Any], stage: Path, folder: Path
 ) -> list[dict[str, Any]]:
-    """Put the notes at their old paths. A file that is here already stays, and ours then lies in `~/moved-notes`."""
     move, told = note["move"], list[dict[str, Any]]()
     with _alone("notes"):
         for number, one in enumerate(note["notes"]):
@@ -788,9 +710,6 @@ def _lay_notes(
 
 
 def _lay(root: Path, target: Path, beside: Path, move: str) -> None:
-    """A file or a folder gets its place. Where there is one already it goes in file by file, and a file that is
-    different there stays: ours then lies in `beside`. Whatever a crash left over is done by the next try. It also goes there if
-    a file is in the way of a folder, or if nobody may write in its place."""
     if os.path.lexists(root) and not os.path.lexists(target):
         with contextlib.suppress(OSError):
             return _put(root, target, move)
@@ -827,7 +746,6 @@ def _alike(one: Path, other: Path) -> bool:
 
 
 def undo(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
-    """Take away what this move brought. Never after the thread has arrived."""
     move: str = job["move"]
     with _alone(move):
         stage = _stage(move)
@@ -855,7 +773,6 @@ def _drop(repo: Path, move: str, number: int, folder: Path | None) -> None:
 
 
 def _arrived(note: Mapping[str, Any]) -> tuple[Path, str] | None:
-    """The folder that T3 made for this move, and its thread. The thread is empty while T3 is still writing it."""
     if note["kind"] == "many":
         area = moved(Path(note["project"])) / ".git/worktrees"
         for head in area.glob("*/HEAD"):
@@ -874,7 +791,6 @@ def _arrived(note: Mapping[str, Any]) -> tuple[Path, str] | None:
 
 
 def _imported(which: str) -> list[tuple[str, Path]]:
-    """Threads that T3 has written here for another machine, and their folders."""
     rows = _asked(
         "SELECT thread_id, json_extract(payload_json, '$.worktreePath') FROM orchestration_v2_projection_threads"
         " WHERE thread_id GLOB ? AND deleted_at IS NULL AND json_valid(payload_json)",
@@ -884,20 +800,17 @@ def _imported(which: str) -> list[tuple[str, Path]]:
 
 
 def _thread_in(folder: Path) -> str:
-    """The thread that arrived in this folder. T3 may write its place by another name of the home folder."""
     threads = _imported("thread:import:*")
     return next((one for one, place in threads if same_place(place, folder)), "")
 
 
 def _over(move: str) -> dict[str, Any]:
-    """What was said when this move was complete. Whoever died right after that has left its waiting folder."""
     if told := read(_done(move)):
         shutil.rmtree(_stage(move), ignore_errors=True)
     return told
 
 
 def arrive(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
-    """Complete a folder as soon as T3 has written its thread. `there` is the thread, once T3 has named it."""
     move: str = job["move"]
     until = time.monotonic() + job.get("wait", 0)
     while True:
@@ -916,7 +829,6 @@ def arrive(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 
 
 def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, Any]:
-    """The code and the notes get their place, the branches their commit, and the old paths lead here."""
     global _called
     _called = _called or note.get("to", "")
     move: str = note["move"]
@@ -961,9 +873,6 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
 
 
 def words(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
-    """Lay down what the owner has said in this thread and what is open of it. The harness here takes it in at the
-    thread's next step. One that is too old for that leaves the file for the next one. Each folder is made by itself, because
-    `mkdir` makes those above with everybody's rights."""
     file = _private(_private(state() / "words") / "arrived") / f"{job['move']}.json"
     about = {key: job[key] for key in ("move", "there", "words")}
     write(file, about | {"at": time.time()})
@@ -985,7 +894,6 @@ def _link(thread: str) -> str:
 def _settle(
     note: Mapping[str, Any], stage: Path, folder: Path, number: int
 ) -> dict[str, Any]:
-    """What is still in the waiting folder, and whole in its place, was copied from another disk and then cut off."""
     row = note["repos"][number]
     repo, move = Path(row["home"]), note["move"]
     said = ""
@@ -1022,8 +930,6 @@ def _settle(
 
 
 def _give_branch(repo: Path, row: Mapping[str, Any], target: Path) -> str:
-    """The branch moves to the commit and the checkout onto the branch. No file is touched. If Git can't do this, the folder
-    isn't complete, and it is tried again."""
     branch = row["branch"]
     if not branch:
         return ""
@@ -1040,8 +946,6 @@ def _give_branch(repo: Path, row: Mapping[str, Any], target: Path) -> str:
 
 
 def _share(project: Path, folder: Path, only_read: Sequence[str]) -> None:
-    """What lies beside the repositories, such as rules and tools, belongs to all threads. T3 links it, and so do we.
-    A repository is linked only if it was before."""
     for entry in project.iterdir():
         if entry.name in only_read or not (
             entry.name == ".git" or (entry / ".git").exists()
@@ -1051,11 +955,6 @@ def _share(project: Path, folder: Path, only_read: Sequence[str]) -> None:
 
 
 def _lead_here(one: Mapping[str, str], folder: Path) -> dict[str, str]:
-    """A link from a path the thread had before. It replaces nothing but a link of ours that leads nowhere any more.
-
-    `home` is the home folder that the path belongs to. Where this machine calls its own one differently, the link lies at
-    the same place in there. A session can see that under the other name too, which a line from outside does not.
-    """
     old, told = Path(one["path"]), {"path": one["path"], "home": one["home"]}
     places = [old]
     if old.is_relative_to(one["home"]) and one["home"] != str(Path.home()):
@@ -1077,12 +976,10 @@ def _lead_here(one: Mapping[str, str], folder: Path) -> dict[str, str]:
 
 
 def _is_at(folder: str, goal: Path) -> bool:
-    """Also if the folder is gone, or has another name through a home folder that is a link."""
     return Path(folder) == goal or same_place(folder, goal)
 
 
 def _ours(link: Path) -> bool:
-    """A link that a move made here, by our own record of it, and whose folder is gone or was left again since."""
     goal = link.parent / link.readlink()
     made = [
         one
@@ -1102,11 +999,6 @@ def _ours(link: Path) -> bool:
 
 
 def welcome(folder: Path) -> str:
-    """For the session-start hook: complete this folder if nobody has, and say once where the thread is now.
-
-    The work is done by a process of its own. It goes on if the session has waited long enough for its hooks.
-    It is said on the first day or not at all, so a long list of old moves costs a session nothing.
-    """
     if note := unfinished(folder):
         if stop := _finish(note):
             return stop
@@ -1123,10 +1015,6 @@ def welcome(folder: Path) -> str:
 
 
 def _finish(note: Mapping[str, Any]) -> str:
-    """Let another process complete the folder. Says what the thread has to do if it is not complete in time. `-I` takes the
-    harness itself, and never a file of that name in the thread's folder. The reason goes into a file, as this session start may
-    be over before there is one, and each process has its own. The other one outlives this start, and nobody waits for it then.
-    The disk can be full or the waiting folder just gone, and yet another process may have completed it meanwhile."""
     move: str = note["move"]
     command, how = f"harness move finish {move}", "is NOT complete"
     argv = [sys.executable, "-I", "-m", "harness_cli", *command.split()[1:]]
@@ -1157,7 +1045,6 @@ def _finish(note: Mapping[str, Any]) -> str:
 
 
 def unfinished(folder: Path) -> dict[str, Any]:
-    """The note of the move that brought this folder here, if its work has not got its place yet."""
     notes = (read(one / "note.json") for one in _waiting())
     return next(
         (one for one in notes if one and _is_for(one, folder)), dict[str, Any]()
@@ -1165,7 +1052,6 @@ def unfinished(folder: Path) -> dict[str, Any]:
 
 
 def _waiting() -> list[Path]:
-    """The moves to this machine that are not complete."""
     try:
         return [
             one
@@ -1177,8 +1063,6 @@ def _waiting() -> list[Path]:
 
 
 def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
-    """Every session asks this for every move that waits, so what is cheap comes first. Another folder can stand on the same
-    branch or commit. Only T3's own mark of an arrived thread tells them apart."""
     if note["kind"] == "many":
         return read(folder / NOTE).get("move") == note["move"]
     row = note["repos"][0]
@@ -1198,7 +1082,6 @@ def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
 
 
 def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
-    """What there is to say about the paths a thread had before. Nothing about one that simply works."""
     said = [
         f"The old path {one['path']} does not lead to the new folder: {one['why']}"
         for one in rows
@@ -1212,7 +1095,6 @@ def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
 
 
 def time_of(at: object) -> datetime | None:
-    """A time as T3 writes it. One that can't be read counts for nothing, so it keeps nobody from anything."""
     try:
         when = datetime.fromisoformat(str(at))
     except ValueError:
@@ -1221,7 +1103,6 @@ def time_of(at: object) -> datetime | None:
 
 
 def _number(at: object, role: str, text: str) -> str:
-    """A message as one number, the same on both machines. One whose end T3 has cut off is another one there."""
     when = time_of(at)
     about = f"{when.timestamp():.3f}" if when else str(at)
     return hashlib.sha256(
@@ -1230,12 +1111,6 @@ def _number(at: object, role: str, text: str) -> str:
 
 
 def spoken(thread: str, until: float) -> dict[str, Any]:
-    """All that was said in this one thread, as T3 here has it at this moment: a number for each message, made of its time,
-    its sender and its text, and how many pictures and notices of T3 itself there are. `gone` is `deleted` or `departed`.
-    Raises `No` if that can't be read until then (`time.monotonic`), so that nobody takes a part for the whole.
-
-    T3 marks an entry as deleted before it clears what was said in it. Both are read from one state of the store, so without
-    the mark all of it was still there."""
     found: dict[str, Any] = {"said": [], "pictures": 0, "notices": 0, "gone": ""}
     store = _t3() / "userdata/statev2.sqlite"
     messages = "SELECT created_at, role, payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ?"
@@ -1270,7 +1145,6 @@ def spoken(thread: str, until: float) -> dict[str, Any]:
 
 
 def _spoken(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
-    """The same for whoever compares it with the old entries. One that can't be read holds up no other one."""
     found: dict[str, Any] = {}
     until = time.monotonic() + job["seconds"]
     for thread in job["threads"]:
@@ -1282,9 +1156,6 @@ def _spoken(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 
 
 def answers(rows: Iterable[tuple[str, object, str]]) -> list[tuple[datetime, int, str]]:
-    """The answers among (role, time, text), each with its place. T3's reports about helpers are none, also those of an
-    earlier move. Those have the time of the move and would count as the last answer. Their beginning can stand behind their
-    other parts."""
     found: list[tuple[datetime, int, str]] = []
     for (role, at), group in groupby(enumerate(rows, 1), lambda one: one[1][:2]):
         when = time_of(at)
@@ -1298,23 +1169,13 @@ def answers(rows: Iterable[tuple[str, object, str]]) -> list[tuple[datetime, int
 
 
 class _Stood(NamedTuple):
-    """Where the thread stood: about its last answer, the answer, and what nobody has answered."""
-
     about: str = ""
     quote: str = ""
     still_open: str = ""
     same: bool = False
-    """Its last answer here is the one that the machine it left has seen."""
 
 
 def _stood(told: Mapping[str, Any]) -> _Stood:
-    """Where the thread stood, in its own words.
-
-    T3 puts messages that never got a number of their own behind all others, however old they are: those that somebody
-    took back from the queue, and an answer that was cut off. So the end of the conversation can be old work. Each
-    message has kept its time, and that alone counts here.
-    What the machine it left knew is the least, because the thread can have answered once more in the last second.
-    """
     thread: str = told["thread"]
     rows = _asked(
         "SELECT role, created_at, json_extract(payload_json, '$.text')"
@@ -1363,8 +1224,6 @@ def _unanswered(
     last: tuple[datetime, int] | None,
     behind: int = 0,
 ) -> list[tuple[datetime, int, str]]:
-    """What came after the last answer, by time, apart from what was taken back. `behind`: only from this place on. Two can have
-    the same time. What was taken back stands further behind."""
     late = [
         (when, place, text)
         for place, (role, at, text) in enumerate(said, 1)
@@ -1416,7 +1275,6 @@ def _cut(text: str, most: int) -> str:
 
 
 def _about_lead(lead: Mapping[str, Any]) -> str:
-    """What changes for a helper: here it stands by itself, and nobody hears of it by T3."""
     said = (
         f"Until now you were a helper. Your lead is “{lead['title']}” (environmentId {lead['environment']}, threadId "
         f"{lead['thread']}). T3 does not tell it any more when you end a turn."
@@ -1435,7 +1293,6 @@ def _about_lead(lead: Mapping[str, Any]) -> str:
 
 
 def hello(told: Mapping[str, Any]) -> str:
-    """What a thread that has arrived hears, from the session start or from `harness move finish`."""
     where = "; ".join(
         f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
         for one in told["repos"]
@@ -1497,7 +1354,6 @@ def hello(told: Mapping[str, Any]) -> str:
 
 
 def look(_: Mapping[str, Any], __: IO[bytes]) -> dict[str, Any]:
-    """Which projects stand here, and what has not been completed."""
     waiting: list[dict[str, Any]] = []
     for one in _waiting():
         note = read(one / "note.json")
@@ -1521,13 +1377,10 @@ def look(_: Mapping[str, Any], __: IO[bytes]) -> dict[str, Any]:
 
 
 def refs(repo: Path) -> str:
-    """One number for every branch and name of a repository with its commit."""
     return hashlib.sha256("\n".join(_names(repo)).encode()).hexdigest()
 
 
 def project(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
-    """Take a project in: receive it beside its place, compare it, and only then give it its name. A folder that is
-    already here is never written to. Entering it in T3 and the way back are looked at each time."""
     folder = place(job["project"])
     if job["size"]:
         with _alone(_key(folder), seconds=5):
@@ -1553,8 +1406,6 @@ def project(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
 
 
 def _receive(job: Mapping[str, Any], folder: Path, source: IO[bytes]) -> None:
-    """What is left of somebody who died here goes first. Our own machine packed the project, so a link that leads out of it is
-    a link there too."""
     mark = state() / "arriving" / f"{_key(folder)}.project"
     if left := read(mark).get("beside"):
         shutil.rmtree(left, ignore_errors=True)
@@ -1585,7 +1436,6 @@ def _whole(repo: Path, digest: str) -> None:
 
 
 def _way_back(folder: Path, name: str, origin: str, many: bool) -> str:
-    """Whether this machine reaches the other one, and then a remote with its name in every repository that has none."""
     try:
         argv = ["ssh", "-oBatchMode=yes", "-oConnectTimeout=8", "--", name, "true"]
         reached = subprocess.run(
@@ -1617,7 +1467,6 @@ _WORK: Final[dict[str, Callable[[Mapping[str, Any], IO[bytes]], dict[str, Any]]]
 
 
 def main() -> int:
-    """One job from the line, one answer. Whoever asked hears a sentence or the result, never a traceback."""
     global _called
     source = sys.stdin.buffer
     try:

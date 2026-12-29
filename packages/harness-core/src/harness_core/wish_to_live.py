@@ -1,11 +1,3 @@
-"""From the wish to live, for one ticket or for many: when somebody asked for it, which parts went live when, and for how long each of
-them only waited for a reader and for the release.
-
-Nothing is estimated, and what no record says is None. A part is a version that was seen running, with a commit whose title names the
-ticket. The records are read once for all tickets, and Git is asked the same few questions for each repository that goes live from this
-machine. Colophon is asked twice for each two hundred tickets, and once more for each that has the owner's words in it: its lists come
-without the text."""
-
 import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -45,18 +37,14 @@ YES, NO, NOBODY, UNKNOWN = "yes", "no", "nobody", "unknown"
 NONE, MUTE = "Colophon has no such ticket", "Colophon doesn't say it right now"
 _WISH: Final = re.compile(r"owner['’]s words, (\d{1,2} [A-Z][a-z]{2}),? (\d\d:\d\d): *[\"“]([^\"”]+)")  # fmt: skip
 _KEYS: Final = 200
-"""So many tickets Colophon is asked about in one question."""
 _NEAR: Final = 5
-"""So many hand-ins are compared with a commit that was put together anew: those that share most of its files, the last ones first."""
 _BACK_S: Final = 14 * 86_400
-"""So long before a version its readers are looked for."""
 
 type _Commits = Mapping[str, Any]
 type _Version = tuple[str, float]
 
 
 def _named(commit: Any) -> set[str]:
-    """The tickets of a commit. Its text also names others that it only rests on, and what a merge brings says it itself."""
     if len(commit.parents) > 1:
         return set()
     lines = (line.strip() for line in commit.text.splitlines())
@@ -64,7 +52,6 @@ def _named(commit: Any) -> set[str]:
 
 
 def first_live(versions: Sequence[_Version], commits: _Commits) -> dict[str, _Version]:
-    """With which version each commit went live first."""
     found: dict[str, _Version] = {}
     for version in versions:
         todo = [version[0]]
@@ -76,7 +63,6 @@ def first_live(versions: Sequence[_Version], commits: _Commits) -> dict[str, _Ve
 
 
 def _under(tip: str, off: Mapping[str, Sequence[str]], commits: _Commits) -> tuple[set[str], set[str]]:  # fmt: skip
-    """What a commit stands on, itself included: what never came onto the line under this number, and what went live."""
     todo, own, on = [tip], set[str](), set[str]()
     while todo:
         one = todo.pop()
@@ -90,8 +76,6 @@ def _under(tip: str, off: Mapping[str, Sequence[str]], commits: _Commits) -> tup
 
 
 class _Verdict(NamedTuple):
-    """What a reader had said of a commit by the time it went live, and when it was handed in for that. `same` if they had it just as it is."""
-
     yes: bool
     at: float
     handed: float
@@ -100,9 +84,6 @@ class _Verdict(NamedTuple):
 
 
 def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], answered: Collection[tuple[str, str]]) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
-    """By the record that the release asks too, as it was when each commit went live: by its number, or the same change under another one.
-    A no holds until its own reader takes it back, and has answered every hand-in before it. A repair can lie in a commit that names no ticket
-    or another one, so it is asked for all. And those of which that record can't say it clearly."""
     found: dict[str, _Verdict] = {}
     unsure = set[str]()
     until = {one: at for one, (_, at) in brought.items()}
@@ -123,9 +104,6 @@ def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], w
 
 
 def _alike(repo: Path, newest: str, commits: _Commits, brought: Mapping[str, _Version], wanted: Collection[str], ours: Collection[Reading]) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
-    """The same for commits that somebody has put together anew out of what was read: as the graph finds them, by half of their lines. Of the
-    piece that is the nearest its last round counts. And those that are too short to prove anything, or that only take lines out: whoever has
-    read a piece that touches all of their files can have read them."""
     ends = [brought[one][1] for one in wanted]
     its = [one for one in ours if ends and min(ends) - _BACK_S < one.ended <= max(ends)]  # fmt: skip
     names = sorted({one.tip for one in its})
@@ -159,8 +137,6 @@ def _hours(seconds: float | None) -> float | None:
 
 
 def _waited(at: float, said: Sequence[_Verdict], changed: float, sure: bool) -> Row:
-    """How long a part only waited. It is `ready` with the yes that came last of its commits, or with what was `changed` after it: work that
-    went on is no waiting."""
     row: Row = {"reader": NOBODY if sure else UNKNOWN, "read": sum(one.yes for one in said), "handed": None, "began": None, "yes": None, "ready": None, "reader_h": None, "release_h": None}  # fmt: skip
     if not said:
         return row
@@ -182,14 +158,12 @@ def _waited(at: float, said: Sequence[_Verdict], changed: float, sure: bool) -> 
 
 
 def _nearest(day: str, clock: str, opened: datetime) -> float:
-    """No year stands there, so it is the one that lies nearest to the ticket. The time is the owner's own."""
     zone = words.zone() or datetime.now().astimezone().tzinfo
     years = [datetime.strptime(f"{day} {opened.year + n} {clock}", "%d %b %Y %H:%M").replace(tzinfo=zone) for n in (-1, 0, 1)]  # fmt: skip
     return min(years, key=lambda one: abs(one - opened)).timestamp()
 
 
 def _wished(ticket: Row) -> Row:
-    """The first time that stands beside the owner's words, or else when the ticket was opened."""
     opened = datetime.fromisoformat(ticket["created_at"])
     found: list[tuple[float, str]] = []
     for day, clock, said in _WISH.findall(ticket.get("description") or ""):
@@ -200,7 +174,6 @@ def _wished(ticket: Row) -> Row:
 
 
 def _tickets(keys: Collection[str]) -> tuple[dict[str, Row], set[str]]:
-    """What Colophon has of them, and those whose text it doesn't say right now."""
     rows: dict[str, Row] = {}
     mute = set[str]()
 
@@ -224,14 +197,12 @@ def _tickets(keys: Collection[str]) -> tuple[dict[str, Row], set[str]]:
 
 
 def _began(world: desk.World, one: Reading) -> float:
-    """When its reader began, by the clock here."""
     machine = one.reader[0]
     shift = world.readings[machine][0] if machine != world.here and machine in world.readings else 0  # fmt: skip
     return one.began + shift if one.began else 0.0
 
 
 def _heard(world: desk.World, its: Collection[str]) -> float:
-    """Up to when each of these machines has told what its readers said."""
     if world.unread or world.trouble:
         return 0.0
     return min((at for name, at in world.listed.items() if name in its), default=world.at)  # fmt: skip
@@ -240,13 +211,9 @@ def _heard(world: desk.World, its: Collection[str]) -> float:
 type _Found = tuple[
     list[Word], bool, Mapping[str, Reading], Collection[tuple[str, str]]
 ]
-"""What readers have said, whether only machines that are away can miss something, the verdicts of our own readings by their ID, and which
-of them repairs which."""
 
 
 def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callable[[str], bool], heard: _Found) -> tuple[float, dict[str, list[Row]]]:  # fmt: skip
-    """Since when the versions of one repository are recorded here, and the parts of each ticket that they brought. Another version can have
-    taken the place of one that is "not out". That it was seen running stays true."""
     said, whole, ours, answered = heard
     there = sorted((one for one in live.runs(paths.resolve(state_dir=str(state)), root) if one.seen_at and one.state in (live.LIVE, live.NOT_OUT)), key=lambda one: one.seen_at)  # fmt: skip
     if not there:
@@ -281,9 +248,6 @@ def of(
     *,
     repository: Path | None = None,
 ) -> dict[str, Row]:
-    """Each of these tickets, or without any all that a version seen here has brought. Times are seconds since 1970, and hours have
-    `_h`. `known` says since when the versions of each repository are recorded here, and `gaps` which ones couldn't be read. What a
-    machine that is away has told until then holds. If words of readers can be missing for any other reason, nobody can say "nobody"."""
     parts: defaultdict[str, list[Row]] = defaultdict(list)
     known: dict[str, float] = {}
     gaps: list[str] = []
@@ -324,7 +288,6 @@ def of(
 
 
 def lines(row: Row) -> list[str]:
-    """The same for a person, in the owner's own time."""
     clock, wish, parts = words.told_at, row["wish"], row["parts"]
 
     def waited(one: Row) -> str:

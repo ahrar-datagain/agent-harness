@@ -1,5 +1,3 @@
-"""Local observations for setup. Never capture sign-in output, even on failure."""
-
 import os
 import re
 import shutil
@@ -44,8 +42,6 @@ def run(
     cwd: Path | None = None,
     overrides: dict[str, str] | None = None,
 ) -> Result:
-    """Only versions and Git status need stdout. A probe cannot prompt the person. Git refreshes no index, fetches nothing that
-    is missing and starts no helper for it."""
     env = os.environ.copy()
     if overrides:
         env.update(overrides)
@@ -106,7 +102,6 @@ def git_version_check() -> Check:
 
 
 def git_packs_check() -> Check:
-    """Git's setting against the loss of commits. The installation sets it, unless a person has said `false`."""
     value = git_packs.setting()
     if value:
         said = f"{git_packs.SETTING} is set, so Git keeps commits with a name when several fetches bring them at once."
@@ -190,9 +185,7 @@ def git_checks(root: Path) -> Iterator[Check]:
 
 # https://code.claude.com/docs/en/cli-reference (auth status)
 # https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/cli/src/login.rs#L598-L605
-# Codex uses 1 both for missing sign-in and for errors reading its status.
 def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
-    """Only for homes that are there: the program may renew files in one, and would set up a new one."""
     if binary == "claude":
         result = run(binary, "auth", "status", overrides=overrides)
     else:
@@ -227,8 +220,6 @@ def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
 
 
 def version_check(key: str, label: str, binary: str) -> Check:
-    """Even `codex --version` writes into its home, so it gets one of its own. Only the version goes on, never the text around
-    it."""
     if key == "codex":
         with TemporaryDirectory() as scratch:
             result = run(
@@ -256,7 +247,6 @@ def version_check(key: str, label: str, binary: str) -> Check:
 
 
 def agent_checks(homes: Sequence[Home], home: Path) -> Iterator[Check]:
-    """The shared folder `.agents/skills` alone doesn't mean that Codex has a home."""
     managed = any(h.provider.startswith("T3 Antigravity ") for h in homes)
     found = managed
     if managed:

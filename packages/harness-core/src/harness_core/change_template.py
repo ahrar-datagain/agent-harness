@@ -1,5 +1,3 @@
-"""The page a person sees, from the sentence for people to the way back to the ticket."""
-
 import re
 import sys
 from collections import Counter

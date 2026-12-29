@@ -1,9 +1,3 @@
-"""Once an hour: what our own programs and the agents using them find broken goes to whoever has to act.
-
-`harness doctor` knows it, but nobody calls it. So it is asked here, and each thing that somebody has to do is one line on one
-desk, once, until it says something else. The listener starts this an hour after the last one. If that is dead, the timer of
-the disk does."""
-
 import io
 import json
 import os
@@ -41,28 +35,21 @@ from . import _COMMANDS, onboarding, rules_bring  # pyright: ignore[reportPrivat
 
 SOON_S: Final = 50 * 60
 PAUSE_S: Final = 9_000
-"""After so long without a look this machine has slept or was off. Then everything looks late, and the next look says what is."""
 SETTLED_S: Final = 600
-"""So soon after that the next look comes, when the machines have met again."""
 MACHINES: Final = "machines"
 _INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
-"""What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
 _QUESTIONS: Final = (late.ASKS, "rules.rules.")
-"""How the code of a line begins that asks something. All others say that something doesn't work."""
 
 
 class Line(NamedTuple):
     code: str
     about: str
-    """The part of the harness that it is about (`desk.PARTS`). Empty: for whoever leads the harness."""
     text: str
     folder: Path | None = None
-    """The project that it is about, for whoever leads that."""
 
 
 def tell() -> None:
-    """Of several only one does it, and none in a state folder that somebody has made to try something."""
     config = paths.resolve()
     if neighbours_meet.second(config.state):
         return
@@ -77,8 +64,6 @@ def tell() -> None:
 
 
 def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
-    """What agents have said has dates of its own, so it is looked at even after a sleep. All else waits then until the machine
-    has settled, for `tell` and for the listener, as if this look had been earlier."""
     kept = cast(dict[str, Any], files.read_state(file, default={"at": 0, "told": {}}))
     if 0 <= (gone := now - kept["at"]) < SOON_S:
         return
@@ -111,7 +96,6 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
 
 
 def _joined(all_: Iterable[Line]) -> dict[str, Line]:
-    """One line for each kind, which says of how many it is the first."""
     kinds: dict[str, list[Line]] = {}
     for one in all_:
         kinds.setdefault(one.code, []).append(one)
@@ -127,12 +111,6 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
-    """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first. No agent hears any of it at
-    its start: it is about the harness, a machine or the settings of a project, and not about their work.
-    It looks at the daily text only for a folder, so that is asked here
-    for the whole machine. Left out is what the vault says itself, and what belongs to a provider, or to T3, that no open thread
-    has worked with in the last week. What every machine knows is said by that of whoever leads the harness, and a silent
-    machine by the one where that is read."""
     everywhere.put_right(config)
     rules_bring.put_right(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
@@ -184,13 +162,11 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
 
 
 def _fits(text: str, step: str) -> str:
-    """A line for a desk, with what to do about it at its end, whatever of the rest has to go."""
     room = desk.LETTERS - len(step) - 1
     return f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}"
 
 
 def _id(code: str) -> str:
-    """As the other machines take an ID. A project can be called anything, and a line with any other ID is refused there."""
 
     def quoted(found: re.Match[str]) -> str:
         return "".join(f"%{one:02X}" for one in found[0].encode(errors="replace"))
@@ -199,8 +175,6 @@ def _id(code: str) -> str:
 
 
 def _used(ids: list[str]) -> set[str]:
-    """The providers with which these threads have worked. A second account of a provider is called the same, with something
-    behind it."""
     if not ids:
         return set()
     runs = "orchestration_v2_projection_runs"

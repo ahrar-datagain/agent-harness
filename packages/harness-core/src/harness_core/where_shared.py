@@ -1,10 +1,3 @@
-"""One picture of a program across checkouts and machines, through the place that already keeps their commits.
-
-A program is its code repositories, a version their main lines. The first whole publication for that version stays.
-A short reservation avoids asking a model twice on a cold start. No connection stays open while a picture is made.
-A machine that can't get through makes its own and offers it next time, even if no commit has moved.
-"""
-
 import json
 import logging
 import signal
@@ -55,8 +48,6 @@ _ERRORS: Final = (
 
 
 class Program(NamedTuple):
-    """Each repository by its first commit, with the exact commit to read. Prefixes in a shared picture belong to its maker."""
-
     repos: dict[str, tuple[Path, Path, str]]
     prefixes: dict[str, str]
 
@@ -71,7 +62,6 @@ class Program(NamedTuple):
         return _tips(row) == self.tips
 
     def follows(self, row: Row) -> bool:
-        """Don't go backwards from a later picture, or sideways from a different branch."""
         with suppress(HarnessError):
             for first, (repo, _, tip) in self.repos.items():
                 before = row["commits"][row["prefixes"][first]]
@@ -85,7 +75,6 @@ class Program(NamedTuple):
         return False
 
     def may_replace(self, row: Row) -> bool:
-        """Keep the starting point only when Git can show this machine is behind."""
         for first, (repo, _, tip) in self.repos.items():
             before = row["commits"][row["prefixes"][first]]
             if before == tip:
@@ -103,7 +92,6 @@ class Program(NamedTuple):
 
 
 def program(root: Path) -> Program:
-    """Remember which repositories have code. Looking up a known picture must not read every tree again."""
     around = where.repositories(root)
     return pinned(around, where.lines(around))
 
@@ -113,7 +101,6 @@ def pinned(
     lines: dict[Path, str],
     counts: Sequence[where.Program] = (),
 ) -> Program:
-    """Use the same main lines throughout a background pass, even when a fetch finishes between steps."""
     config = paths.resolve()
     folder = config.ensure_state_dir(config.state / "where" / "ours")
     at = folder / f"{digest([str(git) for _, git in around])}.roots.json"
@@ -155,7 +142,6 @@ def pinned(
 
 
 def _original(kind: str) -> list[int]:
-    """The first shared release used its format numbers in the program's storage address."""
     return [1, 2, 1, 4, 2 if kind == "ways" else 0]
 
 
@@ -186,7 +172,6 @@ def _tips(row: Row) -> dict[str, str]:
 def _valid(
     row: Row, kind: str, tips: dict[str, str], *, exact: bool, seed: bool = False
 ) -> bool:
-    """Check the version, repository identities, paths and the references a reader follows before accepting a copy."""
     version = _version(kind)
     try:
         ends = _tips(row)
@@ -287,7 +272,6 @@ def retry_after(row: Row) -> int:
 
 
 def _content(row: Row) -> Row:
-    """An offline copy carries its retry time only at home."""
     return {
         k: v
         for k, v in row.items()
@@ -296,7 +280,6 @@ def _content(row: Row) -> Row:
 
 
 def _pack(row: Row) -> bytes:
-    """The repositories keep their order. It is also the order of the commits as they are printed."""
     return zlib.compress(json.dumps(row, separators=(",", ":")).encode())
 
 
@@ -308,7 +291,6 @@ def _unpack(data: bytes) -> Row:
 
 
 def _allowed(config: paths.HarnessPaths, who: str, asked: Row) -> Program:
-    """Both ends must already have the whole program. No names, sentences or files go before the answer to this question."""
     tips = asked["tips"]
     if not isinstance(tips, dict) or not 0 < len(cast(Row, tips)) <= needs.ONE_PROJECT:
         raise No("no program")
@@ -344,7 +326,6 @@ def _answer(
     incoming: Row | None,
     here: Program,
 ) -> tuple[str, Row]:
-    """Decide in one short transaction. Only the place's clock counts. Lost replies are safe to ask for again."""
     tips, kind = asked["tips"], asked["kind"]
     group = _group(tips, kind)
     folder = config.ensure_state_dir(config.state / "where" / "given" / group)
@@ -448,7 +429,6 @@ def _receive(fd: int, size: int) -> Row:
 
 
 def give(config: paths.HarnessPaths) -> int:
-    """The other end of the existing commits connection. A release that does not know this form cannot publish."""
     signal.alarm(int(shared.ANSWER_S))
     try:
         asked = shared.hear(0)
@@ -552,7 +532,6 @@ def _exchange(
 
 
 def _seed(row: Row) -> Row:
-    """Only group membership, numbers and names carry over. The maker must run the current rules."""
     return {**_content(row), "named": {}}
 
 
@@ -577,7 +556,6 @@ def keep(
     parts: Row | None = None,
     read_old: Callable[[Path], Row] | None = None,
 ) -> Row:
-    """Ask once before making anything. The ordinary case, a known commit, never opens a connection."""
     config = paths.resolve()
     place = shared.place(config)
     sharing = place is not None or bool(machines.load(config))

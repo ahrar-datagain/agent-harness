@@ -1,7 +1,3 @@
-"""Files that run on another machine without the rest of their program: each has to have everything with it that it imports.
-
-`[travels]` in `.harness.toml` names the groups, and `[travels.stays]` what a file needs only at home, or finds there in another way."""
-
 import ast
 import sys
 import tomllib
@@ -27,8 +23,6 @@ class _Import(NamedTuple):
 
 
 def gaps(root: Path, changed: Set[str]) -> Iterator[Gap]:
-    """What these files of a checkout lack in each group that they belong to, and what all of a group lack if its list has changed. A name
-    without a file is said each time, because the list is wrong for everybody then."""
     try:
         text = (root / SETTINGS).read_text()
         said = tomllib.loads(text).get("travels", {})
@@ -57,7 +51,6 @@ def gaps(root: Path, changed: Set[str]) -> Iterator[Gap]:
 
 
 def _parsed(path: Path) -> ast.Module:
-    """What is no Python has no imports here. The check of the form says that it is broken."""
     try:
         return ast.parse(path.read_text())
     except OSError, SyntaxError:
@@ -65,7 +58,6 @@ def _parsed(path: Path) -> ast.Module:
 
 
 def _files(root: Path, name: str) -> list[str]:
-    """`FILE`, or `FILE:NAME` for all that this list in it names. They lie in the same folder. Nothing if only the program could say it."""
     file, _, wanted = name.partition(":")
     for node in _parsed(root / file).body if wanted else ():
         if isinstance(node, ast.AnnAssign | ast.Assign) and node.value:
@@ -77,7 +69,6 @@ def _files(root: Path, name: str) -> list[str]:
 
 
 def _imports(root: Path, file: str) -> Iterator[_Import]:
-    """Each import that isn't Python's own, with its file here if it has one, and whether it only comes when a function is called."""
     top = (root / file).parent
     while (top / "__init__.py").exists():
         top = top.parent

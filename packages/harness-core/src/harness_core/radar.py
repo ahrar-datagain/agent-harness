@@ -1,12 +1,3 @@
-"""Live git-aware shared-checkout radar, auto-brief, safe landing check, and advisory hooks.
-
-Designed for shared-checkout multi-agent autonomy:
-- Direct human/T3-steerable thread identities (no opaque 64-char actor hashes).
-- Constant O(1) batched SQLite queries for 1 or 1,000 claimed paths.
-- Multi-repo discovery (handles both single repos and nested workspace folders).
-- Zero PreToolUse denials: strictly advisory SessionStart/PostToolUse/PreInvocation cues.
-"""
-
 from __future__ import annotations
 
 import errno
@@ -39,17 +30,13 @@ from harness_core.actor import owns_thread as owns_thread
 from harness_core.errors import HarnessError
 
 EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
-# What the folder for threads from other machines is called, after the name of its project.
 MOVED: Final = "_moved"
-# Folders that everybody has at home. What lies in one has nothing to do with each other.
 _HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
 _TEMPORARY: Final = (Path("/tmp"), Path("/private/tmp"))
-# How much is looked at to see if a folder merely holds projects. With more it is no single project.
 _MOST_INSIDE: Final = 10_000
 _MOST_BESIDE: Final = 1_000
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
 START_S: Final = 15
-"""How long a session may wait at its start for what the hooks say. After that they are ended and nothing is said."""
 DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
@@ -114,7 +101,6 @@ class DirtyEntry:
     path: str
     repo: str
     code: str
-    """The two letters of `git status --porcelain`, such as ` M`, `??` or `M `."""
 
 
 @dataclass(frozen=True)
@@ -150,15 +136,12 @@ class ScratchWarning:
 
 
 def owned_paths(claims: Sequence[ClaimRecord], owners: frozenset[str]) -> list[str]:
-    """One path per logical claim even if both the CLI and a hook recorded it."""
     return sorted({c.path for c in claims if c.thread_id in owners})
 
 
 def reported_claims(
     claims: Sequence[ClaimRecord], *, viewer: str = "", viewer_host: str = ""
 ) -> tuple[list[ClaimRecord], str]:
-    """Compare only direct, live pairs for display. Keep the underlying claims separate. Two sessions that can message the same
-    host need not have run together."""
     present = {c.thread_id for c in claims}
     if viewer:
         present.add(viewer)
@@ -187,7 +170,6 @@ def _typed_host(thread_id: str) -> bool:
 
 
 def ensure_actor_links(conn: sqlite3.Connection) -> None:
-    """Add the optional routing index inside an existing CLI write transaction."""
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
         return
     conn.execute("""CREATE TABLE actor_links(
@@ -205,7 +187,6 @@ def ensure_actor_links(conn: sqlite3.Connection) -> None:
 def shadow_links(
     conn: sqlite3.Connection | None, native_ids: set[str], *, now: int
 ) -> dict[str, tuple[str, str]]:
-    """Return contact candidates only. Never expand an actor's ownership set."""
     if (
         not native_ids
         or conn is None
@@ -242,8 +223,6 @@ def _observe_pairings(
     now: int,
     lease_minutes: int,
 ) -> None:
-    """A conflict stays unresolved for the whole lease. Recency alone cannot choose a host, and a previously learned link never
-    counts as fresh evidence."""
     ensure_actor_links(db)
     db.execute(
         """INSERT INTO actor_links(native_id,scope,provider,kind,host_id,observed_at,expires_at,source)
@@ -269,7 +248,6 @@ def _observe_pairings(
 def remember_message_target(
     config: paths.HarnessPaths, workspace: Path, actor: Actor, *, now: int | None = None
 ) -> None:
-    """Observe a routing hint on a mutating command, even before the first claim."""
     native = direct_pairings(actor)
     if native:
         with open_db(config, workspace, write=True) as db:
@@ -285,7 +263,6 @@ def remember_message_target(
 
 
 def git_folder(repo: Path) -> Path | None:
-    """Where the text of a ``.git`` file leads, whether or not that is there. ``None`` if no text says it."""
     try:
         first_line = (
             (repo / ".git")
@@ -304,8 +281,6 @@ def git_folder(repo: Path) -> Path | None:
 
 
 def repo_owner(repo: Path) -> Path | None:
-    """Identify a repository by its main checkout, even if a linked slot has gone. A submodule's Git directory can be under the
-    slot, in `modules/<name>`. A separate Git directory or a submodule is its own checkout."""
     dotgit = repo / ".git"
     if not dotgit.is_file():
         return repo if dotgit.is_dir() else None
@@ -319,7 +294,6 @@ def repo_owner(repo: Path) -> Path | None:
 
 
 def _is_container_excluded(path: Path) -> bool:
-    """Never scan children of filesystem roots or global system/temp directories."""
     parts = path.parts
     if len(parts) <= 2:
         return True
@@ -330,12 +304,6 @@ def _is_container_excluded(path: Path) -> bool:
 
 
 def _project_of(folder: Path) -> Path:
-    """The project whose threads from other machines come into this folder. Any other folder is its own.
-
-    T3 moves a thread only into a repository. So beside a project with several of them lies an empty one, `NAME_moved`,
-    that ignores every file. Whoever works in one of its folders works in the project: claims and locks are the same.
-    Agents add lines of their own to what is ignored.
-    """
     name = folder.name.removesuffix(MOVED)
     project = folder.with_name(name) if name else folder
     if project == folder or (project / ".git").exists() or not project.is_dir():
@@ -348,7 +316,6 @@ def _project_of(folder: Path) -> Path:
 
 
 def canonical_workspace(root: Path) -> Path:
-    """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
     return _canonical_workspace(root, repo_owner, _child_git_repos)
 
 
@@ -357,8 +324,6 @@ def _canonical_workspace(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
-    """In a multi-repo T3 task folder the child repos are linked worktrees that point back to sibling repos under one workspace
-    folder. A single one shows a task folder only of a workspace: what merely holds projects has none."""
     r = root.resolve()
     if (r / ".git").is_file():
         return _project_of(owner(r) or r)
@@ -381,10 +346,6 @@ def _comes_from(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
-    """The folder that the checkouts in the folder of a thread come from. Each has the name of its main one there.
-
-    Any other folder comes from nowhere. The first checkout that does not fit says so, however many there are.
-    """
     mains: list[Path] = []
     for child in children(folder):
         main = owner(child)
@@ -395,20 +356,16 @@ def _comes_from(
 
 
 def _says_so(folder: Path) -> bool:
-    """It has a mark that makes it a workspace, whatever is in it."""
     return os.path.exists(folder / ".git") or os.path.isfile(folder / "t3.json")
 
 
 def is_workspace(folder: Path) -> bool:
-    """It is marked as one. That its repositories look as if they belong together is a guess, and not enough to share
-    something that only one of them may have."""
     return not (_is_container_excluded(folder) or _everybody_has(folder)) and (
         _says_so(folder) or os.path.isfile(folder / ".harness.toml")
     )
 
 
 def _everybody_has(folder: Path) -> bool:
-    """The root of a disk, the folder for temporary files, the home folder, or one that comes with it."""
     home = paths.resolve().home
     return (
         folder in (home, folder.parent, *_TEMPORARY)
@@ -418,12 +375,6 @@ def _everybody_has(folder: Path) -> bool:
 
 
 def merely_holds(folder: Path) -> bool:
-    """Whether a folder only holds projects beside each other, and so is no workspace.
-
-    One with a mark is a workspace. So is one without, if its repositories belong together. They do not if something in it
-    is a workspace of its own: a plain folder with a ``t3.json``, or it holds several repositories. A linked checkout is
-    none of those, it belongs to its main one.
-    """
     if _everybody_has(folder):
         return True
     if _says_so(folder) or os.path.isfile(folder / ".harness.toml"):
@@ -464,7 +415,6 @@ def _can_be_project(entry: os.DirEntry[str]) -> bool:
 def _multiple_repositories(
     checkouts: list[Path], owner: Callable[[Path], Path | None]
 ) -> bool:
-    """A second checkout is evidence of a shared workspace only for a different owner."""
     if len(checkouts) < 2:
         return False
     first = None
@@ -479,11 +429,6 @@ def _multiple_repositories(
 
 
 def repo_key(repo: Path, workspace: Path) -> str:
-    """What a repository is called here: the workspace by its name, a child by its folder.
-
-    It is the same in the root and in every linked checkout. A child that has the name of
-    its root is `./<name>`, which is a path of it as well.
-    """
     at, ws = repo.resolve(), workspace.resolve()
     if at == ws or not at.is_relative_to(ws):
         return canonical_workspace(at).name
@@ -494,7 +439,6 @@ def repo_key(repo: Path, workspace: Path) -> str:
 
 
 def checkout_label(root: Path) -> str:
-    """Human-readable checkout tag ('root' vs 'worktree:<name>')."""
     r = root.resolve()
     canon = canonical_workspace(r)
     if canon != r:
@@ -511,8 +455,6 @@ _LOOK: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("look", defau
 
 @contextmanager
 def one_look() -> Generator[None]:
-    """In here a folder is listed once, whoever asks for it. Only for what asks: a folder that comes or goes in between is
-    not seen."""
     token = _LOOK.set({}) if _LOOK.get() is None else None
     try:
         yield
@@ -538,11 +480,6 @@ def _once[T](what: str, where: Path, ask: Callable[[], T]) -> T:
 
 @one_look()
 def resolve_workspace(start: Path | None = None) -> Path:
-    """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers).
-
-    A plain folder belongs to the marked workspace around it. Otherwise whoever works in `docs/` beside the repositories
-    of a project would see none of its claims and locks. What everybody has, such as the home folder, is the
-    workspace of nothing that lies in it, whatever mark it has."""
     base = _folder_of(start)
     owner = cache(repo_owner)
     children = cache(_few_repos)
@@ -573,8 +510,6 @@ def resolve_workspace(start: Path | None = None) -> Path:
 
 @one_look()
 def workspace_before(start: Path | None = None) -> Path:
-    """The workspace that whoever stands here had until 27 December 2026, when a plain folder came to belong to the marked one
-    around it. What was taken there before an update, such as a lock, still counts."""
     base = _folder_of(start)
     for folder in (base, *base.parents):
         if (folder / ".git").exists():
@@ -592,7 +527,6 @@ def _with_its_parent(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
-    """The folder around a repository if that has a mark or its repositories belong together, else the repository."""
     parent = repo.parent
     if parent == repo or _is_container_excluded(parent) or _everybody_has(parent):
         return repo
@@ -604,15 +538,12 @@ def _is_a_group(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> bool:
-    """It has no mark, but its repositories belong together. The folder of a thread is judged as the folder is that its checkouts
-    come from."""
     return _multiple_repositories(children(folder), owner) and not merely_holds(
         _comes_from(folder, owner, children)
     )
 
 
 def _few_repos(folder: Path) -> list[Path]:
-    """The repositories in a folder. Of one with very many folders nobody knows it: each of them would have to be asked, in every hook."""
     try:
         return (
             [] if len(folders_in(folder)) > _MOST_BESIDE else _child_git_repos(folder)
@@ -622,7 +553,6 @@ def _few_repos(folder: Path) -> list[Path]:
 
 
 def folders_in(where: Path) -> list[os.DirEntry[str]]:
-    """The folders in a folder by name, without links. One that nobody can say it of counts as a folder."""
 
     def ask() -> list[os.DirEntry[str]]:
         with os.scandir(where) as inside:
@@ -639,7 +569,6 @@ def _is_folder(entry: os.DirEntry[str]) -> bool:
 
 
 def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
-    """The folders in a folder that have a ``.git``, whatever it is, and those of which nobody can say it, with the error."""
 
     def ask() -> list[tuple[os.DirEntry[str], OSError | None]]:
         found: list[tuple[os.DirEntry[str], OSError | None]] = []
@@ -658,26 +587,15 @@ def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
 
 
 class Around(NamedTuple):
-    """The folder around a workspace, for which claims and locks in this workspace can be kept as well."""
-
     folder: Path
     below: str
-    """How the paths of this workspace begin there."""
     shared: bool
-    """What names no file can be about this workspace too."""
 
     def store(self, config: paths.HarnessPaths, kind: str) -> Path:
         return config.state / kind / (inbox.identity(self.folder) + ".sqlite3")
 
 
 def around(workspace: Path) -> Around | None:
-    """Where else to look for what is held in this workspace.
-
-    A session can stand in the folder of all projects, and until that folder stopped being a workspace, it was the one of
-    each repository in it. What is kept for it stays there, because it can be about several of them. So whoever asks in a
-    repository reads it there, is refused by it and gives it back there. A project with several repositories was always a
-    workspace of its own: only what names one of its files is about it.
-    """
     main = canonical_workspace(workspace)
     if main.parent == main:
         return None
@@ -685,7 +603,6 @@ def around(workspace: Path) -> Around | None:
 
 
 def is_there(path: Path) -> bool:
-    """As `Path.exists`, but what lies in a closed folder isn't taken for deleted: that folder is refused by its name."""
     try:
         path.stat()
     except FileNotFoundError, NotADirectoryError, ValueError:
@@ -705,8 +622,6 @@ def _closed(folder: Path) -> HarnessError:
 
 
 def own_children(folder: Path) -> list[tuple[Path, OSError | None]]:
-    """The repositories in a folder, and why nobody can look into one of them. One that belongs to another user and is closed to
-    this one is no checkout of this one, such as the files of a database."""
     from harness_core import workspace_policy
 
     return [
@@ -717,7 +632,6 @@ def own_children(folder: Path) -> list[tuple[Path, OSError | None]]:
 
 
 def _child_git_repos(root: Path) -> list[Path]:
-    """Those that can be looked into. Only for the guess whose folder this is."""
     try:
         found = git_children(root)
     except OSError:
@@ -732,9 +646,6 @@ def _child_git_repos(root: Path) -> list[Path]:
 
 
 def discover_repos(workspace: Path) -> list[Path]:
-    """The workspace itself, if it is a repository, and those directly in it. One that can't be looked into is among them, so
-    that whoever asks something of it names it or refuses (`parity.apart`). In a repository a closed folder is a part of it, and Git says
-    itself that it can't open that. A folder that can't be listed is refused."""
     root = workspace.resolve()
     if not is_there(root):
         return []
@@ -754,8 +665,6 @@ def discover_repos(workspace: Path) -> list[Path]:
 
 
 def led_out(path: str) -> str:
-    """A whole path without `..`. What that leads out of can be a link, so only the file system knows where it is. After the
-    last one every link stays as it was named. Whoever makes a name shorter or measures it from another folder asks here first."""
     before, back, after = f"{path}/".rpartition("/../")
     if not back or not os.path.isabs(path) or "\0" in path:
         return path
@@ -763,7 +672,6 @@ def led_out(path: str) -> str:
 
 
 def normalize_claim_path(workspace: Path, raw: str | Path) -> str | None:
-    """Normalize a workspace-relative POSIX path; return None if outside workspace or invalid."""
     text = str(raw).strip()
     if not text or "\x00" in text:
         return None
@@ -908,7 +816,6 @@ def configure(
     scratch_warn_mb: int | None = None,
     enabled: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist per-workspace radar settings in SQLite."""
     ws = workspace.resolve()
     pairs: list[tuple[str, str]] = []
     if lease_minutes is not None:
@@ -965,9 +872,6 @@ def _index_entries(slot: Path, *, repair: bool = False) -> list[str]:
 def _record_thread_workspace(
     config: paths.HarnessPaths, thread_id: str, workspace: Path
 ) -> None:
-    """Remember which workspaces a thread claimed so SessionEnd releases all of them in O(1). A linked checkout can be removed
-    before its last SessionEnd arrives. The lock is the one of `files.update_state`. The index is read again before truncated
-    JSON is repaired, and an unsafe file, such as a link, is never replaced."""
     from harness_core.errors import render
 
     slot = _thread_index_slot(config, thread_id)
@@ -998,8 +902,6 @@ def release_thread_everywhere(
     extra_workspace: Path | None = None,
     state: Path | None = None,
 ) -> int:
-    """Close each workspace once, including indexes left by native hooks. If one fails the pointers to the workspaces stay, so
-    that it can be tried again."""
     from harness_core.errors import render
 
     ids = actor_ids(thread_id) if isinstance(thread_id, Actor) else owner_ids(thread_id)
@@ -1052,7 +954,6 @@ def claim_paths(
     source: str = "manual",
     now: int | None = None,
 ) -> tuple[list[str], list[ClaimRecord]]:
-    """Record claimed paths in O(1) batched SQL and return (claimed, peer_collisions)."""
     ws = workspace.resolve()
     normalized = sorted(
         {p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None}
@@ -1139,7 +1040,6 @@ def release_paths(
     thread_id: str,
     raw_paths: Sequence[str | Path] | None = None,
 ) -> int:
-    """Release only this owner's claims, including co-present aliases."""
     return _release_claims(config, workspace, owner_ids(thread_id), raw_paths)
 
 
@@ -1149,7 +1049,6 @@ def _release_claims(
     ids: frozenset[str],
     raw_paths: Sequence[str | Path] | None = None,
 ) -> int:
-    """One's own go first: a store of the folder around that cannot be read must not keep those."""
     ws = workspace.resolve()
     owners = json.dumps(sorted(ids))
     query = "DELETE FROM claims WHERE thread_id IN (SELECT value FROM json_each(?))"
@@ -1194,7 +1093,6 @@ def _release_claims(
 def prune_claim_rows(
     conn: sqlite3.Connection, *, cutoff: int, gc_at: int | None = None
 ) -> int:
-    """Expire claims and legacy contacts together. Only maintenance scans orphans."""
     removed = conn.execute(
         "DELETE FROM claims WHERE updated_at < ?", (cutoff,)
     ).rowcount
@@ -1235,7 +1133,6 @@ def active_claims(
     now: int | None = None,
     include_expired: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any]]:
-    """Read claims with display contacts only. A contact never grants ownership."""
     claims, cfg, _ = _read_claims(
         config, workspace, now=now, include_expired=include_expired
     )
@@ -1269,7 +1166,6 @@ def _read_claims(
 
 
 def _let_go(claims: list[ClaimRecord], cutoff: int) -> list[ClaimRecord]:
-    """Who has closed or stopped a thread has ended the lease of its claims, whatever time was left. In doubt it goes on."""
     from harness_core import threads
 
     names = {one for c in claims for one in (c.thread_id, c.message_thread_id) if one}
@@ -1303,11 +1199,6 @@ def _claims_since(
 def claims_from_around(
     config: paths.HarnessPaths, workspace: Path, *, now: int | None = None
 ) -> list[ClaimRecord]:
-    """What is claimed in this workspace by those who work in the folder around it, as if it had been claimed in here.
-
-    A claim belongs to its file. It must not matter that a session began in the folder of all projects, or that this folder
-    counted as a workspace when the claim was made and does not any more.
-    """
     if (there := around(workspace)) is None:
         return []
     with _open_store(config, there.store(config, "radar")) as conn:
@@ -1332,7 +1223,6 @@ _UNREAD: Final = (sqlite3.Error, OSError, HarnessError)
 def _around_for_a_hook(
     config: paths.HarnessPaths, workspace: Path, now: int
 ) -> list[ClaimRecord]:
-    """The same, but a store of the folder around that cannot be read takes nothing from what is known here."""
     try:
         return claims_from_around(config, workspace, now=now)
     except _UNREAD as exc:
@@ -1345,7 +1235,6 @@ def _around_for_a_hook(
 def _unread_around(
     config: paths.HarnessPaths, workspace: Path
 ) -> list[tuple[str, Path]]:
-    """What is kept for the folder around and cannot be read now, with the file it is in."""
     if (there := around(workspace)) is None:
         return []
     unread: list[tuple[str, Path]] = []
@@ -1366,7 +1255,6 @@ def _unread_around(
 
 
 def require_around(config: paths.HarnessPaths, workspace: Path) -> None:
-    """For a command that says who holds what. Nobody may take "cannot be read" for "nobody"."""
     if unread := _unread_around(config, workspace):
         raise HarnessError("around_unreadable", paths=[path for _, path in unread])
 
@@ -1414,8 +1302,6 @@ STATUS_S: Final = 5
 def git_repo_status(
     repo: Path, workspace: Path, *, directories: bool = False
 ) -> RepoStatus:
-    """The branch of a repository, whether it is a worktree, and its changed files, without those of another repository in it.
-    Git that fails or needs longer than `STATUS_S` is an error, and never a repository without changes."""
     from harness_core.leak import repository
 
     ws = workspace.resolve()
@@ -1475,7 +1361,6 @@ def scratch_warnings(
     max_age_hours: int = DEFAULT_SCRATCH_AGE_HOURS,
     now: float | None = None,
 ) -> list[ScratchWarning]:
-    """Bounded scan of /dev/shm owned by the current user to surface large/stale leftovers."""
     if not shm_root.is_dir():
         return []
     uid = os.getuid()
@@ -1537,7 +1422,6 @@ def scratch_warnings(
 def _all_repo_statuses(
     workspace: Path, *, directories: bool = False
 ) -> tuple[list[RepoStatus], dict[Path, parity.Broken]]:
-    """What has changed in each repository, up to four at the same time, and those of which nobody could say it."""
     from harness_core import parity
 
     repos = discover_repos(workspace)
@@ -1563,7 +1447,6 @@ def cached_scratch_warnings(
     cache_ttl_s: int = DEFAULT_SCRATCH_CACHE_SECONDS,
     now: float | None = None,
 ) -> list[ScratchWarning]:
-    """Return scratch warnings using a bounded TTL cache on hot hook paths."""
     ts = time.time() if now is None else now
     if cache_ttl_s <= 0:
         return scratch_warnings(
@@ -1648,10 +1531,6 @@ def snapshot(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Build the complete live radar snapshot for a workspace.
-
-    For a hook (`for_hook`) it leaves out what cannot be read for the folder around, and names it. Any other caller is refused.
-    """
     ws = workspace.resolve()
     if not for_hook:
         require_around(config, ws)
@@ -1876,8 +1755,6 @@ def _format_repo_chip(r: dict[str, Any]) -> str:
 
 
 def format_radar_text(data: dict[str, Any]) -> str:
-    """What Git has remarked closes nothing. A newer Git can say something that matters all the same, so somebody has to see
-    it."""
     checkout = str(data.get("checkout", "root"))
     canon = str(data.get("canonical_workspace", data["workspace"]))
     header = f"Workspace: {data['workspace']}"
@@ -1993,8 +1870,6 @@ def _policy_warning(error: str) -> str:
 
 
 def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
-    """What is wrong with the settings of this folder, or with what is kept for it, by what it is about. Every agent that begins there
-    could be told, and none of them has set it. So it goes to whoever leads there, once, with the hourly look."""
     from harness_core import clash_left, workspace_policy
 
     found: dict[str, str] = {}
@@ -2029,11 +1904,6 @@ def build_brief(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Produce a compact (<10 lines) situational brief. Without `numbers` it has no migrations.
-
-    The start of a session (`advisory`) has only what is this agent's own. What is about the harness, its settings, the machine or
-    everybody's open things goes once to whoever leads that (`harness_cli.hourly`), and whoever asks for a brief gets it too. A `helper`
-    that a provider runs inside a turn has the thread of whoever began it, and leads nobody."""
     data = snapshot(
         config,
         workspace,
@@ -2237,9 +2107,6 @@ def build_brief(
 
 
 def shown(config: paths.HarnessPaths, brief: Mapping[str, Any]) -> None:
-    """This brief is just going out to a session. A person hears of it in the main folder of a project, where whoever leads
-    works, and on the other machines too it is said only there. In a worktree somebody works for whoever has sent them, and
-    that can be on another machine."""
     from harness_core import disk_said
 
     if brief.get("checkout", "root") == "root":
@@ -2263,10 +2130,6 @@ def land_check(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation.
-
-    A directly observed native-only claim can be mine. Two holders that the comparison left apart still collide, even in my own check.
-    """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
     from harness_core import routes
@@ -2556,10 +2419,6 @@ def land_check(
 def review_packet_workspace_headers(
     workspace: Path,
 ) -> tuple[tuple[str, str], tuple[str, str]]:
-    """Return `(raw, masked)` pairs for the two workspace header lines emitted by `build_review_packet`.
-
-    Shared with `consult.py` so rendering and outbound leak screening can never drift.
-    """
     ws = workspace.resolve()
     access_raw = (
         f"- Full read-only codebase access: `{ws}` — read surrounding source files, "
@@ -2705,9 +2564,6 @@ def _in_workspace(workspace: Path, repo: Path, path: str) -> str:
 
 
 def edited_paths(data: dict[str, Any]) -> list[str]:
-    """Extract edited file path(s) from a Claude, Codex, or Antigravity PostToolUse payload.
-
-    A name without a folder is one of the folder that the hook names, and of no other. The workspace can lie further out."""
     at = data.get("cwd")
     at = at.strip() if isinstance(at, str) else ""
     tool = data.get("tool_name")
@@ -2764,13 +2620,11 @@ def _merge_pending_notice(
     collision_text: str = "",
     watchdog_text: str = "",
 ) -> None:
-    """Merge deferred advisory notices for Antigravity PreInvocation."""
     if not collision_text and not watchdog_text:
         return
     files.ensure_private_dir(slot.parent, base=state)
 
     def _update(raw: files.JSON) -> files.JSON:
-        """Only the last notices are kept, so that what waits stays bounded."""
         cur = raw if isinstance(raw, dict) else {}
         raw_cols = cur.get("collisions")
         cols: list[str] = (
@@ -2825,7 +2679,6 @@ def _drain_pending_notice(slot: Path) -> list[str]:
 
 
 def tool_failed(data: dict[str, Any]) -> bool:
-    """Detect whether a PostToolUse payload represents a failed tool call."""
     if data.get("error") or data.get("is_error") is True:
         return True
     resp = data.get("tool_response")
@@ -2889,7 +2742,6 @@ def _recent_shell_dirty_paths(
     limit: int = _SHELL_CLAIM_LIMIT,
     now: float | None = None,
 ) -> list[str]:
-    """Find newly created/modified dirty files after a mutating shell command without stealing peer claims."""
     ts = time.time() if now is None else now
     ws = workspace.resolve()
     claims, _, _ = _read_claims(config, ws, now=int(ts), for_hook=True)
@@ -2918,7 +2770,6 @@ def _recent_shell_dirty_paths(
 
 
 def _session_end_hygiene(config: paths.HarnessPaths, workspace: Path) -> None:
-    """Safe, strictly non-destructive background hygiene on SessionEnd."""
     try:
         prune_expired(config, workspace)
     except OSError, sqlite3.Error:
@@ -2938,8 +2789,6 @@ def _session_end_hygiene(config: paths.HarnessPaths, workspace: Path) -> None:
 
 
 def _moved_here(folder: Path) -> str:
-    """Completes the folder of a thread that has just come from another machine, and says where its work is now. Whatever goes
-    wrong, a session starts without this line rather than not at all."""
     from harness_core import move_there, unsaid
 
     with unsaid.noted("moved here"):
@@ -2956,8 +2805,6 @@ def context(
     config: paths.HarnessPaths | None = None,
     goes_on: bool = False,
 ) -> str:
-    """Strictly advisory hook handler. Never blocks or denies any tool call. A conversation that `goes_on` hears of migrations
-    when it has one in hand."""
     if data.get("hook_event_name") != event:
         return ""
     cfg = paths.resolve() if config is None else config
@@ -3097,7 +2944,6 @@ def acp_context(
     config: paths.HarnessPaths | None = None,
     goes_on: bool = False,
 ) -> str:
-    """ACP adapter for Antigravity: PostToolUse records claims + watchdog, PreInvocation/SessionStart injects."""
     if payload.get("hookEventName") != event:
         return ""
     sid = payload.get("conversationId")
@@ -3168,10 +3014,6 @@ def _is_ours(importer: str | None, _name: str, _wanted: object) -> bool:
 
 @contextmanager
 def _loading_late() -> Generator[None]:
-    """In here each of our modules is loaded when something in it is used, and not when another one names it at its top.
-
-    A hook is a new process that somebody waits for, and it needs a small part of what our modules name.
-    """
     before = sys.get_lazy_imports(), sys.get_lazy_imports_filter()
     sys.set_lazy_imports_filter(_is_ours)
     sys.set_lazy_imports("all")
@@ -3184,7 +3026,6 @@ def _loading_late() -> Generator[None]:
 
 @contextmanager
 def _start_in_time(event: str) -> Generator[None]:
-    """The start of a session is ended after `START_S`. Without an answer from Git before that, it says the rest."""
     if event != "SessionStart":
         yield
         return
@@ -3195,7 +3036,6 @@ def _start_in_time(event: str) -> Generator[None]:
 
 
 def _finish_installation() -> None:
-    """An installer that ended too early has left out what belongs to the harness. Nobody waits for it here."""
     from harness_core import installation
 
     with suppress(Exception):
@@ -3203,7 +3043,6 @@ def _finish_installation() -> None:
 
 
 def hook() -> None:
-    """Advisory-only hook entrypoint invoked by Claude, Codex, and Antigravity."""
     event = sys.argv[2]
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):

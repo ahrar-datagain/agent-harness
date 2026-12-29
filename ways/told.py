@@ -52,7 +52,6 @@ with errors.open("w") as said:
 
 
 def asks(provider: str, event: str, talk: str, **more: Any) -> str:
-    """One event as the provider sends it, and what the agent gets to read."""
     if provider == "antigravity":
         body = {"hookEventName": event, "conversationId": talk, "rootConversationId": talk, "workspacePaths": [str(SHOP)]}  # fmt: skip
     else:

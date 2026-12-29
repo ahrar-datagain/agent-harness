@@ -48,7 +48,6 @@ _WHOLE: Final = re.compile(
 
 
 def flat(lines: Iterable[str]) -> str:
-    """Lines as one text in which a comment is found again together with the line before and the line after it."""
     return "".join(f"¶{' '.join(line.replace('¶', '').split())}¶" for line in lines)
 
 

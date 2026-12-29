@@ -1,5 +1,3 @@
-"""`harness desk`: one line for each unit on the desk of its lead, and what cannot wait."""
-
 import argparse
 import json
 import os
@@ -84,8 +82,6 @@ MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
     words.add,
     graph.add,
 )  # fmt: skip
-"""Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
-thread and the time, they return the answer for `--json` and its lines."""
 type Next = Callable[[Path, Address, str, Mapping[str, str], float], Said]
 READY: tuple[Next, ...] = (
     readings.looked,
@@ -93,13 +89,9 @@ READY: tuple[Next, ...] = (
     reach.beside,
     rule_tries.asks,
 )
-"""What follows from a line that is ready, said by other files. Each gets the state, the thread, the unit, the line and the
-time, and returns something for `--json` and its lines. With `reader` in it one has the piece first, so the lead is not
-woken for it yet."""
 
 
 def _branch() -> tuple[str, str]:
-    """The branch of the folder this runs in, and its commit. Neither, where there is no repository."""
     with suppress(HarnessError, OSError):
         here = Path.cwd()
         name = parity.read(here, "branch", "--show-current").decode()
@@ -110,7 +102,6 @@ def _branch() -> tuple[str, str]:
 
 
 def _parents(world: desk.World, *also: Address) -> None:
-    """A new child may receive a postponement before the first list that records its parent."""
     missing = [
         thread
         for machine, thread in world.states.keys() | world.rested.keys() | set(also)
@@ -128,9 +119,6 @@ def _parents(world: desk.World, *also: Address) -> None:
 
 
 def _lead(state: Path, world: desk.World, mine: Address, given: Address | None) -> tuple[str, Address]:  # fmt: skip
-    """A new writer can come before its first list, so its repositories are looked up here, and those of the given lead may be
-    at an earlier address. If a ticket has started the thread, whoever leads the project may have come since, and until then its
-    words stand in the ticket."""
     if not world.repos.get(mine) and (given or world.heirs):
         world.repos[mine], world.known = desk.works_in(Path.cwd()), None
     title, lead = desk.lead_of(state, world, mine)
@@ -178,13 +166,10 @@ _MOST = {
 
 
 class _Texts:
-    """Looks at every text of a command before one is refused. So a refusal names all that has to change, and nobody asks five times."""
-
     def __init__(self) -> None:
         self.no: list[desk.No] = []
         self.refused = False
         self.form = ""
-        """The command once more, with room for what is missing. Not where a text was refused: it can be one that looks like a password."""
 
     def __call__(self, text: str, what: str, most: int = desk.LETTERS, more: str = "", *, literal: bool = False) -> str:  # fmt: skip
         return self.sees(lambda: desk.clean(text, what, most, more, literal=literal), "")  # fmt: skip
@@ -207,7 +192,6 @@ class _Texts:
 
 
 def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
-    """Read the writer's sentences, or print the form with the missing answers empty."""
     answers: dict[str, str] = {}
     missing: list[str] = []
     for name, what in _CLAIMS.items():
@@ -241,7 +225,6 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
 
 
 def _outputs(opts: argparse.Namespace, texts: _Texts) -> tuple[str, str, list[str]]:
-    """What came out before and what comes out now, and what their writer has to hear of them."""
     word, colon, reason = opts.before.partition(":")
     if colon and word.strip().casefold() == board.NOTHING and not opts.now:
         why = texts(reason, "why it can't be shown", board.WIDTH)
@@ -547,7 +530,6 @@ def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float)
 
 
 def _mine(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    """Show the current selection. Only `--yes` changes who leads it."""
     world = desk.world(state, mine[0])
     if not who_hears.fresh(world):
         raise desk.No(
@@ -600,7 +582,6 @@ def _mine(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
 
 def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    """Read one project across desks. Only the lead's own desk marks anything as read."""
     world = desk.world(state, mine[0])
     project = (
         threads.one_line(opts.project, 80) if opts.project else world.projects.get(mine)
@@ -716,7 +697,6 @@ def _handed_in(line: desk.Line) -> tuple[Address, str, str]:
 
 
 def _world(state: Path, mine: Address) -> desk.World:
-    """A person has perhaps just settled a lead, so that is asked anew. If T3 can't say more, it isn't known."""
     world = desk.world(state, mine[0])
     if not mine[1]:
         who_hears.fresh(world)
@@ -724,7 +704,6 @@ def _world(state: Path, mine: Address) -> desk.World:
 
 
 def _for_a_person(state: Path, mine: Address, now: float) -> Said:
-    """At a shell without a thread. Reading it there changes nothing for anybody."""
     world = _world(state, mine)
     lines, asks = world.of(mine)
     out = [*dict.fromkeys(desk.together(world, asks, now).values())]
@@ -769,7 +748,6 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
 
 
 def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    """The same word once more is no news later, so what could not go on the last time is said here."""
     whose = {name.lower(): (instance, name) for instance, name in goes_on.NAMES.items()}
     instance, name = whose[opts.with_]
     asks, not_ = desk.go_on(state, _world(state, mine), mine, opts.ids, instance, now)  # fmt: skip
@@ -781,7 +759,6 @@ def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
 
 
 def _anybody() -> Address:
-    """A thread, or a person at a shell of this machine."""
     if os.environ.get("T3CODE_THREAD_ID") or not (here := threads.machine()):
         return desk.me()
     return here, ""

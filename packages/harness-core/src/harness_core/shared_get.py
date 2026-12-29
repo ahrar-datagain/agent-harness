@@ -1,16 +1,3 @@
-"""A commit that another machine has made: ask the shared place for it, and bring it here.
-
-All of it goes over one line, as to open that takes longer than everything else. First a question and its answer. Whoever
-wants the commit says so, and on the same line Git at the other end hands it to Git here.
-
-Nobody's branch, files or `FETCH_HEAD` change. What comes gets a name of its own in the same command, because Git can lose
-a commit without one (docs/git-packs.md).
-
-**Nothing that the other end says is taken as it comes.** Its answer has to have the form that we write and to be about what
-was asked (`_checked`). Its texts are made fit to be read by people (`shared.plain`). And a commit counts as here only once
-Git here has found every object of it and of all that lies before it (`_whole`).
-"""
-
 import subprocess
 import threading
 from collections.abc import Generator, Iterable, Mapping, Sequence
@@ -42,27 +29,18 @@ from harness_core.shared_give import LIMIT_S, NUMBER, VERSION, called, sent
 type Row = dict[str, Any]
 
 GOT: Final = "refs/harness/got/"
-"""The names of what came here. They are not in `shared.GOES`, so nobody sends them on, and nothing goes round in circles."""
 NEW: Final = "refs/harness/getting/"
-"""The same while it comes. If this is cut off, the next time takes the place of what is left."""
 _STAY: Final = (
     *("refs/heads/", "refs/tags/", GOT),
     *(f"{shared.AREA}/*/{shared.HEADS}/**", f"{shared.AREA}/*/{shared.BEFORE}/**"),
 )
-"""The names that keep a commit, with the published line. Every other one goes by itself: T3 deletes its own, the open work of
-a folder gets a new one every few minutes, a branch of a remote goes when it is gone there, and `NEW` with the next transfer.
-The shared place throws nothing away that a branch ever had."""
 _BLOCK: Final = ("commits", "made_on", "on", "under", "sent", "more_sent")
 ANSWER_S: Final = 30.0
-"""How long an answer may take, from the first knock on. An ordinary one takes three or four seconds."""
 GIT_S: Final = 120.0
 
 
 class _Asks:
-    """The repositories of this workspace, and which commits are asked for."""
-
     def __init__(self, ws: Path, words: Sequence[str]) -> None:
-        """In a worktree `HEAD` is what is checked out there, so the repository is asked where somebody typed the words."""
         root = radar.canonical_workspace(ws)
         typed = {receipts.canonical_repo_key(r, ws): r for r in parity.members(ws)}
         named = {receipts.canonical_repo_key(r, root): r for r in parity.members(root)}
@@ -84,8 +62,6 @@ class _Asks:
         self.words = {word: said for word in words if (said := self._number(word))}
 
     def _number(self, word: str) -> str:
-        """A name such as `main` is another commit on another machine. So only numbers go there, and names that say of
-        which machine they are. A number goes as it was typed: it can begin another commit there."""
         ends = [
             end
             if NUMBER.fullmatch(end) or shared.named(end)
@@ -96,7 +72,6 @@ class _Asks:
 
 
 def words_of(config: paths.HarnessPaths, typed: Sequence[str]) -> list[str]:
-    """What somebody has typed, by the names that Git has for it here. A quoted list is one word with a line for each."""
     me = neighbours.name_here(config.state)
     lines = [one for word in typed for one in word.splitlines() if one.strip()]
     return list(dict.fromkeys(called(one, me) for one in lines or typed))
@@ -105,13 +80,6 @@ def words_of(config: paths.HarnessPaths, typed: Sequence[str]) -> list[str]:
 def ask(
     config: paths.HarnessPaths, ws: Path, listed: Row, words: Sequence[str], get: bool
 ) -> Row | None:
-    """What the shared place knows of these commits. With `get` they are here afterwards, as far as they can be had.
-
-    None where nobody has set a shared place, and where no word is the number of a commit. On the place itself nobody has
-    to be asked: what is known there comes into the list that is `listed` already.
-    Each repository has a line of its own, and one more if what came is not whole. Then all of it comes anew, also what Git
-    believes to have here.
-    """
     found: Row = {"name": "", "why": "", "repos": [], "unread": [], "shut": []}
     found |= {"lacks": listed["unknown"], "alone": False}
     got: dict[str, Row] = {}
@@ -188,10 +156,6 @@ def _bring(
     *,
     anew: bool,
 ) -> None:
-    """Add to `got` those of these commits that are here now, whole, also if the line breaks off after some of them. One at a
-    time brings something into a repository. Somebody else can have brought them in the meantime, so that is looked at first.
-    Git can stumble over what is missing here, and only that is a reason to fetch everything anew, because that is much. Every
-    other name in `NEW` is left of one that was cut off, because only one at a time is here."""
     with _alone(config, repo, "getting", LIMIT_S):
         _keep(config, repo, ends, got)
         left = {word: commit for word, commit in ends.items() if word not in got}
@@ -212,7 +176,6 @@ def _bring(
 def _alone(
     config: paths.HarnessPaths, repo: Path, what: str, limit: float
 ) -> Generator[None]:
-    """Only one at a time does this in a repository, from whichever of its folders."""
     lock = shared.file(config, f"{what}-{digest(str(parity.store(repo)))}.lock")
     files.ensure_private_dir(lock.parent, base=config.state)
     with files.exclusive_lock(lock, timeout_s=limit):
@@ -221,7 +184,6 @@ def _alone(
 
 @contextmanager
 def line_to(place: shared.Place, word: str) -> Generator[subprocess.Popen[bytes]]:
-    """The line to the place, where `harness commits WORD` answers. Nothing of it is left after the block, whatever the other end does."""
     line = shared.begin(place.there, word, subprocess.PIPE)
     try:
         yield line
@@ -238,8 +200,6 @@ def heard(
     place: shared.Place,
     question: Row,
 ) -> Row:
-    """Its answer. If there is none, or it says no, that is raised as a reason: `Again` if the place has only now left on this
-    machine by what it is known."""
     assert line.stdin and line.stdout
     late = threading.Timer(ANSWER_S, finish_group, (line,))
     late.start()
@@ -260,7 +220,6 @@ def heard(
 
 
 def _ended(line: subprocess.Popen[bytes]) -> str:
-    """With 255 it was ssh itself, and its last line says what is wrong."""
     code = line.returncode
     if code is None or code < 0:
         return f"no answer within {ANSWER_S:.0f} seconds"
@@ -272,8 +231,6 @@ def _ended(line: subprocess.Popen[bytes]) -> str:
 
 
 def _checked(said: Row, asks: _Asks) -> Row:
-    """The answer, if it has the form that we write and is about what was asked. A part of it that isn't refuses all of it:
-    then nobody knows what the rest is worth."""
     try:
         repos = [_repo(one, asks) for one in said["repos"]]
         texts = {key: [*map(shared.plain, said[key])] for key in ("unread", "shut")}
@@ -306,8 +263,6 @@ def _repo(said: Row, asks: _Asks) -> Row:
 
 
 def _block(said: Row) -> Row:
-    """What is known of some commits. Its texts stay as they are, and whoever prints one makes it fit for that. It is written
-    out once as a trial, because what can't be shown lacks something."""
     block = {key: said[key] for key in _BLOCK if key in said}
     for row in block["commits"]:
         if not OID.fullmatch(row["commit"]):
@@ -322,7 +277,6 @@ def _block(said: Row) -> Row:
 
 
 def _one_meaning(asks: _Asks, said: Row, place: str, got: dict[str, Row]) -> None:
-    """A few digits can begin one commit here and another one there. Then nobody but the one who asks knows which is meant."""
     for word in asks.words:
         here = {known[word] for known in asks.here.values() if word in known}
         there = {one["ends"][word] for one in said["repos"] if word in one["ends"]}
@@ -334,7 +288,6 @@ def _one_meaning(asks: _Asks, said: Row, place: str, got: dict[str, Row]) -> Non
 
 
 def _only_more(repos: Sequence[Row], listed: Row) -> None:
-    """Leave out what the list here says already. Of a commit that everybody has, the place mostly knows nothing more."""
     known = {
         row["commit"]
         for repo in listed["repos"]
@@ -353,8 +306,6 @@ def _only_more(repos: Sequence[Row], listed: Row) -> None:
 def _left(
     config: paths.HarnessPaths, asks: _Asks, repos: Sequence[Row], got: dict[str, Row]
 ) -> list[tuple[Row, dict[str, str]]]:
-    """Each repository over there with the commits that are still to come from it. What a name stands for is known only
-    now, so it can be here already."""
     left: dict[str, tuple[Row, dict[str, str]]] = {}
     for word in asks.words:
         have = [one for one in repos if word in one["ends"]]
@@ -377,7 +328,6 @@ def _end(repo: Row, word: str) -> str:
 
 
 def _git(repo: Path, *words: str) -> subprocess.CompletedProcess[str]:
-    """A question to Git here, without a replaced commit and without anything that it would fetch for it."""
     clean = {k: v for k, v in offline().items() if not k.startswith("GIT_")}
     names = ("GIT_NO_REPLACE_OBJECTS", "GIT_NO_LAZY_FETCH")
     try:
@@ -395,18 +345,10 @@ def _git(repo: Path, *words: str) -> subprocess.CompletedProcess[str]:
 
 
 def _whole(repo: Path, commit: str) -> bool:
-    """Whether this very commit is here with every file that it has, and all commits before it with all of theirs. With
-    `--all` the same of every name here.
-
-    Git gives a commit its number from what is in it, and has reckoned that anew for all that came. Here it goes through all
-    that the commit names, and stops at the first thing that is missing. It must not believe two files of its own for that:
-    the one that says where a shallow clone ends, and the one that repeats what the commits say, also of a lost one.
-    """
     return complete(repo, [commit])
 
 
 def complete(repo: Path, commits: Iterable[str]) -> bool:
-    """The same check for several tips, walking their common history only once."""
     asked = ("rev-list", "--quiet", "--objects", "--stdin")
     how = ("-c", "core.commitGraph=false", "--shallow-file", "", *asked)
     try:
@@ -419,7 +361,6 @@ def complete(repo: Path, commits: Iterable[str]) -> bool:
 def _have(
     config: paths.HarnessPaths, asks: _Asks, word: str, got: dict[str, Row]
 ) -> None:
-    """Add the commit to `got` if it is here already."""
     if len({known[word] for known in asks.here.values() if word in known}) > 1:
         raise shared.No(f"more than one repository here has a commit {word}")
     for name, known in asks.here.items():
@@ -435,11 +376,6 @@ def _keep(
     *,
     came: bool = False,
 ) -> None:
-    """Add to `got` those of these commits that are whole here. One that no name keeps gets one, before Git throws it away. Git
-    changes such names together or not at all, so nobody else may change one between the look at them and that. This is another
-    lock than the one for a transfer: nobody waits minutes for that to hear that a commit is here. The names of what this commit
-    contains go, so one stays for each line of work, however often somebody asks for its newest. One commit can have another one
-    in its history, also one from before, and then one name keeps both."""
     whole = {commit for commit in ends.values() if _whole(repo, commit)}
     if not whole:
         return
@@ -472,9 +408,6 @@ def _keep(
 
 
 def _ways(repo: Path, commit: str, line: str) -> list[str]:
-    """The commands that show it, as somebody can run them from any folder. Of one with two parents Git shows only what is in
-    neither, and a snapshot of open work can have two. Two that have nothing in common are compared as they are, because there
-    is no point from which it began."""
     short = _git(repo, "rev-parse", "--short=12", commit).stdout.strip() or commit
     above = _git(repo, "rev-list", "--parents", "--max-count=1", commit, "--").stdout
     if len(above.split()) > 2:
@@ -498,9 +431,6 @@ def _fetch(
     anew: bool,
     area: str = NEW,
 ) -> None:
-    """Git here takes the commits from Git at the other end, on the line that is open. They come under a name that says that
-    nobody has looked at them yet. A name of what is here is only given to what is whole. An error of Git has in it what the
-    other end has said to it."""
     assert line.stdin and line.stdout
     first = {area + commit: commit for commit in commits}
     shared.say(line.stdin.fileno(), {"store": at["store"]})
@@ -518,10 +448,6 @@ def _fetch(
 def receiving(
     line: subprocess.Popen[bytes], repo: Path, at: Row, commits: set[str], *, anew: bool
 ) -> Generator[None]:
-    """Keep what comes under temporary names until the caller has given it permanent ones.
-
-    Every visit has its own names, so a failed transfer or a lost race leaves nobody else's names to clear away.
-    """
     area = f"refs/harness/receiving/{token_hex(16)}/"
     try:
         if commits:
@@ -534,14 +460,12 @@ def receiving(
 
 
 def _names(repo: Path, area: str, *more: str) -> dict[str, str]:
-    """The names of this kind, with the commit of each."""
     form = "--format=%(refname) %(objectname)"
     known = _git(repo, "for-each-ref", form, *more, area).stdout
     return {ref: oid for ref, oid in (row.split(" ") for row in known.splitlines())}
 
 
 def _not_here(found: Row, ws: Path) -> list[str]:
-    """Whoever only asks has to know that Git here does not have it yet, and how that is changed."""
     if found["got"] is not None:
         return []
     lacks: dict[str, None] = {}
@@ -560,8 +484,6 @@ def _not_here(found: Row, ws: Path) -> list[str]:
 
 
 def lines_of(found: Row, ws: Path) -> list[str]:
-    """What the shared place knows, and what came here, for whoever reads it in a terminal. Two words can be the same commit,
-    which is shown once."""
     out: list[str] = []
     name = found["name"]
     if any(repo["blocks"] for repo in found["repos"]):

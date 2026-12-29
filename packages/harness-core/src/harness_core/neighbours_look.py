@@ -1,8 +1,3 @@
-"""One look at who changes what on this machine: T3 says who works where, and Git what each branch has made itself.
-
-A look never takes more than a few percent of one processor: the pause before the next one is a multiple of the
-processor time of the last one."""
-
 import json
 import os
 import resource
@@ -101,26 +96,17 @@ from harness_core.stays import exchanged
 from harness_core.threads import Address
 
 ALL_S: Final = 60
-"""How old what is known of a folder may be in which a thread is running. A hook that names it does not wait for that."""
 AT_ONCE: Final = 30
-"""More files than this that were not open in a folder at its last look count only half a minute later, if they are still
-open. A check that swaps the files of its folder for a moment changes all that everybody else does. Of 1,111 commits on
-three machines 98 in 100 had no more."""
 ALSO: Final = 1
-"""How many folders go along with each look that nobody has named."""
 STAYS_S: Final = 60
-"""How long a look waits for the next edit before it ends."""
 SOON_S: Final = 5
 LOOKS_S: Final = 0.2
 STEP_S: Final = 30
-"""How long Git may take for one repository, or for a few folders. What hangs is named then, and the rest goes on."""
 ACTIVE: Final = ("running", "waiting", "starting", "preparing", "queued")
 
 
 @dataclass
 class _Folder:
-    """A worktree of one's own, or the folder of a project in which several work."""
-
     at: str
     own: bool
     people: list[Address] = field(default_factory=list[Address])
@@ -128,7 +114,6 @@ class _Folder:
 
 
 def _folders(seen: threads.Look) -> dict[str, _Folder]:
-    """Who works in the folder of another thread comes after it."""
     found: dict[str, _Folder] = {}
 
     def add(at: str, own: bool, who: Address, active: bool) -> None:
@@ -149,7 +134,6 @@ def _folders(seen: threads.Look) -> dict[str, _Folder]:
 def _shared(
     who: Mapping[str, _Folder], folders: Mapping[str, Row]
 ) -> dict[str, _Folder]:
-    """The repositories that a worktree only links to. All who have such a link work in the same folder."""
     found: dict[str, _Folder] = {}
     for at, folder in who.items():
         for link in folders[at].get("links", ()):
@@ -163,7 +147,6 @@ def _shared(
 def _claimed(
     config: paths.HarnessPaths, folder: _Folder, here: str
 ) -> dict[str, list[Address]]:
-    """Who has edited which file in a folder of several. Git cannot say that."""
     from harness_core import radar
 
     people = set(folder.people)
@@ -178,7 +161,6 @@ def _claimed(
 
 
 def _quiet(config: paths.HarnessPaths, ws: Path) -> bool:
-    """Whether somebody has switched it off for a project. Then nothing in it is read."""
     from harness_core import radar
 
     with suppress(*ERRORS, sqlite3.Error), radar.open_db(config, ws) as db:
@@ -189,10 +171,6 @@ def _quiet(config: paths.HarnessPaths, ws: Path) -> bool:
 def _rules(
     inside: Iterable[Sequence[str]], known: dict[str, Row], was: Mapping[str, Row]
 ) -> dict[str, Row]:
-    """What the policy that holds for each repository says: which files count for nobody, and which lines are published.
-    All worktrees of a repository have the same, so it is asked for once. `was` has the last ones by repository: they go
-    on for as long as the file cannot be read, because somebody may just be writing it. It is read in the main checkout, because
-    a worktree can go at any time and all have the same rule."""
     from harness_core import migration_map, workspace_policy
 
     found: dict[str, Row] = {}
@@ -231,40 +209,29 @@ def _counts(path: str, ignore: tuple[str, ...]) -> bool:
 
 @lru_cache(16_384)
 def _lists(path: str, ignore: tuple[str, ...]) -> frozenset[str]:
-    """The parts of a file to which everybody adds a line, such as `docs/plan.md#What we learned`. The rest of the file counts."""
     named = [one.partition("#") for one in ignore]
     return frozenset(part for at, _, part in named if part and fnmatchcase(path, at))
 
 
 @dataclass
 class Memory:
-    """What the process that stays has read. All of it can be read again, and none of it changes without a sign."""
-
     git: Asked = Asked()
-    """What the last comparison wants to know of Git."""
     logs: dict[Path, tuple[object, own_changes.Log]] = field(
         default_factory=dict[Path, tuple[object, own_changes.Log]]
     )
-    """Of each log the sign of the file, and what it says."""
     old: dict[str, dict[str, own_changes.Commit | None]] = field(
         default_factory=dict[str, dict[str, own_changes.Commit | None]]
     )
-    """By repository, commits that are on no branch any more, or that are gone."""
     copies: dict[str, tuple[list[str], set[str]]] = field(
         default_factory=dict[str, tuple[list[str], set[str]]]
     )
-    """By repository, what the published lines have."""
     diffs: own_changes.Diffs = field(default_factory=dict[Path, Any])
-    """What Git has said of the open files."""
     open: dict[str, tuple[list[str], set[str], dict[str, own_changes.Commit]]] = field(
         default_factory=dict[str, tuple[list[str], set[str], Any]]
     )
-    """By repository, the published lines and branches that Git was asked for, and their open commits."""
     clock: float = field(default_factory=lambda: time.time() - time.monotonic())
-    """How far the clock is from the one that nobody can set."""
 
     def forgets(self) -> None:
-        """If somebody has set the clock, no time says any more whether a file is still the same."""
         clock = time.time() - time.monotonic()
         if abs(clock - self.clock) > 1:
             self.clock = clock
@@ -274,8 +241,6 @@ class Memory:
     def commits(
         self, main: Path, heads: Iterable[str], tips: list[str]
     ) -> dict[str, own_changes.Commit]:
-        """The open commits of these branches. What was thrown away may be gone. If what is known can't be used for that reason,
-        Git is asked for all of it."""
         wanted, key = {*heads} - {""}, str(main)
         last, before, known = self.open.pop(key, (tips, set[str](), {}))
         found: dict[str, own_changes.Commit] | None = None
@@ -314,28 +279,17 @@ class Memory:
 
 @dataclass
 class _Asked:
-    """What is to be known of one repository."""
-
     git: Path
     theirs: Collection[str]
-    """The checkouts in it that open threads work in."""
     lines: Sequence[str]
-    """The names of its lines."""
     told: Mapping[str, Collection[str]]
-    """Where other machines say that these stand."""
     open: Mapping[str, Collection[str]]
-    """By repository, the commits that somebody says are open, here or on another machine."""
     loose: Mapping[str, Row]
-    """By checkout, what was in no commit yet at the last look."""
 
 
 def _repository(
     memory: Memory, asked: _Asked, kept: Row, now: float, languages: str
 ) -> Row:
-    """What each of these checkouts has made itself. Read again only if one of them or a line has moved. A branch that Git can't
-    read counts from where it stood last. If nobody knows where that was, what it had made goes on. A rebase is only in the log
-    of the folder, and a folder that was made anew has only that of its branch, so both are read. Who made a commit is asked of
-    all branches, and what it changed only of those that somebody works in."""
     from harness_core import parity
 
     main = asked.git.parent if asked.git.name == ".git" else asked.git
@@ -421,8 +375,6 @@ def _repository(
 def _dated(
     mine: own_changes.Mine, at: own_changes.Places, last: Any, loose: Row
 ) -> Row:
-    """When each place in a commit was changed last. A commit that was amended is still the same one, but what is new in
-    it is new. And to commit is no change: what was open before with the same content keeps its time."""
     was: Row = last[2] if last else {}
     when = mine.since if last else mine.first
     return {
@@ -435,28 +387,21 @@ def _dated(
 
 @dataclass
 class _Work:
-    """What one look has in hand."""
-
     config: paths.HarnessPaths
     now: float
     seen: threads.Look
     who: dict[str, _Folder]
     folders: dict[str, Row]
-    """What was read of each folder, and of one that nothing has happened in, what is kept of it."""
     settings: dict[str, Row]
-    """By folder, its settings and the rule of each checkout in it. Kept like the folders."""
     claims: dict[str, dict[str, list[Address]]] = field(
         default_factory=dict[str, dict[str, list[Address]]]
     )
 
     def counts(self, at: str, checkout: str, path: str, places: Row) -> Row:
-        """What is left of the changed places of a file without the parts to which everybody adds."""
         lists = _lists(path, tuple(self.settings[at]["of"][checkout]["ignore"]))
         return {name: its for name, its in places.items() if name not in lists}
 
     def people(self, at: str, checkout: str, path: str) -> list[Address]:
-        """Who has changed a file in a folder. In one's own it is the one who has the folder, unless somebody else that
-        works there as well has edited it. In the folder of a project nobody can say it of the others."""
         if not _counts(path, tuple(self.settings[at]["of"][checkout]["ignore"])):
             return []
         folder = self.who[at]
@@ -469,8 +414,6 @@ class _Work:
         )
 
     def part(self, git: str, repo: Row, before: Row) -> Row:
-        """What each thread changes in one repository. A claim ends after a while, and the commit is still theirs. Whoever has
-        moved may have taken the folder along, and its log, so what was made here is known from before."""
         found: Row = {}
 
         def of(person: Address) -> Row:
@@ -533,8 +476,6 @@ def look(
     asked: Sequence[str] | None = None,
     memory: Memory | None = None,
 ) -> bool:
-    """Read what has changed here, and compare. True if there is something that other machines do not know yet. What is to
-    be asked of Git is in the memory then: no look waits for it."""
     memory = memory or Memory()
     memory.forgets()
     one = _Look(
@@ -551,7 +492,6 @@ def look(
 
 
 def _anew(state: Path, exc: sqlite3.DatabaseError) -> None:
-    """Take a broken list away. All of it can be read again, and what was told before is then only listed."""
     if isinstance(exc, sqlite3.OperationalError):
         raise exc
     for end in ("", "-wal", "-shm"):
@@ -559,7 +499,6 @@ def _anew(state: Path, exc: sqlite3.DatabaseError) -> None:
 
 
 def _whole(state: Path) -> None:
-    """See to it that the list can be read, before anybody relies on it for ten minutes."""
     try:
         with neighbours.writing(state) as db:
             said = db.execute("PRAGMA quick_check(1)").fetchone()[0]
@@ -571,34 +510,24 @@ def _whole(state: Path) -> None:
 
 @dataclass
 class _Look:
-    """`failed` names a repository by its `.git`, a checkout by its path, and what a folder holds by its path with a stroke
-    behind it. Nothing else knows of these."""
-
     config: paths.HarnessPaths
     now: float
     asked: Sequence[str]
     memory: Memory
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
     due: set[str] = field(default_factory=set[str])
-    """Repositories of which something was read that is in no part yet, also by a look that was cut off."""
     rules: dict[str, Row] = field(default_factory=dict[str, Row])
-    """By repository, what its policy says now."""
     failed: dict[str, list[Any]] = field(default_factory=dict[str, list[Any]])
-    """What could not be read, each with the reason, the time and how long it is left alone."""
     ends: float = float("inf")
     began: float = field(default_factory=time.monotonic)
 
     @contextmanager
     def step(self) -> Generator[None]:
-        """In here Git has `STEP_S` for all that is asked."""
         self.ends = time.monotonic() + STEP_S
         with repository.within(STEP_S):
             yield
 
     def tries[T](self, what: str, ask: Callable[[], T], last: T) -> T:
-        """What `ask` finds. If that fails, the last goes on, and it is left alone like a machine that does not answer: at
-        first shortly, then twice as long each time, whoever asks. If another one has used up the time, that one is left alone
-        now, and this one is read at the next look."""
         _, at, rest = self.failed.get(what, ("", 0.0, 0))
         if 0 <= self.now - at < rest:
             return last
@@ -615,12 +544,10 @@ class _Look:
         return found
 
     def again(self, what: str) -> bool:
-        """Whether it has failed and is to be tried again."""
         _, at, rest = self.failed.get(what, ("", self.now, 1))
         return not 0 <= self.now - at < rest
 
     def stayed(self, since: float) -> bool:
-        """Whether many files that changed at once have had their time."""
         return not 0 <= self.now - since < ONCE_MORE_S
 
     def keep(self, said: Mapping[str, object]) -> None:
@@ -874,7 +801,6 @@ class _Look:
         return news
 
     def blind(self, folders: Mapping[str, Row]) -> list[tuple[str, str]]:
-        """A line for each that could not be read, and the repository it is about. What is no more is forgotten."""
         found: set[tuple[str, str]] = set()
         about: dict[str, set[str]] = {}
         for at, folder in folders.items():
@@ -894,8 +820,6 @@ class _Look:
         return sorted(found)
 
     def offer(self, kept: Mapping[str, tuple[float, Any]]) -> Row:
-        """What this machine has for new work. It is read once in a minute. In a project that somebody has switched off nothing
-        is read. If it fails, this machine is named as one that says nothing of its room, and the list doesn't wait for it."""
         from harness_core import radar
 
         at, last = kept.get("offer", (0.0, {"said": {}, "ids": {}}))
@@ -920,7 +844,6 @@ class _Look:
     def linked(
         self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]
     ) -> Row:
-        """Which threads here have linked the pull requests that somebody has forgotten. It is read once in a minute."""
         at, last = kept.get("linked", (0.0, {}))
         fresh = 0 <= self.now - at < ALL_S and last.get("urls") == sorted(urls)
         if fresh or not urls and not last:
@@ -929,10 +852,6 @@ class _Look:
         return {"to": ways, "over": over, "urls": sorted(urls)}
 
     def troubled(self, seen: threads.Look) -> bool:
-        """T3 is here and cannot be read. The threads stay as they were known last, and everybody is told why. The versions are
-        looked at all the same, because whoever still said an old one would count as one that stays behind. If what was known
-        here can't be read either, the others still know it. A full disk can be the reason, and then no session begins there
-        that would hear of it, so that is said too. A command says its end without T3."""
         empty: Row = {
             "threads": {},
             "moved": {},
@@ -976,10 +895,6 @@ class _Look:
         settings: dict[str, Row],
         languages: str,
     ) -> None:
-        """Read the folders that something may have changed in, and their settings. The repositories in which it may have
-        are due. What was read is kept a few at a time, so that a first look that is cut off goes on from there. Settings that
-        were broken are read again, because whoever was writing the file is soon done. What is no longer read here may still be
-        read elsewhere, and there it is to lose what was here."""
         from harness_core import radar
 
         for at in who:
@@ -998,7 +913,6 @@ class _Look:
         _rules(broken.values(), self.rules, was)
 
         def quiet(at: str) -> bool:
-            """All folders of one project have the same settings."""
             ws = radar.canonical_workspace(Path(at))
             if ws not in of:
                 of[ws] = _quiet(self.config, ws)
@@ -1021,7 +935,6 @@ class _Look:
                 }
 
                 def one_of_them(at: str, off: Collection[str] = off) -> Row:
-                    """Nothing is read any more in a folder that is switched off, so nothing in it can fail."""
                     if at in off:
                         self.failed.pop(f"{at}/", None)
                         return {"checkouts": [], "links": [], "loose": {}, "read": []}
@@ -1054,7 +967,6 @@ class _Look:
                 self.keep({**new, "due": sorted(self.due), "failed": self.failed})
 
     def one_rule(self, folders: Mapping[str, Row], settings: dict[str, Row]) -> None:
-        """What was read now of a repository holds in all its folders, also in those whose turn comes later."""
         new: dict[str, object] = {}
         for at, folder in folders.items():
             last = settings[at]["of"]
@@ -1068,8 +980,6 @@ class _Look:
     def wanted(
         self, who: Mapping[str, _Folder], kept: Mapping[str, tuple[float, Any]]
     ) -> set[str]:
-        """The folders that were named and those that nobody has read yet. With them go a few that were not looked at for
-        long: not every program that agents work with says after a command that it has changed something."""
         found = {
             at
             for folder in self.asked
@@ -1093,14 +1003,10 @@ class _Look:
         return found | {*waits[:ALSO]}
 
     def read(self, languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
-        """What a folder holds, and what is in no commit there. If something inside was named, only that repository is
-        read again, and one that has failed. `read` has the ones that were. `many` has the time of now, because this look may
-        have begun long ago."""
 
         last = before.get("links", []), before.get("checkouts", [])
 
         def holds() -> tuple[list[str], list[list[str]]]:
-            """Of a checkout that is broken, perhaps only for a moment, the last repository goes on."""
             known: dict[str, str] = dict(last[1])
             inside: list[list[str]] = []
             for one, git in own_changes.checkouts(Path(at)):
@@ -1145,7 +1051,6 @@ class _Look:
 def _loose(
     checkout: Path, languages: str, store: Path, known: own_changes.Diffs, last: Row
 ) -> Row:
-    """What is in no commit in one checkout. What has the same content as before keeps its time."""
     return {
         path: own_changes.dated(when, places, last.get(path, {}))
         for path, (when, places) in own_changes.loose(
@@ -1155,7 +1060,6 @@ def _loose(
 
 
 def _this_machine(db: Any, here: str, now: float) -> None:
-    """The first look can take long. What was changed until its end was there before the list."""
     woke(db, {here: now}, now)
     db.execute(
         "INSERT INTO machines(id, name, first, heard) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
@@ -1164,7 +1068,6 @@ def _this_machine(db: Any, here: str, now: float) -> None:
 
 
 def _older(state: Path, here: str, now: float) -> list[str]:
-    """What can't be read of one takes nothing from the other."""
     try:
         world = desk.world(state, here)
     except (*neighbours.broken(), TypeError, LookupError):
@@ -1200,13 +1103,6 @@ def _say_all(
     more: Row,
     out: Row,
 ) -> bool:
-    """Put what was read into parts. True if one has changed that others should know soon.
-
-    What a look could not read is missing in `more` and `out`. It stays as it was said last, and `since` has from when: the others would take
-    it for empty. A whole part that is no more is said to be empty.
-
-    Who runs or rests, how many GB are free, what was read and which step is ticked change all the time and go along with the next exchange.
-    That somebody waits for a person, a disk is too full or a text of ours is missed is a reason for one."""
     here, now = work.seen.machine, work.now
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
@@ -1323,13 +1219,6 @@ def _say_all(
 
 
 def reader() -> None:
-    """Look whenever a hook has noted something, and tell the other machines. One at a time on each machine.
-
-    To begin takes much longer than to look. So it stays for the next edits, and ends when there have been none for a
-    minute. It never stays for long, or a new harness would not come to anything. A move whose thread has gone can wait for a
-    machine that was away, and nobody runs a command for that, so it goes on here. If somebody from another machine is just
-    looking, that is over soon, so this one waits. A step of a move that is under way holds up nobody: the next look goes on
-    beside it, and leaves that move alone."""
     quietly(LIMIT_S)
     config = paths.resolve()
     state, lock = config.state, files_beside(config.state) / "look.lock"
@@ -1355,22 +1244,11 @@ def reader() -> None:
 
 
 def _spent() -> float:
-    """What this thread and all that it has started have taken of a processor."""
     used = resource.getrusage(resource.RUSAGE_CHILDREN)
     return time.thread_time() + used.ru_utime + used.ru_stime
 
 
 def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_readers.Beside) -> bool:  # fmt: skip
-    """What `reader` does while it is the only one. True if something is left that nobody has looked at yet, or that
-    nobody else knows. After an update the others may have what an older version has dropped here, so each is met soon. Another
-    machine may have brought that somebody has stopped, so that is told after each comparison. Git has a rest of its own, so
-    that no look waits for it, and nobody on another machine. For the next rest it also counts what the meetings took since the
-    last time. The first look has much to read that the next ones know, and there is one for each process. A step of a move that
-    is under way holds up nobody: it ends outside of this one's lock. What an old version has seen it could only say in the old
-    way, so whoever comes next looks once more. Whoever noted something while the mark was taken away took this one for alive,
-    so the notes are looked at after that. After a failure the mark goes too, or nobody would begin again until it is old. What
-    follows then can take a minute, and no other move is begun meanwhile. What is left is noted, because whoever begins next
-    knows nothing of it."""
     state = config.state
     _whole(state)
     with neighbours.writing(state) as db:

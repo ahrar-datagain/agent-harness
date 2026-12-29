@@ -1,20 +1,3 @@
-"""What counts as unfinished work in one repository, and what each piece of it changed. It only reads. Only `ask_servers` asks
-somebody else, and only whoever calls it decides that.
-
-A piece is a branch, a stash, a folder without a branch, or an old state that the project keeps under a name. The files of a
-folder that are in no commit yet belong to its piece. A commit counts as finished only if it is in a lasting line of the
-server. Nothing is left out because it has landed here or is inside another branch.
-
-A repository that lies inside this one as a submodule has work of its own, so whoever asks is told where it lies
-(`Work.inside`). Here only the commit is noted that it stands on.
-
-Several branches can stand on commits that they share and that the server lacks. Those are written down once, as the common
-line, and each piece holds only what comes on top of it, so that a hundred branches do not repeat the same files.
-
-Each checkout takes a fixed number of questions to Git, independent of the file count. Marked files and required filters
-are checked in batches with at most one retry (`hidden_files.py`). A checked-out submodule has its own scan. Every
-`AT_ONCE` tree comparisons cost one question, and whatever cannot be read costs a few, so that all the others can."""
-
 import hashlib
 import os
 import re
@@ -36,7 +19,6 @@ from harness_core.move_there import SCAN_SETTINGS, scan_problem
 from harness_core.skills import tree
 
 SHARED: Final = 5
-"""A commit on which so many branches stand belongs to the common line and to none of them."""
 STATUS_S: Final = 60.0
 
 BRANCH: Final = "branch"
@@ -55,7 +37,6 @@ _MAIN: Final = ("main", "master")
 ASKED: Final = "asked"
 FETCHED: Final = "fetched"
 TOLD: Final = "told"
-"""How it is known where a lasting line stands: the server said it, a fetch brought it here, or somebody said it."""
 _BUSY: Final = {
     "rebase-merge": "a rebase",
     "rebase-apply": "a rebase",
@@ -73,9 +54,6 @@ class Commit(NamedTuple):
 
 
 class Row(NamedTuple):
-    """One file that is another one than before, with how Git marks it and its number, now and before. Both are empty where
-    there is no such file."""
-
     path: str
     mode: str
     oid: str
@@ -84,9 +62,6 @@ class Row(NamedTuple):
 
 
 class Open(NamedTuple):
-    """A file that is in no commit yet: what became of it, and how Git marks it and its number in the last commit. The next
-    two are given only for what was staged and has been changed again since. Of one that was only taken out of Git there is no number."""
-
     path: str
     how: str
     was: str = ""
@@ -94,7 +69,6 @@ class Open(NamedTuple):
     mode: str = ""
     oid: str = ""
     stands: str | None = None
-    """Of a submodule the commit that it stands on. Empty if nobody can say it."""
 
 
 NEW: Final = "new"
@@ -109,7 +83,6 @@ UNCERTAIN: Final = (
 
 
 def private_part(path: str) -> bool:
-    """The name of a gitlink is lost at the gate if we first treat it as a repository."""
     return why_not(path, PART, False) in (NAMED, SAID)
 
 
@@ -117,13 +90,11 @@ def private_part(path: str) -> bool:
 class Checkout:
     at: Path
     head: str
-    """Empty before the first commit."""
     branch: str
     files: list[Open] = field(default_factory=list[Open])
     busy: str = ""
     trouble: str = ""
     inside: list[Path] = field(default_factory=list[Path])
-    """The submodules that are checked out in it."""
     stamp: hidden_files.IndexStamp | None = None
 
     @property
@@ -135,8 +106,6 @@ class Checkout:
             self.trouble = ". ".join(filter(None, (self.trouble, why)))
 
     def unchanged(self, main: Path) -> bool:
-        """Whether it is still the folder that Git was asked about, on the same branch. Somebody can go on working in it: what was open is still
-        on the disk, also if it was committed since."""
         if not (before := self.stamp):
             return True
         owner = main if self.at != main else None
@@ -154,7 +123,6 @@ class Checkout:
 
 
 type Pair = tuple[str, str]
-"""Two trees: before and after."""
 
 
 @dataclass
@@ -163,88 +131,55 @@ class Piece:
     name: str
     tip: str
     stands: str
-    """The commit below its own ones: one of the server or of the common line. Empty if there is none."""
     base: str
-    """The newest commit of the server below it. Empty if there is none."""
     when: float
     pair: Pair
     under: Pair = ("", "")
-    """For a stash that was made on commits of its own: those commits. Then `pair` is only what was put aside."""
     own: list[str] = field(default_factory=list[str])
-    """Its own commits, the newest first."""
     aside: list[tuple[str, Row]] = field(default_factory=list[tuple[str, Row]])
-    """What a stash holds beside its files: those of the commits that it was made on, other versions that were staged, and
-    files that were in no commit."""
     lost: list[str] = field(default_factory=list[str])
-    """Which of these cannot be read, because Git lacks a part of them."""
     checkout: Checkout | None = None
 
 
 class Line(NamedTuple):
-    """A commit of the common line that something stands on. It holds only what comes on top of the next one below, so that
-    the same files are not written down again for each."""
-
     stands: str
-    """The next one below, of the common line or of the server. Empty if there is none."""
     base: str
-    """The newest commit of the server below it."""
     pair: Pair
     own: list[str]
-    """The commits in between, the newest first."""
 
 
 class Stand(NamedTuple):
-    """Where a lasting line stands, as far as this machine knows."""
-
     oid: str
     when: float
-    """When the server said it, when a fetch last moved the line here, or when somebody said it. 0 if Git doesn't know."""
     how: str
 
 
 class Known(NamedTuple):
-    """What is known of the servers beside what was fetched."""
-
     lines: Mapping[str, tuple[str, float]] = {}
-    """Where each line stood when its server was last asked for it, and when that was. Empty if the server had no such line."""
     told: Mapping[str, float] = {}
-    """Commits of which somebody said that they are at the server, and when."""
 
 
 @dataclass
 class Work:
-    """The unfinished work of one repository at one moment."""
-
     repo: Path
     commits: dict[str, Commit]
     pieces: list[Piece]
     shared: dict[str, Line]
-    """The common line, from the server up."""
     server: dict[str, Stand]
-    """The lasting lines that this machine knows, by name."""
     lost: list[str]
-    """What cannot be read, because Git lacks a part of it."""
     held: int
-    """Old states that the server has already, or that are the commit of another piece."""
     others: dict[str, int]
-    """Names of other kinds, and how many there are. They are only counted."""
     reached: set[str]
-    """Of the commits that somebody remembers those that are at the server now."""
     moved: dict[str, str]
-    """Lines that the server has moved on to a commit that is not here. Nobody knows what it still has, so nothing below
-    counts as finished because of them."""
     stale: set[str]
-    """Where those lines stood when they were last fetched."""
     folders: list[Checkout]
 
     @property
     def inside(self) -> list[Path]:
-        """Take the list after the files have been read. A changed checkout loses its submodules too."""
         return [at for one in self.folders for at in one.inside]
 
 
 def number(data: bytes, long: bool) -> str:
-    """The number that Git gives a file. Some repositories have longer ones."""
     kind = hashlib.sha256 if long else hashlib.sha1
     return kind(b"blob %d\0" % len(data) + data).hexdigest()
 
@@ -258,7 +193,6 @@ AT_ONCE: Final = 200
 
 
 def _rows(raw: str, at: int) -> tuple[list[Row], int]:
-    """The files of one comparison, and where the next one begins."""
     found: list[Row] = []
     while raw.startswith(":", at):
         about, path, at = _until(raw, at)
@@ -278,7 +212,6 @@ def _until(raw: str, at: int) -> tuple[str, str, int]:
 def changes(
     repo: Path, pairs: Iterable[Pair]
 ) -> Generator[tuple[Pair, list[Row] | None]]:
-    """The files in which each two trees differ. Nothing for two that Git cannot compare, because it lacks a part of them."""
     for these in batched(sorted({*pairs}), AT_ONCE):
         yield from _changes(repo, these)
 
@@ -286,8 +219,6 @@ def changes(
 def _changes(
     repo: Path, pairs: Sequence[Pair]
 ) -> Generator[tuple[Pair, list[Row] | None]]:
-    """A pair that is broken hides none of the others, so a question that failed is cut in two. Without the tree itself Git goes
-    on with the next pair and says nothing of this one."""
     how = "diff-tree", "--stdin", "-r", "--raw", "--no-renames", "--no-abbrev", "-z"
     data = "".join(f"{a} {b}\n" for a, b in pairs).encode()
     try:
@@ -311,8 +242,6 @@ def _changes(
 
 
 def _servers(repo: Path, mine: Collection[str]) -> list[str]:
-    """The remotes that are a server. A folder is none, wherever it lies, and neither is one of our own machines (`mine`) or
-    this one: what only stands there is not safe yet."""
     found: list[str] = []
     ours = {one.casefold() for one in mine}
     for row in own_changes.ask(repo, "remote", "-v").splitlines():
@@ -332,7 +261,6 @@ _HERE: Final = re.compile(r"|localhost(\.localdomain)?|127(\.\d+){3}|0\.0\.0\.0"
 
 
 def _wanted(servers: Collection[str], lasting: Collection[str]) -> set[str]:
-    """The names of the lines that last: the main one of each server, and those that somebody names."""
     named = {one.removeprefix(_REMOTES) for one in lasting}
     return {f"{at}/{line}" for at in servers for line in _MAIN} | {
         one for one in named if one.partition("/")[0] in servers
@@ -342,8 +270,6 @@ def _wanted(servers: Collection[str], lasting: Collection[str]) -> set[str]:
 def ask_servers(
     repo: Path, lasting: Collection[str], mine: Collection[str]
 ) -> tuple[dict[str, str], list[str]]:
-    """Where the lasting lines stand at the servers at this moment, and which servers did not answer. A line that its server
-    does not have stands nowhere. Nothing is fetched, and nobody is asked for a password."""
     servers = _servers(repo, mine)
     wanted = _wanted(servers, lasting)
     env = parity.git_environment(repo)
@@ -375,14 +301,12 @@ def ask_servers(
 
 
 def _fetched(repo: Path, line: str) -> float:
-    """When a fetch last moved this line here. 0 if Git doesn't say it. A fetch that brings nothing new leaves no trace."""
     how = "log", "-g", "-1", "--date=unix", "--format=%gd", _REMOTES + line, "--"
     said = re.search(r"@\{(\d+)", own_changes.ask(repo, *how))
     return float(said[1]) if said else 0.0
 
 
 def behind(repo: Path, wanted: Collection[str]) -> dict[str, str]:
-    """The commit behind each of these names or numbers. One that is not here has none."""
     asked_ = sorted({*wanted})
     if not asked_:
         return {}
@@ -401,8 +325,6 @@ _ONE: Final = "%m%H%x01%T%x01%P%x01%ct%x01%B"
 def _walk(
     repo: Path, tips: Sequence[str], server: Collection[str]
 ) -> tuple[dict[str, Commit], set[str], set[str]]:
-    """The commits behind these tips that the server lacks, those of the server right below them, and which of the tips
-    cannot be read. For these a half is asked at a time, so one that is broken hides none of the others."""
     if not tips:
         return {}, set(), set()
     data = lines([*tips, *("^" + one for one in sorted(server))])
@@ -427,9 +349,6 @@ def _walk(
 
 
 def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[str]]:
-    """Git can skip a folder or a tracked file and still exit successfully. Filters can also print ordinary progress. Of a
-    folder a file inside is asked about, because one called images.pdf can hold code. A line break in a name can split the
-    warning, so a part of a name rules nothing out. Of a tracked file Git can say just its name and the error of the system."""
     failed: set[str] = set()
     partial = False
     for line in warned:
@@ -463,8 +382,6 @@ def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[s
 
 
 def _removed_parts(at: Path, head: str, warned: list[str]) -> dict[str, str]:
-    """Status can open the gitfile of a removed submodule while looking for untracked files.
-    Keep excluded gitlinks in the private index for that question."""
     if not head:
         return {}
     how = "diff-index", "--cached", "--diff-filter=D", "--no-renames", "--no-abbrev"
@@ -481,8 +398,6 @@ def _removed_parts(at: Path, head: str, warned: list[str]) -> dict[str, str]:
 
 
 def _former(at: Path, head: str, paths: set[str]) -> set[str]:
-    """A committed deletion leaves no entry in HEAD or the index. Ask only about candidate names,
-    without entering any of the directories or reading their files."""
     if not head or not paths:
         return set()
     how = "--literal-pathspecs", "log", "--raw", "-m", "--full-history", "--format="
@@ -497,7 +412,6 @@ def _former(at: Path, head: str, paths: set[str]) -> set[str]:
 
 
 def ownership(at: Path, paths: set[str]) -> tuple[hidden_files.IndexStamp, set[str]]:
-    """Distinguish independent repositories from private gitlinks before opening a child's Git folder."""
     before = hidden_files.index_stamp(at)
     warned: list[str] = []
     listed = own_changes.ask(at, *hidden_files.LISTED, warned=warned)
@@ -513,9 +427,6 @@ def ownership(at: Path, paths: set[str]) -> tuple[hidden_files.IndexStamp, set[s
 
 
 def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
-    """Even an untracked repository's gitfile can be opened by status. Keep private
-    directories out of that traversal. Independent repositories have their own scan. Where the folder can't be listed Git may
-    still compare a tracked file by its name."""
     at = checkout.root
     try:
         with tree.directory(at) as folder, os.scandir(folder) as entries:
@@ -550,8 +461,6 @@ def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
 
 
 def _open(checkout: Checkout) -> None:
-    """The files of a folder that are in no commit yet, and the submodules that are checked out in it. Git names those files and the commit that
-    they stand on in one answer, so nothing falls between the two if somebody commits meanwhile."""
     at = checkout.root
     warned: list[str] = []
     listed = own_changes.ask(at, *hidden_files.LISTED, warned=warned)
@@ -671,7 +580,6 @@ def _open(checkout: Checkout) -> None:
 
 
 def _checkouts(repo: Path) -> list[Checkout]:
-    """Of a submodule Git names the folder in which it keeps it, and not the one with its files."""
     found: list[Checkout] = []
     how = "rev-parse", "--path-format=absolute", "--git-common-dir"
     store = Path(own_changes.ask(repo, *how).rstrip("\n")).resolve()
@@ -715,7 +623,6 @@ def _why(exc: Exception) -> str:
 
 
 def _empty(like: str) -> str:
-    """The number of a tree without files. Git knows it in every repository."""
     if len(like) == 64:
         return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
     return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -724,8 +631,6 @@ def _empty(like: str) -> str:
 def _below(
     commits: Mapping[str, Commit], order: Iterable[str], these: Collection[str]
 ) -> dict[str, str]:
-    """For each commit the newest one of `these` that it stands on or is. A comparison with any of them would bring back the
-    same files, and with the newest one it is the shortest."""
     found: dict[str, str] = {}
     for oid in order:
         if oid in these:
@@ -753,7 +658,6 @@ def _own(commits: Mapping[str, Commit], tip: str, not_: Collection[str]) -> list
 
 
 def _names(repo: Path) -> tuple[dict[str, str], list[str]]:
-    """All names of the repository with their commits, and what somebody has put aside."""
     raw = own_changes.ask(repo, "for-each-ref", "--format=%(objectname) %(refname)")
     refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
     if _STASH not in refs:
@@ -770,14 +674,6 @@ def read(
     mine: Collection[str] = (),
     was: Collection[str] = (),
 ) -> Work:
-    """The unfinished work of the repository whose main folder this is.
-
-    `lasting` are the lines of the server that last, beside its main one, such as `origin/next`. `old` are the beginnings of
-    names that keep old states. `mine` are the addresses of our own machines, and `was` are commits that were unfinished
-    earlier.
-
-    What somebody commits while the checkouts are asked is in a branch then, so the branches are read afterwards. What is put aside is read
-    before as well, because somebody can also take it out again."""
     _, before = _names(repo)
     folders = _checkouts(repo)
     refs, aside = _names(repo)
@@ -854,8 +750,6 @@ def read(
     def piece(
         kind: str, name: str, tip: str, checkout: Checkout | None = None
     ) -> Piece:
-        """Without a commit of its own it stands where the server is. What a stash keeps in commits beside the one with the
-        files is no work of its own."""
         if tip not in commits or tip in edge:
             below = "" if tip in broken else tip
             return Piece(kind, name, tip, below, below, 0, ("", ""), checkout=checkout)
@@ -875,7 +769,6 @@ def read(
         )
 
     def lacks(oid: str) -> bool:
-        """Whether the server has it. Of one that cannot be read nobody knows."""
         return oid in commits and oid not in edge
 
     pieces: list[Piece] = []
@@ -962,8 +855,6 @@ def read(
 
 
 def _aside(repo: Path, commits: Mapping[str, Commit], stashes: Sequence[Piece]) -> None:
-    """What `git stash` keeps in commits beside the one with the files. Its parents are the commit that it was made on, what was
-    staged, and what was in no commit."""
     staged: dict[str, tuple[Pair, Pair]] = {}
     loose: dict[str, Pair] = {}
     for one in stashes:

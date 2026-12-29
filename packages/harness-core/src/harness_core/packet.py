@@ -1,8 +1,3 @@
-"""What a message says that gives a helper its next piece: that it does, what it calls the piece, its ticket and the order. And what goes
-along when a conversation that is too long begins anew with a verdict or the next round of a reader (`along`).
-
-Until 29 December 2026 the harness put a packet around such a message. It still lies in T3 like that, and `order_of` takes the order out."""
-
 import itertools
 import os
 import re
@@ -24,27 +19,21 @@ _LATER: Final = re.compile(
     rf"\badds?\b.{{0,20}}\bnext {_KIND}\b|\bcomes? first\b|\bnext {_KIND},? (?:after|once|when)\b|\bkeep it for later\b",
     re.I | re.S,
 )
-"""It only says what comes afterwards. The piece at hand goes on."""
 _FEW: Final = 700
-"""How a message begins says what it is. What it quotes further down doesn't."""
 
 
 def gives_piece(text: str) -> bool:
-    """Whether this message gives a new piece, by how it begins."""
     top = _plain(text)[:_FEW]
     its = _GIVES.search(top)
     return bool(its and not _LATER.search(_paragraph(top, its)) and not readings.marked(top[: its.end()]))  # fmt: skip
 
 
 def _paragraph(text: str, at: re.Match[str]) -> str:
-    """The one in which it stands. What comes after it can speak of anything."""
     begins, ends = text.rfind("\n\n", 0, at.start()), text.find("\n\n", at.end())
     return text[begins + 1 : ends if ends >= 0 else None]
 
 
 def _called(text: str) -> tuple[str, str]:
-    """What an order says after it has said that it gives a piece, and in it what stands after a colon or in bold. An order can speak
-    of another piece before it comes to that."""
     gives = _GIVES.search(text)
     rest = text[gives.end() :][:_FEW] if gives else text[:_FEW]
     told = re.search(r"(?::\s*|\*\*)([^\n]+)", rest)
@@ -53,10 +42,7 @@ def _called(text: str) -> tuple[str, str]:
 
 _ANEW: Final = "You begin anew here. "
 _LONG: Final = re.compile(r" <!-- the message below has (\d+) letters -->$")
-"""At the end of our own first line. A message can have every line of a packet in it, also a whole one that it quotes or goes on with. So
-nothing in it can say where it ends, and only this does."""
 _BELOW: Final = "\n\n---\n\n"
-"""Between the message and its packet."""
 _HEADS: Final = "What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before|The first order in this thread|The checkout|How it was checked last"
 _PACKETS: Final = (
     re.compile(
@@ -64,13 +50,9 @@ _PACKETS: Final = (
     ),
     re.compile(rf"{_BELOW}## (?:{_HEADS})"),
 )
-"""How a packet begins for each version that was live before its length stood in our first line, the newest first. Such a version can still
-run on another machine, and what it has built still lies in T3. So one of `_HEADS` always comes first."""
 
 
 def order_of(message: str) -> str:
-    """What somebody has written, word for word, without the packet that we have put around it. If somebody has changed it in T3's queue,
-    or a version before has sent it, it ends where the packet begins."""
     if not message.startswith(_ANEW):
         return message
     first, _, its = message.partition("\n\n")
@@ -80,8 +62,6 @@ def order_of(message: str) -> str:
 
 
 def orders_of(message: str) -> set[str]:
-    """As `order_of`, and also what each version before takes for it: whoever sends it again from a machine that isn't updated yet has
-    kept that. An order with the body of a packet in it ends there at the first heading that this version knows."""
     if not message.startswith(_ANEW):
         return {message}
     its = message.partition("\n\n")[2]
@@ -89,7 +69,6 @@ def orders_of(message: str) -> set[str]:
 
 
 def new_piece(message: str) -> tuple[str, str]:
-    """What a message that gives a new piece calls it, and the order from there on, without the packet that stands around it."""
     message = order_of(message)
     if not gives_piece(message):
         return "", ""
@@ -99,8 +78,6 @@ def new_piece(message: str) -> tuple[str, str]:
 
 
 def new_ticket(text: str, keys: Collection[str]) -> str:
-    """The ticket of the new piece that an order gives, of the projects with these `keys`. Empty if it names none, or several where
-    none of them stands out."""
     rest, told = _called(_plain(text))
     for part in (told, rest):
         named = [one for one in dict.fromkeys(ticket_of.KEY.findall(part)) if one.rpartition("-")[0] in keys]  # fmt: skip
@@ -114,7 +91,6 @@ _STANDING: Final = re.compile(
     r"|keep the earlier one and tell me)\b[^.\n]*\.?\s*)+",
     re.I,
 )
-"""It only begins where a sentence does. Tried at each letter, one paragraph of 16,000 letters took seven seconds."""
 _T3_OWN: Final = re.compile(
     r"<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S
 )
@@ -122,13 +98,11 @@ _LINK: Final = re.compile(r"\[([^\]\n]{1,300})\]\((?:t3-thread|file)://[^)\s]+\)
 
 
 def _plain(text: str) -> str:
-    """What was said, without what stands in every message."""
     return _STANDING.sub("", _T3_OWN.sub("", _LINK.sub(r"\1", text))).strip()
 
 
 LONG: Final = 100_000
 _ENDS_S: Final = 120
-"""A turn that goes on for longer than this after its hand-in has begun something else."""
 _ORDER, _WORDS, _FILES = 12_000, 1_000, 12
 _T3: Final = "orchestration_v2_projection_"
 _SHAPE: Final[Mapping[str, Mapping[str, str]]] = {
@@ -166,14 +140,11 @@ _OPENED: Final = f"""
       FROM {_T3}turn_items i INDEXED BY {_T3}turn_items_thread_ordinal_idx
      WHERE i.thread_id = ? AND i.type IN ('command_execution', 'file_change', 'dynamic_tool') ORDER BY i.ordinal DESC LIMIT 1000
 """
-"""Its last 1,000 steps with a file. All 13,000 of a long thread took eight seconds, and the first of them are about something else by now."""
 _FILE: Final = re.compile(r"(?<![\w/.@+-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")  # fmt: skip
 _GOES: Final = re.compile(r"\bcd\s+[\"']?([^\s\"';&]+)")
 
 
 def along(thread: str, handed: float = 0, record: str = "") -> str:
-    """What goes along if the conversation of this thread is too long to go on with. Empty if it goes on, also if nobody can say how long
-    it is. A writer has `handed` something in: then nobody may have written since, and nothing else may have been begun."""
     try:
         with t3_runs.table_reader(_SHAPE, _BY, functions=("coalesce", "json_array_length", "json_extract", "max", "substr")) as db:  # fmt: skip
             folder, tokens, busy, ended, last = db.execute(_STANDS, (thread,)).fetchone() or ("", 0, 0, "", "")  # fmt: skip
@@ -201,7 +172,6 @@ def along(thread: str, handed: float = 0, record: str = "") -> str:
 
 
 def _cut(text: str, letters: int) -> str:
-    """Its beginning, or with a number below 0 its end: a reader's verdict stands there."""
     if len(text) <= abs(letters):
         return text
     more = f"({len(text) - abs(letters):,} more letters in the thread)"
@@ -209,6 +179,5 @@ def _cut(text: str, letters: int) -> str:
 
 
 def _names(text: str, folder: str) -> set[str]:
-    """The files that a command may mean, seen from each folder that it goes to. Nobody has looked yet whether they are there."""
     places = [folder, *(os.path.join(folder, os.path.expanduser(one)) for one in _GOES.findall(text))]  # fmt: skip
     return {os.path.normpath(os.path.join(at, os.path.expanduser(one))) for one in {*_FILE.findall(text)} for at in places}  # fmt: skip

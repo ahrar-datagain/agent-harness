@@ -1,5 +1,3 @@
-"""Local reminders for workflow changes. No project imports, shell commands or remote reads."""
-
 import hashlib
 import json
 import os
@@ -59,7 +57,6 @@ CODE = frozenset(
 
 
 def changed(data: dict[str, Any]) -> str:
-    """Only inspect code in the edit payload. Never follow a supplied path."""
     tool = data.get("tool_name")
     args = data.get("tool_input")
     if not isinstance(args, dict):
@@ -119,7 +116,6 @@ def location(state: Path, session: object = None) -> Path | None:
 
 
 def locations(state: Path) -> set[Path]:
-    """CLI reads only directly observed native IDs and their legacy slots."""
     from harness_core.actor import native_markers
 
     markers = native_markers()
@@ -139,7 +135,6 @@ def _seen(data: files.JSON) -> set[str]:
 
 
 def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
-    """The pending lock serializes new writers. Never add a second advisory wait for old writers."""
     new = topics.copy()
 
     def claim(data: files.JSON) -> files.JSON:
@@ -155,7 +150,6 @@ def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
 
 
 def _update_advisory(slot: Path, change: Callable[[files.JSON], files.JSON]) -> bool:
-    """False while somebody else writes there. Nothing is noted then, so a later step says it."""
     try:
         files.update_state(slot, change, timeout_s=LOCK_S)
         return True
@@ -204,12 +198,10 @@ _T3_ENVELOPE_TAGS = re.compile(
     r"<(t3_code_instructions|runtime_info|workspace_folders|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</\1>",
     re.I,
 )
-# Case-sensitive: match T3's inner <user_request>, never Antigravity's outer <USER_REQUEST>.
 _USER_REQUEST_TAG = re.compile(r"<user_request>\s*([\s\S]*?)\s*</user_request>")
 
 
 def _prompt_body(prompt: str) -> str:
-    """Inspect only the current user message, not T3 wrappers or historical handoffs."""
     cleaned = _T3_ENVELOPE_TAGS.sub("", prompt)
     match = _USER_REQUEST_TAG.search(cleaned)
     body = match.group(1) if match else cleaned
@@ -294,7 +286,6 @@ def context(
 
 
 def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
-    """Return only static guidance. An ACP post-edit event cannot append context."""
     if payload.get("hookEventName") != event:
         return ""
     sid = payload.get("conversationId")
@@ -355,7 +346,6 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
 
 
 def _beside(what: str, ask: Callable[[], str]) -> str:
-    """What one of those that come along says. One that fails takes nothing from the others, and is named."""
     from harness_core import unsaid
 
     with unsaid.noted(what):
@@ -364,7 +354,6 @@ def _beside(what: str, ask: Callable[[], str]) -> str:
 
 
 def hook() -> None:
-    """These events can supply context only. Omit untrusted values from it."""
     event = sys.argv[2]
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):

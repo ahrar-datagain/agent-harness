@@ -1,5 +1,3 @@
-"""Read literal shell commands without expanding data or running a shell."""
-
 import os
 import re
 import shlex
@@ -9,7 +7,7 @@ from pathlib import Path
 
 
 class Unreadable(ValueError):
-    """This input is incomplete or cannot be interpreted as a literal command."""
+    pass
 
 
 _ESCAPE = re.compile(
@@ -47,7 +45,6 @@ def _ansi_escape(text: str, pos: int) -> tuple[str, int]:
 _OUTPUT = re.compile(
     r"""(?:[12]?>&[12]|(?:[12]|&)?>>?[ \t]*(?:/dev/null|'/dev/null'|"/dev/null"))(?=$|[ \t\n;|&>])"""
 )
-"""Standard descriptors and the null device only. Any other may fail or change the checkout."""
 
 
 def _scan(
@@ -58,9 +55,6 @@ def _scan(
     array: bool = False,
     literal: bool = False,
 ) -> tuple[list[tuple[list[str], str]], int]:
-    """Keep operator positions separate from quoted words. Skip here-document data. Elements of an array are data, but
-    substitutions in them still run. A process substitution runs in a folder of its own and stands for one path. With `literal`
-    it ends at the first command: what follows may need advice, but can't keep that one from running."""
     commands: list[tuple[list[str], str]] = []
     args: list[str] = []
     docs: list[tuple[str, bool]] = []
@@ -247,7 +241,6 @@ _WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("-k", "--kill-after", "-s", "--signal"),
     ),
 }
-"""Its flags, then its options with a value. Other modes, such as `env -S`, have no known command."""
 
 
 _ADVISORY_WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -258,13 +251,11 @@ _ADVISORY_WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "doas": (("-n",), ("-u",)),
     "xargs": (("-0", "-r", "-t"), ("-I", "-n", "-P", "-L", "-a", "-d")),
 }
-"""They can change user, folder and arguments, so they only lead to advice and never say a place."""
 
 
 def _unwrap(
     args: list[str], cwd: Path | None, *, locate: bool = True
 ) -> tuple[list[str], Path | None]:
-    """Of several short options in one word the first that takes a value gets the rest of the word."""
     i = 0
     while i < len(args):
         arg = args[i]
@@ -327,7 +318,6 @@ def _unwrap(
 
 
 def git_arguments(command: str, folder: Path) -> Iterator[list[str]]:
-    """Recognize Git at command positions even when its working directory is unknown."""
     commands, _ = _scan(command)
     for words, _ in commands:
         args, _ = _unwrap(words, folder, locate=False)
@@ -356,7 +346,6 @@ def git_arguments(command: str, folder: Path) -> Iterator[list[str]]:
 
 
 def _script(args: list[str]) -> str | None:
-    """Find the command string, skipping invocation options but never script arguments."""
     i = 1
     inline = False
     while i < len(args):
@@ -382,7 +371,6 @@ def _script(args: list[str]) -> str | None:
 
 
 def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
-    """Track cd and -C in each scope. An unknown cwd stays unknown until an absolute cd."""
     commands, _ = _scan(command)
     cwd: Path | None = folder
     stack: list[Path | None] = []
@@ -410,11 +398,6 @@ def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
 
 
 def literal_commands(text: str) -> list[list[str]]:
-    """Only plain commands and pipelines, with no redirects or command substitution.
-
-    The Git scanner can safely discard a redirected path. A general write
-    guard has to reject the whole command before that information is lost.
-    """
     if any(c in text for c in "<>\x00`") or "$(" in text:
         raise Unreadable
     commands, _ = _scan(text)
@@ -432,8 +415,6 @@ _READ_OPTIONS = frozenset(
 
 
 def _inert(args: list[str]) -> bool:
-    """Only literal reads that leave the next command's checkout and shell alone. An output file, an external command, a setting
-    on the line or an alias is none of them."""
     if args[0] in ("true", ":", "pwd", "echo", "ls"):
         return True
     if args[0] != "git":
@@ -457,9 +438,6 @@ def _inert(args: list[str]) -> bool:
 def first_git(
     text: str, folder: Path
 ) -> tuple[Path, list[str], bool, list[tuple[Path, str]]]:
-    """The first potentially changing literal Git call and the remaining commands in each shell's own directory. What follows is
-    read too, because a quote or here-document without an end may prevent even the first call. A `cd` before it stays. A
-    wrapper, `git -C` or a child shell changes the folder only for what it runs."""
     pos = 0
     here = folder.resolve(strict=True)
     if not here.is_dir():

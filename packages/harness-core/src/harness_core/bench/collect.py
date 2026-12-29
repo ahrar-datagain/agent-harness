@@ -1,11 +1,3 @@
-"""Moments out of recorded conversations: a person asked for something, an agent worked, and then the person wrote again.
-
-What the person typed comes from `shared_words`, and which conversation belongs to which thread from T3. A conversation that holds no
-word of a person is not read at all: most are helpers', and their lead's messages are no person's.
-
-A run reads what is new in each file and makes the moments that can no longer change. What lies behind the last of them waits for the
-next run."""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,22 +38,16 @@ from harness_core.errors import HarnessError
 from harness_core.history_text import key_of
 
 AT_ONCE: Final = 4
-"""So many programs read side by side. An agent on this machine must not notice it."""
 TOGETHER_S: Final = 900.0
 TOGETHER_STEPS: Final = 3
-"""Two messages less than 15 minutes apart, with fewer than three steps between them, are one."""
 WORK: Final = 12
-"""From so many steps on somebody has worked, and it is a moment."""
 WORDS: Final = 20
-"""So many messages of the person before the work belong to a moment."""
 _WHOLE: Final = 1 << 62
 _COMMAND: Final = re.compile(r"/[a-z][\w:-]*(?:\s|$)")
-"""`/compact` is for the program, not for the agent. A path has a second stroke."""
 
 
 class Collected(NamedTuple):
     new: Counter[str]
-    """By project."""
     size: int
     files: int
     seconds: float
@@ -77,7 +63,6 @@ def _homes() -> history_sessions.Homes:
 def typed(
     config: paths.HarnessPaths, now: float
 ) -> tuple[dict[str, Words], dict[str, str]]:
-    """What people typed in the last 60 days, by thread, and the project of each."""
     found = shared_words.everywhere(config)
     here = next((age for age in found.ages if not age.machine), None)
     if here and here.why and not found.rows:
@@ -92,8 +77,6 @@ def typed(
 
 
 def _threads() -> dict[str, str]:
-    """T3's thread for each conversation of Claude and Codex, by the ID the program gave it. What T3 doesn't know has been in a
-    terminal, and its words stand under the name of the conversation itself."""
     try:
         with history_t3.source() as db:
             return {str(row[0]): str(row[1]) for row in db.execute(history_t3.SESSIONS)}
@@ -110,8 +93,6 @@ def _found(
     pool: ProcessPoolExecutor,
     now: float,
 ) -> dict[str, tuple[str, int]]:
-    """Look for the thread of each conversation that T3 doesn't know, and put it into ``threads``. A file is looked through once, and
-    later only what is new in it."""
     sought, sizes, names = list[Sought](), dict[str, int](), dict[str, str]()
     for name, source in history_sessions.sources(_homes()).items():
         if "/" in name or source.native in threads or name in words:
@@ -149,8 +130,6 @@ def _tasks(
     known: Mapping[str, tuple[int, int, int]],
     bases: Mapping[str, float],
 ) -> tuple[list[Task], dict[str, tuple[int, int, int]]]:
-    """What is new in the files of threads to which a person has written, in pieces, and how each file stands now. Codex packs
-    what is old, and that can only be read from the beginning."""
     tasks, now = list[Task](), dict[str, tuple[int, int, int]]()
     for name, source in history_sessions.sources(_homes()).items():
         thread = threads.get(source.native, name)
@@ -185,7 +164,6 @@ class _Asked(NamedTuple):
 
 
 def _asked(words: Iterable[tuple[float, str]], steps: Sequence[float]) -> list[_Asked]:
-    """What the person wrote, with messages that belong together as one."""
     found: list[_Asked] = []
     for at, text in words:
         if found:
@@ -207,9 +185,6 @@ def cut_up(
     base: float,
     now: float,
 ) -> tuple[list[dict[str, Any]], float]:
-    """The moments of a thread since ``base``, and from where the next run goes on. The last thing a person wrote is left for later as
-    long as something can still be added to it. A step in the same answer has its time. Whatever comes later shows that the
-    agent went on."""
     times = [step[0] for step in steps]
     asked = _asked((one for one in words if one[0] >= base), times)
     if asked and now - asked[-1].last < TOGETHER_S and len(times) - bisect_right(times, asked[-1].last) < TOGETHER_STEPS:  # fmt: skip
@@ -248,12 +223,8 @@ def _cut(
     projects: Mapping[str, str],
     now: float,
 ) -> Counter[str]:
-    """The moments of what was read now and what an earlier run has left. Only what lies behind the last moment of a thread is
-    kept. That a turn was over can be said only in the last record of an answer, or only in a later run than the message
-    itself."""
 
     def whose(one: Read, session: str) -> str:
-        """A copy names the conversation it was made of, and T3 may have forgotten that one: then it is the same thread."""
         name = f"{'codex' if one.task.codex else 'claude'}:{one.task.session}"
         return threads.get(session) or threads.get(one.task.session, name)
 
@@ -303,7 +274,6 @@ def _cut(
 
 
 def _forget(state: Path, db: sqlite3.Connection) -> None:
-    """What the owner has had forgotten goes here too. The answers that quote it go with `tidy`."""
     past = history_state.look(history_state.settings())
     names = [str(row[0]) for row in db.execute("SELECT thread FROM moments UNION SELECT thread FROM steps UNION SELECT thread FROM shown")]  # fmt: skip
     gone = [name for name in names if past and key_of(name) in past.forgotten]
@@ -314,7 +284,6 @@ def _forget(state: Path, db: sqlite3.Connection) -> None:
 
 
 def collect(state: Path) -> Collected:
-    """Read what is new and make the moments of it. One run at a time: a second one waits, and then has little to do."""
     with files.exclusive_lock(store.folder(state) / "collect.lock", timeout_s=600):
         began = time.time()
         words, projects = typed(paths.resolve(), began)

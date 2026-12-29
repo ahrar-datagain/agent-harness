@@ -1,9 +1,3 @@
-"""Carry the content of one commit into another folder, and prove byte by byte that it arrived.
-
-Only folders and files travel. No commit does, so no name, no address and no history goes along.
-Git names a tree by its content, so the id asked for here can be proven on any machine.
-"""
-
 import hashlib
 import os
 import stat
@@ -16,7 +10,6 @@ from harness_core.errors import HarnessError
 
 type Side = Literal["only in the commit", "only in the folder", "differs", "unreadable"]
 
-# Without a home folder nobody's own settings can change what is sent or written.
 ENV: Final = {
     "PATH": os.environ.get("PATH", os.defpath),
     "LC_ALL": "C",
@@ -51,13 +44,11 @@ def git(
 
 
 def top(folder: Path) -> Path:
-    """The checkout this folder is in."""
     path = git(folder, "rev-parse", "--path-format=absolute", "--show-toplevel")
     return Path(os.fsdecode(path.removesuffix(b"\n")))
 
 
 def common(repo: Path) -> Path:
-    """What a checkout shares with all its worktrees."""
     path = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(os.fsdecode(path.removesuffix(b"\n"))).resolve()
 
@@ -67,7 +58,6 @@ def uncommitted(repo: Path) -> bool:
 
 
 def committed(folder: Path, files: Mapping[str, bytes]) -> bool:
-    """Whether the last commit has exactly these bytes under these names, whatever Git has been told to overlook."""
     try:
         want = listing(folder, "HEAD")
     except HarnessError:
@@ -88,11 +78,6 @@ def commit_of(repo: Path, name: str) -> str:
 
 
 def tree_of(repo: Path, commit: str) -> str:
-    """The id of a commit's content.
-
-    A submodule, and a file behind a filter such as LFS, is only a pointer to content that is elsewhere. The pointer
-    would arrive and could be proven, and a test that only asks for the file would pass. So both are refused here.
-    """
     tree = _id(repo, f"{commit}^{{tree}}")
     files = listing(repo, tree)
     ask = ("check-attr", "-z", "--stdin", f"--source={tree}", "filter")
@@ -110,7 +95,6 @@ def tree_of(repo: Path, commit: str) -> str:
 
 
 def pack(repo: Path, tree: str) -> subprocess.Popen[bytes]:
-    """Write exactly this tree to a pipe. If it breaks off, the other side cannot unpack it."""
     process = subprocess.Popen(
         ["git", "-C", repo, "pack-objects", "--revs", "--stdout", "-q"],
         env=ENV,
@@ -124,8 +108,6 @@ def pack(repo: Path, tree: str) -> subprocess.Popen[bytes]:
 
 
 def unpack(source: IO[bytes] | Path, folder: Path, tree: str) -> None:
-    """Make a new folder a repository with this content as its only commit. From a folder it copies only the objects that this
-    content reaches. Whoever prepares it may look into this repository or change it."""
     folder.mkdir(mode=0o700)
     repository(folder, tree, source)
     if isinstance(source, Path):
@@ -135,7 +117,6 @@ def unpack(source: IO[bytes] | Path, folder: Path, tree: str) -> None:
 
 
 def repository(folder: Path, tree: str, source: IO[bytes] | Path) -> None:
-    """Give a run its own single commit, reading objects from the pack or the machine's store."""
     git(folder, "init", "-q", "--template=", "--initial-branch=main")
     if isinstance(source, Path):
         alternate = folder / ".git/objects/info/alternates"
@@ -147,14 +128,12 @@ def repository(folder: Path, tree: str, source: IO[bytes] | Path) -> None:
 
 
 def listing(repo: Path, tree: str) -> dict[bytes, tuple[bytes, bytes]]:
-    """Every file of a tree with its mode and id. Take it before a command runs, and compare with it afterwards."""
     rows = git(repo, "ls-tree", "-r", "-z", tree).split(b"\0")[:-1]
     parts = (row.split(b"\t", 1) for row in rows)
     return {name: (meta.split()[0], meta.split()[2]) for meta, name in parts}
 
 
 def _entry(path: bytes) -> tuple[bytes, bytes]:
-    """The mode and id Git would give these raw bytes. None of its filters has a say."""
     info = os.lstat(path)
     digest = hashlib.sha1(b"blob %d\0" % info.st_size, usedforsecurity=False)
     if stat.S_ISLNK(info.st_mode):
@@ -172,11 +151,6 @@ def _entry(path: bytes) -> tuple[bytes, bytes]:
 def differences(
     folder: Path, want: Mapping[bytes, tuple[bytes, bytes]]
 ) -> list[tuple[Side, str]]:
-    """What is not as in the commit, each with its side. Empty means proven. The repository's own data is left out.
-
-    A folder of which nothing is in the commit is named once, with a `/` at its end, and nobody looks into it. Packages
-    that a build puts there can be tens of thousands of files.
-    """
     root = os.fsencode(folder)
     found: dict[bytes, Side] = {}
     seen: set[bytes] = set()

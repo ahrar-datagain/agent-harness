@@ -1,5 +1,3 @@
-"""What somebody hears who types a command that is gone: one sentence, with the command that does its job now."""
-
 import json
 import os
 import select
@@ -8,7 +6,6 @@ import time
 from collections.abc import Iterator, Sequence
 from typing import Final, cast
 
-# By the words of the command. `harness land check` isn't here: that check is still there.
 _GONE: Final[dict[tuple[str, ...], str]] = {
     ("ux",): "`harness ux` is gone: walk the page as the `walkthrough` skill says, and put the walk on Colophon with "
     "`harness ui publish FOLDER`.",
@@ -74,11 +71,8 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     ("project",): "`harness project` is gone with `harness tk`: a project is set up in Colophon, and `harness work show TICKET` shows a ticket.",
 }  # fmt: skip
 FIRST: Final = frozenset(words[0] for words in _GONE)
-# The options that can stand before the second word and take the next one with them.
 _TAKES: Final = frozenset({"--workspace", "--repo", "--project"})
-# For the next piece of a hook's event. An open input without a word costs this once.
 _WAITS_S: Final = 1.0
-# An event is an edit with its text. What is longer than 256 MiB is a stream without an end.
 _MOST: Final = 1 << 28
 
 
@@ -92,7 +86,6 @@ def _words(argv: Sequence[str]) -> Iterator[str]:
 
 
 def said(argv: Sequence[str]) -> str:
-    """Empty for a command that is there. It holds with `--help` too: nobody has to learn a command that is gone."""
     words = tuple(_words(argv))[:2]
     options = (option for word, after in zip(argv, (*argv[1:], "")) for option in (word.partition("=")[0], f"{word} {after}", word.replace("=", " ", 1)) if word.startswith("--"))  # fmt: skip
     return (
@@ -103,9 +96,6 @@ def said(argv: Sequence[str]) -> str:
 
 
 def for_a_hook() -> bool:
-    """A hook that some machine still has from an older version gets its event on the standard input. Nobody reads the sentence there,
-    and the end code of a wrong command would stop the step of the agent. An event has the whole text of an edit in it, so it
-    comes in many pieces."""
     said, until = bytearray(), time.monotonic() + _WAITS_S
     try:
         if sys.stdin.isatty():

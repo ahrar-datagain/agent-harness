@@ -1,5 +1,3 @@
-"""Whether a rule for code sees a mistake that happened: red before its repair, silent after it."""
-
 import re
 import time
 from collections import Counter
@@ -13,14 +11,13 @@ from harness_core.code_rules import Hit
 
 type Found = dict[str, list[Hit]]
 MOST_WRONG: Final = 10
-"""One wrong hit in so many is allowed."""
 MOST_S: Final = 1.0
 _ID: Final = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _HEAD: Final = "# Proven on "
 
 
 class Refused(ValueError):
-    """Why a rule isn't taken, in a sentence for whoever wrote it."""
+    pass
 
 
 class Proof(NamedTuple):
@@ -32,7 +29,6 @@ class Proof(NamedTuple):
 
 
 def _lines(found: Found) -> dict[str, str]:
-    """Each hit under its place. The second one on a line is called `PATH:LINE#2`."""
     rows: dict[str, str] = {}
     many = Counter[str]()
     for path, hits in sorted(found.items()):
@@ -53,7 +49,6 @@ def _read(rule: Path) -> list[dict[str, Any]]:
 
 
 def _home(repo: Path, id_: str) -> Path:
-    """The file that holds this rule already, which the better version replaces, or a new one."""
     its = [one for one in code_rules.rules(repo) if any(part.get("id") == id_ for part in _read(one))]  # fmt: skip
     if len(its) > 1 or its and its[0].parent == code_rules.RULES:
         raise Refused(f"{id_} is there already, in {' and '.join(map(str, its))}. Take another `id`, or leave one file of your own.")  # fmt: skip
@@ -74,7 +69,6 @@ def name(rule: Path) -> str:
 
 
 def _versions(repo: Path, commit: str) -> dict[str, list[str | None]]:
-    """The files that a repair changes, each before and after it. Nothing where there was none."""
     paths = older_git.files_of(repo, [commit]).get(commit, [])
     if not paths:
         raise Refused(f"{commit[:12]} changes no file itself. Name the commit that repairs.")  # fmt: skip
@@ -111,7 +105,6 @@ def _gone(before: Sequence[Hit], after: Sequence[Hit]) -> list[Hit]:
 
 
 def judge(repo: Path, rule: Path, commit: str, places: Collection[str] = ()) -> Proof:  # fmt: skip
-    """What a rule finds before and after a repair, and in today's code. `places` are the files that the register names."""
     id_ = name(rule)
     home = _home(repo, id_)
     files = _versions(repo, commit)
@@ -139,7 +132,6 @@ def judge(repo: Path, rule: Path, commit: str, places: Collection[str] = ()) -> 
 
 
 def take(repo: Path, rule: Path, proof: Proof, looked: int, wrong: Collection[str], day: str) -> Path:  # fmt: skip
-    """Put a proven rule where every check finds it. Somebody has to have looked at all its hits, and named the wrong ones."""
     many = len(proof.today)
     if looked != many:
         raise Refused(

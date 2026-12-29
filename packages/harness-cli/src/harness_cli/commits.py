@@ -85,7 +85,6 @@ def _show(config: paths.HarnessPaths, place: shared.Place, rows: dict[str, Any])
 
 
 def _here(config: paths.HarnessPaths, found: dict[str, Any], tidied: Any) -> None:
-    """What the others have sent to this machine: to the place for all, or a copy of what the place has made."""
     now, before = time.time(), 0
     for at, of in sorted(found.items()):
         print(f"  {at}")
@@ -123,8 +122,6 @@ def _states(count: int) -> str:
 
 
 def _tidied(repos: dict[str, dict[str, Any]], now: float) -> str:
-    """What was done with the names last, for a person. Only what went that night is counted. A repository that it didn't reach
-    has an older row."""
     if not repos:
         return "At night the names are put together, so that Git stays fast. That has not been done yet."
     last = max(row.get("at", 0) for row in repos.values())
@@ -190,7 +187,6 @@ def _service(args: argparse.Namespace) -> int:
 
 
 def _by_itself() -> str:
-    """Whether commits from a shell are seen as well, and what changes that where something can."""
     said = "What a person commits in a shell goes only once an agent works on this machine."
     if not shutil.which("systemctl"):
         return said
@@ -202,8 +198,6 @@ def _by_itself() -> str:
 
 
 def run(argv: Sequence[str]) -> int:
-    """A machine that doesn't know its own name can be the place itself. So nothing goes then, and nothing is said of where its
-    commits go."""
     config = paths.resolve()
     if [*argv] == ["take"]:
         return shared_take.take(config, shared_tidy.begins)

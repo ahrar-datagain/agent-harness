@@ -25,14 +25,11 @@ from harness_core.neighbours import since
 
 NUMBER: Final = re.compile(r"[0-9a-f]{6,40}")
 SHOWN: Final = 20
-"""So many faults of one ticket that are over."""
 
 type Line = tuple[str, str]
-"""The number, and what is said of it."""
 
 
 def _word(name: str) -> str:
-    """The number itself, as it stands everywhere. A quote or a bracket often comes along with it."""
     bare = name.strip().strip("`[]#")
     if ticket_of.KEY.fullmatch(bare.upper()):
         return bare.upper()
@@ -40,12 +37,10 @@ def _word(name: str) -> str:
 
 
 def is_one(name: str) -> bool:
-    """Whether it looks like any number of ours. If not, somebody has typed something else."""
     return any(kind.fullmatch(_word(name)) for kind in (NUMBER, ticket_of.KEY))
 
 
 def what(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[dict[str, list[str]], list[str]]:  # fmt: skip
-    """What each of them is, a line for each thing with this number. And what couldn't be read just now."""
     words = {_word(name) for name in names}
     keys = {one for one in words if ticket_of.KEY.fullmatch(one)}
     numbers = {one for one in words if NUMBER.fullmatch(one)}
@@ -74,7 +69,6 @@ def what(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[dic
 
 
 def instead(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[bool, list[str]]:  # fmt: skip
-    """For a command that has just not known these: whether each is something else, and the lines that say it."""
     said, blind = what(state, names, here, now)
     out = [line for lines in said.values() for line in lines]
     if blind:
@@ -91,7 +85,6 @@ def instead(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[
 
 
 def beside(state: Path, names: Sequence[str], here: Path, now: float) -> list[str]:
-    """The same for a command whose own refusal says enough if it is nothing else either."""
     return [line for lines in what(state, names, here, now)[0].values() for line in lines]  # fmt: skip
 
 
@@ -165,7 +158,6 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
 
 
 def _handed(state: Path, world: desk.World, numbers: Set[str], now: float) -> Iterator[Line]:  # fmt: skip
-    """The beginning of a number is enough, so each is known by all its beginnings that are asked for."""
     found = handed.world(state, world.here, now, world)
     names = {one.id: one.name for one in (*found.jobs.values(), *found.out.values())}
     long = {len(number) for number in numbers}
@@ -175,14 +167,12 @@ def _handed(state: Path, world: desk.World, numbers: Set[str], now: float) -> It
 
 
 def _commits(state: Path, numbers: Sequence[str], here: Path) -> Iterator[Line]:
-    """In the repository here and in each that this machine works in, all at once: a person has a handful of them."""
     roots = dict.fromkeys(older.repositories(state).values())
     with suppress(*neighbours.broken()):
         top = parity.read(here, "rev-parse", "--show-toplevel").decode().rstrip("\n")
         roots = {radar.canonical_workspace(Path(top)): None} | roots
 
     def look(root: Path) -> list[Line]:
-        """One that is gone or can't be read has no commit for anybody here."""
         with suppress(*neighbours.broken(), subprocess.SubprocessError):
             if not root.is_dir():
                 return []

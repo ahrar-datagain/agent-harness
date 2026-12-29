@@ -1,8 +1,3 @@
-"""Both versions of a program go to whichever machine has room now, and its main ways are gone there (`ways_go`).
-
-What travels is one tree that is made only for this: `old`, `new`, what to do, and the part of the harness that does it. A run on another
-machine carries one tree already, with its checks, its limits, its end and its clean-up. So nothing here sends, compares or tidies up."""
-
 import json
 from collections.abc import Callable, Sequence
 from functools import partial
@@ -27,7 +22,6 @@ from harness_core.ways_go import Task, Way
 OWN: Final = ("_ways_worker", "ways_compare", "ways_go", "ways_read")
 CODE: Final = (*(one for one in trip.CODE if "/" not in one), *OWN)
 _NONE: Final = frozenset({"machines_not_set", "room_run_inside_a_run", "room_group_unknown"})  # fmt: skip
-"""Here nobody goes to another machine at all, so that it doesn't is no news."""
 _WHY: Final = {**WHY, "machine_lacks": "no other machine has what `needs` names"}
 _BEGIN: Final = """\
 import sys
@@ -39,10 +33,8 @@ sys.exit(ways_go.there(int(sys.argv[1]), sys.argv[2] == "keep"))
 
 class Away(NamedTuple):
     on: str = ""
-    """Which machine did it. Empty: none."""
     ways: list[Way] = []
     why: str = ""
-    """Why no other machine did it, where there are some."""
 
 
 def go(
@@ -57,8 +49,6 @@ def go(
     been: Sequence[str] = (),
     keep: Path | None = None,
 ) -> Away:
-    """On the most idle machine that has room, or on the first that gets some. If that one goes away, on the next. Those in
-    `been` have gone them already."""
     config = paths.resolve()
     try:
         run_service.outside()
@@ -131,7 +121,6 @@ def _needs(task: Task) -> list[str]:
 
 
 def _room(those: dict[str, trip.Machine], task: Task) -> tuple[int, Size, dict[str, anywhere.Seen]]:  # fmt: skip
-    """As many copies at once as somebody has room for now. If nobody has any, one, which gets its place first."""
     one, needs = ways_go.size(task.plans), _needs(task)
     seen = anywhere.look(those, one, (), needs)
     best = next(iter(seen.values()))
@@ -145,9 +134,6 @@ def _room(those: dict[str, trip.Machine], task: Task) -> tuple[int, Size, dict[s
 
 
 def _tree(store: Path, root: Path, task: Task) -> str:
-    """The tree that travels, in a store of its own that borrows the files of the two versions. Nothing is written into the checkout.
-
-    Whatever can't be carried as it is, such as a submodule, is refused by name."""
     those = [content.tree_of(root, commit) for commit in task.commits]
     store.mkdir(mode=0o700)
     content.git(store, "init", "-q", "--bare", "--template=")

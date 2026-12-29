@@ -1,9 +1,3 @@
-"""What will soon be used up and stop somebody: the disk, the file watchers, and what a provider reads of an AGENTS.md. An account is not
-among them: its owner takes care of it, and a thread that stands still because of it says so itself (`stopped`).
-
-Each is one line, from when it begins until it is over. Meanwhile it says the same, because another number each hour would be
-news each hour."""
-
 import json
 import os
 import tomllib
@@ -33,15 +27,12 @@ def _kept(config: paths.HarnessPaths, name: str) -> dict[str, Any]:
 
 
 def _keep(config: paths.HarnessPaths, name: str, new: dict[str, Any]) -> None:
-    """Where there is nothing to say, `harness doctor` leaves nothing behind."""
     if new != _kept(config, name):
         text = json.dumps(new).encode()
         files.atomic_write(config.ensure_state_dir(config.state) / name, text)
 
 
 def disks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """In the words of `disk`, which knows by when one is full. They hold until another one is, or none is any more. `which` has
-    only those for which somebody has to act at once. None yet, if one only will be full in a few days."""
     read, kept = disk.read(config), _kept(config, "disk_said.json")
     which = sorted(disk.alarm(config, read, now))
     if not (text := disk.line(config, read, now, keep=False)):
@@ -55,9 +46,6 @@ def disks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def watchers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """How many files one user may have watched. Whoever gets no more finds no pages, or stops with "too many open files". What
-    ends while this looks, or belongs to somebody else, is passed over. Once it was said, it holds until it is well below, so
-    that it isn't news each time that one goes and comes."""
     if not (file := Path("/proc/sys/fs/inotify/max_user_instances")).exists():
         return
     most, taken, kept = int(file.read_text()), 0, _kept(config, "watchers.json")
@@ -80,8 +68,6 @@ def _codex_bytes(home: Path) -> int:
 
 
 def instructions(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """An AGENTS.md that is read only in part. Of the machines on which an agent worked on it lately the first by name says so.
-    Gemini also reads `.agents/rules`, so for it a file that goes on there is whole."""
     here, all_ = threads.machine(), said(config)
     reads = {
         "Codex": _codex_bytes(config.home),

@@ -52,12 +52,9 @@ GONE: Final[Mapping[str, tuple[tuple[str, str], ...]]] = {
         ("handed", "Stop"),
     ),
 }
-"""Hooks from before that started a program for the same thing. They go once the listener answers, and in Codex once a person has
-approved what takes their place."""
 
 
 def entry(event: str, at: listener.Address) -> settings.Registration:
-    """What Claude asks by itself."""
     heads = {listener.KEY: at.key}
     heads |= {listener.header(name): f"${name}" for name in listener.PASSES}
     handler: dict[str, Any] = {
@@ -76,8 +73,6 @@ def entry(event: str, at: listener.Address) -> settings.Registration:
 def small(
     provider: str, event: str, state: Path, *, extra: bool = False
 ) -> settings.Registration:
-    """What has to be a program there: a few lines of shell that ask the listener. Nothing in it depends on a version, so a person
-    approves it once."""
     limit, mark = listener.ASKS[provider][event], f"{listener.MARK}-{event}"
     if extra:
         mark = f"{listener.MARK}-extra-{event}"
@@ -97,16 +92,12 @@ def small(
 
 
 def _old(provider: str, feature: str, event: str) -> settings.Registration:
-    """Enough of an entry from before to find it. Whether it is ours says the record of whoever has written it."""
     mark = f"agent-harness-{feature}-v1-{event}"
     native = review_hooks.native(event)
     return settings.Registration(native, (mark,), {"hooks": []}, mark if provider == "antigravity" else "hooks")  # fmt: skip
 
 
 def _wanted(config: paths.HarnessPaths, home: hooks.Destination) -> dict[str, settings.Registration]:  # fmt: skip
-    """Codex ties approval to the exact matcher and position as well as the command, so an entry that hears only what is sent
-    stays as it is, also while its approval is pending. A copied entry for both may have no record here, and only an exact match
-    of it is safe."""
     provider = home.provider
     at = listener.address(config.state)
     asks = {ev: small(provider, ev, config.state) for ev in listener.ASKS[provider]}
@@ -156,7 +147,6 @@ def _not_approved(
     wanted: Mapping[str, settings.Registration],
     says: review_hooks.CodexHooks,
 ) -> list[str] | None:
-    """Which of the new entries Codex would not run yet. None if it doesn't say so."""
     if says.rows is None or says.off or says.why:
         return None
     places = {ev: review_hooks.place(_change(config, path, "listener", ev, asks), asks) for ev, asks in wanted.items()}  # fmt: skip
@@ -168,7 +158,6 @@ def enter(
     home: hooks.Destination,
     approval: Approval | None = None,
 ) -> str | None:
-    """Register the listener and retire its predecessors. None means Codex hasn't answered yet."""
     if not listener.address(config.state):
         return "the listener has no address yet"
     wanted = _wanted(config, home)
@@ -180,7 +169,6 @@ def enter(
             return f"{event} differs from the current command. Review it in Codex under /hooks"
         _save(config, change)
     if home.provider in review_hooks.ASKS_A_PERSON:
-        # Until a person has approved the new ones the old ones go on, or nothing would be said meanwhile.
         says = (
             approval() if approval else review_hooks.ask_codex(config, home.path.parent)
         )
@@ -202,7 +190,6 @@ def enter(
 
 
 def register(config: paths.HarnessPaths, home: hooks.Destination, approval: Approval | None = None) -> str | None:  # fmt: skip
-    """Keep one home's error separate from an unanswered approval check."""
     try:
         why = enter(config, home, approval)
     except PROBLEMS as exc:
@@ -211,7 +198,6 @@ def register(config: paths.HarnessPaths, home: hooks.Destination, approval: Appr
 
 
 def put(config: paths.HarnessPaths, pending: list[hooks.Destination] | None = None) -> Iterator[str]:  # fmt: skip
-    """Start the listener, and once it answers enter it in the settings of each agent here. Says what could not be done."""
     listener_service.apply()
     for home in review_hooks.active_homes(config):
         if home.provider == "claude" and review_hooks.shut_off(home.path):
@@ -232,9 +218,6 @@ def check(
     repair: bool,
     approval: Approval,
 ) -> Check:
-    """For the doctor: whether somebody answers, and whether this agent asks there and starts nothing for the same any more. A
-    repair can add commands, so approval is read once more for the new positions. What a new entry takes the place of goes with
-    the next installation, so nothing has to be run after a person has approved it."""
     say = partial(Check, "agents", f"hooks.listener.{home.provider}.entries")
     fix = '"$HOME/.local/bin/harness" doctor --fix'
     if home.provider == "claude" and review_hooks.shut_off(home.path):
@@ -270,7 +253,6 @@ def check(
 
 
 def follow() -> None:
-    """The port was taken by somebody else, and the listener has another one now."""
     if listener_service.up(listener_service.READY_S):
         for one in put(paths.resolve()):
             print(one, file=sys.stderr)
@@ -333,7 +315,6 @@ def _show(config: paths.HarnessPaths) -> int:
 
 
 def run(argv: Sequence[str]) -> int:
-    """`stay` begins without all that a command loads, because it stays for weeks."""
     parser = argparse.ArgumentParser(
         prog="harness listener",
         description="harness listener: the one program that answers the hooks of all agents on this machine, and what our own checks cost.\n\nEvery installation puts it there and enters it in the settings of every agent. `stay` is what its service runs.",

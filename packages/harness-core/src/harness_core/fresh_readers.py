@@ -1,14 +1,3 @@
-"""Every reader begins here, by itself: the first one for a hand-in, the same one again after a repair, and another one if it can't.
-
-Whoever hands in leaves here all that a reader needs, and goes on with something else. Beside the looks one program goes over what has
-no reader at work. It asks `places` who has room, begins a thread there, and gives it the piece once its turn has really begun. Until
-then nobody has it, or the one before keeps it, and if that one answers meanwhile, its verdict counts. The change from one to the other
-is a single write into `readings`, so there is never more than one whose word counts.
-
-A reader that is at work is never replaced, however late its text comes: its own machine is asked whether its turn has begun. One
-that a person or an agent has stopped isn't replaced either. If its lead has named nobody, none begins: whether it needs one can't be
-seen from here, so that lead is asked, once. Whoever hands in and their lead read one line about all of it."""
-
 import json
 import re
 import sys
@@ -51,26 +40,18 @@ from harness_core.threads import Address
 
 BEGINS_S: Final = 120
 ALONE_S: Final = 600
-"""So long a lead who has named nobody has time to give it to somebody by hand. Half of them had done it after six minutes. Then they are
-asked, once. Of 40 such hand-ins 6 were read already, 5 were being read, 3 were layout or a measurement, 20 were parts that their lead
-puts together, and 6 needed a reader. Neither their files nor their words tell these apart."""
 ASKS: Final = "You have named nobody who reads what is ready."
 AGAIN_S: Final = 60
 GONE_S: Final = 600
-"""After so long without a word from its machine, and without an answer to a question, a reader counts as gone."""
 SHORT_S: Final = 5
 LOOK_S: Final = 10
 STUCK_S: Final = 3600
 AT_ONCE: Final = 4
-"""So many places are tried in one go."""
 KEPT_S: Final = 90 * 86_400
 SHORT: Final = 12
-"""So much of a commit stands in the list of what was handed in on the desk."""
 TAKES_OVER: Final = "From the harness: another reader has taken this reading over."
-"""The beginning tells `stopped` that no person has pressed Stop."""
 
 FIRST: Final = "first"
-"""It has had no reader yet, or its lead has let it go on, so there is no cause to name."""
 HUNG: Final = "hung"
 UNNAMED, UNSENT, NEVER, FAILED, SILENT, GONE = (
     "unnamed",
@@ -92,8 +73,6 @@ CAUSES: Final = {
 
 
 class Hand(NamedTuple):
-    """One hand-in of this machine. `next` is the reader that is about to begin, and `ends` those that are to be told that it is over."""
-
     thread: str
     tip: str
     unit: str
@@ -122,7 +101,6 @@ _COLUMNS: Final = "thread, tip, unit, lead, at, about, began, over, due, next, a
 
 
 def _hands(state: Path, where: str, *more: object) -> list[Hand]:
-    """A store that an older harness has made gets this table with the next write."""
     with migration_view.opened(readings.store(state)) as db:
         if not db or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
             return []
@@ -131,7 +109,6 @@ def _hands(state: Path, where: str, *more: object) -> list[Hand]:
 
 
 def _notes(state: Path, hand: Hand, **new: object) -> Hand:
-    """Keep something new of a hand-in, and return it as it is then."""
     raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes") else value for key, value in new.items()}  # fmt: skip
     if new.get("next") == {}:
         raw["next"] = ""
@@ -228,7 +205,6 @@ def asks(
 
 
 def silent(state: Path, lead: Address, here: str, now: float) -> str:
-    """A stop of a lead whose machine nobody hears would be missed. So it doesn't count as "not stopped"."""
     if lead[0] == here or lead == desk.NOBODY:
         return ""
     heard = _heard(state).get(lead[0])
@@ -265,7 +241,6 @@ _TURNS: Final = f"""
       LEFT JOIN {_MESSAGES} m ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
      WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 20
 """
-"""The newest first, and if this order began it. One that T3 began itself belongs to the order before."""
 _ANSWER: Final = f"""
     SELECT json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
      WHERE m.thread_id = ? AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1
@@ -278,13 +253,9 @@ _WHY: Final = f"""
        AND i.run_id = (SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
                         WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 1)
 """
-"""Whether somebody has stopped its last turn, and with which error that ended. No answer says it."""
 
 
 def begins(state: Path, said: Row) -> Row:
-    """Begin a reader here, if there is still room, or give the next commit to one that has read a part of the piece. The same order comes
-    again if its answer was lost, and begins no second one. T3 only says that a person has begun it, so its lead is written down
-    here."""
     new, lead, goes_on_ = (
         move_t3.New(**said["new"]),
         said["lead"],
@@ -314,7 +285,6 @@ def begins(state: Path, said: Row) -> Row:
 
 
 def _turns(thread: str, mark: str) -> list[tuple[str, str, bool]]:
-    """The newest first. An order for one of ours begins with its mark. Further down it is a finding that quotes an earlier one."""
     first = 1 if thread.startswith(readings.OURS) else sys.maxsize
     with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract", "instr", "coalesce")) as db:  # fmt: skip
         rows = db.execute(_TURNS, (thread, mark, first)).fetchall()
@@ -326,9 +296,6 @@ def _turns(thread: str, mark: str) -> list[tuple[str, str, bool]]:
 
 
 def stands(state: Path, said: Row) -> Row:
-    """How each of these readers of this machine stands with its order: `[thread, mark]`. One of which T3 knows nothing is
-    missing. Whoever has a word with one of ours says it about this reading. One that others use too has other orders after this
-    one."""
     found: Row = {}
     for thread, mark in said["readers"]:
         turns = _turns(str(thread), str(mark))
@@ -361,10 +328,6 @@ def _end(thread: str, status: str, ended: float) -> Row:
 
 
 def ends(state: Path, said: Row) -> Row:
-    """Tell a reader here that it is over, if it is still at this very order, and close one of ours. It stays there to be read.
-    Only this very order counts, because a reader of others may be at something else by now, and after a repair one of ours has
-    a newer order. `goes_on.closes` closes one whose account is empty, but it doesn't know one of ours that has never got the
-    piece, and T3 would let that go on later."""
     thread, mark = str(said["thread"]), str(said["mark"])
     ours, turns = thread.startswith(readings.OURS), _turns(thread, mark)
     waits_ = ours and t3_runs.full_until(thread) is not None
@@ -376,7 +339,6 @@ def ends(state: Path, said: Row) -> Row:
 
 
 def waits(state: Path, now: float) -> float:
-    """When the next hand-in is due. Infinite if none waits for anything."""
     with migration_view.opened(readings.store(state)) as db:
         if not db or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
             return float("inf")
@@ -386,8 +348,6 @@ def waits(state: Path, now: float) -> float:
 
 
 class Beside:
-    """Goes over the hand-ins beside the looks, so that none of them waits for a machine that is away."""
-
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.config = config
         self.pool = ThreadPoolExecutor(1)
@@ -405,7 +365,6 @@ class Beside:
         return bool(self.now and not self.now.done())
 
     def open(self) -> bool:
-        """Whether the look has to stay for this. What is due later sets an alarm."""
         return self.busy() or waits(self.config.state, time.time()) < time.time() + 60
 
     def ends(self) -> None:
@@ -413,9 +372,6 @@ class Beside:
 
 
 def look(config: paths.HarnessPaths, now: float | None = None) -> None:
-    """Take every hand-in of this machine as far as it gets now. When the listener begins anew, the last look of the one before
-    can still wait for another machine. Two at once would each take what the other has just done for the work of somebody else,
-    so the second one leaves it: the next look is due in a moment."""
     state, here = config.state, threads.machine()
     now = time.time() if now is None else now
     if not here:
@@ -435,16 +391,12 @@ class _Go:
     its: Known = field(init=False)
     asked: dict[Address, Row] = field(default_factory=dict[Address, Row])
     mute: set[str] = field(default_factory=set[str])
-    """The machines that didn't answer just now."""
     leads: set[Address] = field(default_factory=set[Address])
-    """The leads that were asked just now."""
 
     def __post_init__(self) -> None:
         self.state = self.config.state
 
     def all(self) -> None:
-        """With each also the other commits of its piece, and whoever else has handed in the same commit: what the reader of one
-        has just said decides about the others."""
         open_ = "(over = 0 OR next <> '' OR ends <> '[]')"
         due = f"FROM reading_hands WHERE {open_} AND due <= ?"
         hands = _hands(self.state, f"{open_} AND ((thread, unit) IN (SELECT thread, unit {due}) OR tip IN (SELECT tip {due}))", self.now, self.now)  # fmt: skip
@@ -467,7 +419,6 @@ class _Go:
             desk.spread(self.state, self.now)
 
     def shown(self, hands: Collection[Hand]) -> list[Any]:
-        """What the lead and the other machines see of them. As long as it is the same, nobody is told anything."""
         tips = (json.dumps([one.tip for one in hands]),)
         with migration_view.opened(readings.store(self.state)) as db:
             if not db:
@@ -487,7 +438,6 @@ class _Go:
         return handed.there(self.config, place, ask)
 
     def asks_all(self, hands: Collection[Hand]) -> None:
-        """Ask each machine once for all its readers that somebody here waits for."""
         want: defaultdict[str, dict[str, str]] = defaultdict(dict)
         for hand in hands:
             if hand.next:
@@ -503,8 +453,6 @@ class _Go:
                 self.mute.add(machine)
 
     def settles(self, hands: Collection[Hand]) -> bool:
-        """Write down what came of the readers that were begun from here. T3 tells their writer nothing of them. One that its
-        lead has given up because it hung, and that has said nothing, is left as it is."""
         ended: list[tuple[Any, ...]] = []
         for hand in hands:
             one = self.own(hand)
@@ -532,9 +480,6 @@ class _Go:
         return True
 
     def wakes(self, hands: Collection[Hand]) -> None:
-        """A writer who rests is woken for the verdict of a reader that T3 doesn't know as theirs. One who works reads it between two
-        steps. What can't be said now lies on the desk, and is tried again until they have it. If they have moved, the machine
-        where they are now brings it to them."""
         with migration_view.opened(readings.store(self.state)) as db:
             ask = "SELECT id FROM readings WHERE told = 1 AND state IN ('go', 'fix') AND tip IN (SELECT value FROM json_each(?))"
             open_ = {row[0] for row in db.execute(ask, (json.dumps([one.tip for one in hands]),))} if db else set[str]()  # fmt: skip
@@ -555,22 +500,13 @@ class _Go:
                 db.execute(ask, (json.dumps(heard_),))
 
     def tells(self, whom: Address, one: Reading, text: str, anew: Callable[[], str] | None = None) -> bool:  # fmt: skip
-        """Wake a writer who rests for what came of their reading. T3 puts a helper to rest, and each thread that was begun from another
-        machine, as soon as its turn ends. Its reader is something it still has out, so it hears that all the same."""
         self.its.world.alive[whom] = time.time()
         return bool(who_hears.wake(self.state, self.its.world, whom, {f"reading:{one.id}": text}, self.now, returning=True, anew=anew))  # fmt: skip
 
     def own(self, hand: Hand) -> Reading | None:
-        """The reading that was begun for this very hand-in: for the same thread on this machine. Only that one is judged, stopped, closed
-        and replaced here. Of somebody else's reading of the same commit a hand-in takes the verdict, or waits for it."""
         return self.its.of(hand.tip, (self.here, hand.thread))
 
     def one(self, hand: Hand) -> None:
-        """A writer can change leads while this hand-in waits, so it goes by the same lead as the desk and the reading.
-        Nobody else hears how one of ours ends, so it is watched until then, also if its lead has dealt with the piece
-        meanwhile. If its lead has given it up and the reader of somebody else is at the same commit, none begins in its
-        place who would end that one. As long as nobody knows for sure whether it is still wanted, whoever was asked is
-        neither begun nor given the piece."""
         lead = who_hears.brought(
             self.its.world,
             (self.here, hand.thread),
@@ -623,7 +559,6 @@ class _Go:
         _notes(self.state, hand, due=self.now + SHORT_S)
 
     def shares(self, hand: Hand, one: Reading) -> bool:
-        """Tell this writer whose reading it was that counts for them too, once they rest. True if they have it, or have moved."""
         to = self.its.world.now((self.here, hand.thread))
         said = readings.shared(self.its, one, to)
         if not said or to[0] != self.here or self.now - one.began > 86_400:
@@ -631,13 +566,10 @@ class _Go:
         return self.tells(to, one, f"{hand.unit}: {said}")
 
     def drops(self, hand: Hand) -> Hand:
-        """Whoever was about to begin doesn't, and is told so."""
         self.lets_go(hand)
         return self.tells_ends(_notes(self.state, hand, next={}, ends=[*hand.ends, _its(hand.next)]))  # fmt: skip
 
     def word(self, lead: Address, unit: str) -> str:
-        """Why no reader reads this unit any more, by a word of its lead: it is stopped, nobody has to read it, or the reader of another
-        unit does. Empty if none of it was said."""
         lead = self.its.world.now(lead)
         if self.its.stopped(lead, unit):
             return readings.STOPPED
@@ -645,15 +577,11 @@ class _Go:
         return readings.NEEDLESS if plan and (plan.joined or not plan.target) else ""
 
     def ends_it(self, hand: Hand) -> str:
-        """The word of its lead that ends the reader of this hand-in. If somebody else has handed in the same commit and still needs it
-        read, only a stop does: the reader is at that commit already, and what it says counts for them too."""
         word = self.word(hand.lead, hand.unit)
         others = (x for x in self.its.world.lines if x.sender != (self.here, hand.thread) and self.ready(x, hand.tip))  # fmt: skip
         return "" if word == readings.NEEDLESS and any(not self.word(x.lead, x.unit) for x in others) else word  # fmt: skip
 
     def for_a_unit(self, hand: Hand) -> Hand:
-        """One thread can hand in the same commit for two units, and has one reader for it. What its lead says of one of them doesn't count
-        for the other. So the hand-in is for one that needs a reader, as long as there is one."""
         mine = (x for x in self.its.world.lines if x.sender == (self.here, hand.thread))
         lie = [line.unit for line in mine if self.ready(line, hand.tip)]
         wants = [unit for unit in lie if not self.word(hand.lead, unit)]
@@ -661,7 +589,6 @@ class _Go:
         return hand if hand.unit in among else _notes(self.state, hand, unit=among[0])
 
     def unwanted(self, hand: Hand) -> str | None:
-        """Whether no reader may begin with this now. Why, if nobody knows it for sure, and empty if somebody has said so."""
         lead = self.its.world.now(hand.lead)
         if self.word(hand.lead, hand.unit):
             return ""
@@ -670,7 +597,6 @@ class _Go:
         return None
 
     def still(self, hand: Hand) -> bool:
-        """Whether this commit still lies on the desk as ready. Its lead may have taken it, and it may be live."""
         its = (x for x in self.its.world.lines if x.sender == (self.here, hand.thread) and x.unit == hand.unit)  # fmt: skip
         return any(self.ready(line, hand.tip) for line in its)
 
@@ -678,8 +604,6 @@ class _Go:
         return bool(line.ready and line.tip == tip and self.its.world.mark(line.key).over < line.at)  # fmt: skip
 
     def over(self, hand: Hand, own: Reading | None) -> None:
-        """Nobody has to begin any more. Whoever was about to, and our own reader that has finished, is closed. If its writer
-        still has to hear it, the reader stays until then."""
         self.closes(hand)
         gone = [*hand.ends]
         if hand.next:
@@ -697,7 +621,6 @@ class _Go:
         self.tells_ends(hand)
 
     def halts(self, hand: Hand, one: Reading, why: str) -> None:
-        """End one of ours, and nobody begins in its place."""
         with readings.writing(self.state) as db:
             ask = "UPDATE readings SET state = 'void', why = ?, ended = ?, told = 0 WHERE id = ? AND state = 'open'"
             db.execute(ask, (why, self.now, one.id))
@@ -711,13 +634,11 @@ class _Go:
         return self.tells_ends(_notes(self.state, hand, ends=[*hand.ends, [*one.reader, readings.mark(one.id)]]))  # fmt: skip
 
     def told(self, one: Reading) -> bool:
-        """Whoever has settled their thread or was stopped reads it on the desk, so after a day it counts as told."""
         with migration_view.opened(readings.store(self.state)) as db:
             row = db.execute("SELECT told FROM readings WHERE id = ?", (one.id,)).fetchone() if db else None  # fmt: skip
         return not row or row[0] == 2 or self.now - one.began > 86_400
 
     def tells_ends(self, hand: Hand) -> Hand:
-        """Tell each reader whose word counts no more. Of a machine that is away it is tried again for a day."""
         left: list[list[str]] = []
         for machine, thread, mark in hand.ends:
             try:
@@ -730,7 +651,6 @@ class _Go:
         return _notes(self.state, hand, ends=left)
 
     def needs(self, hand: Hand) -> tuple[str, str, float]:
-        """Why another reader has to begin now. Without that, what its lead reads meanwhile, and when to look again."""
         its, now = self.its, self.now
         lead, one = its.world.now(hand.lead), its.of(hand.tip)
         plan = its.plan(lead, hand.unit)
@@ -759,15 +679,12 @@ class _Go:
         return "", "nobody is named to read it, and whether it needs a reader only its lead can say", self.late(hand)  # fmt: skip
 
     def soon(self, hand: Hand) -> float:
-        """When to look again for a word of its lead that lets it go on. Mostly it comes within the hour."""
         return self.now + (30 if self.now - hand.at < STUCK_S else BEGINS_S)
 
     def late(self, hand: Hand) -> float:
-        """When to look again if its lead has wanted no reader for it. They can still name one."""
         return self.now + (AGAIN_S if self.now - hand.at < 86_400 else STUCK_S)
 
     def asks_lead(self, hand: Hand, lead: Address) -> None:
-        """Ask a lead who has named nobody whether what is handed in needs a reader. Once, whatever they answer."""
         if UNNAMED not in hand.causes:
             _notes(self.state, hand, causes=[*hand.causes, UNNAMED])
         world = self.its.world
@@ -779,7 +696,6 @@ class _Go:
         desk.say(self.state, (self.here, hand.thread), lead, hand.unit, self.now, directed=False, asks={desk.WORD: (text[: desk.LETTERS], "nobody reads it")})  # fmt: skip
 
     def closes(self, hand: Hand) -> None:
-        """The question has its answer, or nobody needs one any more."""
         mine, world = (self.here, hand.thread), self.its.world
         for x in world.asks:
             if x.sender == mine and x.unit == hand.unit and x.text.startswith(ASKS) and world.open(x):  # fmt: skip
@@ -787,10 +703,6 @@ class _Go:
                     desk.close(self.state, world, mine, x.id, self.now)
 
     def at_work(self, one: Reading) -> tuple[str, str, float]:
-        """Told apart: one whose turn has begun is at work, also if nothing has been heard of it for an hour. Its end comes by
-        itself: T3 brings it to the writer, and of one of ours it is asked for here. T3 can have taken the order and have no
-        thread for it yet. If nobody says how it stands, its machine has an older harness, or somebody has steered it with the
-        order, and T3 says how it ends."""
         now, late = self.now, one.began + BEGINS_S
         if stand := self.asked.get(one.reader):
             if stand["began"] or stand["status"] in t3_runs.FINISHED:
@@ -818,7 +730,6 @@ class _Go:
         return FAILED if one.why.startswith(readings.BROKE) else SILENT, "", 0
 
     def by_hand(self, hand: Hand) -> str:
-        """Whether somebody whom its lead has asked by hand reads it, or has read it. Then nobody begins beside them."""
         words, _ = who_read.known(self.state, self.now)
         if word := next((w for w in reversed(words) if w.at >= hand.at and _names_it(w, hand.tip)), None):  # fmt: skip
             _notes(self.state, hand, over=self.now, began=word.at, why="")
@@ -885,7 +796,6 @@ class _Go:
         return hand._replace(next=about, causes=causes)
 
     def rests(self, hand: Hand, why: str, due: float) -> None:
-        """Without a reader somebody may have read it by hand, and that is noted already."""
         one = self.its.of(hand.tip)
         began = {"began": one.began if one.state != VOID else 0.0} if one else {}
         _notes(self.state, hand, why=why, due=due, **began)
@@ -895,10 +805,6 @@ class _Go:
             places.release(self.config, hand.next["place"]["reservation"])
 
     def begins(self, hand: Hand) -> tuple[Hand, bool]:
-        """Take the reader that was chosen as far as it gets. True if it was the wrong one, and somebody else has to be asked.
-        Without an answer it has perhaps begun: the same order says it, and begins no second one. A machine with the version
-        before gives no reader a second order, and only says that it is there, so another one begins. Whoever has pressed Stop
-        wants nobody in its place, and if the first one still reads, its verdict counts."""
         its: Row = hand.next
         machine, thread = its["place"]["machine"], its["new"]["thread"]
         deadline = its["at"] + BEGINS_S
@@ -971,11 +877,6 @@ class _Go:
         )
 
     def admits(self, hand: Hand, began: float) -> bool:
-        """The one write by which the piece goes from the first reader to this one. A verdict that was there before it counts, and so does
-        a reader that somebody else with the same commit has got since this one was chosen. Then it doesn't get the piece. Its
-        writer may have handed in a newer commit since. What has ended without a verdict lies open in T3 until somebody else has
-        it, and T3 would let it go on once its account has room, also one of an older commit. So those are told now that it is
-        over."""
         its = hand.next
         one = self.its.of(hand.tip)
         if one and one.state != VOID and one.id not in (its["old"], its["id"]):
@@ -1027,7 +928,6 @@ class _Go:
 
 
 def _its(next_: Row) -> list[str]:
-    """Where the reader is that was about to begin, and its order, for `ends`."""
     return [
         next_["place"]["machine"],
         next_["new"]["thread"],
@@ -1036,25 +936,21 @@ def _its(next_: Row) -> list[str]:
 
 
 def _names_it(word: who_read.Word, tip: str) -> bool:
-    """Whether somebody who has read says it of this commit. They may name it in short, or as the end of a range."""
     ends_ = (id_.rpartition("..")[2] for id_ in word.ids)
     return any(len(end) >= 7 and (tip.startswith(end) or end.startswith(tip)) for end in ends_)  # fmt: skip
 
 
 def _names(text: str) -> set[str]:
-    """What a unit is called, for a comparison with a title: its ticket if it names one, or else its longer words."""
     if tickets := set(re.findall(r"\b[A-Z][A-Z0-9]+-\d+\b", text)):
         return tickets
     return {one for one in re.findall(r"[\w-]{4,}", text.lower())}
 
 
 def _still(one: Reading) -> bool:
-    """Whether its own reader can still give it a verdict (`readings.STILL`)."""
     return one.state == OPEN or (one.state == VOID and (one.why == readings.FULL or (one.why == readings.GIVEN_UP and not one.ended)))  # fmt: skip
 
 
 def _judged(stand: Row, one: Reading) -> Verdict | None:
-    """What came of a reader of ours. Nothing as long as it runs."""
     if stand["status"] not in t3_runs.FINISHED:
         return None
     if stand["until"] is not None:
@@ -1067,9 +963,6 @@ def _judged(stand: Row, one: Reading) -> Verdict | None:
 
 
 class Wait(NamedTuple):
-    """One hand-in: when it was said, when a reader first looked at it, 0 if none has yet, since when nobody has to any more, and what it
-    waited for. Of a reader whom somebody has asked by hand only the end is known."""
-
     unit: str
     tip: str
     at: float
@@ -1080,10 +973,6 @@ class Wait(NamedTuple):
 
 
 def all_waits(state: Path, since: float) -> list[Wait]:
-    """The hand-ins of this machine since then, the oldest first. Of the time before this was kept only the causes are missing.
-    What was handed in somebody whom its lead has asked by hand may have read, a newer one may have taken its place, and its
-    lead may have dealt with it. That a reader has begun is noted with the hand-in only at the next look, so the calls count
-    too."""
     found: dict[str, Wait] = {}
     words, _ = who_read.known(state, time.time())
     by_tip: defaultdict[str, list[who_read.Word]] = defaultdict(list)
@@ -1115,12 +1004,10 @@ def all_waits(state: Path, since: float) -> list[Wait]:
 
 
 def tells(state: Path, said: Row) -> Row:
-    """The same for another machine that asks."""
     return {"ok": True, "waits": [[*one] for one in all_waits(state, float(said["since"]))]}  # fmt: skip
 
 
 def counted(waits_: Collection[Wait], now: float) -> Row:
-    """The numbers of some hand-ins: how long until somebody looked, how many nobody has read, and what they waited for."""
     took = sorted(one.began - one.at for one in waits_ if one.began)
     unread = [one for one in waits_ if not one.began and not one.over]
 

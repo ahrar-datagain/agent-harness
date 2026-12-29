@@ -1,5 +1,3 @@
-"""`harness move`: a thread or a project goes to another machine, and one table of what stands where."""
-
 import argparse
 import json
 import os
@@ -46,7 +44,6 @@ def _say(text: str) -> None:
 
 
 def run(argv: Sequence[str]) -> int:
-    """Whatever is still open at the end goes on by itself."""
     parser = argparse.ArgumentParser(
         prog="harness move",
         description="Take a thread or a project to another machine. Without a command: what stands where, and what is on its way.",
@@ -143,7 +140,6 @@ def _run(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
 
 
 def _address(text: str) -> str:
-    """A thread as T3 writes it: its number, or a link to it."""
     return unquote(text.rstrip("/").rsplit("/", 1)[-1]) if "://" in text else text
 
 
@@ -173,7 +169,6 @@ def _thread(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
 def _several(
     config: paths.HarnessPaths, args: argparse.Namespace, threads: Sequence[str]
 ) -> int:
-    """One after the other. Whoever rests goes first, and one that has to stay keeps no other one here."""
     gone: list[move.Record] = []
     stayed: dict[str, str] = {}
     open_there: dict[str, str] = {}
@@ -232,7 +227,6 @@ def _several(
 def _one(
     config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
 ) -> move.Record:
-    """From the first look to the last step nobody else touches it."""
     with move.at_it(config, thread):
         return _one_way(config, args, thread, own)
 
@@ -240,7 +234,6 @@ def _one(
 def _one_way(
     config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
 ) -> move.Record:
-    """What speaks against it is said before the own thread is handed over, while the agent can still do something about it."""
     _, free = move.target(config, args.to)
     record = move.begin(config, args.to, thread, args.notes)
     try:
@@ -304,7 +297,6 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
 
 
 def _few(said: list[str], record: Mapping[str, Any]) -> list[str]:
-    """As many of a long list as the thread hears over there, and where all of it is."""
     most = move_there.NAMED
     if len(said) <= most:
         return said
@@ -417,7 +409,6 @@ def _show_project(name: str, told: Mapping[str, Any]) -> None:
 
 
 def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
-    """Shown is what is not over, and the latest of the others. `--json` has them all."""
     moves = move.bring_to_an_end(config)
     found = move_projects.table(config)
     if as_json:

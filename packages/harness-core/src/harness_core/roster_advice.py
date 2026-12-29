@@ -1,5 +1,3 @@
-"""Read-only, ordered advice using the same snapshot as roster resolution."""
-
 import math
 import os
 import re
@@ -173,7 +171,6 @@ class _Policy:
 
 
 def _load(today: date, config: Path) -> _Policy:
-    """The other module comes in only here: it takes as long as everything else at the start of a session together."""
     result = _Policy()
     try:
         result.apply(
@@ -228,13 +225,10 @@ def _state(
     return "tight" if used > 100 * elapsed * thresholds["pace_factor"] else "abundant"
 
 
-# A missing clock cannot erase an applicable known limit.
 _STATES = ("abundant", "unknown", "tight", "exhausted")
 
 
 class _Capacity:
-    """Index general, per-family and per-model constraints once per instance."""
-
     def __init__(
         self,
         driver: str,
@@ -321,7 +315,6 @@ class _Capacity:
         )
 
     def windows_for(self, slug: str) -> list[list[float]]:
-        """Only the windows that count for this model, including each separate reset."""
         return [
             [
                 window["usedPercent"],
@@ -349,7 +342,6 @@ def measured(snapshot: catalog.Catalog, instance: str) -> _Capacity:
 def available(
     usage: list[list[float]], checked: float, now: float, age: float
 ) -> float | None:
-    """A reading belongs to its window. A missing, stale or expired one is not headroom."""
     if not usage or not checked or not 0 <= now - checked <= age:
         return None
     if any(not 0 <= used <= 100 or (reset and reset <= now) for used, reset in usage):
@@ -404,7 +396,6 @@ def _samples(counts: dict[str, int]) -> Report:
 
 
 def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
-    """Targets resolved by the receiving machine, including its effort options and reserved providers."""
     from harness_core import goes_on
 
     advice = Advice(snapshot)
@@ -443,8 +434,6 @@ def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
 
 
 class Advice:
-    """One read-only decision. Local evidence remains unavailable without the run store."""
-
     def __init__(self, snapshot: catalog.Catalog, *, config: Path | None = None):
         self.catalog = snapshot
         self.policy = _load(
@@ -480,7 +469,6 @@ class Advice:
         }
 
     def inventory(self) -> Report:
-        """What is said of a model that goes stays visible after its line is gone."""
         roster = self.catalog.roster()
         by_provider: dict[str, list[Report]] = {}
         for fact in self.policy.facts.values():

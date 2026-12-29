@@ -15,7 +15,6 @@ _TERMINAL = (
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
-        """argparse puts what was typed into its errors, so its text isn't shown."""
         self.print_usage()
         self.exit(2, "Invalid run record arguments. See --help for accepted values.\n")
 
@@ -46,8 +45,6 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def _act(args: argparse.Namespace) -> dict[str, Any]:
-    """Between two pages of a sync some runs still have the names that are being corrected, so those only count after the last
-    one."""
     if args.action == "reconcile":
         result = selection.reconcile(apply=args.apply)
         result["hint"] = _reconcile_hint(
@@ -71,7 +68,6 @@ def age(seconds: int | None) -> str:
 
 
 def refusal(run: dict[str, Any]) -> str:
-    """What no longer is as recorded. The thread and the place are named with both values."""
     stored, found = run["stored"], run["found"]
     said: list[str] = []
     for what in run["differs"]:
@@ -128,8 +124,6 @@ def _show(result: dict[str, Any]) -> None:
 
 
 def _stale() -> dict[str, str]:
-    """How old the evidence is that a failed command leaves in use. If the store itself is the problem, its code is in the
-    result already."""
     try:
         last = selection.last_sync()
     except HarnessError:
@@ -159,8 +153,6 @@ _STORE_HINTS = {
 
 
 def _reconcile_hint(code: str = "", *, needs_apply: bool = False) -> str:
-    """Choose advice only. A file identity can guide ordinary sync but cannot prove continuity. SQLite can also report a change
-    or an error of reading for a store that may only be read."""
     if code == "selection_missing" and t3_runs.status() == "source_missing":
         return "The local run ledger and T3 database are missing or inaccessible. No runs can be imported."
     if code in _STORE_HINTS and code != "selection_schema":

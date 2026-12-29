@@ -1,16 +1,3 @@
-"""Scoped credential vault and reference registry with 90-day inactivity auto-deletion.
-
-What a person has given once for all machines is not here but in `vault`, on one server for all.
-Nothing here can list, run or delete that.
-
-Strict privacy boundaries:
-- Manages ONLY credentials explicitly saved into Harness's own namespace.
-- Never scans, imports, harvests, or deletes unrelated personal credentials.
-- Never accepts raw secret values in CLI arguments or prints secret bytes to output/logs.
-- Enforces inactivity expiry (default 90 days) synchronously on every operation with zero
-  background daemons, cron jobs, or unattended processes.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -285,7 +272,6 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
 
 
 def shred(path: Path, *, root: Path) -> None:
-    """Remove a file in ``root``, and write over it first."""
     if not os.path.lexists(path):
         return
     with fs.SafeDir.open(path.parent, root=root) as parent:
@@ -366,7 +352,6 @@ def _normalize_index(raw: files.JSON) -> dict[str, Doc]:
 def prune_expired(
     conf: paths.HarnessPaths, *, timer: clock.Clock | None = None
 ) -> list[str]:
-    """Delete ONLY Harness-managed credentials inactive for >= ttl_days (default 90 days)."""
     sweep(conf)
     index_file = _index_path(conf)
     if not os.path.lexists(index_file):
@@ -526,10 +511,6 @@ def delete(
 def reveal(
     conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None
 ) -> bytes:
-    """The value of one active credential, for code of ours that sends it itself.
-
-    No command prints it. Whoever calls this keeps it out of arguments, output, records and errors.
-    """
     _valid_name(name)
     prune_expired(conf, timer=timer)
     now = _now_s(timer)
@@ -542,7 +523,6 @@ def reveal(
     secret = _backend_get(conf, backend, name)
 
     def touch(raw: files.JSON) -> files.JSON:
-        """Its 90 days without use begin anew."""
         cur = _normalize_index(raw)
         if name in cur:
             cur[name]["last_used_at"] = now
@@ -553,15 +533,11 @@ def reveal(
 
 
 _GUARD = 'cat >/dev/null; rm -f -- "$0"'
-"""Waits until nobody holds its input any more, which also happens when we are killed, and then removes the file."""
 _FRESH_S = 60
 
 
 @contextlib.contextmanager
 def _private_file(conf: paths.HarnessPaths, secret: bytes) -> Generator[Path]:
-    """A file that only this user can read, for as long as one command runs. It is gone afterwards, whatever ends us:
-    after a signal by our own hand (`run_with`), after a kill by the guard, and after a power cut by the next `sweep`. Whoever
-    holds its lock is alive, however long the command takes."""
     path = _tmp(conf) / f".cred-{secrets.token_hex(12)}"
     with subprocess.Popen(
         ["/bin/sh", "-c", _GUARD, str(path)],
@@ -584,7 +560,6 @@ def _tmp(conf: paths.HarnessPaths) -> Path:
 
 
 def sweep(conf: paths.HarnessPaths) -> None:
-    """Remove the files of commands whose harness and guard are both gone, as after a power cut."""
     if not (_creds_dir(conf) / "tmp").exists():
         return
     old = time.time() - _FRESH_S
@@ -611,8 +586,6 @@ def run_with(
     hide: Collection[str],
     limit: float,
 ) -> int:
-    """Give values to one command: in variables, and in files whose paths stand in variables. What it prints is masked. Whoever
-    asks us to end from the first line on ends us only after the files are gone."""
     all_ = {**os.environ, **env}
     with stopping.listening() as stop, contextlib.ExitStack() as open_:
         for name, value in files_.items():
@@ -630,7 +603,6 @@ def exec_with_credential(
     timeout: float = 120.0,
     timer: clock.Clock | None = None,
 ) -> int:
-    """Give one active credential to a single command, as a variable or a private file. What it prints is masked."""
     _valid_name(name)
     _require(bool(command), "command")
     place = variable(env_var or file_env)

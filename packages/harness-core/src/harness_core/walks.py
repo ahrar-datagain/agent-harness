@@ -1,14 +1,3 @@
-"""A finished walk on Colophon: check the folder, send it, read it back, try the door from outside.
-
-A local file is called deletable only when its exact bytes were read back from the live version, at an
-address whose door was tried signed out, in the same run. Everything before that is sent, never finished.
-
-The program's sign-in cannot hand out a file's bytes, so a key of its own does it. It is taken from the
-vault after everything here was checked, and only `colophon publish` gets it from us. A key belongs to one
-workspace, so no `colophon switch` elsewhere can move a walk. It could also delete or open any site there:
-this module sends GET requests and runs `colophon publish`, and nothing else.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -88,12 +77,10 @@ _DATE: Final = re.compile(
     rf"(^|-)({_YEAR}{_MM}?|({_YEAR}|\d\d)?({_MM}-?{_DD}|{_DD}-?{_MM})({_YEAR}|\d\d)?"
     rf"|\d\d?-?{_MONTH}|{_MONTH}-?(\d\d?|\d{{4}}))(?=-|$)"
 )
-# Answers after which a walk may be there all the same. Any other refusal comes before it is stored.
 _UNSURE: Final = re.compile(
     r"\d{3}\b|could not |publish failed|no answer|the answer|.*may have been added",
     re.I,
 )
-# What Cloudflare puts into every open page, new each time: one script, right before its end.
 _CLOUDFLARE: Final = re.compile(
     rb"<script>\(function\(\)\{[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/"
     rb"[^<]*</script>(?=\s*(</body\s*>|$))",
@@ -105,12 +92,6 @@ type Files = Mapping[str, tuple[int, str]]
 
 @dataclass(frozen=True)
 class Call:
-    """What was asked for.
-
-    ``everyone`` makes a walk that anyone with the link can open. It needs ``whose`` data its pictures show
-    and ``who`` looked at every one of them. Without it, only members of the workspace can open the walk.
-    """
-
     config: paths.HarnessPaths
     workspace: Path
     folder: Path
@@ -136,8 +117,6 @@ def _key(config: paths.HarnessPaths) -> str:
 
 
 def _wrong_words(call: Call) -> str:
-    """What is wrong with what was asked for, before anything is read or copied. A prefix may end anywhere in the printed ID,
-    also at a dash."""
     if not re.fullmatch(r"(?=.{4,48}$)[a-z0-9]+(-[a-z0-9]+)*", call.subject):
         return "A subject has 4 to 48 small letters, digits and single hyphens."
     if _DATE.search(call.subject):
@@ -168,9 +147,6 @@ def _wrong_words(call: Call) -> str:
 
 
 def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
-    """Resolve object prefixes directly. A branch or tag with a hexadecimal name is no build. The first line of the page's words
-    has its markup, so only the two readings of the text count. A shorter number printed there must itself identify this
-    build."""
     requested = {name.lower() for name in call.ran}
     if not requested:
         return []
@@ -212,7 +188,6 @@ def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
 def _ticket_rows(
     key: str, workspace: str, version: int = 0
 ) -> tuple[Row, dict[str, Row]]:
-    """Read all outcomes, or the pinned outputs at that same ticket revision."""
     pins = bool(version)
     what = "outputs" if pins else "outcomes"
     args = ["context", "view", key, "--limit", "200"] if pins else ["work", "list", key, "--kind", "criterion"]  # fmt: skip
@@ -250,9 +225,6 @@ def _reuse_pins(
     prior: Mapping[tuple[str, str], dict[str, tuple[bool, int]]],
     shows: list[Row],
 ) -> None:
-    """Choose pins for one ticket revision. Colophon hides removed links and never reuses
-    their IDs. A repeat keeps its old ID. A different page renews a standing pin. An absent link may still be in flight: without
-    an unlink since its first declaration both versions must use the same ID."""
     links: dict[str, Row] | None = None
     removed = 0
     for one in shows:
@@ -290,7 +262,6 @@ class _Requested(NamedTuple):
 
 
 def _local_proof(call: Call, walk: Walk) -> _Requested:
-    """Check the project, commits and page text before reading the live walk."""
     if not call.shows and not call.ran:
         return _Requested({}, [], set())
     repos = [repo for repo, _ in where.repositories(call.workspace)]
@@ -324,8 +295,6 @@ def _local_proof(call: Call, walk: Walk) -> _Requested:
 
 
 def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str], None], site: str, unchanged: str) -> Row:  # fmt: skip
-    """Which outcomes the walk shows and which builds ran. The links of one ticket are read at the same revision, before the
-    next ticket."""
     if not request.outcomes and not request.builds:
         return {}
     shows: list[Row] = []
@@ -372,8 +341,6 @@ def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str],
 
 
 class Live(NamedTuple):
-    """The live version against the folder. Nothing in the three lists means proven."""
-
     version: str
     added: list[str]
     changed: list[str]
@@ -381,10 +348,7 @@ class Live(NamedTuple):
 
 
 class Service:
-    """The calls this command needs. Each is a GET, so none of them can change or delete anything."""
-
     def __init__(self, config: paths.HarnessPaths, stopping: Stopping, *, signed_out: bool = False) -> None:  # fmt: skip
-        """Signed out it only sees what anybody sees, and needs no key."""
         self.stopping = stopping
         self._origin = colophon_tickets.service_address()
         self.key = "" if signed_out else _key(config)
@@ -395,15 +359,12 @@ class Service:
         self.stopping.wait_for(partial(self._over.wait, seconds))
 
     def _go_on(self) -> None:
-        """End here once nobody waits for this any more. A part of an answer says nothing about the whole."""
         if self._over.is_set() or self.stopping.asked:
             raise KeyboardInterrupt
 
     def get[T](
         self, url: str, use: Callable[[http.client.HTTPResponse], T], key: str = ""
     ) -> T:
-        """GET one address, and never follow a redirect: the key goes nowhere but where it is sent. Colophon takes 120 requests
-        a minute from one key, and says how long to wait then."""
         parts = urlsplit(url)
         connect = http.client.HTTPSConnection
         if parts.scheme != "https":
@@ -418,8 +379,6 @@ class Service:
                 headers["Colophon-Workspace-Id"] = self.workspace
 
         def once() -> tuple[T] | list[int]:
-            """What ``use`` made of the answer, or how long to wait before each further try. A line that broke is only spoken of
-            when trying again does not help."""
             line = connect(parts.hostname or "", parts.port, timeout=60)
             try:
                 line.request("GET", url.partition(parts.netloc)[2], headers=headers)
@@ -449,7 +408,6 @@ class Service:
             self.pause(got.pop(0))
 
     def json(self, path: str) -> dict[str, Any]:
-        """The answer, or nothing when there is no such thing."""
 
         def read(answer: http.client.HTTPResponse) -> dict[str, Any]:
             if answer.status == 404:
@@ -464,7 +422,6 @@ class Service:
     def understood(
         self, done: subprocess.CompletedProcess[str], rules: leak.Ruleset
     ) -> tuple[str, bool]:
-        """What the program said, and whether that is a clear no: nothing was kept."""
         answer = done.stderr or done.stdout
         said = colophon_tickets.ticket_reason(answer, rules, hide=(self.key,))
         errors = re.findall(r"^error: (.+)", done.stderr, re.M)
@@ -478,7 +435,6 @@ class Service:
         )
 
     def site(self, subject: str) -> dict[str, Any] | None:
-        """The site at this address, with its versions, the newest first."""
         cursor = ""
         while True:
             page = self.json(f"sites?limit=200{cursor}")
@@ -498,7 +454,6 @@ class Service:
         *,
         at_the_door: bool = False,
     ) -> bool:
-        """Whether this answer holds the file as it was sent. Only a page is ever held in memory."""
         if answer.status != 200:
             return False
         is_page = media.suffix(name) == "html"
@@ -519,7 +474,6 @@ class Service:
         return (size, digest.hexdigest()) == tuple(sent)
 
     def read(self, path: str, name: str, sent: tuple[int, str], site_id: str) -> bool:
-        """Read one file back through Colophon, whoever may open it."""
         return self.get(
             f"{self._origin}/api/v1/{path}",
             lambda answer: self.came_back(answer, name, sent, site_id),
@@ -529,8 +483,6 @@ class Service:
     def door(
         self, url: str, name: str, sent: tuple[int, str], site_id: str, everyone: bool
     ) -> None:
-        """Open one address signed out, and stop at anything that should not be seen there. The address is one that nobody asked
-        for before, so no cache answers with an older one."""
         once = f"{url}?once={secrets.token_hex(6)}"
         home = urlsplit(url).netloc
 
@@ -554,7 +506,6 @@ class Service:
             raise Stop(f"Signed out, {name} {seen}. Have this address checked now.")
 
     def leads_to(self, url: str) -> str:
-        """Where an address of an open walk sends whoever opens it."""
         once = f"?once={secrets.token_hex(6)}"
         return self.get(
             url + once,
@@ -566,7 +517,6 @@ class Service:
         )
 
     def live(self, site: Mapping[str, Any], sent: Files) -> Live:
-        """Read the live version back and compare every file, four at a time."""
         site_id = site["id"]
 
         def sizes() -> tuple[str, dict[str, int]]:
@@ -581,7 +531,6 @@ class Service:
             return self.read(path, name, sent[name], site_id)
 
         def all_of_them() -> list[bool]:
-            """No request goes on after a run that was stopped."""
             with ThreadPoolExecutor(4) as pool:
                 try:
                     return list(pool.map(same, both))
@@ -602,7 +551,6 @@ class Service:
         )
 
 
-# A full disk, a file that went away, or an answer of Colophon in a new form, beside our own.
 _FAULTS: Final = (
     *(Stop, HarnessError, KeyboardInterrupt),
     *(OSError, sqlite3.Error, LookupError, TypeError, ValueError),
@@ -610,7 +558,6 @@ _FAULTS: Final = (
 
 
 def _reason(error: BaseException) -> tuple[str, ...]:
-    """What ended a run, in words for a person."""
     if isinstance(error, Stop):
         return error.lines
     if isinstance(error, KeyboardInterrupt):
@@ -627,7 +574,6 @@ def due(
     say: Callable[[str], None],
     stopping: Stopping,
 ) -> dict[str, Any]:
-    """Name every version and recording of this project's walks that may go at Colophon. Only reads."""
     result: dict[str, Any] = {"state": "not_looked", "due": []}
     try:
         if runs := receipts.walks(config, workspace):
@@ -647,8 +593,6 @@ def due(
 
 
 def publish(call: Call) -> dict[str, Any]:
-    """Check, send, read back, try the door. The same call goes on wherever an earlier one was cut off. What a run has left that
-    was killed goes first. Once the walk is proven, no later fault changes that."""
     subject, lines = call.subject, list[str]()
     result: dict[str, Any] = {"state": "not_sent", "subject": subject, "lines": lines}
     result |= {"deletable": [], "open_alone": []}
@@ -723,7 +667,6 @@ def publish(call: Call) -> dict[str, Any]:
 
 
 def _note(call: Call, result: dict[str, Any], say: Callable[[str], None]) -> None:
-    """A missing thread or a failed handoff cannot undo a proven walk."""
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     shows = result.get("shows", [])
     if not (thread or shows or result.get("ran")):
@@ -771,10 +714,6 @@ def _note(call: Call, result: dict[str, Any], say: Callable[[str], None]) -> Non
 
 
 def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
-    """Stop at a secret or a private name in anything that can be read as text, and say what was not read. What a workspace
-    allows among its members never counts for a page that anyone can open. There only the names of those whose data the pictures
-    show may stand, and somebody said those out loud. One name lets that name through. A pattern of the list would let every
-    other name of it through too."""
     scan = WorkspaceScan(call.config)
     listed = bool(scan.private.literals() or scan.private.regexes())
     if call.everyone and not listed:
@@ -834,9 +773,6 @@ def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
 def _is_ours(
     service: Service, last: Mapping[str, Any], site: Mapping[str, Any]
 ) -> bool:
-    """Whether this project published the site: by its id, or by the content of a send that was cut off. An upload that was cut
-    off can still arrive beside the next one. Then there are several versions, and Colophon says of each what it changed against
-    the one before: nothing."""
     if last["site_id"]:
         return last["site_id"] == site["id"]
     changes = [one["changes"] for one in site["versions"][:-1]]
@@ -854,7 +790,6 @@ def _our_site(
     access: str,
     last: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """The site at this address if there is one, or a stop when this walk may not become a version of it."""
     if last and last["workspace"] != place["id"]:
         raise Stop(
             f"The last version of this walk is in another workspace than {place['subdomain']}, "
@@ -887,8 +822,6 @@ def _try_doors(
     recordings: Recordings,
     everyone: bool,
 ) -> list[str]:
-    """Open the page, a picture and a recording signed out. Returns what was tried. Those in the bucket were tried at their own
-    addresses. Here it is the way to them."""
     tried = ["index.html"]
     for kinds in (PICTURES, RECORDINGS):
         tried += [name for name in pages if media.suffix(name) in kinds][:1]
@@ -910,7 +843,6 @@ def _try_doors(
 
 
 def _together(now: Live, recordings: tuple[list[str], list[str], list[str]]) -> Live:
-    """What changes in the page and in its recordings. One that goes another way than before is a change."""
     added, changed, removed = (
         {*one, *other} - {LINES} for one, other in zip(now[1:], recordings, strict=True)
     )
@@ -926,12 +858,6 @@ def _run(
     result: dict[str, Any],
     say: Callable[[str], None],
 ) -> Service:
-    """Comparing recordings can take minutes, so the ticket is read only afterwards, before anything is sent. First goes every
-    recording, whole and open to nobody else than its walk, then the page that shows them. The record of one that was refused is
-    kept for whoever cleans up, and without files it can never claim an address. An address that somebody made meanwhile is
-    recognised next time only by what is in it. In the end the site is looked at once more, because somebody can open, end or
-    change an address while its files are read. The result is kept before it is said, and without the list of files: that is
-    true now, and not when it is read again."""
     rules = _screen(call, walk, say)
     request = _local_proof(call, walk)
     service = Service(call.config, call.stopping)
@@ -1130,7 +1056,6 @@ def _run(
 
 
 def _stop_if_held(site: Mapping[str, Any], is_changed: bool = False) -> None:
-    """Stop where the newest version is not live and sending the same again would only add another."""
     versions = site["versions"]
     status = versions[0]["status"] if versions else ""
     live = site["live_version_id"]
@@ -1153,9 +1078,6 @@ def _send(
     walk: Walk,
     rules: leak.Ruleset,
 ) -> dict[str, Any]:
-    """One publish, then the site as it really is, whatever the program answered. A private walk always names its access: were
-    the site deleted since we looked, Colophon would make a new one that anyone with the link can open. An open one never does.
-    A new site is open without that, and a page that the team made at this address meanwhile must not be opened."""
     before = site["versions"][0]["id"] if site and site["versions"] else None
     access = "" if call.everyone else "private"
     try:
@@ -1182,8 +1104,6 @@ def _send(
 
 
 def _still_same(folder: Path, sent: Files) -> list[str]:
-    """The files here that are still exactly what was read back, with no link anywhere on the way. What is gone or closed to us
-    is not ours to call deletable."""
     same: list[str] = []
     top = folder.resolve()
     for name, (_, digest) in sent.items():

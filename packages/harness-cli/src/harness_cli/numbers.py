@@ -59,7 +59,6 @@ def _table(config: paths.HarnessPaths, project: str, as_json: bool) -> int:
 
 
 def _count(config: paths.HarnessPaths, gives_way: bool) -> int:
-    """It fails if it has counted nothing: whoever watches the timers hears of that (`late`)."""
     from harness_core import room
     from harness_core.numbers import night
 

@@ -1,5 +1,3 @@
-"""What travels with a machine's offer. Never exchange login names, commands or provider account details."""
-
 import json
 import os
 import subprocess
@@ -45,7 +43,6 @@ def _activity(raw: object) -> Row:
 
 
 def clean(offer: Mapping[str, Any]) -> Row:
-    """Also used on the way out. Bad optional data never invalidates a placement offer."""
     own = machine_table.sample(offer.get("host"))
     result: Row = {}
     if own:
@@ -78,7 +75,6 @@ def shifted(offer: Row, shift: float) -> Row:
 
 
 def remember(config: HarnessPaths, views: Mapping[str, Row]) -> None:
-    """Keep the last direct measurements of run-only machines, never the project or command."""
     from harness_core import machines
 
     with suppress(HarnessError, OSError):
@@ -110,8 +106,6 @@ def remember(config: HarnessPaths, views: Mapping[str, Row]) -> None:
 
 
 def sample_only(row: Mapping[str, Any]) -> Row:
-    """Ask an inventory-only host for numbers. No checkout, receiver bundle, job or manager call. The time from an old helper is
-    limited here once, before the sample can be kept and passed on."""
     from harness_core import machines
 
     there = machines.reach(row)
@@ -163,8 +157,6 @@ def _helpers(config: HarnessPaths) -> Row:
 
 
 def _fit(config: HarnessPaths, sample: Row, activity: Row) -> None:
-    """A lead can read the list without a manager call. Active reservations need a direct view. The reading of the whole machine
-    can't stand in for a run that has only some of its cores."""
     from harness_core import machine_fit, room, run_service
 
     if config.platform != "linux":
@@ -204,7 +196,6 @@ def _fit(config: HarnessPaths, sample: Row, activity: Row) -> None:
 
 
 def local(config: HarnessPaths) -> Row:
-    """One minute look with the existing offer, outside the listener's fast sampling pass."""
     from harness_core import machine_activity
 
     result: Row = {"helpers": _helpers(config)}
@@ -219,15 +210,6 @@ def local(config: HarnessPaths) -> Row:
 def snapshots(
     config: HarnessPaths, now: float, *, private: bool = False
 ) -> dict[str, Row] | None:
-    """Read the shared list locally. None means unavailable, {} means a successful empty read.
-
-    Keep known machines without recent samples so the table can show them as away.
-    An old offer counted starts as agents. Its graph still has the state of each thread, but can't say which provider it is
-    with.
-    An old ID of an environment can go on after a new installation under the same name, so the latest reading counts.
-    Of a report that can't be read only that is said, never the words of the decoder or the report itself. A quiet machine keeps
-    its own name, even if a helper saw the same boot.
-    """
     from harness_core import migration_view, neighbours_list
 
     try:
@@ -310,11 +292,6 @@ def details(
     *,
     warnings: list[str] | None = None,
 ) -> list[Row]:
-    """Match private activity to direct answers by boot identity, never by login or address. The shared list says where T3 is
-    signed in, and a direct answer can confirm that even for a machine that gets no runs from this checkout. It replaces only
-    what the same manager has said. Another lead may know a helper that can't be reached from here. Its measurements say nothing
-    about where this checkout may send something. One manager can answer under several names, and the ID of a run never leaves
-    here."""
     from harness_core import machine_activity, machines
 
     remember(config, views)

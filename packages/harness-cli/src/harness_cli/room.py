@@ -1,5 +1,3 @@
-"""Run a command once this machine has room for it, and show who has room now."""
-
 import argparse
 import json
 import os
@@ -153,7 +151,6 @@ def _count(text: str) -> int:
 
 
 def _machine(text: str) -> str:
-    """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
     if not machines_.NAME.fullmatch(text):
         raise argparse.ArgumentTypeError(
             "name a [machines.NAME] of host.toml, here, auto, or all"
@@ -178,7 +175,6 @@ def _word(text: str) -> str:
 
 
 def _one_command(text: str) -> list[str]:
-    """Split as a shell would, and nothing else of a shell. What looks like more of one is most likely meant as that."""
     try:
         argv = shlex.split(text)
     except ValueError:
@@ -308,9 +304,6 @@ def _report(path: Path | None, since: str, row: dict[str, Any]) -> None:
 
 
 def run(argv: Sequence[str]) -> int:
-    """The report is made before the wait, so an empty one afterwards means that nobody knows the outcome. The folder for
-    `--bring` is looked at here too, but it still comes by a rename, in case it changes during the run. What no one has started
-    by hand never ends what somebody has, so `purpose` goes along."""
     parser = _parser()
     args = parser.parse_args(argv)
     command: list[str] = args.command
@@ -385,7 +378,6 @@ def run(argv: Sequence[str]) -> int:
         handed.room("")
 
     def tell(reason: str) -> None:
-        """With `content` the other machine has a place for it and asks for the files."""
         nonlocal last
         if reason == "content":
             begun()
@@ -467,12 +459,6 @@ def _travel(
     repo: Path,
     commit: str,
 ) -> tuple[Outcome, dict[str, Any]]:
-    """Run it on the other machine, and say what a reader of the exit code alone would miss. A machine with the light listener
-    doesn't even race the others, because its quick answer would cut short their time. Trips lay in `trips` until 24 December
-    2026, and nobody else would clear what was killed there. Worktrees share a source for small checks, and a preparation that
-    somebody asked for still gets a fresh copy. Once the files were sent it doesn't come back to this machine, because a
-    preparation that failed also says that the command never began. Nothing that is only of use may stand between the end of a
-    run and its report."""
     config = paths.resolve()
     unasked, shared = args.on == machines_.AUTO, args.on == machines_.ALL
     everyone = machines_.unasked(config, repo) if shared or unasked else {}
@@ -651,12 +637,6 @@ def _anywhere(
     tell: Callable[[str], None],
     fallback: trip.Machine | None,
 ) -> tuple[trip.Arrival, dict[str, str]]:
-    """On the emptiest machine, and on another one if that one goes away. `args.on` says at the end which one it was.
-
-    A release is told that it is lost. For all others the same content gives the same answer, so running it twice is no harm.
-    It comes back to this machine only if all refused before they took the files. One that was busy to the end says `no_room`
-    and not `not_started`.
-    """
     machines = trip.together(machines)
     left, before = dict[str, str](), args.wait
     until = time.monotonic() + args.wait
@@ -712,10 +692,6 @@ def _anywhere(
 
 
 def _early() -> Callable[[parts.Gathered], None]:
-    """Name a failed test as soon as its part has ended, and say once how it stands when most parts have.
-
-    A part can end without a result for its tests. So those that have one are counted, and the others are told.
-    """
     start, turn, told = time.monotonic(), threading.Lock(), set[str]()
     most = list[int]()
 
@@ -745,7 +721,6 @@ def _early() -> Callable[[parts.Gathered], None]:
 
 
 def _each(wait: float, sent: threading.Event) -> Callable[[str, str], None]:
-    """Say once for each machine what it waits for and remember if any got the content."""
     said, turn = dict[str, str](), threading.Lock()
 
     def tell(name: str, reason: str) -> None:
@@ -764,8 +739,6 @@ def _each(wait: float, sent: threading.Event) -> Callable[[str, str], None]:
 
 
 def _ran(end: Outcome, ran: Sequence[int], broke: Sequence[int]) -> str:
-    """What one machine did for a set that several shared. A part that ends its machine and passes on the next one is worth a
-    look, so it is named."""
     had = f"{len(ran)} parts" if len(ran) != 1 else "1 part"
     if end.reason == spread.NOT_CLEARED:
         return f"{had}. {_ENDED[end.reason]}"
@@ -778,12 +751,10 @@ def _ran(end: Outcome, ran: Sequence[int], broke: Sequence[int]) -> str:
 
 
 def _unread(error: HarnessError | OSError) -> str:
-    """Why, and which file it is. `docs/room.md` says that it can be deleted."""
     return render(error) if isinstance(error, HarnessError) else type(error).__name__
 
 
 def _bad(row: Mapping[str, Any]) -> bool:
-    """A part whose end is not told by the tests that failed in it. If another part has stopped it, that one says why."""
     if row["outcome"] == "not_started" and row["reason"] == parts.NOT_TRIED:
         return False
     return row["outcome"] != "finished" or bool(row["exit_code"] and not row["failed"])
@@ -805,8 +776,6 @@ def _because(reason: str) -> str:
 
 
 def _finish(done: Outcome) -> int:
-    """The end can be unseen even if the command has not begun: the service that holds its place may have been there. Then it
-    isn't 130, because whoever reads that takes it for a clean end."""
     unseen = not done.ended
     if unseen:
         _say(
@@ -820,8 +789,6 @@ def _finish(done: Outcome) -> int:
 
 
 def machines(argv: Sequence[str]) -> int:
-    """Outside of a checkout nobody has helpers. Machines that are set up for versions alone are only measured, and get no job,
-    even in this checkout. An older harness on another machine doesn't say `disk` and `checks`."""
     from harness_core import machine_share
 
     parser = argparse.ArgumentParser(
@@ -1002,7 +969,6 @@ def _table(table: Sequence[machine_table.Row]) -> None:
 
 
 def _host(sample: Mapping[str, Any]) -> None:
-    """Additional host counters, also where there is no run manager."""
     if intervals := sample.get("intervals"):
         counts = ", ".join(
             f"{machine_table.AGENT_BASIS} agents {n}" if k == "agents" else f"{k} {n}"

@@ -1,5 +1,3 @@
-"""Resolve a per-checkout test command and bind the selected inputs to its receipt."""
-
 import hashlib
 import json
 import os
@@ -29,7 +27,6 @@ _PY_MANIFESTS = (
 
 
 def _local_domain(step: str) -> str:
-    """Older passes of pytest don't count: they could have taken over from their caller that assertions were off."""
     return PYTEST_LOCAL_DOMAIN if step == PYTEST else verify_inputs.DOMAIN
 
 
@@ -51,7 +48,6 @@ def _pytest_declared(repo: Path) -> bool:
 
 
 def _node_declared(repo: Path) -> bool:
-    """Only this one command counts. No shell and no script is run just because `package.json` names it."""
     manifest = repo / "package.json"
     if not manifest.is_file():
         return False
@@ -65,14 +61,12 @@ def _declared(owner: str, step: str, policy: VerifyPolicy) -> tuple[str, ...] | 
 
 
 def portable_runner(owner: str, step: str, policy: VerifyPolicy) -> str:
-    """Portable requirement, independent of executable lookup and machine identity."""
     return _runner_key(
         step, _declared(owner, step, policy), getattr(policy, "isolate_tests", False)
     )
 
 
 def default_runner(step: str, key: str) -> bool:
-    """Compare the bound declaration, without resolving tools in a different checkout."""
     if key == _runner_key(step, None, False):
         return True
     if step == PYTEST:
@@ -175,8 +169,6 @@ def resolve(
     policy: VerifyPolicy,
     inputs: verify_inputs.Snapshot,
 ) -> Plan:
-    """The link to a program is never followed, because its spelling selects the environment. The reporter is part of the key: a
-    pass from one that accepted weaker evidence must not last."""
     owner = repo.relative_to(ws).as_posix()
     label = repo.name if owner == "." else owner
     try:
@@ -230,13 +222,11 @@ def resolve(
 
 
 def tree_bound(row: dict[str, Any]) -> bool:
-    """Local-only tests cannot stand in for an execution on the committed tree."""
     plan: dict[str, Any] = row.get("proof_plan") or {}
     return plan.get("scope") == "tree" and "reason" not in plan
 
 
 def matches(steps: list[dict[str, Any]], plans: list[Plan]) -> bool:
-    """No step from another checkout, earlier runner or partial plan can cover a missing one."""
     actual = [s for s in steps if s.get("name") in (NODE, PYTEST)]
     if len(actual) != len(plans):
         return False

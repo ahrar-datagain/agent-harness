@@ -1,12 +1,3 @@
-"""What each place of a program does with data, which services outside it calls, and whether somebody comes in there.
-
-The map takes this in with every file (`where_map`), so nothing here opens one. It goes by how data is asked in the languages that
-`reach` reads: SQL in a text, the usual packages in front of a database, files, and messages. What isn't said in the code itself, such
-as a table whose name is put together, stays out: a missing step is a gap, an invented one is a lie.
-
-A name with `=` before it is a name in the code, such as the class `Bill`. Which table that is, is said in another file (`is`), and
-whoever reads the facts puts the two together (`where_steps`)."""
-
 import re
 from collections.abc import Iterable, Iterator
 from typing import Final, NamedTuple
@@ -15,25 +6,16 @@ from harness_core import reach
 
 READS, MAKES, CHANGES, REMOVES = "reads", "makes", "changes", "removes"
 IS: Final = "is"
-"""The class or value of this place stands for this table."""
 PATH, PUTS, GETS = "path", "puts", "gets"
-"""It names a file, and it writes or reads one. Often one place knows where a file lies and another one writes it."""
 OUTSIDE, ASKS = "outside", "asks"
 GIVES: Final = "gives"
-"""The class of what a function gives back."""
-"""A service or program elsewhere, and an address of a server that a screen or another program asks."""
 SENDS, TAKES = "sends", "takes"
-"""A message or a job by its name: who sends it, and who waits for it."""
 STARTS: Final = "starts"
-"""The code of a file that belongs to no function calls this: what happens when the file itself is started."""
 AWAY: Final = "away"
-"""It starts this function in a process of its own."""
 COMES: Final = "comes"
-"""Somebody or something comes in here. `more` says how: command, job, event or call."""
 
 
 def _has(text: str, words: Iterable[str]) -> bool:
-    """A plain look for a word costs a small part of what a pattern costs, and most places have none of them."""
     for word in words:  # noqa: SIM110 - a generator costs twice as much, and this runs a million times
         if word in text:
             return True
@@ -69,7 +51,6 @@ _NO_TABLE: Final = frozenset(
 
 
 def _without_remarks(path: str, text: str) -> tuple[str, list[tuple[int, int]]]:
-    """The text with blanks for its remarks and for what a function says about itself, and where its texts stand."""
     texts: list[tuple[int, int]] = []
     kept: list[str] = []
     at = 0
@@ -91,7 +72,6 @@ def _without_remarks(path: str, text: str) -> tuple[str, list[tuple[int, int]]]:
 
 
 def _said(text: str, spans: Iterable[tuple[int, int]]) -> Iterator[str]:
-    """Each text. Several that stand one behind the other are one, as in a query over many lines."""
     now, end = "", -1
     for a, b in spans:
         if now and not _JOINS.match(text[end:a]):
@@ -146,7 +126,6 @@ _PY_ADDS: Final = re.compile(r"\.(?:add|add_all|merge|save|bulk_save_objects)\("
 _PY_SETS: Final = re.compile(r"^[ \t]*+(\w++)\.\w++\s*+[-+|]?=(?!=)", re.M)
 _PY_DROPS: Final = re.compile(r"\.delete\(\s*(\w+)\s*\)")
 _PY_HOLDS: Final = re.compile(r"^[ \t]*+(\w++)\s*+(?::[^=\n]{1,60})?=(?!=)[ \t]*+([^\n]*+(?:(?<=\()\n[^\n]*+){0,3})", re.M)  # fmt: skip
-"""What a name holds: `page = await session.scalar(` and up to three lines more, as long as each ends with a bracket."""
 _PY_TAKEN: Final = re.compile(r"\b(?:select|get|query)\(\s*([A-Z]\w+)\b")
 _PY_CALL: Final = re.compile(r"\A(?:await\s+)?(?:\w+\.)?(\w+)\(")
 _PY_GIVES: Final = re.compile(r"\A[^\n]*(?:\n(?![ \t]*[\"'])[^\n]*){0,14}?\)\s*->\s*[\"']?([A-Z]\w+)(?:\s*\|\s*None)?[\"']?\s*:")  # fmt: skip
@@ -173,8 +152,6 @@ _FROM_DOES: Final = (
 
 
 def _held(text: str) -> Iterator[Fact]:
-    """What was taken out of a table, held by a name, and then changed or thrown away: `page.published = True`. What another
-    place takes out stands with a call: that place says what it gives."""
     sets = set[str](_PY_SETS.findall(text))
     drops = set[str](_PY_DROPS.findall(text) if ".delete(" in text else ())
     if not sets | drops:
@@ -194,7 +171,6 @@ def _held(text: str) -> Iterator[Fact]:
 
 
 def _asked(path: str, text: str) -> Iterator[Fact]:
-    """Through a package, by the name that the table has in the code."""
     python = path.endswith((".py", ".pyi"))
     for found in _CLASS_TABLE.finditer(text) if python and _has(text, ("__tablename__", "db_table")) else ():  # fmt: skip
         yield Fact(IS, (found[1] or found[2]).lower())
@@ -251,7 +227,6 @@ _PROGRAM: Final = re.compile(
     r"\b(?:subprocess\.\w+|Popen|check_output|check_call|create_subprocess_exec|execFile(?:Sync)?|spawn(?:Sync)?|execa|which)\(\s*[\[(]?\s*\*?\(?\s*[\"'`]([a-z][\w.-]*)[\"'`]"
 )
 _SMALL: Final = frozenset("sh bash zsh env true false echo cat cp mv rm ls ln chmod chown mkdir touch test stat kill ps du df find grep sed awk head tail sort tar gzip unzip sleep timeout nice which uname id whoami hostname date python python3 node sys".split())  # fmt: skip
-"""Programs that every machine has. They are no service, and nobody misses them in a list."""
 _RUNS: Final = ("subprocess", "Popen", "check_", "exec", "spawn", "which(")
 _SERVICES: Final = {
     **dict.fromkeys(("stripe", "paddle", "braintree", "paypalrestsdk"), "payments"),
@@ -265,7 +240,6 @@ _SERVICES: Final = {
     **dict.fromkeys(("textract", "tesseract", "pytesseract", "documentai"), "reading of documents"),
     **dict.fromkeys(("hubspot", "simple_salesforce", "jsforce"), "a customer system"),
 }  # fmt: skip
-"""Packages that lead to somebody else's service, by the last word of where they come from, and what people call that."""
 _ADDRESS: Final = re.compile(
     r"\b\w*(?:[fF]etch\w*|[aA]xios|[rR]equest\w*|[aA]pi\w*|http|client|mutate|useSWR|upload\w*|EventSource|download\w*)(?:\s*\.\s*(get|post|put|patch|delete|request))?\s*(?:<[^()]{1,400}?>)?\(\s*(?:[\"'](GET|POST|PUT|PATCH|DELETE)[\"']\s*,\s*)?(?:\w+\(\s*)?[\"'`]((?:\$\{[\w.]+\})?/[^\"'`\s]{2,200})[\"'`]"
 )
@@ -274,7 +248,6 @@ _ADDRESS_WITH: Final = re.compile(
     r"[\"'`]((?:\$\{[\w.]+\})?/[^\"'`\s]{2,200})[\"'`]\s*,\s*\{[^{}]{0,200}?\bmethod\s*:"
 )
 _BEHIND: Final = 400
-"""So many letters behind an address the method can stand, unless another address comes before it."""
 _METHOD: Final = re.compile(
     r"\bmethod\s*:\s*[\"'](GET|POST|PUT|PATCH|DELETE)[\"']", re.I
 )
@@ -283,7 +256,6 @@ _METHOD: Final = re.compile(
 def _elsewhere(
     path: str, text: str, brings: Iterable[tuple[str, str]]
 ) -> Iterator[Fact]:
-    """Files, messages and services."""
     python = path.endswith((".py", ".pyi"))
     if python:
         for said in (
@@ -362,8 +334,6 @@ _ROW: Final = re.compile(r"^\s+[\"']([a-z][\w:-]*)[\"']\s*:\s*(?:\(\s*[\"']([\w.
 
 
 def _comes(path: str, text: str) -> Iterator[Fact]:
-    """Whoever is called from outside the program says so in front of the function, or where the names are given out. Then `more`
-    has what is called behind the name."""
     python = path.endswith((".py", ".pyi"))
     for how, rule in _COMES_PY if python and text[:1] == "@" else ():
         for found in rule.finditer(text):
@@ -389,11 +359,9 @@ _NO_CALL: Final = frozenset("if for while switch return await print require impo
 
 _SERVER: Final = re.compile(r"^\s*[\"']use server[\"'];?\s*$", re.M)
 ACTIONS: Final = frozenset({Fact(COMES, "", "actions")})
-"""What this file gives to others runs on the server, and a screen starts it."""
 
 
 def alone(path: str, text: str) -> frozenset[Fact]:
-    """What the code of a file does that belongs to no place: it runs when somebody starts the file."""
     if "(" not in text:
         return ACTIONS if _SERVER.search(text) else frozenset()
     if _SERVER.search(text):
@@ -404,7 +372,6 @@ def alone(path: str, text: str) -> frozenset[Fact]:
 
 
 def of(path: str, text: str, brings: Iterable[tuple[str, str]]) -> frozenset[Fact]:
-    """All that the code of one place says of this."""
     text = text[:200_000]
     plain, spans = _without_remarks(path, text)
     said = list(_said(plain, spans))

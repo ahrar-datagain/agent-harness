@@ -1,5 +1,3 @@
-"""One capacity reading per receiver, independent of the names by which jobs may be sent there."""
-
 import math
 import re
 from collections import defaultdict
@@ -43,7 +41,6 @@ def fields(value: object) -> View:
 
 
 def reading_time(value: object, now: float) -> float:
-    """Older reports lack a sender clock. Allow at most one sample interval ahead."""
     return min(now, number(value, now + machine_sample.PERIOD) or 0.0)
 
 
@@ -58,7 +55,6 @@ def _counts(source: View, key: str) -> dict[str, int]:
 
 
 def sample(value: object) -> Row:
-    """Only measured fields and settings cross machines. A partial sample stays partial."""
     source = fields(value)
     if not (at := number(source.get("at"), 1e11)):
         return {}
@@ -102,7 +98,6 @@ def _invalid_host(view: View) -> bool:
 
 
 def _runs(view: View) -> str:
-    """A job can be held up even on an idle host. Only the job's own account can say."""
     if view.get("obstacle") == "observation_only":
         return "view only"
     if _invalid_host(view):
@@ -124,10 +119,6 @@ def _runs(view: View) -> str:
 
 
 def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
-    """The tightest resource decides. Two accounts can put different limits on the same machine. How much is read and written
-    can't stand in for a wait that nobody has measured. Where waits aren't counted, both have to be known before it is called
-    idle. Free space falls as a machine fills, and what is to stay free is still there when it is just reached. Within a state
-    the machine comes first that is furthest from its next limit."""
     rates_only = row.get("disk_wait_supported") is False and all(
         row[key] is not None for key in ("read_bps", "write_bps")
     )
@@ -186,7 +177,6 @@ def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
 
 
 def activity(logins: Mapping[str, View]) -> Row:
-    """Each T3 login reports its own agents. Keep distinct account limits and the busiest three across logins."""
     result: Row = {}
     for section in ("agents", "requested"):
         if logins and all(section in info for info in logins.values()):
@@ -217,13 +207,6 @@ def _one(
     now: float,
     siblings: Sequence[View] = (),
 ) -> tuple[float, Row]:
-    """The sample is of the whole machine, because a run manager may see only some of its cores: never what a job may take,
-    nor how idle those few are. Other logins on this boot limit the room too, but they are no way to the machine and no
-    answer for one that is silent. If the newest login couldn't read its settings, another one may have measured the space,
-    always free and total of the same disk. A login may know only the virtual disk, so the tighter pair counts, or none if a
-    mount that is set is missing. Two logins can have T3 servers of their own: the busiest main thread and the largest log
-    count, and no server twice. What fits has to hold for all, so for each size the tightest login counts with its own
-    evidence, and none if a manager at work holds its estimate back."""
     current: list[View] = []
     statuses: list[str] = []
     logins: dict[str, View] = {}
@@ -317,7 +300,6 @@ def _rated(
     *,
     siblings: Mapping[str, Sequence[View]] | None = None,
 ) -> list[tuple[float, Row]]:
-    """Grade each physical host once. Each login keeps its own permissions."""
     grouped: dict[tuple[str, str], list[str]] = defaultdict(list)
     for name, view in views.items():
         identity = fields(view.get("host")).get("id")
@@ -344,7 +326,6 @@ def rows(
     *,
     siblings: Mapping[str, Sequence[View]] | None = None,
 ) -> list[Row]:
-    """Build a snapshot from the answers by alias, without granting an alias any of another's permissions."""
     if views is None:
         return []
     result = _rated(views, now, siblings=siblings)
@@ -355,8 +336,6 @@ def rows(
 
 
 def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
-    """The same state for every login on a host. Keep each offer's eligibility independent. The table has checked these limits
-    for each login already. A burst can use up what is left before the next sample."""
     views = {
         machine: {"host": offer.get("host", {}), "t3": offer}
         for machine, offer in offers.items()

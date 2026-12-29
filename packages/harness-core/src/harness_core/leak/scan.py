@@ -1,10 +1,3 @@
-"""The scanners: text, JSON fields, a file tree and an archive (`git.scan_git` reads git objects). Each returns a
-`ScanResult` of value-free hits.
-
-Every location shown is made safe first: a path, member, ref or field segment that itself matches a pattern becomes
-``<redacted>``, and control characters and undecodable bytes are escaped, so no hit, render or repr carries a value.
-"""
-
 import bisect
 import hashlib
 import os
@@ -43,8 +36,6 @@ _REDACTED: Final = "<redacted>"
 
 @final
 class Sink:
-    """Hits of one scan unit, relative to where it will be emitted: (suffix, line, col, pattern id), without repeats."""
-
     __slots__ = ("_seen", "items", "values", "whole", "media")
 
     def __init__(self) -> None:
@@ -71,8 +62,6 @@ def _escape(piece: str) -> str:
 
 @final
 class Scanner:
-    """One scan: matches content and names against a ruleset and collects safe hits."""
-
     __slots__ = ("_display", "_hits", "_stats", "limits", "rs", "evidence")
 
     def __init__(
@@ -131,7 +120,6 @@ class Scanner:
         substring: bool,
         denylist: bool = True,
     ) -> None:
-        """A short text value (a name, a header, a link target), lines numbered from 1."""
         self.segments(
             sink,
             suffix,
@@ -143,7 +131,6 @@ class Scanner:
     def path_name(
         self, sink: SinkLike, suffix: str, name: str, *, substring: bool
     ) -> None:
-        """A file or member path: its path classes (line 0, col 0) and text matches in it (line 0, col = column)."""
         for cls in self.rs.path_hits(name):
             self._record(sink, suffix, 0, 0, cls, name)
         for start, stop, pid in self.rs.spans(name, substring=substring):
@@ -152,7 +139,6 @@ class Scanner:
     def object_content(
         self, sink: Sink, first: bytes, read: Reader, *, substring: bool
     ) -> str:
-        """Capture a whole-object comparison key on the same streaming read."""
         if self.evidence is None:
             return self.content(sink, "", first, read, substring=substring, run=None)
         digest = hashlib.sha256(first)
@@ -193,9 +179,6 @@ class Scanner:
         substring: bool,
         run: ArchiveRun | None,
     ) -> str:
-        """Scan one object's bytes (``first`` already read, the rest from ``read``). Returns ``archive``, ``binary`` or
-        ``text``. The binary rule depends on the path, so the caller applies it from the kind returned. Text in UTF-16 or UTF-32
-        is decoded whole, so it takes its own size in memory."""
         if archive_kind(first) is not None:
             if run is not None:
                 run.nested(sink, suffix, first, read)
@@ -228,8 +211,6 @@ class Scanner:
         *,
         substring: bool,
     ) -> None:
-        """Printable ASCII runs long enough for a literal, matched like text. Hits: line 0, col = byte offset + 1. Even one byte
-        at the end of what was read can begin a name."""
         buf = first
         base = 0
         cut_start = False
@@ -320,7 +301,6 @@ class Scanner:
     def archive_file(
         self, sink: SinkLike, suffix: str, handle: BinaryIO, *, substring: bool
     ) -> None:
-        """A seekable top-level archive, read in place (not copied)."""
         digest = hashlib.sha256()
         size = 0
         while chunk := handle.read(SEGMENT_BYTES):
@@ -332,7 +312,6 @@ class Scanner:
         self._note_archive(run)
 
     def display(self, raw: str) -> str:
-        """``raw`` made safe to show: every segment (between ``/``, ``!`` and ``#``) that holds a match is redacted."""
         cached = self._display.get(raw)
         if cached is not None:
             return cached
@@ -367,9 +346,6 @@ class Scanner:
         binary: bool = False,
         commit: str = "",
     ) -> None:
-        """A product archive with something unreadable in it needs a decision on the whole file anyway. So only real findings
-        inside it are named. A missing object or a failed read has no whole file to decide on. What is allowed stays in the
-        sink, for the safe paths and for the cache, and isn't counted."""
         covered = (
             self.evidence is not None
             and self.rs.classes == PRODUCT
@@ -447,7 +423,6 @@ def scan_text(
     evidence: Evidence | None = None,
     limits: ArchiveLimits | None = None,
 ) -> ScanResult:
-    """Scan one text (a commit message, a PR body, stdin). ``path`` labels the hits."""
     sc = Scanner(rs, limits, evidence=evidence)
     sink = Sink()
     first, read = str_reader(text) if isinstance(text, str) else _bytes_reader(text)
@@ -457,7 +432,6 @@ def scan_text(
 
 
 def regular_reader(path: str, flags: int) -> int:
-    """Opener shared by the tree and archive scanners. Validate what we opened."""
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -469,7 +443,6 @@ def regular_reader(path: str, flags: int) -> int:
 
 
 def _file(sc: Scanner, root: Path, rel: str, sink: Sink) -> None:
-    """A link is never followed. Its target is what Git would store."""
     full = root / rel
     try:
         st = os.lstat(full)
@@ -508,7 +481,6 @@ def _file(sc: Scanner, root: Path, rel: str, sink: Sink) -> None:
 
 
 def _walk(root: Path, start: str, errors: list[str]) -> list[str]:
-    """Every non-directory under ``root/start`` (relative POSIX paths), never following links, skipping ``.git``."""
     found: list[str] = []
     stack = [start]
     while stack:
@@ -536,9 +508,6 @@ def scan_tree(
     evidence: Evidence | None = None,
     limits: ArchiveLimits | None = None,
 ) -> ScanResult:
-    """Scan a file tree: every file's path and content, link targets (never followed), binaries against the allow list.
-    ``paths`` (repository-relative, e.g. from ``git ls-files -co --exclude-standard``) limits the scan; without it the
-    whole tree is walked except ``.git``."""
     sc = Scanner(rs, limits, evidence=evidence)
     errors: list[str] = []
     files: list[str] = []
@@ -575,8 +544,6 @@ def scan_tree(
 def scan_archive(
     rs: Ruleset, source: Path | bytes, *, path: str, limits: ArchiveLimits | None = None
 ) -> ScanResult:
-    """Scan an archive (a release artifact, a publish bundle) without extracting it. Input that is not an archive is
-    scanned as text; an unknown binary is ``scan.unsupported``, since the engine cannot vouch for it."""
     sc = Scanner(rs, limits)
     sink = Sink()
     if isinstance(source, bytes):

@@ -1,12 +1,3 @@
-"""Which ticket a thread works on, and how far its record says it is.
-
-This is the one place for it: the list of threads and the tickets themselves ask here. Nobody has to say it. It is read from what is there
-anyway: the order, the title, the record of the piece, the branch, and the thread that gave the work. Only what names a ticket as the thread's own counts. An order that merely mentions one says nothing
-about whose it is, and then the thread has none.
-
-Each of these places speaks when it changes. The one that spoke last counts, so whoever goes on to the next piece takes its ticket
-along, and an old title doesn't hold them back."""
-
 import json
 import re
 import sqlite3
@@ -33,27 +24,18 @@ from harness_core.neighbours import Row
 
 KEY: Final = threads.TICKET
 PAGES: Final = 10
-"""So many published pages of one ticket are told, the last ones."""
 STEPS: Final = 40
-"""So many steps of one record are told. Nobody reads more of them on a ticket."""
 _LETTERS: Final = 400
 ORDER: Final = ".lane/ORDER.md"
-"""Where a thread that a ticket has started writes what exactly is to be built."""
 ORDER_LETTERS: Final = 8000
-"""So long an order may be. What is longer nobody reads on a phone."""
 _HEAD: Final = 3000
-"""So much of a file is read. What it is about stands at its beginning."""
 _FEW: Final = 1000
-"""The same of a message."""
 _BEGINS: Final = 1500
-"""So much of a message is asked whether it gives a new piece. Some have a megabyte of quotes in them."""
 _T3_OWN: Final = re.compile(
     r"^\s*<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S
 )
 _LATE: Final = 60
-"""So many messages of a thread are read at the first look. One thread has nearly 10,000, and the last orders stand at the end."""
 _MANY: Final = 2000
-"""So many new messages of all threads are read in one look. What is left over comes at the next one."""
 _KEPT_S: Final = 60 * 86_400
 _KEYS: Final = "\tkeys"
 _PAGES: Final = "\tpages"
@@ -62,18 +44,14 @@ _CONFLICTS: Final = "\twalk_conflicts"
 _COMMITS: Final = "\tcommits"
 _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
-"""It isn't one of several: `ABC-1, ABC-2` or `ABC-1..9` gives nobody one of them."""
 _ONE: Final = re.compile(rf"{KEY.pattern}{_ALONE}")
 _FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*([A-Z][A-Z0-9]{{1,15}}-\d{{1,6}})\b{_ALONE}", re.I)  # fmt: skip
-"""`ticket ABC-1`."""
 _FILE: Final = re.compile(
     r"\border\b[^\n]{0,80}?((?:~|/)[^\s`'\"()<>]+\.md)\b|((?:~|/)[^\s`'\"()<>]+\.md)[^\n]{0,20}\bis your order\b",
     re.I,
 )
 _BEGINS_WITH: Final = re.compile(rf"\W*({KEY.pattern}){_ALONE}")
-"""`ABC-1: what it does`, as the title of a commit."""
 _BOX: Final = re.compile(r"\[([ xX])\]\s+(.+?)(?=\s*(?:[·|;]|\s-)?\s*\[[ xX]\]\s|\s*$)")
-"""One step of a record. Several can stand on one line."""
 _BOXES: Final = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*\[[ xX]\]\s")
 _RECORDS: Final = (".lane/PIECE.md", "PIECE.md")
 
@@ -96,8 +74,6 @@ _FIRST: Final = f"""
 
 
 class Of(NamedTuple):
-    """The ticket of a thread, since when it is that, and whether it belongs to whoever gave the thread its work."""
-
     ticket: str
     since: float
     helps: bool
@@ -116,19 +92,15 @@ def _all(state: Path) -> Row:
 
 
 def _ours(found: Iterable[str], keys: Collection[str]) -> list[str]:
-    """Only a ticket of a project that Colophon has. `UTF-8` and `SHA-256` look like one, and so does the branch of a version 0.58.4."""
     return list(dict.fromkeys(one for one in (x.upper() for x in found) if KEY.fullmatch(one) and one.rpartition("-")[0] in keys))  # fmt: skip
 
 
 def heading(text: str, keys: Collection[str]) -> str:
-    """The ticket in the first line that says something. If it names several, the first is the one in hand: `(ABC-7, before that ABC-3)`."""
     line = next((line for line in text.splitlines() if line.strip()), "")
     return next(iter(_ours(KEY.findall(line[:_LETTERS]), keys)), "")
 
 
 def given(text: str, keys: Collection[str]) -> str:
-    """The ticket that an order gives: as `ticket ABC-1`, or in its first line if it names only that one. If the order is a file, the
-    file says it, and what the message mentions beside it counts for nothing."""
     top = text[:_FEW]
     if (file := _FILE.search(top)) and (body := _read(file[1] or file[2])):
         top = body
@@ -138,13 +110,11 @@ def given(text: str, keys: Collection[str]) -> str:
 
 
 def _only(text: str, keys: Collection[str]) -> str:
-    """The ticket that a text names, if it names no other."""
     named = _ours(KEY.findall(text), keys)
     return named[0] if len(named) == 1 and _ours(_ONE.findall(text), keys) else ""
 
 
 def _read(name: str) -> str:
-    """The beginning of a file of ours that a message names. Nothing outside the home folder is opened for that."""
     with suppress(OSError, ValueError, RuntimeError):
         file = Path(name).expanduser().resolve()
         if file.is_relative_to(paths.resolve().home) and file.is_file():
@@ -154,7 +124,6 @@ def _read(name: str) -> str:
 
 
 def steps(text: str) -> list[tuple[str, bool]]:
-    """The steps of a record and which of them are ticked. A step can go on in the next lines."""
     found: list[tuple[str, bool]] = []
     open_ = False
     for line in text.splitlines():
@@ -170,8 +139,6 @@ def steps(text: str) -> list[tuple[str, bool]]:
 
 
 def _record(thread: threads.Thread) -> tuple[str, float]:
-    """The record of the piece in the thread's own worktree, and when it was written. In a folder that several share nobody can say
-    whose it is."""
     for name in _RECORDS if thread.folder else ():
         with suppress(OSError, ValueError):
             file = Path(thread.folder) / name
@@ -182,8 +149,6 @@ def _record(thread: threads.Thread) -> tuple[str, float]:
 
 
 def written(thread: threads.Thread) -> str:
-    """The order for its ticket that a thread has written which a ticket has started (`ticket_starts`). Only while it rests: until then it
-    may be in the middle of it."""
     if not thread.id.startswith(desk.MADE) or not thread.folder or thread.state != "completed":  # fmt: skip
         return ""
     with suppress(OSError):
@@ -193,7 +158,6 @@ def written(thread: threads.Thread) -> str:
 
 
 def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float) -> Row:  # fmt: skip
-    """What each place says now, and which of them spoke last."""
     from harness_core import packet
 
     first = not last
@@ -239,8 +203,6 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
 
 
 def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]], dict[str, str]]:  # fmt: skip
-    """What was written to each of these threads since the time that stands behind it: at the first look its first message and the last
-    ones. With it the time up to which it was read, as T3 writes it."""
     found: dict[str, list[tuple[float, str]]] = {thread: [] for thread in ids}
     until = dict(ids)
     known = {thread: since for thread, since in ids.items() if since}
@@ -259,9 +221,6 @@ def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]],
 
 
 def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:  # fmt: skip
-    """What this machine tells the others. A named walk may precede the first list of projects. Of pages only our own, with all
-    the builds known for their exact versions. If T3 is just being replaced, or keeps no Stop, `rests` is missing, and
-    `neighbours_look` says so. All else holds."""
     known = _all(config.state)
     own: list[str] = known.get(_KEYS, {}).get("keys", [])
     keys = {*own, *heard}
@@ -288,7 +247,6 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
 
 
 def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float) -> Row:  # fmt: skip
-    """The ticket of each thread of this machine, since when, whether it only helps there, and the steps of its record."""
     state = config.state
     kept = _all(state)
     before = json.dumps(kept, sort_keys=True)
@@ -321,21 +279,17 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
 
 
 def knows(state: Path, keys: Collection[str], now: float) -> None:
-    """The projects that Colophon has. One machine asks it, and tells the others."""
     with migration_view.writing(state, store(state)) as db:
         neighbours_list.keep_all(db, now, {_KEYS: {"keys": sorted(keys)}})
 
 
 def of_hand(state: Path, thread: str, unit: str, title: str, keys: Collection[str]) -> str:  # fmt: skip
-    """The ticket of a hand-in: the one with which the title of its commit begins, else the only one in the name that its writer gives it, else
-    the only one in that title. If none of them says one, it is the one on which its thread is now."""
     begins, its = _BEGINS_WITH.match(title), of(state, thread)
     said = (begins[1] if begins else "", _only(unit, keys), _only(title, keys), "" if its.helps else its.ticket)  # fmt: skip
     return next(iter(_ours(said, keys)), "")
 
 
 def handed(state: Path, thread: str, title: str, now: float) -> None:
-    """This thread has just handed in a commit with this title. If the title begins with a ticket, nothing says more surely whose it is."""
     if not (named := _BEGINS_WITH.match(title)):
         return
     with migration_view.writing(state, store(state)) as db:
@@ -346,7 +300,6 @@ def handed(state: Path, thread: str, title: str, now: float) -> None:
 
 
 def walk_id(ticket: str, site: str, outcome: str, first: str = "") -> str:
-    """One ID from the first version on a pin until unlink. Older pins had no first version."""
     name = f"harness ticket\n{ticket}\n{site}\n{outcome}"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name + (f"\n{first}" if first else "")))
 
@@ -362,7 +315,6 @@ def walk_pin(
     *,
     published_at: float | None = None,
 ) -> Row:
-    """The publisher's clock identifies the declaration. Colophon's clock dates the page."""
     named = datetime.fromtimestamp(when, UTC)
     purpose = f"Walk for {ticket} at ticket version {at}, named {named:%Y-%m-%d %H:%M:%S.%f} UTC."
     if published_at is not None:
@@ -389,10 +341,6 @@ type _Builds = dict[tuple[str, str], dict[str, set[str]]]
 
 
 def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
-    """The latest declarations, and the builds seen on each version across machines. Another machine's last list may still name
-    the previous version of a pin, so the newest declaration counts. Two different ones of one moment leave no agreed version.
-    Moving one ticket can remove the only report of a conflicting build, so the disagreement is remembered as long as a pin
-    names that version of the site. What was added since this look stays."""
     builds: _Builds = {}
     pins: _Pins = {}
     active: set[tuple[str, str]] = set()
@@ -435,10 +383,6 @@ def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
 
 
 def walk_runs(state: Path) -> dict[tuple[str, str, str, str, str], set[str]]:
-    """Declared builds by ticket, outcome, artifact, page version and repository.
-
-    No build gives an empty repository and set. Keep conflicts and let Colophon check the pin still exists.
-    """
     pins, builds = _observations(state, _all(state))
     return {
         (ticket, outcome, walk_id(ticket, site, outcome, first), version, repo): ids
@@ -451,11 +395,6 @@ def walk_runs(state: Path) -> dict[tuple[str, str, str, str, str], set[str]]:
 def published(
     state: Path, thread: str, link: str, now: float, proof: Row | None = None
 ) -> set[str]:
-    """Keep the old pairs and the facts of the proven version together. Return tickets with no known writer. A recheck belongs
-    to the named tickets even outside their threads. Only a first report can advance a general link, also if its old pair has
-    aged out while the version is still known. A repeated --shows has a time of its own, and that of the version is Colophon's.
-    Only explicitly named outcomes move, and the receipts keep the history. Build evidence belongs to the version and doesn't
-    renew another ticket's declaration."""
     proof = proof or {}
     if proof and (proof["state"] != "proven" or proof["link"] != link):
         raise ValueError("Only a proven walk can be noted for the ticket.")
@@ -539,8 +478,6 @@ def published(
 
 
 def _of(kept: Row, thread: str) -> Of:
-    """Its own ticket, or else that of whoever gave it the work. Whoever was given a piece that names no ticket has none: that
-    of its lead isn't its own either."""
     seen: set[str] = set()
     who = thread
     while who and who not in seen and (row := kept.get(who)):
@@ -554,7 +491,6 @@ def _of(kept: Row, thread: str) -> Of:
 
 
 def of(state: Path, thread: str) -> Of:
-    """The ticket of one thread of this machine, as of the last look."""
     try:
         return _of(_all(state), thread)
     except sqlite3.Error, OSError, HarnessError, ValueError, TypeError:
@@ -562,12 +498,10 @@ def of(state: Path, thread: str) -> Of:
 
 
 def _lines(said: object) -> str:
-    """A text of several lines without anything that a screen would take for a command."""
     return "".join(one for one in str(said)[:ORDER_LETTERS] if one == "\n" or one.isprintable())  # fmt: skip
 
 
 def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
-    """What a machine says of this, in the form in which it may be kept."""
     return {
         "threads": {
             id_(thread): {

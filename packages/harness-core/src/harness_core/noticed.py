@@ -1,9 +1,3 @@
-"""What several agents say is wrong with one of our tools, as a report on the harness lead's desk.
-
-Keep only the complaints of the last day. Count each tree of threads once, even when a child and its parent
-both explain the same failure. A report has two numbers: how many say it now, and how many at the last telling.
-"""
-
 import json
 import os
 import re
@@ -55,7 +49,6 @@ _HINTS: Final = {
     "leftovers": r"leftover processes|processes left",
     "tickets": r"ticket links?|issue links?|ticket reminder",
 }
-"""What agents call each hook of `listener_work`. A bare "guard" is mostly of the program under test."""
 _SUBJECTS: Final = {
     name: re.compile(rf"\b(?:{pattern})\b") for name, pattern in _HINTS.items()
 }
@@ -111,7 +104,6 @@ _OUR_HINT: Final = re.compile(
 
 
 def _tool(sentence: str, commands: Collection[str]) -> str:
-    """What it quotes of the tool isn't its own judgement of the tool."""
     text = sentence.lower().replace("’", "'").replace("‘", "'").replace("`", "")
     hint = _HINT.search(text)
     if not hint and not any(
@@ -170,7 +162,6 @@ class Hit(NamedTuple):
 def complaints(
     thread: str, at: float, text: str, commands: Collection[str]
 ) -> Iterator[Hit]:
-    """A refusal on its own doesn't say the guard was wrong. A message that didn't get through is itself a problem."""
     fenced = False
     for line in text.splitlines():
         line = line.strip()
@@ -194,7 +185,6 @@ def complaints(
 
 
 _THREADS: Final = "orchestration_v2_projection_threads"
-"""Each search starts at the small list of projects, never at the log of events."""
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _PROJECTS: Final = "projection_projects"
 _COLUMNS: Final[dict[str, dict[str, str]]] = {
@@ -229,7 +219,6 @@ _NEW: Final = f"""
      WHERE m.thread_id = k.value AND m.created_at >= ?2 AND m.created_at < ?3
        AND instr(m.message_id, '{history_rules.REASONING}') = 0
 """
-"""Only IDs from the index. One busy thread can have more replies than fit into a batch."""
 _SAID: Final = f"""
     SELECT m.thread_id, m.created_at, m.message_id, m.streaming,
            CASE WHEN NOT m.streaming AND json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.text') END
@@ -254,7 +243,6 @@ class Day(NamedTuple):
 
 
 def _ask(until: float, sql: str, *args: str) -> list[tuple[Any, ...]]:
-    """Close each read before matching any words, so T3 can checkpoint its log between batches."""
     if time.monotonic() >= until:
         raise TimeoutError
     with t3_runs.table_reader(
@@ -288,7 +276,6 @@ def message_batches(
     now: float,
     until: float,
 ) -> Iterator[str]:
-    """IDs for each short read of new T3 messages. Include unfinished replies from the previous look."""
     new = (
         name
         for group in batched(threads_, _BATCH)
@@ -299,8 +286,6 @@ def message_batches(
 
 
 def _read(old: Day, now: float, commands: Collection[str]) -> Day:
-    """Only an earlier complaint or an unfinished reply needs its thread looked up again: that drops the complaints of deleted
-    ones."""
     until = time.monotonic() + _LIMIT_S
     start = utc(now - _DAY)
     since = utc(max(old.at, now - _DAY))
@@ -356,8 +341,6 @@ def reports(
     now: float,
     machine: str,
 ) -> dict[str, tuple[str, float]]:
-    """Keep the time of a line that has only changed its count. The desk then shows it once, however often it changes. After a
-    day without it, it is a new one: a machine can sleep through the end of one incident and the beginning of another."""
     groups = defaultdict[str, list[Hit]](list)
     for one in day.hits:
         groups[one.tool].append(one)
@@ -396,9 +379,6 @@ def reports(
 
 
 def look(state: Path, now: float, commands: Collection[str]) -> str:
-    """Called under the hourly lock. The reading position and the reports change in one transaction, after T3 is closed. A first
-    day that takes too long isn't tried forever, and the next time the newest hour gets all the time. A day that was read in
-    part never counts as read, but old complaints still run out."""
     with migration_view.opened(desk.store(state)) as db:
         kept: migration_view.Row = (
             migration_view.kept(db, _NAME).get(_NAME, {}) if db else {}

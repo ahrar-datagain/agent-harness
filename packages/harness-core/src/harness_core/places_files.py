@@ -1,10 +1,3 @@
-"""Which files a task names that lie beside the repositories: they go along when it starts on another machine.
-
-A brief, the evidence and the place for the report mostly lie in a folder on the machine of whoever gives the work. Of 100
-tasks that were read, 97 named such a path, and in 98 the single files came to less than 1 MB.
-
-With explicit auto a refused file stays here and is named. Otherwise the task stays with it."""
-
 import hashlib
 import os
 import re
@@ -30,7 +23,6 @@ type Skipped = dict[str, str] | None
 LARGEST: Final = 20 << 20
 MANY: Final = 2_000
 LOOK_S: Final = 3.0
-"""One allowance for the whole call. The listener must still have time to reach the peer."""
 _REFERENCE: Final = f"~/.local/state/{paths.APP}/reference"
 _SETTINGS: Final = {
     ".config",
@@ -42,24 +34,21 @@ _SETTINGS: Final = {
     ".local",
 }
 AREAS: Final = ("/dev/shm/", "/tmp/", "/var/tmp/")
-"""Beside the home folder these are the places where work lies that is in no repository."""
 _PATH: Final = re.compile(
     r"(?<![\w:/.@$-])(~?/[^\s`'\"<>|;,()\[\]]+|[\w.-]+/[^\s`'\"<>|;,()\[\]]+)"
 )
-"""It ends before what closes a sentence, a quote or a bracket."""
 _END: Final = ".:!?*"
 _ENV: Final = re.compile(r"/\.env(\.[^/]*)?(/|$)")
 _HOME: Final = re.compile(r"\$(HOME\b|\{HOME\})(?=/)")
 _SHUT: Final = (".ssh", ".gnupg", ".config", ".aws", ".kube")
-"""Folders of the home folder in which each machine has its own sign-ins. Nothing goes out of them."""
 
 
 class Stays(Exception):
-    """Why this task can only be done where it was given. In words that go on after "It stays here:"."""
+    pass
 
 
 class _Over(Exception):
-    """Leave the current folder behind, including its files already read."""
+    pass
 
 
 @dataclass
@@ -78,7 +67,6 @@ class Look:
 
     @contextmanager
     def limited(self) -> Generator[None]:
-        """Interrupt even a single slow read or scan in the listener's worker."""
 
         def expired(*_: object) -> None:
             raise _Over(f"{LOOK_S:g} s file check limit")
@@ -109,9 +97,6 @@ def _skip(skipped: Skipped, name: str, reason: str) -> None:
 
 
 class Rules(NamedTuple):
-    """`[places]` of host.toml. `take` says whether agents of others may be put here, and `last` whether only if no other
-    machine has room. `shut` has what never leaves this machine, each with the patterns of what may all the same."""
-
     take: bool = True
     last: bool = False
     shut: Mapping[Path, Sequence[str]] = {}
@@ -120,7 +105,6 @@ class Rules(NamedTuple):
 
 class File(NamedTuple):
     name: str
-    """From the home folder with `~/`, or absolute."""
     data: bytes
     info: os.stat_result
     mark: str
@@ -128,9 +112,6 @@ class File(NamedTuple):
 
 @dataclass
 class Parcel:
-    """What goes along. `own` are files that each machine has for itself: they go only where there is none. `folders` are
-    those in which something is to be written. `paths` are all that the task names below the home folder, as they stand in it."""
-
     files: list[File]
     own: list[File]
     folders: list[str]
@@ -141,7 +122,6 @@ class Parcel:
     in_repo: dict[Path, set[str]] = field(default_factory=dict[Path, set[str]])
 
     def for_peer(self, absent: Iterable[Path]) -> Parcel:
-        """Share the checked bytes. Missing repositories and copy conflicts belong to one peer only."""
         skipped = None if self.skipped is None else self.skipped.copy()
         for repo in absent:
             for path in self.in_repo.get(repo, ()):
@@ -149,7 +129,6 @@ class Parcel:
         return replace(self, skipped=skipped)
 
     def omissions(self) -> str:
-        """One reason per path from the order, including conflicts first seen at the destination."""
         groups: dict[str, Counter[str]] = {}
         folders: set[str] = set()
         for path, why in (self.skipped or {}).items():
@@ -187,8 +166,6 @@ class Parcel:
 
 
 def rules(config: paths.HarnessPaths) -> Rules:
-    """What this machine says. If something in it can't be understood, or what is shut isn't there, nobody knows what was
-    meant. Then it raises `Stays`, and no thread goes or comes."""
     said: object = host.settings(config).get("places", {})
     table = cast(Row, said) if isinstance(said, dict) else {"places": said}
     if odd := [*(table.keys() - {"take", "last", "shut", "reader_slots"})]:
@@ -219,7 +196,6 @@ def mark(at: Path) -> str:
 
 
 def _name(at: str, home: Path) -> str:
-    """How a path is called on every machine. Empty for one that is nobody's work, such as a program."""
     for one in {str(home), os.path.realpath(home)}:
         if at.startswith(f"{one}/"):
             return "~" + at.removeprefix(one)
@@ -227,7 +203,6 @@ def _name(at: str, home: Path) -> str:
 
 
 def _words(text: str) -> list[str]:
-    """The paths in a text. Of one with a pattern in it the folder before that."""
     found: dict[str, None] = {}
     for word in _PATH.findall(text):
         plain = re.split(r"[*{}]", word, maxsplit=1)
@@ -240,7 +215,6 @@ def _words(text: str) -> list[str]:
 def _changed(
     repo: Path, prefix: str, paths: Sequence[str], skipped: Skipped, look: Look
 ) -> None:
-    """Ask Git once for the changes and once for the exact ignored paths, never all ignored children."""
     try:
         with within(look.end - time.monotonic()):
             rows = own_changes.ask(
@@ -279,9 +253,6 @@ def _changed(
 
 
 def _is_shut(at: str, shut: Shut, *, directory: bool = False) -> bool:
-    """Whether it never leaves this machine, by its own path or by where a link leads. A folder is known by its number on the
-    disk, so another way to write it is the same one. A folder that is shut can still have parts that may go, if it has
-    patterns."""
     for way in {at, os.path.realpath(at)}:
         if _ENV.search(way):
             return True
@@ -305,7 +276,6 @@ def _number(at: Path) -> tuple[int, int]:
 
 
 def _private(at: str, home: Path) -> str:
-    """What it is, if every machine has its own. Empty for what others may read."""
     for way in (at, os.path.realpath(at)):
         if secret_files.by_path(way):
             return "a file for keys or passwords"
@@ -315,7 +285,6 @@ def _private(at: str, home: Path) -> str:
 
 
 def _by_name(text: str, folder: Path, shut: Iterable[Path]) -> list[str]:
-    """What is shut in this project and stands in the text by its name alone, without a path."""
     return [
         str(one)
         for one in shut
@@ -325,8 +294,6 @@ def _by_name(text: str, folder: Path, shut: Iterable[Path]) -> list[str]:
 
 
 def has_secret(data: bytes) -> bool:
-    """Whether a password or a key stands in a file. An archive is looked into, and one that can't be opened counts as one that
-    has it. A picture or a PDF can't be read here."""
     from harness_core import credential_text, leak
     from harness_core.leak.builtins import TOKEN_CLASSES
 
@@ -340,7 +307,6 @@ def has_secret(data: bytes) -> bool:
 def _below(
     at: Path, home: Path, shut: Shut, skipped: Skipped, look: Look
 ) -> list[Path]:
-    """Look at direct children first. A project containing repositories is never a bundle of files."""
     found: list[Path] = []
     todo = [at]
     while todo:
@@ -385,7 +351,6 @@ def _below(
 
 
 def _read(at: Path, room: int, look: Look, skipped: Skipped, name: str) -> File | None:
-    """Only the checked bytes can enter the archive, even if the file changes meanwhile."""
     look.check()
     try:
         with open(at, "rb", opener=regular_reader) as stream:
@@ -416,8 +381,6 @@ def named(
     auto: bool = False,
     look: Look | None = None,
 ) -> Parcel:
-    """One shared count and deadline. Admit each folder only after its last file has been checked. A link never makes a loose
-    file of one that Git has. A link that Git has counts by its own path as well, because it can lead out of the repository."""
     look = look or Look()
     trees = {repo: repo.resolve() for repo in repos}
     root = folder.resolve()
@@ -571,12 +534,10 @@ def named(
 
 
 def _reference(name: str) -> bool:
-    """A lead's brief or report under the harness reference folder is work, even inside .local."""
     return name == _REFERENCE or name.startswith(_REFERENCE + "/")
 
 
 def setting(name: str) -> bool:
-    """The peer can check for a specifically named settings file. No contents or hashes are exchanged."""
     return (
         name.startswith("~/")
         and name[2:].partition("/")[0] in _SETTINGS
@@ -585,8 +546,6 @@ def setting(name: str) -> bool:
 
 
 def there(text: str, parcel: Parcel, home: str) -> str:
-    """The text with the paths as they are on a machine with this home folder. The longest path comes first, and each only where
-    it ends, because one can begin another."""
     turned = {
         word: home + name[1:]
         for word, name in parcel.paths.items()

@@ -1,8 +1,3 @@
-"""The check of one commit of the harness: its rules, on whichever machine has room. What people do with it every day, its main ways show
-(docs/ways.md), and there is no collection of tests beside them.
-
-Whatever is missing or doesn't fit is no result, and no result is never green."""
-
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -36,7 +31,6 @@ class Check:
         self.root, self.commit, self.at = root, commit, folder
 
     def run(self, name: str, size: Sequence[str], command: Sequence[str]) -> Row:
-        """One run in a copy of this version on a machine that has room, and its report. Empty if there is none that can be read."""
         file = self.at / f"{name}.json"
         file.unlink(missing_ok=True)
         call = [sys.executable, "-m", "harness_cli", "run", "--on", "auto", "--commit", self.commit, "--for", "release", "--wait", "20m", "--limit", "10m", "--disk", "1", "--label", f"{self.commit[:8]} {name}", *size, "--report", str(file), "--", *command]  # fmt: skip

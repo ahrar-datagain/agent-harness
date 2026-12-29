@@ -1,5 +1,3 @@
-"""Bind mapped tests to the live files outside their target tree."""
-
 import hashlib
 import os
 import stat
@@ -57,8 +55,6 @@ class _Incomplete(ValueError):
 
 
 def _status(repo: Path, targets: set[str]) -> tuple[bytes, dict[str, bytes]]:
-    """With renames taken apart both the path that went and the one that came are bound. The second format also names what is in
-    the index, even if a further edit hides it. A deletion that is staged and a new file that isn't can have the same path."""
     rows = parity.read(
         repo,
         "status",
@@ -129,7 +125,6 @@ def _contents(path: Path) -> bytes:
 
 
 def without_git(folder: Path) -> bool:
-    """Whether `capture` calls this folder plain. A `.git` that is broken or closed is not the same as none."""
     try:
         (folder / ".git").lstat()
     except FileNotFoundError:
@@ -144,7 +139,6 @@ def capture(
     targets: Sequence[str],
     loaders: set[str],
 ) -> Snapshot:
-    """One status and one ignored-name query, independent of the number of paths."""
     phase = "Git metadata or status is unavailable"
     problem = ""
     try:

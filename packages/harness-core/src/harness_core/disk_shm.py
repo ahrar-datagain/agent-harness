@@ -1,5 +1,3 @@
-"""The folders in /dev/shm in the disk list. Only the thread that made one hears of it, at its next step."""
-
 import json
 import os
 import re
@@ -29,7 +27,6 @@ _MINE = re.compile(
 
 
 def amount(size: int) -> str:
-    """Many shared folders are smaller than the disk list's first tenth of a GB."""
     if size >= disk.GB // 10:
         return f"{disk.gb(size)} GB"
     if size >= 1 << 20:
@@ -38,7 +35,6 @@ def amount(size: int) -> str:
 
 
 def _births(folders: Mapping[str, Row], until: float) -> dict[str, float]:
-    """ctime changes with every entry. Ask Linux for the actual birth time, in batches, and match the inode again."""
     dates: dict[tuple[int, int], float] = {}
     for group in batched(folders, 256):
         left = until - time.monotonic()
@@ -62,9 +58,6 @@ def _births(folders: Mapping[str, Row], until: float) -> dict[str, float]:
 def _said(
     born: Mapping[str, float], until: float, trouble: list[str]
 ) -> list[tuple[str, str]]:
-    """Only a first-person claim within a day of creation. A brief or mere mention proves nothing. No settings mean that the
-    daily text is off, as in `history_night`. Its reader has checked for secrets and forgotten files already, and its flag means
-    that there may be gaps."""
     from harness_core import history_days, history_state, history_text
     from harness_core.history_known import Known, Redactor
 
@@ -84,7 +77,6 @@ def _said(
     }
 
     def read(state: history_state.State, known: Known) -> list[tuple[str, str]]:
-        """A day can be forgotten between the listing and this."""
         redact = Redactor(known)
         found: list[tuple[str, str]] = []
         for day in days:
@@ -124,8 +116,6 @@ def _said(
 
 
 def _created(command: str) -> Iterator[str]:
-    """Literal mkdir targets in command order. Never evaluate a shell or use its output. An operator ends a command, also one
-    that only sets a variable."""
     from harness_core.guard import shell
 
     if "mkdir" not in command or "/dev/shm/" not in command:
@@ -186,7 +176,6 @@ def _targets(words: list[str], assigned: dict[str, str]) -> Iterator[str]:
 
 
 def _edits(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
-    """A completed mkdir or file change as the directory appeared. Never use the output of a command or a patch."""
     from harness_core import history_text, who_made
 
     found: list[tuple[str, str]] = []
@@ -266,8 +255,6 @@ def look(
     now: Callable[[], float],
     until: float,
 ) -> Row:
-    """The same allocated blocks, clock and checks for users as in the temporary folder. Nothing here can be removed. Who made a
-    folder is sought for 30 seconds at most, as in other reports from T3, because its store can be busy."""
     if not ROOT.is_dir() or ROOT.is_symlink():
         return {}
     trouble: list[str] = []
@@ -340,7 +327,6 @@ def look(
 
 
 def note(state: Path, shared: Row) -> None:
-    """Replace pending reminders in one write. Keep the receipt for each unchanged folder even if the group changes."""
 
     def replace(old: Any) -> Row:
         due: defaultdict[str, list[Row]] = defaultdict(list)
@@ -363,7 +349,6 @@ def note(state: Path, shared: Row) -> None:
 
 
 def notice(state: Path, me: str, now: float, begins: bool, room: int) -> str:
-    """Between steps on this machine only. Never wake a thread or send its names on to a lead."""
     from harness_core import desk
 
     path = state / "disk/shm.json"
@@ -378,8 +363,6 @@ def notice(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     text = ""
 
     def take(old: Any) -> Row:
-        """All is read anew, because a reset or another delivery can have come before this one since the reading without a
-        lock."""
         nonlocal text
         rows: list[Row] = []
         due = old.get("due", {})

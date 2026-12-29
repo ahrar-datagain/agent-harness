@@ -1,21 +1,15 @@
-"""What a reader is told: use both versions, write down only what is real, and name what nobody needs.
-
-How it was tried, on work that had been read before: docs/readings.md."""
-
 from typing import Final
 
 from harness_core import desk, readings
 from harness_core.readings import FIX, NAMELESS, OLDER, TOO_MUCH, Piece, Step
 
 HERE_FIRST: Final = ("b5d46474bfecf005c02371c2482df0486f8a4d52", "c5c8e81d51cbfba1e08aea64f6a3bdfb1945d7d5")  # fmt: skip
-"""By their first commit, the repositories whose readers get this order. All others get it once ten real readings are looked at."""
 
 ASKED: Final = """\
 FIRST: is it what was asked for? Begin with `IS IT THAT: yes`, or instead of "yes": `part of it, missing is ...`, \
 `no, it is ...`, or `nobody asked for it, a user gets from it ...`. If "no", stop there: FIX, with \
 `HIGH PIECE.md:1 · not what the owner asked for: it is ...`.
 Asked: """
-"""`readings.anew` knows a piece by this line that was the wrong thing."""
 _CHECK: Final = "\nCheck that against the original order, or call it unproven."
 _NOT_WRITTEN: Final = 'nobody has written it down. Look in its ticket, or with `harness history find --owner "a few words"`.'  # fmt: skip
 
@@ -64,7 +58,6 @@ One such line for each fault that stops it. None: GO."""
 
 
 def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
-    """What the reader gets. It has no text from a commit in it, only what the writer has said, as a claim."""
     end = END.format(id=id_, tip=piece.tip)
     if step.before and step.before.tip == piece.tip:
         what = "names nothing real that may stop it" if step.before.why == NAMELESS else "had no verdict in the form that counts"  # fmt: skip

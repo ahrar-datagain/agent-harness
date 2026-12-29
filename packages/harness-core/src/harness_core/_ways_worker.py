@@ -1,7 +1,3 @@
-"""Goes the ways of one version once, on one copy of the program. A process of its own, so that whoever holds the place ends all of it.
-
-It gets a file that says what to do, and leaves `done.json` beside it. It uses nothing but Python itself."""
-
 import json
 import os
 import signal
@@ -35,8 +31,6 @@ def _answers(port: int) -> bool:
 
 
 def _ended(child: subprocess.Popen[bytes], within: float = 0) -> int | None:
-    """With what it has ended, or None if it still runs. Nobody takes it away here: until `_end` does, its number stays its own, so that
-    no signal can reach a stranger who got the same one."""
     until, pause = time.monotonic() + within, 0.001
     while child.returncode is None:
         if its := os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
@@ -49,14 +43,12 @@ def _ended(child: subprocess.Popen[bytes], within: float = 0) -> int | None:
 
 
 def _tell(child: subprocess.Popen[bytes], kind: int) -> None:
-    """To its whole group. A child that was taken away has none any more."""
     if child.returncode is None:
         with suppress(OSError):
             os.killpg(child.pid, kind)
 
 
 def _end(child: subprocess.Popen[bytes]) -> None:
-    """First a word, so that a program can put away what it has started elsewhere. Then the end of its whole group."""
     if _ended(child) is None:
         _tell(child, signal.SIGTERM)
         _ended(child, _END_S)
@@ -65,9 +57,6 @@ def _end(child: subprocess.Popen[bytes]) -> None:
 
 
 def _interrupted(_number: int, _frame: object) -> None:
-    """Whoever holds the place wants all of it to end. What runs here has groups of its own, so it hears it only from here.
-
-    Not at SIGTERM: a service manager says that to every process itself, and a second word would hit what the first one has started."""
     _OVER.set()
     for child in _CHILDREN:
         _tell(child, signal.SIGTERM)
@@ -97,7 +86,6 @@ def _begin(command: str, source: str, env: dict[str, str], log: Path) -> subproc
 
 
 def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subprocess.Popen[bytes], str]:  # fmt: skip
-    """What a `start` that has ended with 0 has left running gets a moment to answer."""
     began, ended = time.monotonic(), 0.0
     child = _begin(job["start"], job["source"], env, Path(job["folder"], "log", "start"))  # fmt: skip
     while not _answers(port):
@@ -134,7 +122,6 @@ def _go(job: dict[str, Any], name: str, command: str, env: dict[str, str]) -> di
 
 
 def _own(folder: Path, env: dict[str, str]) -> dict[str, str]:
-    """Empty folders of its own, so that no run finds what another one has left."""
     places = {name: folder / name.lower() for name in ("HOME", "DATA", "TMPDIR")}
     for place in places.values():
         place.mkdir(parents=True)
@@ -142,7 +129,6 @@ def _own(folder: Path, env: dict[str, str]) -> dict[str, str]:
 
 
 def _rest(folder: str) -> None:
-    """What has left its group is still known by its environment."""
     mark = f"{MARK}={folder}\0".encode()
     for one in Path("/proc").glob("[0-9]*"):
         with suppress(OSError):

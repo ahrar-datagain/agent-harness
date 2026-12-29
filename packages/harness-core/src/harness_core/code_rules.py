@@ -1,5 +1,3 @@
-"""Rules for code that are YAML files, ours and a project's: ast-grep finds, and only where a change has been counts."""
-
 import difflib
 import json
 import re
@@ -12,11 +10,10 @@ from typing import Any, Final, NamedTuple, cast
 RULES: Final = Path(__file__).with_name("rules")
 OWN: Final = ".harness/rules"
 PART: Final = "part."
-"""What begins so says what a file consists of. Every other rule names a fault, whatever its severity is."""
 
 
 class BrokenRule(ValueError):
-    """A rule file that ast-grep refuses. Without it nobody knows what the others would have found."""
+    pass
 
 
 class Hit(NamedTuple):
@@ -24,7 +21,6 @@ class Hit(NamedTuple):
     first: int
     last: int
     start: int
-    """In bytes, like `end`."""
     end: int
     text: str
     says: str
@@ -36,11 +32,8 @@ _ONLY_SAID: Final = re.compile(r"\s*(?:$|//|#(?:\s|$))")
 
 class Change(NamedTuple):
     lines: frozenset[int]
-    """New or other than before."""
     at: frozenset[int]
-    """These, and the lines beside each place where something is gone that was more than a comment."""
     gone: Mapping[int, int]
-    """The last line with text above each place where something is gone, with the line that opens the block in which that stood, or 0."""
 
 
 def _ask(
@@ -66,7 +59,6 @@ def rules(repo: Path) -> list[Path]:
 def scan(
     repo: Path, files: Sequence[str], only: Sequence[Path] | None = None
 ) -> dict[str, list[Hit]]:
-    """All that the rules find in these files, in one pass."""
     asked = rules(repo) if only is None else only
     found: dict[str, list[Hit]] = {}
     if not files:
@@ -100,7 +92,6 @@ def _around(now: Sequence[str], first: int, gone: Sequence[str]) -> tuple[int, i
 
 
 def change(before: str | None, after: str) -> Change:
-    """Other line ends are no change: a checkout can have others than the commit."""
     now = after.replace("\r\n", "\n").split("\n")
     if before is None:
         every = frozenset(range(1, len(now) + 1))
@@ -123,7 +114,6 @@ def change(before: str | None, after: str) -> Change:
 
 
 def faults(hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
-    """The hits that a change has touched. One is touched too if a line is gone from its middle or from the end of its block."""
     for hit in hits:
         same = where.lines.isdisjoint(range(hit.first, hit.last + 1))
         whole = where.gone.keys().isdisjoint(range(hit.first, hit.last))
@@ -133,7 +123,6 @@ def faults(hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
 
 
 def places(found: Iterable[tuple[str, int]], files: int = 3, lines: int = 3) -> str:
-    """Where many findings are, in one line: the files with most of them first, and the first lines of each."""
     of: dict[str, list[int]] = {}
     for path, line in sorted(found):
         of.setdefault(path, []).append(line)

@@ -35,23 +35,17 @@ from harness_core.needs import ONE_PROJECT, OTHERS
 
 SHOWN: Final = 20
 WHOLE: Final = 3
-"""So many of the first ones come with their code, and of each so many lines."""
 LINES: Final = 10
 NEAR: Final = 2
 ALSO: Final = 20
-"""More code and more neighbours push the last places out of the answer. On 130 real orders this much of each showed 36 % of the
-changed files, and twice as much code and twice as many neighbours with 8 further files 29 %, in more letters."""
 MOST: Final = 9_000
-"""So many letters an answer has at most. Of such text a provider counts 2.6 to 2.9 to a token, so that is less than 3,500."""
 SHOW_LINES: Final = 400
 WAIT_S: Final = 90.0
-"""So long somebody waits for the first map of a program. The largest one here, 58,000 places, takes half a minute."""
 FAR: Final = 150
 TOO_MANY: Final = 20 * FAR
 LIMIT_S: Final = 900
 KEEP_BYTES: Final = 512 * 1024 * 1024
 _BEGUN_S: Final = 5.0
-"""A process that was started so long ago holds the lock, or it has come to nothing."""
 
 HINTS: Final = {
     "where_no_repository": "Git finds no checkout here, and only a program in Git has a map. Go into its folder, or name it with --repo.",
@@ -66,16 +60,12 @@ HINTS: Final = {
     "where_being_made": "The first map of this program is being made right now. It takes up to a minute for a large one, once. Ask again then.",
     "where_not_made": "The map of this program could not be made ({why}). Search with `git grep` meanwhile.",
 }
-"""What somebody can do, for each time there is no answer."""
 
 COPIED: Final = re.compile(r"(?:^|/)\.(?!github/)[^/]+/")
-"""A folder whose name begins with a dot is none of the program: other people's code that somebody has laid beside it, or what a tool keeps
-there. In one program it was five files of six, and its picture showed nothing else."""
 _NO_PROGRAM: Final = re.compile(
     r"(?:^|/)(?:migrations?|db/migrate|alembic/versions|seeds?|test[-_]?data|snapshots?|third[-_]party|target|Pods)/"
     r"|(?:[._-](?:test|spec)|(?<=[a-z\d])(?:Tests?|Spec))\.\w+$"
 )
-"""Files that say nothing about how much of a program can be read, whatever their language, beside those that `reach` leaves out."""
 HALF: Final = 0.5
 IN_A_LINE: Final = 90
 
@@ -83,37 +73,26 @@ IN_A_LINE: Final = 90
 _EVERYWHERE: Final = frozenset(
     "__init__ index page route routes layout main types utils".split()
 )
-"""Every folder can have a file with one of these names."""
 
 
 class NoAnswer(HarnessError):
-    """There is none, and `why` says it to whoever has asked."""
-
     def __init__(self, code: str, **said: str | int) -> None:
         super().__init__(code)
         self.why = HINTS[code].format(**said)
         self.others = str(said.get("others") or "")
-        """The languages that most of it is in, if that is why."""
 
 
 class Program(NamedTuple):
-    """How much of a repository can be read here. The names of its files say that, before there is a map."""
-
     read: int
     others: dict[str, int]
-    """Languages that nobody reads here, with the number of files."""
     large: list[str]
-    """Program files that are too large to be one that a person writes."""
 
 
 class Map(NamedTuple):
-    """The map of one repository as the asker has it: that of a commit, with their own files on top."""
-
     repo: Path
     db: sqlite3.Connection
     commit: str
     changed: dict[str, str]
-    """The files that this checkout has otherwise than the commit, with their text. One that is gone has none."""
     gone: int
     of: Program
     pending: tuple[str, ...] = ()
@@ -121,7 +100,6 @@ class Map(NamedTuple):
 
 class Place(NamedTuple):
     repo: str
-    """The name of its repository, if there are several."""
     path: str
     name: str
     a: int
@@ -133,7 +111,6 @@ class Place(NamedTuple):
 
 
 def _folder(config: paths.HarnessPaths, git: Path) -> Path:
-    """Where the maps of a repository lie, the same for all its worktrees."""
     name = hashlib.sha256(os.fsencode(git)).hexdigest()[:16]
     return config.cache / "where" / name
 
@@ -143,7 +120,6 @@ def _file(folder: Path, commit: str) -> Path:
 
 
 def _kept(folder: Path) -> list[Path]:
-    """The maps that are there, the newest first."""
     found: list[tuple[float, Path]] = []
     for one in folder.glob(f"*.{where_map.FORM}.db"):
         with suppress(OSError):
@@ -152,14 +128,11 @@ def _kept(folder: Path) -> list[Path]:
 
 
 def _own(repo: Path) -> str:
-    """The commit that is checked out, or nothing if there is none yet."""
     ask = ("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
     return calm_git.look(repo, *ask, missing=True).decode().strip()
 
 
 def tip(repo: Path, *, own: str | None = None) -> str:
-    """The commit of the main line that a map is made of: of the published lines the one that has moved last. `own` is already
-    verified for this reader, so it is the answer if there is no second line to compare."""
     lines, _ = own_changes.published(repo, own_changes.lines_of(repo), ())
     if own and (not lines or lines == [own]):
         return own
@@ -171,7 +144,6 @@ def tip(repo: Path, *, own: str | None = None) -> str:
 
 
 def lines(around: Sequence[tuple[Path, Path]]) -> dict[Path, str]:
-    """Pin each main line. An empty repository beside a program has no part in its picture."""
     ends: dict[Path, str] = {}
     for repo, _ in around:
         with asks_git(repo):
@@ -184,7 +156,6 @@ def lines(around: Sequence[tuple[Path, Path]]) -> dict[Path, str]:
 
 
 def make(repo: str, folder: str, commit: str) -> None:
-    """Make one map, in a process of its own. Whoever comes second goes at once."""
     signal.alarm(LIMIT_S)
     at = Path(folder)
     try:
@@ -201,14 +172,12 @@ def make(repo: str, folder: str, commit: str) -> None:
 
 
 def _why(folder: Path, why: str) -> NoReturn:
-    """On a full disk nothing can be written down, so the exit code says it too."""
     with suppress(HarnessError):
         files.atomic_write(folder / "why", why.encode())
     sys.exit(1)
 
 
 def _make(repo: Path, folder: Path, commit: str) -> None:
-    """Whoever has left an unfinished map had the lock that is held here now, and is gone."""
     for old in folder.glob("*.tmp*"):
         old.unlink(missing_ok=True)
     new = folder / f"{commit}.tmp"
@@ -241,7 +210,6 @@ def _make(repo: Path, folder: Path, commit: str) -> None:
 
 
 def _worn(at: Path) -> bool:
-    """No map goes on from a damaged one either."""
     try:
         with closing(_reader(at)) as db:
             return where_map.worn(db)
@@ -250,7 +218,6 @@ def _worn(at: Path) -> bool:
 
 
 def _forget(folder: Path, repo: Path) -> None:
-    """The maps of repositories that are gone go too."""
     files.atomic_write(folder / "of", os.fsencode(parity.store(repo).resolve()))
     for one in folder.parent.iterdir():
         with suppress(OSError):
@@ -259,7 +226,6 @@ def _forget(folder: Path, repo: Path) -> None:
 
 
 def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subprocess.Popen[bytes] | None:  # fmt: skip
-    """Have the map made, once, however many ask in the same second. Whoever has begun it gets the process. `idle`: nobody waits for it."""
     mark = folder / "begun"
     if files.lock_is_held(folder / "lock"):
         return None
@@ -282,8 +248,6 @@ def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subproc
 
 
 def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = False) -> Path:  # fmt: skip
-    """The map of this commit, as soon as it is there. Whoever was at it can have been ended, and then it's the next one's turn.
-    As soon as the map is there, the program that makes it only tidies up."""
     at = _file(folder, commit)
     mine: subprocess.Popen[bytes] | None = None
 
@@ -387,10 +351,6 @@ def _ready(folder: Path) -> None:
 
 
 def _changed(repo: Path, commit: str) -> list[str]:
-    """Each program file that is another one here than in the commit, or is gone. Git is asked again even when HEAD has not
-    moved, and must check ctime even if the checkout usually trusts size and mtime. A warning about future line endings says
-    nothing about whether Git could read the file. Git omits edits to assume-unchanged and skip-worktree paths, so these are
-    added, but an absent sparse file is intentional."""
     warned: list[str] = []
     raw = calm_git.look(
         repo,
@@ -436,8 +396,6 @@ def _changed(repo: Path, commit: str) -> list[str]:
 
 
 def _text(at: Path) -> str | None:
-    """Only an ordinary file of a size that a person writes. An unreadable file is not a deletion. A directory replaced with a
-    link no longer holds these files."""
     try:
         info = at.lstat()
     except FileNotFoundError, NotADirectoryError:
@@ -463,9 +421,6 @@ def _text(at: Path) -> str | None:
 
 
 def _program(repo: Path, line: bool, commit: str) -> Program:
-    """What there is to read, in one question to Git. Whoever has made no commit of their own yet gets what is published. `line`: of the
-    main line, whatever is checked out here, for what everybody gets. A link or a repository inside this one is no file of
-    it."""
     read, large = 0, list[str]()
     others: dict[str, int] = {}
     for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", commit or not line and _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
@@ -486,8 +441,6 @@ def _program(repo: Path, line: bool, commit: str) -> Program:
 
 
 class _Last(threading.local):
-    """Only the last project's immutable commit counts. Never keep the open files or a share decision here."""
-
     def __init__(self) -> None:
         self.counts: dict[tuple[Path, Path, str], Program] = {}
 
@@ -496,8 +449,6 @@ _last = _Last()
 
 
 def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool = False, tips: dict[Path, str] | None = None) -> list[Program]:  # fmt: skip
-    """What of each repository can be read. If the program is in other languages, and less than such a share or nothing at all can
-    be read, no map is made and nobody waits for one."""
     all_: list[Program] = []
     counts: dict[tuple[Path, Path, str], Program] = {}
     for repo, git in around:
@@ -525,7 +476,6 @@ def _size(at: Path) -> int:
 
 
 def repositories(root: Path) -> list[tuple[Path, Path]]:
-    """Those of the program that this folder belongs to, each with its Git folder."""
     found = own_changes.checkouts(root)
     if not found:
         raise NoAnswer("where_no_repository")
@@ -536,7 +486,6 @@ def repositories(root: Path) -> list[tuple[Path, Path]]:
 
 @contextmanager
 def asks_git(repo: Path) -> Generator[None]:
-    """If one of them can't be read, the answer isn't about the others alone without a word."""
     try:
         yield
     except NoAnswer:
@@ -547,7 +496,6 @@ def asks_git(repo: Path) -> Generator[None]:
 
 @contextmanager
 def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0, *, named: bool = False) -> Generator[list[Map]]:  # fmt: skip
-    """The map of each repository that this folder lies in or holds, as whoever asks has it, if enough can be read (`readable`)."""
     until = time.monotonic() + wait_s
     around = repositories(root)
     heads: dict[Path, str] = {}
@@ -572,7 +520,6 @@ def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0, *, named: boo
 
 
 def _reader(at: Path) -> sqlite3.Connection:
-    """A map never changes once it has its name, so nothing is locked, and whoever may write nothing can read it too."""
     return sqlite3.connect(f"{at.as_uri()}?mode=ro&immutable=1", uri=True)
 
 
@@ -582,10 +529,6 @@ def _never_ends(what: int, said: str | None, *_: str | None) -> int:
 
 
 def _own_layer(at: Path) -> sqlite3.Connection:
-    """The map for somebody who has changed files. What is otherwise with them goes into a transaction that is never ended: SQLite
-    holds the pages that it touches in memory and writes none of them, and all others read the same file meanwhile. A copy of the
-    whole map took as much memory as the map is large, for each of them (docs/where.md). Whoever may not write there gets a copy
-    all the same: SQLite takes no changes then, not even such."""
     try:
         os.close(os.open(at, os.O_RDWR))
     except OSError:
@@ -607,7 +550,6 @@ def _own_layer(at: Path) -> sqlite3.Connection:
 
 
 def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool) -> Map:  # fmt: skip
-    """The map can be the oldest one and go in this very moment, so it is looked for once more."""
     at, commit, changed = _map(repo, git, own, until)
     try:
         db = _own_layer(at) if changed and not named else _reader(at)
@@ -639,7 +581,6 @@ def _one(repo: Path, git: Path, own: str, of: Program, until: float, named: bool
 
 @contextmanager
 def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequence[tuple[Path, Path, str]] = (), share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
-    """The map of the main line as it stands now, for each repository, and nothing of what somebody has open."""
     found: list[Map] = []
     until = time.monotonic() + wait_s
     around = [(repo, git) for repo, git, _ in pinned] if pinned else repositories(root)
@@ -661,7 +602,6 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequen
 
 
 def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
-    """The lines of these places, without what is a secret."""
     blobs = dict(one.db.execute(f"SELECT path, blob FROM files WHERE path IN ({','.join('?' * len(wanted))})", [path for path, _, _ in wanted]))  # fmt: skip
     texts = dict(reach.texts(one.repo, [(path, blob) for path, blob in blobs.items() if blob]))  # fmt: skip
     texts |= {path: one.changed[path] for path in blobs.keys() & one.changed.keys()}
@@ -674,9 +614,6 @@ def _code(one: Map, wanted: Sequence[tuple[str, int, int]]) -> list[str]:
 
 
 def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple[int, str], list[tuple[str, str, int]]]:  # fmt: skip
-    """What each of these places names (`uses`), and who names it (`used_by`), the most telling first. Only what is sure: a list
-    with things in it that merely have the same name leads somebody to the wrong place. `CROSS JOIN` keeps SQLite to this order:
-    left to itself it reads all that every place of the program names."""
     db.execute("CREATE TEMP TABLE IF NOT EXISTS shown(id INTEGER PRIMARY KEY)")
     db.execute("DELETE FROM shown")
     db.executemany("INSERT OR IGNORE INTO shown VALUES(?)", [(i,) for i in ids])
@@ -696,7 +633,6 @@ def _around(db: sqlite3.Connection, ids: Iterable[int], most: int) -> dict[tuple
 
 
 def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, near: int) -> list[Place]:  # fmt: skip
-    """All about these places, in this order. The first `code` ones with their lines."""
     found: dict[tuple[int, int], Place] = {}
     first = set(hits[:code])
     for n, one in enumerate(maps):
@@ -715,7 +651,6 @@ def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, nea
 
 
 def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
-    """The places that fit, and further files in which one could lie. Several texts are one wish in several wordings."""
     if not (wishes := tuple(filter(where_rank.words, wishes))):
         raise NoAnswer("where_no_words")
     if not any(one.db.execute("SELECT 1 FROM places LIMIT 1").fetchone() for one in maps):  # fmt: skip
@@ -731,7 +666,6 @@ def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
 
 
 def _unread(all_: Iterable[Program]) -> dict[str, int]:
-    """The languages that nobody has read, in all repositories of one program."""
     left: dict[str, int] = {}
     for one in all_:
         for language, many in one.others.items():
@@ -740,14 +674,12 @@ def _unread(all_: Iterable[Program]) -> dict[str, int]:
 
 
 def not_read(all_: Sequence[Program]) -> str:
-    """Those of them that are a tenth or more of what was read."""
     read = sum(one.read for one in all_)
     much = [f"{many:,} files in {name}" for name, many in _unread(all_).items() if many > 0.1 * read]  # fmt: skip
     return f" Not read: {', '.join(much)}." if much else ""
 
 
 def _mostly_unread(maps: Sequence[Map]) -> str:
-    """Said first, so that nobody takes the answer for more than it is."""
     all_ = [one.of for one in maps]
     if sum(_unread(all_).values()) <= sum(one.read for one in all_):
         return ""
@@ -765,20 +697,17 @@ def _path(one: Place) -> str:
 
 
 def _short(path: str) -> str:
-    """The end of a path, as far as one needs it to know which file is meant."""
     *_, folder, file = ("", *path.split("/"))
     return screen.name(f"{folder}/{file}" if file.partition(".")[0] in _EVERYWHERE and folder else file)  # fmt: skip
 
 
 def in_a_line(one: Place, letters: int = IN_A_LINE) -> str:
-    """Where it is and what it does, for whoever gets only this line. If it doesn't say what it does, who uses it says most about it."""
     does = one.doc or ", ".join(f"{name} ({_short(path)})" for path, name, _ in one.used_by[:2])  # fmt: skip
     says = f"{'' if one.doc else 'used by '}{does}" if does else ""
     return f"{_path(one)}:{one.a} {screen.name(one.name)}{f': {screen.line(says, letters)}' if says and letters else ''}"
 
 
 def _near(one: Place, most: int) -> str:
-    """The nearest that use it and that it uses. In its own file the name is enough."""
     said = ""
     for how, rows in (("used by", one.used_by), ("uses", one.uses)):
         if rows:
@@ -801,10 +730,6 @@ def _entry(n: int, one: Place) -> str:
 
 
 def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "", root: Path | None = None) -> str:  # fmt: skip
-    """The answer for whoever begins the work, in at most `MOST` letters. What belongs to one file stands together, and the
-    numbers say which place is the likeliest. `above` is said first, with the commits in it. With `root`, the folder that was asked about,
-    it says on which ways through the program they lie. If most of the program wasn't read, the right place is hardly among
-    them, and their code would only be in the way."""
     careful = _mostly_unread(maps)
     if careful:
         found = [one._replace(code="") for one in found]
@@ -827,7 +752,6 @@ def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above
 
 
 def at(one: Place) -> str:
-    """The name of a place, as `ways_at` takes it."""
     return f"{f'{one.repo}/' if one.repo else ''}{one.path}:{one.name}"
 
 
@@ -865,7 +789,6 @@ def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) 
 
 
 def show(maps: Sequence[Map], said: str) -> list[Place]:
-    """The places of that name, whole: `FILE:NAME`, or `NAME` for the whole program. Three at most."""
     path, colon, name = said.rpartition(":")
     path = path.removeprefix("./") if colon else ""
     hits: list[tuple[int, int]] = []
@@ -894,30 +817,24 @@ def shown(found: Sequence[Place]) -> str:
 
 
 def parts(root: Path) -> dict[str, Any]:
-    """The program that this folder belongs to, for a picture (`where_picture`)."""
     from harness_core import where_picture
 
     return where_picture.parts(root)
 
 
 def working(root: Path) -> list[dict[str, Any]]:
-    """Who is at work here now, and in which of these parts."""
     from harness_core import where_picture
 
     return where_picture.working(root)
 
 
 def ways_at(root: Path, at: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
-    """On which of them each of these places lies (`file:name`)."""
     from harness_core import ways_found
 
     return ways_found.ways_at(root, at)
 
 
 def places(root: Path, wishes: Sequence[str], above: str, wait_s: float = 5.0) -> str:
-    """The answer beside an order that a program has read. No answer is an empty text, whatever the reason: nobody's order waits for
-    this, or fails because of it. If there is no map yet, one is there the next time. If more of the program is in languages that
-    nobody reads here, it says nothing and makes no map, because nobody has asked for it."""
     try:
         with opened(root, wait_s, HALF) as maps:
             return text(maps, *look(maps, *wishes), above, root)

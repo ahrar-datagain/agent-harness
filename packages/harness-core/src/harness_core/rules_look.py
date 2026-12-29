@@ -1,14 +1,3 @@
-"""What is no longer true in a person's general rules. A program looks once a night, so that no rule outlives its reason.
-
-Four looks ask no model: a file, a command or a word of a command that is gone, an `until` that has passed, a rule of one project
-only, the same rule twice. The fifth is one closed question over all rules, after a change and until an answer brings nothing new:
-which two say opposite things, or the same in other words?
-
-Nothing is guessed. A line is corrected only if the same content has a new name since the last look, and only what was there at an
-earlier look can be gone. What a program can prove takes a rule that isn't the person's own word into the archive. One of theirs is only
-named, and so is what a model claims, if the words that it quotes stand there letter by letter. One with `stays` in its comment isn't
-looked at. docs/shared-rules.md has the whole."""
-
 import hashlib
 import json
 import re
@@ -44,7 +33,6 @@ type Asks = Callable[[str, str], Reply]
 
 GONE, OVER, SINGLE, TWICE, AGAINST = "gone", "over", "single", "twice", "against"
 TOLD_S: Final = 3 * 86_400
-"""So long the doctor says that a rule went. After that it is only in the archive."""
 _SPAN: Final = re.compile(r"`([^`\n]+)`")
 _PATH: Final = re.compile(r"(?:~|/[\w.@+-]+)(?:/[\w.@+*-]+)+/?")
 _WORD: Final = re.compile(r"[a-z][a-z0-9-]*")
@@ -68,11 +56,8 @@ class Finding(NamedTuple):
     kind: str
     rule: Rule
     says: str
-    """What is wrong with it, to be read behind "it"."""
     other: str = ""
-    """The name of the rule with which it doesn't fit."""
     out: bool = True
-    """A program alone may take the rule out, unless it is the person's word."""
 
 
 @dataclass
@@ -80,9 +65,7 @@ class Looked:
     source: Source
     findings: list[Finding] = field(default_factory=list[Finding])
     corrected: list[tuple[str, str, str]] = field(default_factory=list[tuple[str, str, str]])  # fmt: skip
-    """Rule, old word, new word."""
     unasked: str = ""
-    """Why the fifth question had no answer."""
 
 
 def _files(rule: Rule) -> Iterator[str]:
@@ -94,7 +77,6 @@ def _files(rule: Rule) -> Iterator[str]:
 
 
 def _commands(rule: Rule) -> Iterator[tuple[tuple[str, ...], tuple[str, ...]]]:
-    """The commands of the harness in it, each with its options. What is written large or in quotes is somebody's own word."""
     for span in _SPAN.findall(rule.text):
         words = span.removeprefix("uv run ").split()
         if words[:1] != ["harness"]:
@@ -116,7 +98,6 @@ def _programs(rule: Rule) -> Iterator[str]:
 
 
 def _place(config: paths.HarnessPaths, word: str) -> Path | None:
-    """A route or a word for a program can begin like a path. So the first folder of it has to be there."""
     if word.startswith("~/"):
         return config.home / word[2:]
     return Path(word) if Path(*Path(word).parts[:2]).is_dir() else None
@@ -132,7 +113,6 @@ def _there(place: Path) -> bool | None:
 
 
 def _mark(place: Path) -> str:
-    """The content of a file, and of a folder the names in it: by that one knows it again under another name."""
     with suppress(OSError):
         if place.is_dir():
             names = sorted(one.name for one in place.iterdir())
@@ -147,7 +127,6 @@ def _sha(text: str) -> str:
 
 
 def _moved(place: Path, mark: str, since: float) -> Path | None:
-    """The one place beside it that has got the same content since the last look. A copy that somebody made is no new name."""
     if not mark or not since:
         return None
     at = place
@@ -164,7 +143,6 @@ def _moved(place: Path, mark: str, since: float) -> Path | None:
 
 
 def helps(words: tuple[str, ...]) -> tuple[int, str]:
-    """What this harness says of one of its commands. 2 is a command that it doesn't have."""
     argv = [sys.executable, "-I", "-m", "harness_cli", *words, "--help"]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60, cwd="/", stdin=subprocess.DEVNULL)  # fmt: skip
@@ -174,19 +152,16 @@ def helps(words: tuple[str, ...]) -> tuple[int, str]:
 
 
 def _positional(text: str) -> str:
-    """The help in one line, without what an option takes: those words are no commands."""
     return _OF_OPTION.sub(" ", re.sub(r"\s+", " ", text))
 
 
 def _group(text: str) -> bool:
-    """Whether a command has others below it. Only then every word behind it has to be one."""
     return bool(
         _BELOW.search(text) or re.search(r"\{[\w,-]+\} \.\.\.", _positional(text))
     )
 
 
 def _choices(text: str) -> set[str]:
-    """The words that may stand behind a command. Some help names them only in the list of what lies below it."""
     named = {one for some in re.findall(r"\{([\w,-]+)\}", _positional(text)) for one in some.split(",")}  # fmt: skip
     return named | {*_BELOW.findall(text)}
 
@@ -196,17 +171,12 @@ def _named_so(words: tuple[str, ...], text: str) -> str:
 
 
 class _Names:
-    """What the rules of this machine name, looked up once. `was` is what the last look saw, `now` what the next one gets."""
-
     def __init__(self, config: paths.HarnessPaths, was: Row, since: float, ask_help: Helps) -> None:  # fmt: skip
         self.config, self.was, self.since = config, was, since
         self.now: Row = {}
         self.help = ask_help
 
     def gone(self, rule: Rule, here: bool) -> Iterator[tuple[str, str, bool]]:
-        """Each word in it that means nothing here, its new name if that is proven, and whether it was there at an earlier look. If
-        not, it may be only an example or not there yet. Files and programs only for a rule of this machine (`here`).
-        A word in such marks can be anything, so a program counts as gone only if it was one at an earlier look."""
         for word in dict.fromkeys(_files(rule)) if here else ():
             if (place := _place(self.config, word)) and (there := _there(place)) is not None:  # fmt: skip
                 if there:
@@ -239,7 +209,6 @@ class _Names:
         return there
 
     def _command(self, words: tuple[str, ...], options: tuple[str, ...]) -> Iterator[tuple[str, str, bool]]:  # fmt: skip
-        """Never asks a command with somebody's own word in it for its help: some would run it."""
         text = ""
         for size in range(1, len(words) + 1):
             part = words[:size]
@@ -274,7 +243,6 @@ class _Names:
 
 
 def _once(ask_help: Helps, wanted: set[tuple[str, ...]]) -> Helps:
-    """Each question to a program once, and several beside each other."""
     known = dict[tuple[str, ...], tuple[int, str]]()
     with ThreadPoolExecutor(4) as pool:
         known |= zip(wanted, pool.map(ask_help, wanted), strict=True)
@@ -288,8 +256,6 @@ def _once(ask_help: Helps, wanted: set[tuple[str, ...]]) -> Helps:
 
 
 def projects(config: paths.HarnessPaths) -> dict[Path, set[str]]:
-    """The projects of this machine, and what each is called. A name that is only a word (`backend`), a program or a skill is none:
-    a rule that has it means something else."""
     out = dict[Path, set[str]]()
     tools = {_flat(one.name) for one in (config.home / ".claude/skills").glob("*")}
     tools |= {"claude", "codex", "antigravity", "gemini", "harness", "agentharness"}
@@ -311,7 +277,6 @@ def _flat(name: str) -> str:
 
 
 def _meant(text: str, known: Mapping[Path, set[str]]) -> dict[Path, str]:
-    """The projects that a text names, each with the words for it."""
     words = re.findall(r"\w[\w-]*", _SPAN.sub(" ", text))
     out = dict[Path, str]()
     for at in range(len(words)):
@@ -335,7 +300,6 @@ def _alike(one: frozenset[str], other: frozenset[str]) -> bool:
 
 
 def _twice(source: Source) -> Iterator[Finding]:
-    """Of two rules the one that isn't the person's word goes, and only if the other one says all of it."""
     said = [(one, _sentences(one)) for one in source.rules]
     for at, (later, its) in enumerate(said):
         for first, there in said[:at]:
@@ -378,13 +342,10 @@ def _asks(system: str, text: str) -> Reply:
 
 
 def _plain(text: str) -> str:
-    """Without the marks for bold and code, which a quote may leave out."""
     return re.sub(r"\s+", " ", re.sub(r"[*`]", "", text)).strip(" .\"'“”")
 
 
 def _clashes(source: Source, pairs: object) -> Iterator[tuple[Row, Finding]]:
-    """Only pairs of rules that somebody reads both of, and whose quoted words stand there.
-    A model only claims it, so nothing goes by that alone."""
     for row in cast(list[object], pairs) if isinstance(pairs, list) else []:
         if not isinstance(row, dict):
             continue
@@ -416,7 +377,6 @@ def _known(config: paths.HarnessPaths) -> Row:
 
 
 def look(config: paths.HarnessPaths, source: Source, was: Row, now: Row, *, ask_help: Helps = helps, asks: Asks | None = _asks) -> Looked:  # fmt: skip
-    """All five looks. `now` gets what the next one has to know. Nothing is written."""
     me = rules_source.me(config)
     done = Looked(source)
     wanted = {words[:1] for one in source.rules for words, _ in _commands(one) if words}
@@ -454,7 +414,6 @@ def look(config: paths.HarnessPaths, source: Source, was: Row, now: Row, *, ask_
 
 
 def _pairs(source: Source, was: Row, now: Row, asks: Asks | None, done: Looked) -> list[Finding]:  # fmt: skip
-    """One answer never has all of them. An earlier one holds as long as both rules say it, and what brought something new is asked again."""
     text = question(source)
     now |= {key: was[key] for key in ("asked", "pairs", "unasked") if key in was}
     before, asked = was.get("pairs", []), _sha(_QUESTION + text)
@@ -476,8 +435,6 @@ def _pairs(source: Source, was: Row, now: Row, asks: Asks | None, done: Looked) 
 
 
 def nightly(config: paths.HarnessPaths, *, dry: bool = False, ask_help: Helps = helps, asks: Asks | None = _asks) -> list[str]:  # fmt: skip
-    """Once a night, only where the source is. It says what it found, also what `harness doctor` says from now on. A `dry`
-    one writes nothing and asks no model. Whoever says a rule doesn't wait for the model: the turn is taken only for the writing."""
     source = rules_source.load(config)
     if source is None:
         return []
@@ -506,7 +463,6 @@ def nightly(config: paths.HarnessPaths, *, dry: bool = False, ask_help: Helps = 
 
 
 def _open(one: Finding) -> list[Any]:
-    """What only a person or the lead can settle. Those of one kind have one code, so on a desk they are one line."""
     whose = "The person's own general rule" if one.rule.theirs else "The general rule"
     step = f'Which holds: harness rules say "…" --replaces {one.rule.name}. If all stays as it is, write `stays: why` into its comment.'  # fmt: skip
     return [f"rules.{one.kind}", f"{whose} {_quoted(one.rule)} {one.says}.", step, [one.rule.name, *([one.other] if one.other else [])]]  # fmt: skip
@@ -521,8 +477,6 @@ def _quoted(rule: Rule | None) -> str:
 
 
 def _holds(source: Source, was: Row, names: list[str]) -> bool:
-    """Whether a finding of the last night is still one. A rule can be gone by now or say `stays`, and of two that clash one can have other
-    words."""
     rules = [one for name in names if (one := source.get(name))]
     if len(rules) < len(names) or any(STAYS in one.note for one in rules):
         return False
@@ -531,7 +485,6 @@ def _holds(source: Source, was: Row, names: list[str]) -> bool:
 
 
 def said(config: paths.HarnessPaths) -> list[tuple[str, str, str]]:
-    """What is open, for `harness doctor`: a code, a sentence, and what to do."""
     was, now = _known(config), time.time()
     source = rules_source.load(config)
     there = {one.name for one in source.rules} if source else set[str]()

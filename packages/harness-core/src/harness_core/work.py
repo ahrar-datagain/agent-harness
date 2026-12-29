@@ -1,5 +1,3 @@
-"""The work items that `harness work start` once began. Nothing writes them any more, so this only reads."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,6 @@ def db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
 
 
 def open_db(config: paths.HarnessPaths, workspace: Path) -> AbstractContextManager[Any]:
-    """The store of this folder, or None where there is none."""
     return _reading(db_path(config, workspace))
 
 
@@ -38,10 +35,6 @@ def _reading(path: Path) -> Generator[Any]:
 def items_around(
     config: paths.HarnessPaths, workspace: Path, limit: int = -1
 ) -> tuple[Path, list[sqlite3.Row]]:
-    """The open items about this workspace that are kept for the folder around it, newest first, and that folder.
-
-    Their files are named from that folder. An item without files can be about any of the repositories it was started for.
-    """
     there = radar.around(workspace)
     if there is None or not there.shared:
         return workspace, []
@@ -73,8 +66,6 @@ def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
 def saved_project(
     config: paths.HarnessPaths, workspace: Path, *, strict: bool = False
 ) -> str:
-    """The project that was once saved for this folder. A store that can't be read has nothing, or with `strict`
-    says so."""
     try:
         if strict:
             with suppress(FileNotFoundError):
@@ -91,18 +82,15 @@ def saved_project(
 
 
 ASSIGNEE_SHOWN: Final = "(set, not shown)"
-"""An assignee is personal data, so whoever reads the store sees this instead."""
 
 
 def _shown(op: Mapping[str, Any]) -> dict[str, Any]:
-    """What was to be sent to the ticket, as it may leave the store."""
     if op.get("op") in ("land", "land_v2"):
         return {"op": op["op"], "ticket_delivery": "never reached the ticket"}
     return {**op, "assignee": ASSIGNEE_SHOWN} if op.get("assignee") else dict(op)
 
 
 def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
-    """The item as it may be shown or returned: its pending operations are views (`_shown`)."""
 
     def _load_list(val: object) -> list[Any]:
         try:
@@ -157,11 +145,6 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
 def _ticket_failure(
     call: str, exc: HarnessError, ruleset: leak.Ruleset | None = None, **scope: str
 ) -> dict[str, str]:
-    """A failed ticket call as data: what was called, the code, and Colophon's own reason when it gave one.
-
-    The reason is screened again here with the workspace's rules, which a read does not have when it fails:
-    all of the answer, before its cut, so a name the cut would break in two is seen whole.
-    """
     reason = (
         colophon_tickets.ticket_reason(exc.uncut, ruleset)
         if isinstance(exc, colophon_tickets.TicketCallError)
@@ -181,7 +164,6 @@ def status_work(
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
 ) -> dict[str, Any]:
-    """Whether Colophon answers, its open tickets, and the old items of this folder that were never closed."""
     ws = workspace.resolve()
     local_items: list[dict[str, Any]] = []
     closed_unverified: list[dict[str, Any]] = []
@@ -276,12 +258,6 @@ def status_work(
 
 
 class LocalRefusal(HarnessError):
-    """A refusal with a sentence for the person at the command line.
-
-    `said` can name paths of the checkout. It is printed where the command ran. It is
-    never put into an error's detail, a ticket, telemetry or a hand-off.
-    """
-
     def __init__(
         self, code: str, said: str, *, detail: Mapping[str, object] | None = None
     ) -> None:

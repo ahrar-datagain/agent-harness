@@ -1,12 +1,3 @@
-"""Which old walks at Colophon may go. This only reads and names them: it deletes nothing.
-
-A version is due when Colophon published it more than 14 days ago, no walk declared it as proof of an outcome
-and a newer version is live that came back whole. The site ID identifies the subject. A recording in the
-bucket is due when only versions that are due, or gone already, ever showed it. Colophon lists the files of
-the live version only, so which version showed what comes from our record. Where that has a gap, no recording
-is named.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Generator, Mapping, Sequence
@@ -34,7 +25,6 @@ def number(site: Mapping[str, Any], version: str) -> int:
 
 
 def _shown(rows: Rows) -> dict[str, str]:
-    """The recordings in the bucket that these runs name, by their id."""
     return {
         one["id"]: name
         for row in rows
@@ -43,10 +33,6 @@ def _shown(rows: Rows) -> dict[str, str]:
 
 
 def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
-    """What is due of one subject. Its ``rows`` are the runs recorded here, the oldest first. Colophon's clock counts at both
-    ends, because this machine's may be wrong. A later declaration need not have reached the ticket, and a repeat of the same
-    version without --shows doesn't cancel its earlier one either. What the newest run uses stays too: it may be going on right
-    now."""
     found: dict[str, Any] = {"subject": subject, "url": "", "versions": []}
     found |= {"live": None, "recordings": {}, "before": None, "why": ""}
     rows = [row for row in rows if row["workspace"] == service.workspace]
@@ -86,7 +72,6 @@ def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
 
 
 def look(service: Service, walks: Mapping[str, Rows]) -> list[dict[str, Any]]:
-    """What is due of each subject. The list of the stored files is read once for all of them, if at all."""
     found = [_one(service, subject, rows) for subject, rows in sorted(walks.items())]
     asked = {number for one in found for number in one["recordings"]}
     there = stored(service, asked)
@@ -102,7 +87,6 @@ def look(service: Service, walks: Mapping[str, Rows]) -> list[dict[str, Any]]:
 
 
 def lines(found: Sequence[Mapping[str, Any]]) -> Generator[str]:
-    """The same for a person. A subject of which nothing is due gets one line."""
     for one in found:
         due = [
             f"  version {this['number']}, {day(this['published'])}, {this['id']}"

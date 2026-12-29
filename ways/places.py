@@ -23,7 +23,6 @@ harness("0-machines", "machines", "--json")
 harness("0-machines", "machines", "--sample")
 one, two = "mcp:first", "mcp:second"
 A_LATER_SECOND = 1.1
-"""Who came first is told by the second."""
 harness("1-claim", "radar", "claim", "src/prices.py", "--goal", "Prices with tax", me=one)  # fmt: skip
 time.sleep(A_LATER_SECOND)
 harness("2-claim", "radar", "claim", "src/prices.py", "--goal", "The list", me=two)

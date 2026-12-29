@@ -1,11 +1,3 @@
-"""Who has said yes or no to a commit. What readers say is written down here by itself, and asked by commit.
-
-Nobody has to know of it: at the look that runs anyway it takes the words out of T3's messages, and out of our own readings. Each
-machine keeps its own and gives them to the others with all the rest.
-
-It may only ever be wrong in one direction. A yes that isn't found costs a question, and a false one puts something live that
-nobody has read. So a commit has a word only if the word names it or what it was laid from, and whatever isn't clear is for a person."""
-
 import json
 import re
 from bisect import bisect_left, bisect_right
@@ -39,12 +31,9 @@ from harness_core.threads import Address
 
 DAY: Final = 86_400
 EACH_S: Final = 50
-"""A look runs more often than that where much is going on."""
 KEPT_S: Final = 30 * DAY
 SHOWN_S: Final = 5
-"""T3 shows a message some hundredths of a second after the time that it carries. So a look begins a little before the end of the last one."""
 LATE_S: Final = 900
-"""Machines meet at least every ten minutes. Of one that was heard longer ago nobody knows what was said there since."""
 YES: Final = "yes"
 NO: Final = "no"
 LOOK: Final = "look"
@@ -64,8 +53,6 @@ CREATE TABLE IF NOT EXISTS read_ids(
 
 
 class Word(NamedTuple):
-    """What somebody has said of commits, and where: in a message or in one of our readings. `nth` is which one in its line."""
-
     place: str
     line: int
     nth: int
@@ -96,10 +83,6 @@ def store(state: Path) -> Path:
 
 
 def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
-    """Take in what was said since the last look. A yes counts only in an answer of one's own. In a message to somebody it can be an
-    order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is.
-
-    Whatever it couldn't take in until `now`, however little, is said to all, and holds until a look has it: a no can be in there."""
     at = store(state)
     with migration_view.opened(at) as db:
         kept: Row = migration_view.kept(db, "cursor") if db else {}
@@ -128,7 +111,6 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
 
 
 def _readings(state: Path, since: float) -> list[Word]:
-    """GO and FIX of our own readings. Whoever asked for one has it on their machine."""
     with migration_view.opened(readings.store(state)) as db:
         ask = "SELECT id, ended, unit, state, base, tip, reader, model FROM readings WHERE ended > ? AND state IN ('go', 'fix')"
         rows = db.execute(ask, (since - 60,)).fetchall() if db else []
@@ -136,13 +118,10 @@ def _readings(state: Path, since: float) -> list[Word]:
 
 
 def verdict(id_: str, at: float, unit: str, state: str, base: str, tip: str, reader: Address, model: str) -> Word:  # fmt: skip
-    """The verdict of one of our readings as a word like any other."""
     return Word(f"{_OURS}{id_}", 1, 0, unit[: read_words.UNIT], state == readings.GO, (f"{base}..{tip}" if base else tip,), at, reader, model.replace("/", " ", 1))  # fmt: skip
 
 
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
-    """What this machine tells the others, in two parts: what was said today, and all before. Nothing if they have it already.
-    One that nobody could take in must not hold up all that this machine says, so it is only counted."""
     with migration_view.opened(store(state)) as db:
         if db is None:
             return {}
@@ -162,15 +141,12 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
 
 
 def fails(state: Path, exc: Exception, now: float) -> None:
-    """A look that failed is said to the others, or they would take silence for "nobody has said anything"."""
     code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     with migration_view.writing(state, store(state), also=_DDL) as db:
         neighbours_list.keep(db, now, why=f"its messages can't be read ({code})")
 
 
 def hears(state: Path, now: float) -> None:
-    """Take in all that was said here until now, for whoever is about to do something that a no has to stop. The look of the minute can be a
-    minute old. What can't be read is said to all, and holds up nobody here."""
     for ask in (partial(look, state, threads.machine(), now, at_once=True), partial(readings.look_all, state, now)):  # fmt: skip
         try:
             # harness: allow-loop-io the words first, because taking them in says that all could be read
@@ -180,22 +156,17 @@ def hears(state: Path, now: float) -> None:
 
 
 def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
-    """All words that count, the oldest first, and a sentence for each machine whose words can be missing."""
     words, silent = heard(state, now)
     return words, [f"{one.name}: {one.why}" for one in silent]
 
 
 def with_verdicts(words: Sequence[Word], reads: readings.Known) -> list[Word]:
-    """These words and the verdicts of our own readers that aren't among them yet. A machine tells its verdicts at once, and all that was said
-    there only every other minute."""
     there = {x.place for x in words}
     its = (verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX))  # fmt: skip
     return sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)  # fmt: skip
 
 
 class Silent(NamedTuple):
-    """A machine whose words can be missing here, and why. `itself`: it says so, and it will say when that is over."""
-
     machine: str
     name: str
     why: str
@@ -203,7 +174,6 @@ class Silent(NamedTuple):
 
 
 def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
-    """The same, with the address of each machine that can't be asked. One that was never met has none."""
     here, missing, words = threads.machine(), list[Silent](), list[Word]()
     with migration_view.opened(store(state)) as db:
         kept: Row = migration_view.kept(db, "cursor", "why") if db else {}
@@ -242,9 +212,6 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
 
 
 class Answer(NamedTuple):
-    """`state` is yes, no, nobody, or look if a person has to. `how` says by which way the first word belongs to the commit, and `since` is
-    the word that made it a yes."""
-
     state: str
     how: str
     words: list[Word]
@@ -258,8 +225,6 @@ class _About(NamedTuple):
 
 
 def asked(repo: Path, names: Sequence[str]) -> tuple[list[str], list[str]]:
-    """The commits that are meant, the oldest first, and what lies below all of them. One range can begin where another one
-    ends, so of several beginnings the one below all of them counts."""
     ranges = [name.split("..", 1) for name in names if ".." in name]
     ends = who_has.commits_of(repo, [x for both in ranges for x in both])
     single = who_has.commits_of(repo, [name for name in names if ".." not in name])
@@ -278,16 +243,12 @@ def asked(repo: Path, names: Sequence[str]) -> tuple[list[str], list[str]]:
 
 
 def _about(repo: Path, ids: Collection[str]) -> dict[str, _About]:
-    """The title and the origins of those that are here, in one question."""
     raw = parity.read(repo, "log", "--no-walk=unsorted", "--stdin", "--format=%H%x00%s%x00%B%x01", data=lines([*ids])) if ids else b""  # fmt: skip
     rows = [x.strip("\n").split("\0") for x in raw.decode(errors="replace").split("\1")]
     return {row[0]: _About(row[1], tuple(_PICKED.findall(row[2]))) for row in rows if len(row) == 3}  # fmt: skip
 
 
 def _here(state: Path, repo: Path, ids: Collection[str], now: float | None) -> set[str]:
-    """Those that this repository has. Git looks long for one that it doesn't have, and half of what readers name is in another
-    repository. So what that one has isn't asked, unless it shares some commits with this one. What was here once is asked again,
-    because Git clears away what no branch has."""
     about, apart = str(parity.store(repo)), defaultdict[str, list[str]](list)
     with migration_view.opened(store(state)) as db:
         for of, x in db.execute("SELECT about, id FROM read_ids WHERE about NOT IN (?, ?) ORDER BY at DESC", (_PATCH, about)) if db else ():  # fmt: skip
@@ -302,7 +263,6 @@ def _here(state: Path, repo: Path, ids: Collection[str], now: float | None) -> s
 
 
 def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None) -> dict[str, str]:  # fmt: skip
-    """What each of them changes, as Git counts it, for those that change something. That never changes, so it is asked once."""
     with migration_view.opened(store(state)) as db:
         known: dict[str, str] = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)).fetchall()) if db else {}  # fmt: skip
     if new := [x for x in ids if x not in known]:
@@ -321,8 +281,6 @@ def _keep(state: Path, about: str, found: Mapping[str, str], now: float | None) 
 
 
 def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str, Collection[str]]) -> set[tuple[str, str]]:  # fmt: skip
-    """Those of these pairs whose first commit lies below one of the ends of the second. Git is asked once for all of them, for what has
-    come since the oldest."""
     if not deep:
         return set()
     lows = sorted({low for low, _ in deep})
@@ -339,12 +297,6 @@ def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str,
 
 
 def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float | None, *, lets_in: bool = False, answered: Collection[tuple[str, str]] = (), until: Mapping[str, float] | None = None) -> dict[str, Answer]:  # fmt: skip
-    """Who has read each of these commits, or who had by the time that `until` names for it: a repair counts if it was there by then as well.
-    If nobody has named a commit, a no counts to another one with its title that isn't here: it was changed on the way to the line. A yes to
-    that one never counts for it, because nobody has read what was changed. With no `now` the lookup cache is only read.
-    A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the answer only a reader that the harness
-    has asked says yes, because only there it is known that somebody else has written it. A line that anybody can write still says no, and
-    takes back a no of its own. `answered` are the readings of which one repairs the other (`readings.answered`)."""
     until = until or {}
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:  # fmt: skip
         full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
@@ -376,9 +328,6 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         ends_at[tip].add(low)
 
     def named(w: Word) -> tuple[int, int]:
-        """What a word names, and the end of each range that a yes can't count for. Two forms of a piece, `OLD..NEW`, aren't one below
-        the other: between them lies what others have made meanwhile. And what was merged into a range has its own reader. If a part of a piece
-        is `below` already, its range begins deeper there."""
         its = unclear = 0
         for one in w.ids:
             low, dots, high = one.partition("..")
@@ -411,8 +360,6 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     anew = Counter(about[c].title for c, its in same.items() if len(its) < 2 and not bit[c] & every)  # fmt: skip
 
     def lies(its: int) -> bool:
-        """Whether all of this is in the version, or changed on the way there: then as many commits that nobody has named have the same
-        title and a change of their own."""
         rest = its & ~inside
         return not rest or rest.bit_count() <= anew.total() and Counter(name for name, some in titles.items() for x in some if bit[x] & rest) <= anew  # fmt: skip
 
@@ -454,7 +401,6 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
 
 
 def _came(commit: str, about: Mapping[str, _About]) -> list[str]:
-    """All that it was laid from, through however many steps."""
     found, todo = {commit: None}, [commit]
     while todo:
         todo = [x for one in todo for x in about[one].came if x not in found]
@@ -463,7 +409,6 @@ def _came(commit: str, about: Mapping[str, _About]) -> list[str]:
 
 
 def _appointed(words: Sequence[Word], answered: Collection[tuple[str, str]]) -> dict[str, dict[Address, float]]:  # fmt: skip
-    """When each reader first answered a refusal whose points they were given."""
     points = defaultdict[str, list[str]](list)
     for no, go in answered:
         points[_OURS + go].append(_OURS + no)
@@ -476,7 +421,6 @@ def _appointed(words: Sequence[Word], answered: Collection[tuple[str, str]]) -> 
 
 
 def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word], lets_in: bool, heirs: Mapping[str, dict[Address, float]]) -> Answer:  # fmt: skip
-    """A refusal needs a later yes covering the commit or a complete repair on top of it."""
     ordered = sorted(found, key=lambda w: (w.at, w))
     nos = [w for w in ordered if not w.yes]
     replies = defaultdict[tuple[Address, str | None, bool], list[Word]](list)
@@ -486,7 +430,6 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
                 replies[w.who, None if w in yes else w.unit, _ours(w)].append(w)
 
     def first(no: Word) -> Word | None:
-        """Find the first answer to the commit or the piece. For admission prefer a verdict."""
         eligible: list[Word] = []
         allowed = {**heirs.get(no.place, {}), no.who: no.at}
         for who, start in allowed.items():
@@ -521,7 +464,6 @@ def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[
 
 
 def _ours(word: Word) -> bool:
-    """Whether it is the verdict of a reader that the harness has asked."""
     return word.place.startswith(_OURS)
 
 

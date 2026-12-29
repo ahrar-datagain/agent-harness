@@ -1,5 +1,3 @@
-"""Read only the paired pictures of these Git trees on each writer's machine, in one visit."""
-
 import base64
 import json
 import re

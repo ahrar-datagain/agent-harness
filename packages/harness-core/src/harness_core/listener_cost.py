@@ -1,7 +1,3 @@
-"""What our own checks cost: one row for each hour, written by the listener and read by whoever wants to know.
-
-It stands alone, because it goes to other machines with the few files that a run there needs."""
-
 import json
 import os
 import time
@@ -17,7 +13,6 @@ type Row = dict[str, Any]
 
 HOURS: Final = 48
 HOUR_S: Final = 3600
-"""So long after the last hourly look the next one is due."""
 
 
 def folder(state: Path) -> Path:
@@ -27,14 +22,11 @@ def folder(state: Path) -> Path:
 T3_BUSY: Final = 85
 T3_WINDOW: Final = 180
 T3_PUBLISH_S: Final = 60
-"""Leave room for the next sample and a delayed exchange before the reading expires."""
 WAL_MB: Final = 256
 _READS: Final = 123, 127
-"""From here to there are the five places in the shared file of a store where SQLite locks as long as a read lasts (`WAL_READ_LOCK` in its `wal.c`)."""
 
 
 def _thread() -> tuple[str, float]:
-    """The main task only. /proc/PID/stat would include every worker thread."""
     runtime = paths.t3_home() / "userdata/server-runtime.json"
     pid = json.loads(runtime.read_bytes())["pid"]
     if type(pid) is not int or pid <= 0:
@@ -50,7 +42,6 @@ def _thread() -> tuple[str, float]:
 
 
 def used_ms(pid: int) -> float:
-    """What a program and those that it has waited for took of the processor. 0 where nobody can say it."""
     try:
         row = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()
     except OSError:
@@ -59,7 +50,6 @@ def used_ms(pid: int) -> float:
 
 
 def t3_sample(state: Path) -> Row:
-    """Only the listener saves samples. Remote room reports can read them without the full harness."""
     with suppress(OSError, HarnessError, ValueError):
         data = files.read_state(folder(state) / "t3.json", default={})
         if isinstance(data, dict):
@@ -68,7 +58,6 @@ def t3_sample(state: Path) -> Row:
 
 
 def measured(old: Row) -> Row:
-    """Time on one CPU over two to three minutes. A restart or a gap needs another baseline."""
     try:
         identity, seconds = _thread()
     except OSError, ValueError, TypeError, LookupError:
@@ -91,8 +80,6 @@ def measured(old: Row) -> Row:
 
 
 def locked(proc: Path, shared: int) -> set[int]:
-    """Who is reading at this moment, by the locks on the shared file with this number. Who only waits for a lock has an arrow
-    in the line. The kernel makes one range of locks that lie side by side."""
     found = set[int]()
     for line in (proc / "locks").read_text().splitlines():
         # `7: POSIX  ADVISORY  READ 4711 fd:01:131 124 125`: https://man7.org/linux/man-pages/man5/proc_locks.5.html
@@ -105,7 +92,6 @@ def locked(proc: Path, shared: int) -> set[int]:
 
 
 def _still_reading(seen: Row) -> list[tuple[float, str, int]]:
-    """A PID that has gone or been reused must no longer be named."""
     proc = Path("/proc")
     shared = paths.t3_home() / "userdata/statev2.sqlite-shm"
     held = locked(proc, shared.stat().st_ino)
@@ -121,7 +107,6 @@ def _still_reading(seen: Row) -> list[tuple[float, str, int]]:
 
 
 def pressure(state: Path, *, readers: bool = False) -> Row:
-    """What may leave this machine in an offer. Only a direct machine report names programs."""
     sample = t3_sample(state)
     reply: Row = {}
     current = False
@@ -149,8 +134,6 @@ def pressure(state: Path, *, readers: bool = False) -> Row:
 
 @dataclass
 class Costs:
-    """For each hour: how many steps, the processor and the waiting of all of it in milliseconds, and each part alone."""
-
     file: Path
     hours: dict[str, Row] = field(default_factory=dict[str, Row])
     changed: bool = False
@@ -174,7 +157,6 @@ class Costs:
         row[2] += late
 
     def cut(self, at: str) -> None:
-        """A look between two steps has run out of time here."""
         cuts = self.hour().setdefault("cut", {})
         cuts[at] = cuts.get(at, 0) + 1
 
@@ -190,28 +172,23 @@ class Costs:
 
 
 def cost(state: Path) -> dict[str, Row]:
-    """What was written down of each hour."""
     costs = Costs(folder(state) / "costs.json")
     costs.load()
     return costs.hours
 
 
 def looks(row: Row) -> tuple[int, dict[str, int]]:
-    """How many looks between two steps an hour had, and how many of them ran out of time, by the part where they did. One that got no
-    further than the messages has done nothing else."""
     cuts = row.get("cut", {})
     return row["parts"].get("notices", [0])[0] + cuts.get("messages", 0), cuts
 
 
 def per_step(rows: list[Row]) -> tuple[float, float, int]:
-    """Processor and waiting for one step, in milliseconds, and how many steps there were."""
     steps = sum(row["steps"] for row in rows)
     each = max(steps, 1)
     return sum(row["ms"] for row in rows) / each, sum(row["waited"] for row in rows) / each, steps  # fmt: skip
 
 
 def said(state: Path, last: int = 24) -> str:
-    """The one number: what our own checks cost for each step of an agent. Empty if nothing was asked yet."""
     ms, waited, steps = per_step([*cost(state).values()][-last:])
     if not steps:
         return ""

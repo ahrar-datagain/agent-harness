@@ -1,16 +1,3 @@
-"""A ruleset: the active classes, the deny-list in local (plaintext) or CI (sealed) form, the binary allow-list, and the
-matcher that applies them to one piece of text. Immutable once built, so one ruleset serves many threads or calls.
-
-**Local deny-list matching** is one Aho-Corasick pass over the glued stream (`text.glue`). A candidate counts when it
-crosses generic joins or the entry's own joins and, across a blank, spans whole tokens (`text.GluedLine`):
-that is G.1's sub-token, n-gram and substring matching, from one pass. Product also requires word edges unless the same spelling explicitly opens them.
-
-**CI matching** has no plaintext. Per position of the glued stream it takes the ``q``-character slice, computes its
-keyed prefix fingerprint once per distinct slice, and only where the fingerprint names entries does it HMAC the
-candidate spans of those entries' lengths and check the same two rules (the substring rule only for changed blobs).
-For a literal entry, a changed blob is refused in CI exactly when the local pass refuses it.
-"""
-
 import bisect
 import hashlib
 import os
@@ -46,7 +33,6 @@ from .denylist import (
 from .model import LeakError
 from .text import GluedLine, Profile, glue, newline_offsets
 
-# Earlier clean results could omit a literal default inside a template.
 ENGINE_VERSION: Final = "7"
 type Profiles = list[tuple[str, Profile]]
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
@@ -55,7 +41,6 @@ type Mode = Literal["local", "ci"]
 
 
 def _line_bounds(offsets: list[int], k: int, size: int) -> tuple[int, int]:
-    """[start, end) of line k (0-based) given the offsets of every newline."""
     start = offsets[k - 1] + 1 if k > 0 else 0
     end = offsets[k] if k < len(offsets) else size
     return start, end
@@ -63,8 +48,6 @@ def _line_bounds(offsets: list[int], k: int, size: int) -> tuple[int, int]:
 
 @final
 class Ruleset:
-    """Build with `Ruleset.local` or `Ruleset.ci`. ``hash`` keys the scan cache; it is private state, never printed."""
-
     __slots__ = (
         "_allowed_literals",
         "_on_allowed_literal",
@@ -97,9 +80,6 @@ class Ruleset:
         salt: Salt | None,
         on_allowed_literal: Callable[[], None] | None = None,
     ) -> None:
-        """In ordinary code a name counts as a whole word, and somebody's own login and home are told apart from examples. The
-        cache holds only for the same names, so the name in the system counts beside those that a container sets. Names and
-        patterns have the same form of ID, and only the names are private."""
         unknown = classes - ALL_CLASSES
         if unknown:
             raise LeakError(
@@ -224,8 +204,6 @@ class Ruleset:
         classes: frozenset[str] = STRICT,
         on_allowed_literal: Callable[[], None] | None = None,
     ) -> Self:
-        """The local ruleset: built-ins of ``classes`` plus the plaintext deny-list (sub-tokens, n-grams, substrings and
-        ``re:`` entries)."""
         return cls(
             "local", classes, allow_binary, denylist, None, None, on_allowed_literal
         )
@@ -245,21 +223,17 @@ class Ruleset:
         allow_binary: AllowBinary | None = None,
         classes: frozenset[str] = STRICT,
     ) -> Self:
-        """The CI ruleset: built-ins of ``classes`` plus the sealed deny-list. Refuses a list sealed with another salt."""
         return cls("ci", classes, allow_binary, None, sealed, salt)
 
     @property
     def has_denylist(self) -> bool:
-        """Whether the caller configured a list, including an explicitly empty one."""
         return self._has_denylist
 
     def looks_for(self, pattern_id: str) -> bool:
-        """Whether a hit that was found by wider rules counts by these too. What could not be read always counts."""
         kind = pattern_id.partition(":")[0]
         return kind in self.classes or kind.startswith("scan.")
 
     def path_hits(self, path: str) -> list[str]:
-        """The active path classes ``path`` falls in."""
         return [
             c for c in path_classes(path, product=self._ordinary) if c in self.classes
         ]
@@ -276,11 +250,6 @@ class Ruleset:
         cut_start: bool = False,
         cut_end: bool = False,
     ) -> list[Span]:
-        """Every match in ``text`` as (start, end, pattern id), sorted. ``substring`` turns CI's substring windows on
-        (changed blobs); the local pass always runs in full. ``denylist=False`` skips the deny-list (the configured
-        identity's own name in commit metadata) but keeps every active built-in class. Where a long line is cut is no edge of a
-        word: the next window has what belongs to it. Of two kinds of key at one place the first counts, because a key of
-        Anthropic looks like a bare one of OpenAI too."""
         found: list[tuple[int, int, int, str]] = []
         for prio, rule in self._rules:
             for start, end, cls in rule.find(text):
@@ -324,8 +293,6 @@ class Ruleset:
         profiles: Profiles,
         mac: str | None = None,
     ) -> str | None:
-        """All exceptions have to belong to one spelling, also if several have the same letters. Where none is needed, nothing
-        is searched."""
         left = self._ordinary and a not in line.starts
         right = self._ordinary and b not in line.ends
         if not left and not right and line.bad[b - 1] == line.bad[a]:
@@ -344,7 +311,6 @@ class Ruleset:
         return next((pid for pid, profile in profiles if required <= profile), None)
 
     def _local_literals(self, text: str) -> list[Span]:
-        """The ends come in order, but the beginnings can go back. So it goes by the ends, and no text is read twice."""
         automaton = self._automaton
         assert automaton is not None
         glued = glue(text)
@@ -386,8 +352,6 @@ class Ruleset:
         return out
 
     def _sealed(self, text: str, substring: bool) -> list[Span]:
-        """Of what is no name only the short ones are kept. Long ones can begin alike and differ at every place, and all their
-        ends would stay in memory."""
         salt = self._salt
         assert salt is not None
         glued = glue(text)

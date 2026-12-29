@@ -1,5 +1,3 @@
-"""CLI boundary. No raw arguments, paths or deny-list values in diagnostics."""
-
 import argparse
 import json
 import os
@@ -328,7 +326,6 @@ def _hint(rule: str) -> str:
 
 
 def said(code: str) -> tuple[str, str]:
-    """What happened and the next step, for a code that needs nothing filled in."""
     return _MESSAGES[code]
 
 
@@ -430,7 +427,6 @@ def _is_checkout(folder: Path) -> bool:
 
 
 def remember_checkout(root: Path) -> Path:
-    """Persist an explicitly pinned agent-harness checkout path so doctor works from any cwd."""
     resolved = root.resolve()
     if not _is_checkout(resolved):
         raise HarnessError("skill_checkout_missing")
@@ -469,7 +465,6 @@ def checkout(explicit: Path | None) -> Path:
 def rules(
     args: argparse.Namespace, *, quiet: bool = False
 ) -> tuple[leak.Ruleset, str | None]:
-    """Return the rules and any private-list notice, even when the caller handles output."""
     notice = None
     if args.action == "validate" and args.sealed_list is not None:
         sealed = leak.SealedDenylist.load(args.sealed_list)
@@ -549,7 +544,6 @@ def _home(item: str) -> skills.Home:
 
 
 def _record_folder(*names: str) -> str:
-    """A place in the harness state folder, such as that of one placement's record, as a person types it."""
     base = "$XDG_STATE_HOME" if os.environ.get("XDG_STATE_HOME") else "~/.local/state"
     return "/".join((base, paths.APP, *names))
 
@@ -561,12 +555,6 @@ def link_refusal(
     release: bool = False,
     records: str | None = None,
 ) -> tuple[str, str, str]:
-    """Return the explanation, next step and diagnostic code for a link left alone.
-
-    ``release``: the placement was checked against the installed release, whose
-    records are in their own folder and whose repair needs no checkout.
-    ``records`` names the other folder where the record in question is there.
-    """
     code = reason or "skill_io_error"
     if receipt_key and code in (
         "skill_receipt_invalid",
@@ -605,7 +593,6 @@ def link_refusal(
 
 
 def link_action(action: str) -> str | None:
-    """Same prediction and result wording in install, doctor and onboard."""
     return {
         "kept": "left as it is. It comes from another checkout.",
         "would_relink": "would link to this checkout (it pointed to another one)",
@@ -651,7 +638,6 @@ def check_homes(
     state_dir: Path,
     repair: bool,
 ) -> tuple[str | None, tuple[str, ...], list[skills.Row]]:
-    """Check link homes in checkout mode and copy homes in verified copy mode."""
     link_pairs = [(i, h) for i, h in enumerate(homes) if h.mode == "link"]
     copy_pairs = [(i, h) for i, h in enumerate(homes) if h.mode == "copy"]
     names: list[str] = list(release.skills)
@@ -705,7 +691,6 @@ def check_homes(
     return issue, tuple(names), merged_rows
 
 
-# Said once, by the run that did it.
 SHUT = (
     "Took the write permission from the installed release's bundle. "
     "A save through one agent's link would change the skill for every agent."
@@ -713,10 +698,6 @@ SHUT = (
 
 
 def _named(folder: Path, name: str, display: Callable[[str], str]) -> str | None:
-    """A place by its folder and its own name, never by what a link there leads to. None where the folder is not shown.
-
-    The folder is read by its letters, as a person types it: it can lead out of the home.
-    """
     roots = paths.resolve().roots()
     where = relativise(folder, roots)
     if where == relativise("", roots):
@@ -725,12 +706,6 @@ def _named(folder: Path, name: str, display: Callable[[str], str]) -> str | None
 
 
 def kept_place(path: Path, display: Callable[[str], str]) -> str:
-    """Where something lies that is kept, so that its owner finds it.
-
-    Beside its record it is shown as a person types it. On the agent's own
-    volume it lies beside the agent's skills folder, and that can be outside
-    every folder a path is shown from.
-    """
     state = paths.resolve().state
     if path.is_relative_to(state):
         return _record_folder(*path.relative_to(state).parts)
@@ -749,7 +724,6 @@ def _standing(
     display: Callable[[str], str],
     entry: Path | None = None,
 ) -> str:
-    """A place in an agent's folder. ``entry``: the file that has its path, where nobody can know which folder is meant."""
     if (said := _named(folder, name, display)) is not None:
         return said
     if entry is None:
@@ -761,7 +735,6 @@ def _standing(
 
 
 def kept_words(backups: Sequence[Path], display: Callable[[str], str]) -> str:
-    """The one sentence about what was taken out of a place. Nothing removes it."""
     if not backups:
         return ""
     places = " and ".join(kept_place(path, display) for path in backups)
@@ -774,7 +747,6 @@ def _with_kept(words: str, row: skills.Row, display: Callable[[str], str]) -> st
 
 
 def kept_now(homes: Sequence[skills.Home]) -> kept.Kept:
-    """What is kept for the harness's placements and beside these agents' folders, asked of the list and of the places."""
     config = paths.resolve()
     ours, older = config.skill_release_records_dir, config.skills_dir
     if not installation.managed(config, installation.installed(config)):
@@ -785,7 +757,6 @@ def kept_now(homes: Sequence[skills.Home]) -> kept.Kept:
 def _unfinished(
     begun: kept.Begun, homes: Sequence[skills.Home], display: Callable[[str], str]
 ) -> Refusal:
-    """One interrupted installation: whose, where, and the command that ends this one and nothing else."""
     parent = begun.path.parent if begun.path else None
     home = next((home for home in homes if home.skills_dir.resolve() == parent), None)
     if parent is None:
@@ -820,10 +791,6 @@ def kept_issues(
     display: Callable[[str], str],
     covered: Collection[Path | None] = (),
 ) -> list[Refusal]:
-    """What is not in order about what is kept. One wording for the listing and doctor.
-
-    ``covered`` are the places that a repair settles and has a line for.
-    """
     return [
         *(
             _unfinished(begun, homes, display)
@@ -861,24 +828,16 @@ def kept_issues(
 
 
 def agent_folders(home: Path) -> dict[Path, Literal["link", "copy"]]:
-    """Every folder an agent reads skills from, set up or not, with the kind that agent needs.
-
-    Nothing that is kept may lie in one. So a run that writes stops where one
-    agent's folder cannot be told, also if it is for another agent.
-    """
     found = skill_homes(locations(home), absent=True)
     return {item.skills_dir.resolve(): item.mode for item in found}
 
 
 @dataclass(frozen=True)
 class Refusal:
-    """Why install, onboard and doctor leave an existing placement as it is."""
-
     what: str
     fix: str
     code: str
     repair: bool = False
-    """A repair settles it, so it is a reason to start one."""
 
 
 RETIRED = Refusal(
@@ -891,7 +850,6 @@ RETIRED = Refusal(
 @dataclass(frozen=True)
 class ReleaseRows:
     found: bundle.Reference
-    """The release by which the rows were judged. Without a usable bundle there are none."""
     names: tuple[str, ...]
     rows: list[skills.Row]
     notes: dict[tuple[int, int], Refusal]
@@ -916,11 +874,6 @@ def _install_command(home: skills.Home, display: Callable[[str], str]) -> str:
 
 
 def chosen(explicit: list[skills.Home] | None, home: Path) -> list[skills.Home]:
-    """The homes to work on from an installed release.
-
-    A folder named by hand that is an agent's own takes that agent's kind, so
-    an agent that cannot follow a link gets copies there too.
-    """
     if not explicit:
         return discover(home)
     kinds = agent_folders(home)
@@ -948,11 +901,9 @@ _NO_RELEASE = {
         "Look at its type and mode."
     ),
 }
-"""One sentence for each reason of the check of the installed release, with what to look at."""
 
 
 def release_blocked(found: bundle.Reference) -> Refusal:
-    """A managed machine whose release cannot supply skills: reads go on, writes refuse."""
     revision = found.revision or ""
     if found.state == "no_bundle":
         return Refusal(
@@ -1030,7 +981,6 @@ _WHY = {
 
 
 def _unproven(row: placements.Placement) -> str:
-    """What stands in a skill's place that no record proves is the harness's own, and how it compares."""
     what = (
         "A link"
         if row.text is not None
@@ -1053,12 +1003,10 @@ _OTHER_VOLUME = (
     "home folder, and link to it from the old place. Copy only your own skills into it, then run harness "
     "doctor --fix. It places the installed release's skills there."
 )
-"""A record belongs to one place and its objects. What is moved to another volume by hand is nobody's."""
 _ELSEWHERE = (
     "left alone. This volume cannot exchange folders and links safely.",
     f"Put {_OTHER_VOLUME}",
 )
-# Not proven holds for one run: others can take every freed number while the volume is asked.
 _AGAIN = (
     "Run the same command again. Other programs that make files there at the same moment can cause this. "
     "If it says so every time, the volume cannot do it. Only then"
@@ -1067,7 +1015,6 @@ _UNREAD_HOME = (
     "left alone. This agent's skills folder could not be read, so nothing is written there.",
     "Check that the folder is there and can be read, and what it leads to if it is a link. Then run harness doctor --fix.",
 )
-# In the agent's folder or in the harness's own: the code does not say which.
 _REFUSED_STEP = (
     "left alone. The system refused a step here.",
     "Check the free space and the permissions of the agent's skills folder, of the folder above it, "
@@ -1130,12 +1077,6 @@ def _unsettled(
     key: str,
     repair: bool,
 ) -> Refusal | None:
-    """What a repair of release placements left, with the step that settles it.
-
-    ``seen`` is the placement as it was listed before, if its folder was
-    there. The answer is None where the row says enough by itself: an ordinary
-    repair settles it, or its record cannot be read and the row names that file.
-    """
     code = row.reason or "skill_io_error"
     interrupted = seen is not None and seen.release_record == "pending"
     if code in ("skill_receipt_invalid", "skill_receipt_folder_invalid"):
@@ -1297,7 +1238,6 @@ def _release_rows(
 def row_words(
     row: skills.Row, *, dry: bool, note: Refusal | None, release: bool = False
 ) -> tuple[str, bool]:
-    """One line for a placement, and whether it needs the user. Shared by both sources."""
     if note is not None and row.state != "ok":
         return f"{note.what} {note.fix} [{note.code}]", True
     change = link_action(row.action)
@@ -1322,7 +1262,6 @@ def row_words(
 def _left_open(
     homes: Sequence[skills.Home], names: Collection[str], display: Callable[[str], str]
 ) -> list[Refusal]:
-    """Interrupted installations in these homes of skills the release has no more. No row is about them."""
     records = ownership.records(paths.resolve().skill_release_records_dir)
     if not any(record.pending for record in records.values()):
         return []
@@ -1336,7 +1275,6 @@ def _left_open(
 
 
 def _always() -> bool:
-    """What an installation ends with. Returns whether something of it is missing."""
     from . import always
 
     return always.show(paths.resolve())
@@ -1345,7 +1283,6 @@ def _always() -> bool:
 def _install_release(
     args: argparse.Namespace, found: bundle.Reference, store: bundle.Store | None
 ) -> int:
-    """`skills install` on a machine with an installed release. The checkout is not a source."""
     ruleset, _ = rules(args, quiet=True)
     scanner = Scanner(ruleset)
     if args.release_root is not None:

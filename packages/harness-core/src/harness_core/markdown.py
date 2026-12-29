@@ -1,13 +1,3 @@
-"""Small Markdown structure pass for source checks. Offsets index the original str.
-
-Code regions do not overlap one another. Quote spans cover marked lines and may
-contain code and links. Links cover destinations only, so a caller can still
-inspect prose in the label. Reference and definition spans cover the label
-without brackets. For a collapsed reference, use the visible label. Backslash
-escapes are handled during recognition, without modifying the source. Unescape
-an extracted label or destination once, before URL decoding.
-"""
-
 import re
 import string
 from collections.abc import Iterable, Iterator, Sequence, Set
@@ -46,8 +36,6 @@ _DEF = re.compile(r"(?m)^[ \t>]*\[((?:\\.|[^\[\]\\\r\n])+)\]:[ \t]*(?:\r?\n[ \t]
 
 
 def _inline(text: str, start: int, end: int) -> Iterator[Span]:
-    """The next run of the same length is looked up once for all, so one that is never closed doesn't read the paragraph again
-    and again."""
     runs = [m for m in _RUN.finditer(text, start, end) if text[m.start()] == "`"]
     following: dict[int, int] = {}
     last: dict[int, int] = {}
@@ -70,7 +58,6 @@ class Fence(NamedTuple):
 def fence_after(
     line: str, active: Fence | None = None, *, tail: Iterable[str] = ()
 ) -> Fence | None:
-    """Track one block fence. A streaming caller can supply remaining line chunks."""
     match = _FENCE.fullmatch(line)
     if not match:
         return active
@@ -98,7 +85,6 @@ def fence_after(
 
 
 def _list_continuation(line: str, lead: int, indent: int) -> tuple[int, str] | None:
-    """Remove list indentation by column, including partially consumed tabs."""
     column = len(line[:lead].expandtabs(4))
     target = column + indent
     cut = lead
@@ -114,8 +100,6 @@ def _list_continuation(line: str, lead: int, indent: int) -> tuple[int, str] | N
 
 
 def _structure(text: str) -> Iterator[Span]:
-    """In an open fence further marks of a quote are text. A heading ends its block, so what is indented below it doesn't go on
-    with it, and its backticks count by themselves. Tabs count in columns, but places in the source in characters."""
     offset = paragraph = 0
     fence: Fence | None = None
     depth = indent = 0
@@ -196,7 +180,6 @@ def _structure(text: str) -> Iterator[Span]:
 
 
 def mask(text: str, regions: Sequence[Span], kinds: Set[Kind]) -> str:
-    """Replace selected regions with spaces, preserving offsets and line endings."""
     parts: list[str] = []
     cursor = 0
     for kind, start, end in regions:
@@ -211,13 +194,10 @@ _HIDDEN: frozenset[Kind] = CODE | frozenset[Kind]({"comment"})
 
 
 def unescape(value: str) -> str:
-    """Decode ASCII punctuation escapes exactly once, after slicing the source."""
     return _ESCAPED.sub(r"\1", value)
 
 
 def _regions(text: str) -> list[Span]:
-    """Code with the beginning of a comment in it goes first. A comment can have what looks like a fence in it, so code is read
-    once more with the comments hidden, behind letters, because blanks could make an indented block."""
     initial = sorted(_structure(text), key=lambda item: item.start)
     if "<!--" not in text:
         return initial
@@ -246,7 +226,6 @@ def _regions(text: str) -> list[Span]:
 
 
 def mask_code(text: str) -> str:
-    """Mask code and HTML comments, retaining original offsets and newlines."""
     return mask(text, _regions(text), _HIDDEN)
 
 
@@ -274,9 +253,6 @@ def _destination(text: str, start: int, end: int) -> Span | None:
 
 
 def _links(text: str) -> Iterator[Span]:
-    """Brackets are matched with a stack, also parentheses in a destination, and escaped ones are hidden at the same width. Two
-    side by side that lead nowhere are plain text, as in `matrix[i][j]`. Parentheses are text in a destination between angle
-    brackets, and in a title that is complete and ends the link."""
     plain = _ESCAPED.sub("xx", text)
 
     def label(start: int, end: int) -> str:
@@ -345,7 +321,6 @@ def _links(text: str) -> Iterator[Span]:
 
 
 def spans(text: str) -> tuple[Span, ...]:
-    """Typed half-open source intervals, sorted in source order."""
     regions = _regions(text)
     regions.extend(_links(mask(text, regions, _HIDDEN)))
     return tuple(sorted(dict.fromkeys(regions), key=lambda item: item.start))

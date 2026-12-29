@@ -39,8 +39,6 @@ def _repository(folder: Path) -> Path:
 
 
 def _start(repo: Path) -> str:
-    """Where the branch left the published line. `deletion_base` also asks for rules that only matter to whoever lands or
-    deletes, so its reasons aren't passed on."""
     try:
         base, _ = parity.deletion_base(radar.canonical_workspace(repo), repo)
     except HarnessError:
@@ -51,7 +49,6 @@ def _start(repo: Path) -> str:
 
 
 def _open_files(repo: Path) -> int:
-    """How many program files have changes that are in no commit yet, new ones too."""
     raw = calm_git.look(repo, "diff", "--name-only", "-z", "HEAD")
     raw += calm_git.look(repo, "ls-files", "--others", "--exclude-standard", "-z")
     return sum(reach.is_code(os.fsdecode(name)) for name in raw.split(b"\0"))
@@ -115,7 +112,6 @@ def _text(found: reach.Reach, top: int | None, loose: int, ways: Sequence[str]) 
 
 
 def beside(state: Path, mine: object, unit: str, line: Mapping[str, str], now: float) -> tuple[dict[str, Any], list[str]]:  # fmt: skip
-    """Whoever says "ready" sees the first places in which their rule may have been forgotten. More than `MANY` are no piece."""
     if not line["tip"]:
         return {}, []
     try:
@@ -133,7 +129,6 @@ def beside(state: Path, mine: object, unit: str, line: Mapping[str, str], now: f
 
 
 def _exact(text: str) -> str:
-    """For a program as it is, but nothing that a line for people would hide."""
     return screen.HIDDEN if screen.name(text) == screen.HIDDEN else text
 
 
@@ -319,7 +314,6 @@ def _seams_data(found: seams.Seams) -> dict[str, Any]:
 
 
 def _seams(repo: Path, start: str, end: str, files: Sequence[Path], data: bool) -> int:
-    """The order for whoever reads where the pieces of a version meet. It starts nobody."""
     try:
         found = seams.look(repo, start, end, _lists(files))
     except HarnessError as exc:
@@ -340,9 +334,6 @@ def _seams(repo: Path, start: str, end: str, files: Sequence[Path], data: bool) 
 
 
 def run(argv: Sequence[str]) -> int:
-    """A project that it doesn't fit is no failure, but whoever wants data gets none, and so a 1.
-    A time limit ends it as Ctrl-C does, so that its folder and its server go with it.
-    More places than `reach.MANY` are no single piece of work: they lie on nearly every way, and nobody waits for a list that isn't shown."""
     parser = argparse.ArgumentParser(
         prog="harness reach",
         description="`harness reach`: the places most like those that your work has changed. The rule may have to hold there as well.\nWith `--users`: everything that uses what was changed.",

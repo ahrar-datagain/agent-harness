@@ -1,5 +1,3 @@
-"""The owner's time-limited provider preference for new work in selected repositories."""
-
 import re
 import tomllib
 from collections.abc import Collection

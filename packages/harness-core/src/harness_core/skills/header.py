@@ -1,5 +1,3 @@
-"""Read skill front matter as YAML nodes, without constructing tagged values."""
-
 from typing import TYPE_CHECKING, NamedTuple, Protocol, cast
 
 if TYPE_CHECKING:
@@ -7,14 +5,10 @@ if TYPE_CHECKING:
     from yaml.nodes import Node
 
     class _Reader(Protocol):
-        """PyYAML's own stub leaves these types open."""
-
         def compose(self, stream: str, Loader: type[SafeLoader]) -> Node | None: ...
 
 
 class DescriptionSource(NamedTuple):
-    """The description's physical Markdown and zero-based starting line."""
-
     start: int = 0
     text: str = ""
 
@@ -35,7 +29,6 @@ def closing_marker(lines: list[str]) -> int | None:
 
 
 def _fields(root: Node | None, issues: list[TextIssue]) -> dict[str, Node]:
-    """Visit only top-level mappings and their merges. Aliases share a node."""
     import yaml
 
     fields: dict[str, Node] = {}
@@ -89,7 +82,6 @@ def _fields(root: Node | None, issues: list[TextIssue]) -> dict[str, Node]:
 
 
 def _syntax(body: str, index: int) -> TextIssue:
-    """Where the text breaks: after a comment, the line before. Never the parser's excerpt, because that quotes the text."""
     lines = body.splitlines()
     if (
         0 < index < len(lines)

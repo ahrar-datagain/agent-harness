@@ -1,8 +1,3 @@
-"""TypeScript 7, which finds who uses something in the screens: one version, in a folder of the harness and in nobody's path.
-
-Each installation ends with fetching it (`harness_cli.always`), and nothing else does. No package index for Python has it, so it comes
-from its makers: the one program for this kind of machine, which needs nothing else, and exactly the one that was tried here."""
-
 import platform
 import shutil
 import tarfile
@@ -21,7 +16,6 @@ _SUMS: Final = {
     ("Darwin", "arm64"): ("darwin-arm64", "44e56087c76d8a9a1910f17ff624f42978e649862a12f264134959d38842397b8933b69a664fdcaa8ae48d34f14e0e5f94d3668139229c830a2eca3bc6ca9000"),
     ("Darwin", "x86_64"): ("darwin-x64", "33a958a8ffd1464fd1eea842d7fd70e76f536bd8fec4f98f0b4ed556a25f7cf443712795ea06a916edf3ea4a63bfca6de43dee9238e89c6ece67eea569ae00f5"),
 }  # fmt: skip
-"""These stand on the page of the package, where anybody can read them."""
 
 
 def _folder(config: paths.HarnessPaths) -> Path:
@@ -34,7 +28,6 @@ def program(config: paths.HarnessPaths) -> Path | None:
 
 
 def fetch(config: paths.HarnessPaths) -> None:
-    """Fetched if it isn't there yet, and refused if one bit of it is another. An older version goes afterwards."""
     if program(config):
         return
     if (platform.system(), platform.machine()) not in _SUMS:

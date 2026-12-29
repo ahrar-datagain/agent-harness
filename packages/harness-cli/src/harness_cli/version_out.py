@@ -38,25 +38,20 @@ type Row = dict[str, Any]
 HERE_S, TAKE_S, ASK_S = 15, 420, 20
 _LOAD: Final = "import sys;b=sys.stdin.buffer;c=b.read(int(b.readline()));exec(compile(c,'version_there','exec'),{'__name__':'__main__'})"
 _THERE: Final = Path(version_there.__file__).read_bytes()
-"""Read together with this program, because `put` exchanges the files of both."""
 KEPT: Final = 5
-"""So many versions with their package and their logs stay here."""
 _PACKAGE, _WHY = "package.tgz", "NO PACKAGE "
 BRANCHES: Final = "version/"
-"""Each version has one of its own at the remote, only for as long as its pull request needs it."""
 
 
 class Stopped(Exception):
-    """Nothing goes out, and this is why."""
+    pass
 
 
 class Nobody(Exception):
-    """Nobody could look at it, so it is neither good nor bad. Whoever has called this tries again by itself (`live.AGAIN`)."""
+    pass
 
 
 class Place(NamedTuple):
-    """`reach` is what stands before a command there, `shell` a program that reads it instead."""
-
     name: str
     reach: tuple[str, ...]
     shell: str
@@ -71,7 +66,6 @@ class Said(NamedTuple):
 
 
 def everywhere(config: paths.HarnessPaths) -> list[Place]:
-    """This machine and each other account of host.toml once, also one that only does runs."""
     found = {"": Place(neighbours.name_here(config.state) or machines.HERE, (), "", sys.executable)}  # fmt: skip
     for table in ("machines", "helpers"):
         for name, row in machines.load(config, table).items():
@@ -82,7 +76,6 @@ def everywhere(config: paths.HarnessPaths) -> list[Place]:
 
 
 def ask(place: Place, words: Sequence[str], limit_s: float, package: bytes = b"") -> Said:  # fmt: skip
-    """Run `version_there` on that machine, which needs only a Python for it."""
     code = _THERE
     call = [place.python, "-I", "-c", _LOAD, *words]
     if not place.reach:
@@ -144,7 +137,6 @@ def _env(home: Path | None = None) -> dict[str, str]:
 
 
 def pack(tree: Path, work: Path, commit: str, wheels: Sequence[Path]) -> bytes:
-    """What goes to each machine: our wheels, what they need from others by the lock and its checksums, and the skills."""
     out = work / "out"
     (out / "wheels").mkdir(parents=True)
     for one in wheels:
@@ -163,7 +155,6 @@ def pack(tree: Path, work: Path, commit: str, wheels: Sequence[Path]) -> bytes:
 
 
 def tried(work: Path, commit: str, package: bytes) -> None:
-    """Install it once in an empty home, as a machine will that has none yet."""
     home = work / "tried"
     (home / ".claude").mkdir(parents=True, mode=0o700)
     code = Path(version_there.__file__)
@@ -174,8 +165,6 @@ def tried(work: Path, commit: str, package: bytes) -> None:
 
 
 def make(tree: Path, commit: str, to: Path) -> int:
-    """In a copy of the version, on whichever machine has room (`_made`): build its package, look at what came out, and try it. The copy
-    does it with its own program, so a new part of the package needs no version before it that knows it."""
     with TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         work = Path(temp)
         try:
@@ -197,7 +186,6 @@ def make(tree: Path, commit: str, to: Path) -> int:
 
 
 def _made(check: version_check.Check) -> bytes:
-    """The package, from whoever had room to make it."""
     to = check.at / "made"
     shutil.rmtree(to, ignore_errors=True)
     size = ["--cores", "2", "--memory", "3", "--bring", str(to)]
@@ -229,9 +217,6 @@ def _kept(file: Path) -> Row:
 
 
 def _released(root: Path, commit: str, live: str, accept: str) -> None:
-    """Whether anything that is to be published must not be. The private names and the whole history are only here. Only what is
-    bound to these two commits can be accepted as it is. All else has to be mended. An older checker calls everything that it
-    didn't expect `unavailable`, also a step that took too long."""
     looks = [sys.executable, "-m", "harness_cli", "release", "check", "--source", "--base", live, "--candidate", commit, "--json"]  # fmt: skip
     done = subprocess.run([*looks, *(["--accept", accept] if accept else [])], cwd=root, env=_env(), capture_output=True, text=True, timeout=2 * STEP_S)  # fmt: skip
     said = cast(Row, json.loads(done.stdout or "{}"))
@@ -246,8 +231,6 @@ def _released(root: Path, commit: str, live: str, accept: str) -> None:
 
 
 def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes:
-    """The package, once everything that could be wrong with this commit has been looked at. All of it at once, and what needs a
-    processor on whichever machine has room. What is red stays red, also if somebody else could say nothing."""
     check = version_check.Check(root, commit, at)
     with ThreadPoolExecutor(2) as beside:
         source, made = beside.submit(_released, root, commit, live, accept), beside.submit(_made, check)  # fmt: skip
@@ -266,8 +249,6 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
 
 
 def _published(root: Path, live: str, commit: str) -> str:
-    """`main` at the remote goes forward to it, and never anywhere else. Before that it gets a pull request of its own, with the words
-    of its commits. Without one it goes out all the same, and this says why there is none."""
     env, branch, trouble = _calm(), f"{BRANCHES}{commit[:12]}", ""
     log = calm_git.look(root, "log", "--reverse", "--no-merges", "--format=%s%x00%b%x01", f"{live}..{commit}")  # fmt: skip
     its = [one.strip("\n").partition("\0") for one in log.decode(errors="replace").split("\1") if one.strip()]  # fmt: skip
@@ -287,13 +268,10 @@ def _published(root: Path, live: str, commit: str) -> str:
 
 
 def _calm() -> dict[str, str]:
-    """The account that this checkout names, and not the one of whoever has called this."""
     return {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")} | {"GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}  # fmt: skip
 
 
 def _swept(root: Path, commit: str) -> None:
-    """The branches of the versions go, once their pull requests have noticed that `main` has them. Also one that was left
-    behind. Without its branch, one that is still open would count as given up. That one goes with the next version."""
     env, branch = _calm(), f"{BRANCHES}{commit[:12]}"
     asks = ["gh", "pr", "view", branch, "--json", "state", "--jq", ".state"]
     state = ""
@@ -311,10 +289,6 @@ def _swept(root: Path, commit: str) -> None:
 
 
 def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True) -> int:  # fmt: skip
-    """Onto all machines, or onto one that was away while the others got what is live now. If it isn't sent, it is only checked and its
-    package lies here, so that sending it takes no longer than that. It loads all of itself first, because the files of this
-    program are exchanged on the way. If it is published already and only its package is gone, it is checked against what came
-    before it. What most can't take is wrong itself, not one of the machines."""
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
@@ -378,7 +352,6 @@ def seen(config: paths.HarnessPaths) -> int:
 
 
 def look(config: paths.HarnessPaths) -> int:
-    """One line for each thing that is worse there than before, and one for each step that only a person can do."""
     last = _kept(_store(config) / "last.json")
     before = last.get("said", {})
     if last.get("trouble"):
@@ -401,7 +374,6 @@ def look(config: paths.HarnessPaths) -> int:
 
 
 def back(config: paths.HarnessPaths, place: str, commit: str = "") -> int:
-    """To one version, named to each machine. "The one of before" is another one where this one was never taken."""
     commit = commit or _kept(_store(config) / "last.json").get("was", "")
     if not commit:
         raise Stopped("Say to which version: harness release back --to COMMIT")

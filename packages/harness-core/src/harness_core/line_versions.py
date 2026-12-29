@@ -1,5 +1,3 @@
-"""What people chose for each model line on this machine."""
-
 import json
 import sqlite3
 import tempfile
@@ -28,11 +26,9 @@ MAX_REASON = 500
 
 
 def _time(name: str) -> str:
-    """What nobody could write as a day is damage, like a word that nobody knows."""
     return f"{name} REAL NOT NULL CHECK({name} BETWEEN 0 AND 253402300799)"
 
 
-# SQLite asks all of it on writing. Whoever reads asks it once more (`_read`).
 _SCHEMA: Final = f"""
 CREATE TABLE began({_time("at")}) STRICT;
 CREATE TABLE versions(instance TEXT NOT NULL,line TEXT NOT NULL,model TEXT NOT NULL,
@@ -57,7 +53,6 @@ _NAMES: Final = {
     "versions": "instance,line,model,offered",
     "words": "n,at,instance,line,model,word,by,thread,why",
 }
-"""A store that a newer harness has written can have more columns than these. So each row is read and put in by name."""
 _KEEP: Final = f"""INSERT INTO versions({_NAMES["versions"]},place,begun,forgiven,noted)
   SELECT {_given(4)},0,0,0,0 FROM json_each(?) WHERE true
   ON CONFLICT(instance,line,model) DO UPDATE SET offered=excluded.offered"""
@@ -90,7 +85,6 @@ class Line:
 
     @cached_property
     def choice(self) -> Word | None:
-        """What a person chose and has not given back."""
         given_back: set[str] = set()
         for said in reversed(self.words):
             if said.word in CHOOSE:
@@ -103,14 +97,10 @@ class Line:
 
     @cached_property
     def left(self) -> dict[str, Word]:
-        """What a person left and did not take back in. It is served to nobody, unless a
-        person chooses it all the same."""
         last = {w.model: w for w in self.words if w.word in ("back", "allow")}
         return {model: said for model, said in last.items() if said.word == "back"}
 
     def names(self, listed: Listed | None) -> dict[str, bool]:
-        """What T3 lists, and whether it calls it old. If its list cannot be read, the last
-        one that could be read counts."""
         if listed is not None:
             return {m.key: m.legacy for m in listed.models}
         return {m: v == "old" for m, v in self.versions.items() if v != "no"}
@@ -157,13 +147,10 @@ class Line:
 
 
 def two_readings(key: Key, model: str, names: Mapping[str, bool]) -> bool:
-    """A version that is called like its line, beside others. Nobody can tell which one a
-    command means, and no other name of it does better."""
     return model == key[1] and model in names and len(names) > 1
 
 
 def store() -> Path:
-    """In a folder of its own, so that a person can put it aside with everything beside it."""
     return paths.resolve().data / "model-versions/versions.sqlite3"
 
 
@@ -171,15 +158,12 @@ def store() -> Path:
 class Record:
     lines: Mapping[Key, Line] = field(default_factory=dict[Key, Line])
     broken: str = ""
-    """Why it can't be read."""
     closed: bool = False
-    """It may well be whole, and only can't be opened."""
 
     def line(self, key: Key) -> Line:
         return self.lines.get(key) or Line()
 
     def notes(self) -> list[str]:
-        """What everybody has to know while it cannot be read."""
         if not self.broken:
             return []
         way = (
@@ -206,8 +190,6 @@ def _all(db: sqlite3.Connection, table: str) -> list[Any]:
 
 
 def _read(db: sqlite3.Connection) -> Record:
-    """What is wrong is said in one line, and SQLite uses several. SQLite leaves the rules of a table out for whoever may only
-    read a file, so what was read goes through the same tables once more."""
     if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
         return Record(broken=f"is damaged ({' '.join(found.split())})")
     tables = {name: _all(db, name) for name in _NAMES}
@@ -234,8 +216,6 @@ def _read(db: sqlite3.Connection) -> Record:
 
 
 def load(wait: float = 2) -> Record:
-    """What everybody reads. One that is being written is no broken one. An empty file is damage too, because a record is never
-    put there before it is complete."""
     try:
         store().stat()
         with closing(
@@ -272,8 +252,6 @@ def _put(db: sqlite3.Connection, was: Record, then: Record) -> None:
 
 
 def _begin(change: Callable[[Record], Record]) -> Record | None:
-    """The first record, or None if another session was faster. It is made elsewhere and put
-    there as a whole, so one that is empty or half is always a damaged one."""
     then = change(Record())
     with tempfile.TemporaryDirectory() as folder:
         made = Path(folder) / "made"
@@ -292,9 +270,6 @@ def _begin(change: Callable[[Record], Record]) -> Record | None:
 
 
 def write(change: Callable[[Record], Record], *, wait: float = 2) -> Record:
-    """The only way to write. `change` gets what stands there now and gives what should.
-
-    Nobody else can write until it is done. No list of T3 is read under this lock."""
     if load(wait).broken:
         raise HarnessError("line_versions_unreadable")
     if not files.may_write(store()):

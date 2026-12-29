@@ -1,5 +1,3 @@
-"""`harness desk open` and `harness desk note`: what the owner has said, and what became of it."""
-
 import argparse
 import re
 from collections.abc import Callable, Mapping

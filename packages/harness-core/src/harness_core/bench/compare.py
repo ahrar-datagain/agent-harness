@@ -1,9 +1,3 @@
-"""Two halves of all threads, with a part of the harness and without it: what recordings can't tell, because the part changes how
-agents work.
-
-A thread is in one half for its whole life (`halves.with_it`), so threads are drawn again for the intervals and not answers: what one
-person writes in one thread hangs together."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +28,6 @@ _USED: Final = f"""
 
 
 FOR_ALL: Final = ("packet",)
-"""Parts that divided the threads only for a time. By the same names both halves are the same now, and would look alike."""
 
 
 FEW: Final = 6
@@ -43,17 +36,13 @@ MORE, LESS, OPEN = "more with it", "less with it", "can't be told"
 
 class Piece(NamedTuple):
     key: str
-    """By which it is in a half: its own ID, or that of its thread."""
     thread: str
     project: str
     tokens: float
     rounds: int
-    """So often it came back with a "no"."""
 
 
 class Half(NamedTuple):
-    """A number with the part and without it, and how much more it is with it."""
-
     what: str
     project: str
     with_it: float | None
@@ -61,9 +50,7 @@ class Half(NamedTuple):
     cases: tuple[int, int]
     threads: tuple[int, int]
     more: tuple[float, float] | None
-    """Between these lies the difference. Nothing: there are too few to say."""
     verdict: str
-    """Whether another lot of the threads would have set the two as far apart in fewer than 1 of 40 cases."""
 
 
 def _ratio(rows: Sequence[tuple[float, float]]) -> float | None:
@@ -72,8 +59,6 @@ def _ratio(rows: Sequence[tuple[float, float]]) -> float | None:
 
 
 def _half(what: str, project: str, name: str, rows: Mapping[str, Sequence[tuple[float, float]]]) -> Half:  # fmt: skip
-    """``rows`` has for each thread or piece the sum of what is counted, and of how many. With fewer than `FEW` on a side there
-    is no interval: with three it was wrong in 19 of 100 cases."""
     sides = [[*map(_total, (rows[key] for key in rows if halves.with_it(name, key) is side))] for side in (True, False)]  # fmt: skip
     both = [(side, row) for side, some in zip((True, False), sides, strict=True) for row in some]  # fmt: skip
 
@@ -93,7 +78,6 @@ def _total(rows: Sequence[tuple[float, float]]) -> tuple[float, float]:
 
 
 def _look(path: Path, ask: str, given: Sequence[object] = ()) -> list[tuple[Any, ...]]:  # fmt: skip
-    """What stands there, or nothing if nobody has written there yet."""
     if not path.is_file():
         return []
     with files.connection(path, 1) as db:
@@ -101,8 +85,6 @@ def _look(path: Path, ask: str, given: Sequence[object] = ()) -> list[tuple[Any,
 
 
 def _handed_in(state: Path, since: float) -> list[tuple[str, float, float, int]]:
-    """Each piece of a thread of this machine that a reader has said yes to: from when to when it was worked on, and how often
-    it came back before."""
     rows = _look(readings.store(state), "SELECT thread, unit, state, max(at, ended) FROM readings WHERE state IN ('go', 'fix') ORDER BY 4")  # fmt: skip
     noes, ended, found = defaultdict[tuple[str, str], int](int), dict[str, float](), list[tuple[str, float, float, int]]()  # fmt: skip
     for thread, unit, said, at in rows:
@@ -116,8 +98,6 @@ def _handed_in(state: Path, since: float) -> list[tuple[str, float, float, int]]
 
 
 def pieces(state: Path, since: float) -> list[Piece]:
-    """The finished pieces since then: those a reader has said yes to, with the tokens of their threads until then. T3 has them for every
-    provider."""
     found = _handed_in(state, since)
     if not found:
         return []
@@ -141,7 +121,6 @@ def pieces(state: Path, since: float) -> list[Piece]:
 
 
 def halves_of(state: Path, name: str, since: float, done: Sequence[Piece] | None = None) -> list[Half]:  # fmt: skip
-    """Objections for 100 answers, tokens for a finished piece, and pieces that came back, for each project and for all."""
     if name in FOR_ALL:
         raise HarnessError("bench_for_all")
     with store.writing(state) as db:

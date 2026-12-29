@@ -1,5 +1,3 @@
-"""Check every readable file and retain the strict release API."""
-
 import hashlib
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
@@ -47,7 +45,6 @@ def review(
     tool_names: Collection[str] = (),
     budgets: Budgets | None = None,
 ) -> Review:
-    """Return all diagnostics. Only a wholly verified release can supply a pin."""
     if ruleset.classes != leak.STRICT or not ruleset.has_denylist:
         raise HarnessError("skill_ruleset_invalid")
     root = release_root / "skills"

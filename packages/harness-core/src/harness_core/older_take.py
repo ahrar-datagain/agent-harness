@@ -1,7 +1,3 @@
-"""What this machine has to say of known faults: what its readers have said, looked up once in Git, and which of them a live commit names.
-
-What a reader names is never dropped. If nobody finds the place, the fault still gets its line, with the place as the reader wrote it."""
-
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -44,13 +40,10 @@ KEPT_S: Final = 30 * 86_400
 _ANSWERS: Final = re.compile(
     r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b|\W*VERDICT \w+ (?:GO|FIX) [0-9a-f]{40,64}\b)"
 )
-"""What only an answer has. An order shows the same headings, but as an example."""
 _VERDICT: Final = re.compile(r"(?m)^\W*VERDICT (\w+) (?:GO|FIX) [0-9a-f]{40,64}\b")
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    """Take in what is new since the last look. A page can lie anywhere, so it belongs to the project of whoever wrote it. A finished report is
-    named once and never changed again, and an old one is only named to be read."""
     files.ensure_private_dir(older.store(state).parent, base=state)
     at = older.store(state).with_suffix(".lock")
     with files.exclusive_lock(at, timeout_s=0), repository.within(30):
@@ -75,8 +68,6 @@ def look(state: Path, world: desk.World, now: float) -> None:
 
 
 def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, str]], now: float) -> None:  # fmt: skip
-    """What nobody can take goes back to its reader. If that one has ended, it lies for a week with whoever leads the project in which
-    they have read, and says whose it is, where it stands and what."""
     told: Row = read.setdefault("wrong", {})
     for key in [key for key, row in told.items() if now - row[0] > 7 * 86_400]:
         who_hears.matter(state, f"faults:report:{key}", "", "")
@@ -95,7 +86,6 @@ def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, st
 
 
 def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
-    """Each fault once for each reader and version. The same answer often goes to several, or stands in a page as well."""
     known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}  # fmt: skip
     read["said"] = known
     new: list[Word] = []
@@ -108,10 +98,6 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
 
 
 def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:  # fmt: skip
-    """The words of these texts, each fault with its place in Git, and what can't be taken. That is only said of who has written it, and not
-    of who orders a report or passes it on. What is due the same day was seen in the piece itself, and the rest in the version from which
-    that began. Which one, says the verdict: its reader may have the next version already. Lines to take out are in the commit that was read,
-    so they count only from a reader of the harness: of others nobody knows it."""
     if not texts:
         return [], []
     repos = older.repositories(state)
@@ -178,8 +164,6 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
 
 
 def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path]) -> list[Word]:  # fmt: skip
-    """Look up all the places together. The version that the reader names goes before the live one. A path that neither has can be one of
-    another project, so nobody says then which repository it is in, and it goes to the project of its reader."""
     by = defaultdict[str, list[int]](list)
     for n, (word, _, options) in enumerate(rows):
         for repo in options if word.path else ():
@@ -227,7 +211,6 @@ def clock(at: float) -> str:
 
 
 def named(state: Path, world: desk.World, now: float) -> Row:
-    """Which open faults a commit on a live line names, in each repository here. Git is asked once for each new version."""
     before: Row = older.kept(state, "live")["live"].get("at", {})
     at: Row = {}
     for repo, root in older.repositories(state).items():

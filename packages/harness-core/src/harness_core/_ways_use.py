@@ -1,7 +1,3 @@
-"""Runs one command with one version of a try-out (`ways_try`), so that it can change nothing outside of it. It uses nothing but Python itself.
-
-_ways_use.py FOLDER old|new|after COMMAND ..."""
-
 import ctypes
 import json
 import os
@@ -11,21 +7,16 @@ from pathlib import Path
 from typing import Final
 
 _RULES, _FREE, _KEEP = 444, 445, 446
-"""The three calls of Landlock, which are the same on every kind of processor."""
 _KINDS: Final = (0b1_1111_1111_0010, 0b11_1111_1111_0010, 0b111_1111_1111_0010)
-"""To write, delete and make files, then to move them, then to shorten them, each since another version of it."""
 
 
 def can() -> int:
-    """How much of it this system knows. 0 if it can't keep a program inside a folder."""
     if sys.platform != "linux":
         return 0
     return max(0, ctypes.CDLL(None).syscall(_RULES, None, 0, 1))
 
 
 def keep_in(*free: str) -> None:
-    """From here on this program and all that it starts change nothing outside of these folders, and look into no program that somebody else
-    has started."""
     call, kinds = ctypes.CDLL(None).syscall, _KINDS[min(can(), len(_KINDS)) - 1]
     rules = call(_RULES, struct.pack("Q", kinds), 8, 0)
     bad = rules < 0

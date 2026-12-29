@@ -37,7 +37,6 @@ def _project(named: str) -> str:
 
 
 def _closed(key: str) -> str:
-    """Whether anything is written there at all. Only for whoever looks, so without an answer the rest is shown all the same."""
     try:
         there = colophon_tickets.call(["issue", "view", key, "--json"])
         if there["status_category"] == "done":
@@ -107,7 +106,6 @@ def _rules(project: str, its: ticket_starts.Rules) -> str:
 
 
 def _starts(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
-    """Show or change where tickets start their agents."""
     given = {"who": args.who, "at_once": args.at_once, "a_day": args.a_day, "first": args.first, "minutes": args.minutes, "model": args.model}  # fmt: skip
     new: Mapping[str, object] = {name: value for name, value in given.items() if value is not None}  # fmt: skip
     project = _project(args.project) if args.project else ""

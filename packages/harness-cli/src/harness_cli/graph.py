@@ -1,6 +1,3 @@
-"""`harness desk graph`: which pieces of a project are open, who works on each, what it waits for and what comes next, in one screen. Also one
-piece by itself, and all that stands still."""
-
 import argparse
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
@@ -20,7 +17,6 @@ type Said = tuple[dict[str, Any], list[str]]
 
 ANYBODY: Final = ("graph",)
 _OTHERS, _SHOWN = 2, 12
-"""In so many other projects a piece is looked for, and so many that fit are named."""
 _ABOUT: Final = """\
   harness desk graph                 the project of this folder: open pieces, who is at them, what comes next, what went live today
   harness desk graph PIECE           one piece: its writer, captain and lead, what comes next, what holds it back, what it makes possible
@@ -33,7 +29,6 @@ It is worked out each time, and nobody keeps it. What is wrong in it is wrong in
 
 
 def _means(world: desk.World, text: str) -> tuple[str, str]:
-    """Which project somebody names, and which piece. A project can stand in front of its piece."""
     want = text.casefold()
     for title in sorted({*world.projects.values()} - {""}, key=len, reverse=True):
         if want == title.casefold() or want.startswith(title.casefold() + " "):
@@ -70,7 +65,6 @@ def _graph(opts: argparse.Namespace, state: Path, me: Address, now: float) -> Sa
 
 
 def _ticket(opts: argparse.Namespace, state: Path, world: desk.World, me: Address, project: str, repos: Collection[str], key: str) -> Said:  # fmt: skip
-    """The open pieces of a ticket, and how long it took from the wish to each part that is live."""
     went = wish_to_live.of(state, world, [key])[key]
     try:
         found, rows = _piece(opts, state, world, me, project, repos, key)
@@ -82,9 +76,6 @@ def _ticket(opts: argparse.Namespace, state: Path, world: desk.World, me: Addres
 
 
 def _piece(opts: argparse.Namespace, state: Path, world: desk.World, me: Address, project: str, repos: Collection[str], name: str) -> Said:  # fmt: skip
-    """One piece by itself. Who names no project means the one of their folder, or else the one in which somebody works on it. A
-    piece has the name of its thread, or the one under which it was handed in. The current titles come first: an old hand-in
-    must not push one of them out of the few projects that are opened."""
     words = name.casefold().split()
     titles = {
         who: title for who, (title, _) in world.titles.items() if who in world.projects

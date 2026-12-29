@@ -1,5 +1,3 @@
-"""Shared file walk for release generation, validation and installed skill comparisons."""
-
 import hashlib
 import os
 import stat
@@ -19,7 +17,6 @@ from harness_core._directories import steps as steps
 from harness_core.errors import HarnessError
 
 LEFTOVERS = 64
-"""Ignored files that a bounded walk takes before it stops. The largest skill has 23 entries in all."""
 
 
 def valid_path(rel: str) -> bool:
@@ -33,7 +30,6 @@ def valid_path(rel: str) -> bool:
 
 
 def leftover(name: str, mode: int) -> bool:
-    """Only these ordinary checkout artifacts are outside the skill inventory."""
     if stat.S_ISDIR(mode):
         return name == "__pycache__"
     return stat.S_ISREG(mode) and (
@@ -43,7 +39,6 @@ def leftover(name: str, mode: int) -> bool:
 
 
 def allowance(paths: Iterable[str]) -> int:
-    """The entries of a tree that holds exactly these files: each file and each folder above one."""
     folders: set[str] = set()
     count = 0
     for rel in paths:
@@ -54,7 +49,6 @@ def allowance(paths: Iterable[str]) -> int:
 
 
 def _listed_type(entry: os.DirEntry[str]) -> int:
-    """An entry's type as the listing gives it, in the form `leftover` reads."""
     if entry.is_dir(follow_symlinks=False):
         return stat.S_IFDIR
     if entry.is_file(follow_symlinks=False):
@@ -65,13 +59,6 @@ def _listed_type(entry: os.DirEntry[str]) -> int:
 def children(
     fd: int, *, checkout: bool, lazy: bool = False, spare: list[int] | None = None
 ) -> Generator[tuple[str, os.stat_result]]:
-    """``lazy`` reads the folder as it goes, so a walk can stop inside a huge one.
-
-    A lazy walk judges a leftover by its name and listed type before it looks
-    at the entry, and ``spare`` holds how many more leftovers the caller
-    accepts in all. Beyond that it stops (``skill_tree_leftovers``), so its work
-    follows what the caller expects and never what happens to lie in a folder.
-    """
     if not lazy:
         for name, info in _directories.children(fd):
             if not checkout or not leftover(name, info.st_mode):
@@ -97,13 +84,6 @@ def inventory(
     limit: int | None = None,
     at: int | None = None,
 ) -> dict[str, os.stat_result]:
-    """Include dotfiles, refuse links/special files and ambiguous portable names.
-
-    With a limit the walk stops at the first entry beyond it, however large the
-    tree is, and at the first ignored leftover beyond `LEFTOVERS`. Without one
-    it visits every entry. With ``at`` the tree is the folder that is already
-    open there, and ``folder`` is not looked up.
-    """
     result: dict[str, os.stat_result] = {}
     remaining = limit
     spare = [LEFTOVERS] if limit is not None else None
@@ -157,11 +137,6 @@ def read(
     digest: bool = False,
     at: int | None = None,
 ) -> bytes:
-    """Hash in a stream on the presence path, without opening a pipe or chasing a link.
-
-    With ``at``, ``path`` is read below the folder that is already open there
-    and nothing is looked up from the root.
-    """
     if at is None:
         with directory(path.parent) as parent:
             return _read(parent, path.name, expected, digest)

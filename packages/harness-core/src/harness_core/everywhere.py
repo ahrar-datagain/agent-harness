@@ -1,10 +1,3 @@
-"""What holds on every machine: one list, what this machine lacks of it, and what of that is put there by itself.
-
-The list is written on one machine and brought to all others as it is, so nobody sets up one machine after the other by hand.
-Once an hour each machine compares itself with it (`harness_cli.hourly`). Only what is missing is put there, and only once. What
-is there but different stays, because somebody may have meant it, and so does the gap where something was taken away again.
-`harness doctor` says both, and so does the desk of whoever leads the machines. docs/everywhere.md has the form of the list."""
-
 import fcntl
 import glob
 import json
@@ -45,7 +38,6 @@ from harness_core.processes import finish_group
 type Row = Mapping[str, Any]
 
 NAME: Final = "everywhere.toml"
-# What a row can be about, and the words that only such a row can have.
 KINDS: Final[Mapping[str, tuple[str, ...]]] = {
     "program": ("least", "add"),
     "file": ("is", "holds", "add", "same"),
@@ -53,25 +45,19 @@ KINDS: Final[Mapping[str, tuple[str, ...]]] = {
     "names_from_there": (),
 }
 SAME: Final = "same"
-"""A file that is brought to every machine as it is on the one with the list (`harness_cli.rules_bring`)."""
 _WORDS: Final = ("id", "what", "on", "why", "but")
 _ID: Final = re.compile(r"[a-z0-9]+([.-][a-z0-9]+)*")
 _GIT: Final = ("user.name", "user.email")
 LIMIT_S: Final = 300
 LATE_S: Final = 2 * 3600
-"""After so long without knowing how an `add` went it is said. The look goes on with it each hour."""
 _ADDS: Final = """echo $$ > "$2"
 sh -c "$1" > "$3" 2>&1 < /dev/null
 code=$?
 echo "=$code" > "$2"
 exit $code"""
-"""Runs one `add`. Its input is the open file with the lock, and only this shell has it. So the lock stays until the `add` is
-through, also if whoever began it was ended long before, and how it went is in the file. A program that the `add` leaves running
-doesn't have the lock."""
 THERE_S: Final = 60
 _MARK: Final = "harness-names"
 END: Final = "[end]"
-"""The last line of the list. One that was cut off can still be read, but the exception behind an `add` may be what is gone."""
 
 MISSING: Final = "missing"
 OTHER: Final = "other"
@@ -88,7 +74,6 @@ _PROBLEMS: Final = (
     TypeError,
     subprocess.SubprocessError,
 )
-"""TypeError: a value of a kind nobody expected. One such row must not end the look at the others."""
 
 
 class Found(NamedTuple):
@@ -96,11 +81,10 @@ class Found(NamedTuple):
     message: str
     step: str
     now: bool = True
-    """False: it comes by itself within the hour, so it is no work for anybody."""
 
 
 class _Wrong(ValueError):
-    """What is wrong with the list, for a person."""
+    pass
 
 
 def _why(exc: Exception) -> str:
@@ -108,8 +92,6 @@ def _why(exc: Exception) -> str:
 
 
 def rows(config: paths.HarnessPaths) -> tuple[list[Row], list[str]] | None:
-    """The rows of the list as it lies here, and what is wrong with the others. None without a list. A row that can't be used
-    costs only itself: a newer harness on another machine may know a word that nobody knows here yet."""
     if (raw := host.read(config.config / NAME)) is None:
         return None
     try:
@@ -142,7 +124,6 @@ def _texts(one: object) -> bool:
 
 
 def _names_of(one: object) -> bool:
-    """Names for a list of settings. None at all is good as well: then those that came from here go again."""
     return one == [] or _texts(one)
 
 
@@ -193,7 +174,6 @@ def _wrong(row: Row) -> str:
 
 
 def here(row: Row, me: str) -> bool:
-    """Whether a row of the list holds on this machine."""
     return me not in row.get("but", {}) and me in row.get("on", [me])
 
 
@@ -202,9 +182,6 @@ def search_path(config: paths.HarnessPaths) -> str:
 
 
 def look(config: paths.HarnessPaths, row: Row) -> tuple[str, str]:
-    """Whether it is so here (""), is missing or is other, and what is missing or stands there instead. A program that doesn't
-    say its version is taken as it is. Without the file each name of a list is missing, just as without the list. One that is
-    different comes first: what puts the others there could write over it."""
     if "program" in row:
         lacks = [one for one in row["program"] if not shutil.which(one, path=search_path(config))]  # fmt: skip
         if lacks or "least" not in row:
@@ -223,7 +200,6 @@ def look(config: paths.HarnessPaths, row: Row) -> tuple[str, str]:
 
 
 def _there(config: paths.HarnessPaths, row: Row) -> list[Path]:
-    """All files here that the row means. One whose name really has a * or a [ in it is meant as well."""
     name = str(row.get("file") or row["setting"])
     found_ = {host.place(config, name)}
     if glob.has_magic(name):
@@ -233,8 +209,6 @@ def _there(config: paths.HarnessPaths, row: Row) -> list[Path]:
 
 
 def _mark(config: paths.HarnessPaths, row: Row) -> str:
-    """What is there now. It says something else once anybody has put it there anew or changed it. Of a setting its value
-    counts, because the file itself changes all the time."""
     is_: list[object]
     if "setting" in row:
         is_ = [_worth(one, row["key"]) for one in _there(config, row)]
@@ -248,7 +222,6 @@ def _mark(config: paths.HarnessPaths, row: Row) -> str:
 
 
 def _worth(file: Path, keys: Iterable[str]) -> object:
-    """An `add` that broke off can leave half a file, and in that no key has a value."""
     try:
         return _value(file, keys)
     except _PROBLEMS:
@@ -256,14 +229,12 @@ def _worth(file: Path, keys: Iterable[str]) -> object:
 
 
 def _traces(config: paths.HarnessPaths, row: Row) -> str:
-    """The same for all that an `add` can have changed. In a file with settings that is more than the key."""
     if "setting" not in row:
         return _mark(config, row)
     return _short([(one, sha256(one.read_bytes()).hexdigest() if one.is_file() else "") for one in _there(config, row)])  # fmt: skip
 
 
 def _left(config: paths.HarnessPaths, row: Row, state: str) -> str:
-    """What stands there after an `add` that went wrong. If it is still missing, a corrected `add` is a reason to try again."""
     return _mark(config, row) + (_short([row.get("add")]) if state == MISSING else "")
 
 
@@ -273,12 +244,10 @@ def _short(is_: list[object]) -> str:
 
 
 def _changed(one: Path) -> int:
-    """When it was changed last, or anything in that folder."""
     return max(part.stat().st_ctime_ns for part in (one, *one.rglob("*")) if part.exists())  # fmt: skip
 
 
 def _numbers(version: str) -> list[int]:
-    """The numbers at its beginning. What stands behind them says nothing here, and 1.7 is the same as 1.7.0."""
     found_ = re.match(r"\d+(\.\d+)*", version)
     numbers = [int(part) for part in found_[0].split(".")] if found_ else []
     while numbers and not numbers[-1]:
@@ -287,7 +256,6 @@ def _numbers(version: str) -> list[int]:
 
 
 def _said(value: object) -> str:
-    """A value of the list or of a file, for a line. TOML has dates, which JSON doesn't know."""
     return screen.line(value if isinstance(value, str) else json.dumps(value, default=str), 60)  # fmt: skip
 
 
@@ -324,8 +292,6 @@ def _reads(file: Path, row: Row) -> tuple[str, str]:
 
 
 def _nameless(config: paths.HarnessPaths) -> dict[Path, list[str]]:
-    """The repositories of T3's projects here in which Git doesn't know who commits. The containers of moved threads don't
-    count: only the harness itself commits there."""
     out: dict[Path, list[str]] = {}
     for main in shared.repositories(config).values():
         if main.name.endswith(radar.MOVED):
@@ -338,8 +304,6 @@ def _nameless(config: paths.HarnessPaths) -> dict[Path, list[str]]:
 def _names_there(
     config: paths.HarnessPaths, place: shared.Place, mains: list[Path]
 ) -> dict[Path, dict[str, str]]:
-    """What the same projects say on the main machine, in the same folder below the home folder. A project counts as the same
-    if its first commit is."""
     ask, asked = list[str](), dict[int, Path]()
     for number, main in enumerate(mains):
         if main.is_relative_to(config.home):
@@ -361,14 +325,11 @@ def _names_there(
 
 
 def _went(config: paths.HarnessPaths, id_: str, what: str = "run") -> Path:
-    """How the last `add` of a row went: its number while it runs, then `=` and its exit code. In `log` is what it has said."""
     return config.state / "everywhere" / f"{id_}.{what}"
 
 
 @contextmanager
 def _alone(config: paths.HarnessPaths, id_: str) -> Generator[int | None]:
-    """The file that says how the last `add` of this row went, for one alone. None while one is under way, whoever began it. It
-    is closed and not unlocked: if an `add` still has it, it stays with that one."""
     config.ensure_state_dir(config.state / "everywhere")
     file = _went(config, id_)
     fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -384,7 +345,6 @@ def _alone(config: paths.HarnessPaths, id_: str) -> Generator[int | None]:
 
 
 def _run(config: paths.HarnessPaths, id_: str, command: str, lock: int) -> str:
-    """Run one line of the list, and say why it did not work. Empty if it says that it did."""
     file, log = _went(config, id_), _went(config, id_, "log")
     files.atomic_write(log, b"")
     process = subprocess.Popen(
@@ -405,7 +365,6 @@ def _run(config: paths.HarnessPaths, id_: str, command: str, lock: int) -> str:
 
 
 def _ended(log: Path, code: int) -> str:
-    """With a port or the number of a process in it, the same trouble would be news each hour."""
     if not code:
         return ""
     with suppress(OSError):
@@ -419,8 +378,6 @@ def _ended(log: Path, code: int) -> str:
 
 
 def _adds(config: paths.HarnessPaths, row: Row, lock: int) -> str:
-    """On a new machine even the folder of a provider can be missing. The end is written as a command says it, else it would
-    come once more if this breaks off now and somebody takes it away."""
     if row["add"] is not True:
         return _run(config, row["id"], row["add"], lock)
     file = host.place(config, row["setting"])
@@ -435,13 +392,6 @@ def _wish(row: Row) -> str:
 
 
 class _Kept:
-    """What was put here by itself, and what could not be, each by its name. Written at once, so a break loses nothing.
-
-    `began` is what somebody is putting here, or was when they were ended, and `stood` what was there before. `left` is what stood
-    there after an `add` that went wrong and had changed something: as long as it is still the same, it may be only half of it.
-    `ours` is what came from here into lists of somebody's settings, by row: the file, the way to the list, and the names. `theirs`
-    are the names of a row that somebody else had put there already."""
-
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.config, self.file = config, config.state / "everywhere.json"
         said = cast(dict[str, Any], files.read_state(self.file, default={}))
@@ -476,13 +426,10 @@ class _Kept:
             self.was = now
 
     def begins(self, *keys: str) -> None:
-        """Before anything is done. Else what was put there in the moment of a restart would come back once more after somebody
-        has taken it away."""
         self.began |= dict.fromkeys(keys, time.time())
         self._write()
 
     def note(self, key: str, why: str | None, left: str = "") -> None:
-        """Empty if it was put there now, None if it needs nothing any more."""
         for one in (self.why, self.began, self.left, self.stood):
             one.pop(key, None)
         if why:
@@ -494,19 +441,15 @@ class _Kept:
         self._write()
 
     def half(self, row: Row) -> bool:
-        """Whether there is still just what an `add` has left that went wrong."""
         left = self.left.get(row["id"])
         return bool(left) and _left(self.config, row, look(self.config, row)[0]) == left  # fmt: skip
 
     def changed(self, row: Row) -> bool:
-        """Whether something is different since an `add` began. An older harness didn't note what stood there."""
         stood = self.stood.get(row["id"])
         return bool(stood) and _traces(self.config, row) != stood
 
 
 def put_right(config: paths.HarnessPaths) -> None:
-    """Once an hour, before this machine is asked what is wrong with it. What is wrong with the list or one of its rows, `found`
-    says, and the others come all the same. A row that nobody can read here may be the very one that still wants its names."""
     try:
         kept, me, said = _Kept(config), neighbours.name_here(config.state), rows(config)
     except _PROBLEMS:
@@ -525,14 +468,10 @@ def put_right(config: paths.HarnessPaths) -> None:
 
 
 def _follows(row: Row) -> bool:
-    """Whether a row puts names into a list of settings, which go again when it names them no more."""
     return "setting" in row and "holds" in row and row.get("add") is True
 
 
 def _keeps(config: paths.HarnessPaths, id_: str, row: Row | None, kept: _Kept) -> None:  # fmt: skip
-    """Have in a list of somebody's settings what the row names, and nothing more that came from here: so the way back for all machines
-    is the row. What a person has put there stays, and what they have taken out stays out. That also holds for what stood there
-    before us. What a command had put there, before there was this way, counts as ours."""
     try:
         at, keys, names = kept.ours.get(id_) or ("", [], [])
         if row and not at and id_ in kept.put:
@@ -603,7 +542,6 @@ def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
 
 
 def _note(config: paths.HarnessPaths, row: Row, kept: _Kept, why: str) -> None:
-    """How an `add` went. What it says itself counts, unless what is there now is word for word what the list wants."""
     state = look(config, row)[0]
     if state:
         why = why or "it was done as the list says, and it is missing all the same"
@@ -614,7 +552,6 @@ def _note(config: paths.HarnessPaths, row: Row, kept: _Kept, why: str) -> None:
 
 
 def _too_long(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
-    """End an `add` that hangs and that nobody waits for any more. Only its own shell has the lock, so it is still that one."""
     if time.time() - kept.began.get(id_, time.time()) < LIMIT_S:
         return
     with suppress(ValueError, ProcessLookupError):
@@ -645,9 +582,6 @@ def _give_names(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
 
 
 def found(config: paths.HarnessPaths) -> tuple[list[Found], str]:
-    """What is not as in the list, and one line about all the rest. Reads only. Trouble in host.toml `harness doctor` says by
-    itself. Whoever has only one machine needs no list. A bad row is said where somebody can correct it: elsewhere it is most
-    likely an older harness that lacks a word."""
     try:
         place = shared.place(config)
         written, name = not place or place.here, place.name if place else ""
@@ -729,15 +663,11 @@ def _one(
 
 
 def _to_come(row: Row, says: str, kept: _Kept) -> bool:
-    """Whether a list lacks a name that hasn't been there yet, because the row names it only now."""
     been = {*kept.ours.get(row["id"], ("", [], []))[2], *kept.theirs.get(row["id"], [])}
     return _follows(row) and not {*says.split(", ")} <= been
 
 
 def reasons(config: paths.HarnessPaths, words: Iterable[str] = ()) -> dict[str, str]:
-    """What a row puts into a list of somebody's settings here, why, and how a name comes out again: by the id of the row, only
-    those with all of `words`. For whoever misses something that such a list takes away. What somebody has taken out here is
-    back already, so it isn't named."""
     try:
         said, me, place = rows(config), neighbours.name_here(config.state), shared.place(config)  # fmt: skip
     except _PROBLEMS:
@@ -755,7 +685,6 @@ def reasons(config: paths.HarnessPaths, words: Iterable[str] = ()) -> dict[str, 
 
 
 def _names(config: paths.HarnessPaths, row: Row, kept: _Kept) -> Iterator[Found]:
-    """One line for all repositories that need somebody, and one for those that get their names by themselves."""
     soon, whom = list[str](), defaultdict[str, list[str]](list)
     for main in _nameless(config):
         key = f"{row['id']}:{main}"

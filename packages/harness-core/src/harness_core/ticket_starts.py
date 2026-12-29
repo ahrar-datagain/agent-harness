@@ -1,12 +1,3 @@
-"""A ticket that a person marks for an agent gets one, by itself and only one: from the mark to the yes, and to the end.
-
-The mark is a step of the ticket that only a person can take at the screen. Colophon refuses it from any program. Whoever leads the project
-says it with `harness tickets start`. Then a small model looks whether somebody could begin with what stands there, and asks one question in
-the ticket if not. A thread begins, writes the whole order into the ticket and ends its turn. After the yes the same thread builds it.
-
-The one program that writes the tickets does all of this, and notes each step before it takes it. T3 knows a repeated order by its number,
-so whatever breaks off in the middle goes on from there, and never begins a second thread. `docs/ticket-starts.md` has the whole of it."""
-
 import json
 import re
 import time
@@ -47,9 +38,7 @@ from harness_core.ticket_shows import Facts, Want, clock
 
 STEP: Final = "for_agent"
 STEP_NAME: Final = "For an agent"
-"""The step of a ticket that is the mark. `prepares` puts it into a project of Colophon."""
 MADE: Final = desk.MADE
-"""How the number of each thread begins that a ticket has started. By it every machine knows whose `ORDER` belongs to a ticket."""
 ORDER: Final = ticket_of.ORDER
 LETTERS: Final = ticket_of.ORDER_LETTERS
 
@@ -59,15 +48,11 @@ _WORKS: Final = (STARTS, PLANS, BUILDS)
 _HAS_THREAD: Final = (PLANS, SAYS, BUILDS)
 
 QUESTIONS: Final = 2
-"""After so many questions somebody begins with what there is. Whoever plans can still ask, and has read the program by then."""
 LOOKS: Final = 3
-"""If the small model can't be asked so often, somebody begins without it."""
 AGAIN_S: Final = 120
 RESTS_S: Final = 30
-"""After so long without anything new a turn has ended, and it isn't only between two."""
 STILL_S: Final = 3600
 CATCH_S: Final = 600
-"""So often it is asked which tickets have the mark, for the ones that the feed has not told of."""
 KEPT_S: Final = 60 * 86_400
 DAY_S: Final = 86_400
 _YES: Final = re.compile(r"\W*(?:yes|yep|yeah|ok(?:ay)?|sure|go(?: on| ahead)?|do it|build(?: it)?|start(?: it)?|agreed|approved|good|fine|looks good|lgtm)\b(?!\W+(?:but|only if|except|if)\b)", re.I)  # fmt: skip
@@ -77,22 +62,15 @@ _NO: Final = re.compile(r"\W*no\b\W*$", re.I)
 
 
 class Rules(NamedTuple):
-    """What a project may say differently. `harness tickets starts` shows and changes it."""
-
     who: str = "me"
-    """me: the person whose account the machine uses. anybody: whoever may move a ticket there."""
     at_once: int = 1
     a_day: int = 5
     first: int = 10
-    """The first so many wait for the yes of whoever leads the project."""
     minutes: int = 30
-    """After that a silence of so many minutes counts as one."""
     model: str = ""
-    """An explicit provider/model takes precedence over the owner’s temporary default."""
 
 
 def rules(place: Row, project: str) -> Rules | None:
-    """None where it isn't on. What an older or newer harness has kept there and this one doesn't know is left out."""
     said = place.get("starts", {}).get(project)
     if not isinstance(said, dict) or project in place.get("alone", ()):
         return None
@@ -101,10 +79,6 @@ def rules(place: Row, project: str) -> Rules | None:
 
 
 def prepares(project: str) -> list[str]:
-    """Put the mark into the tickets of this project: a step that only a person can take, with a column of its own on the board. It can be
-    taken from wherever a ticket may go back to its beginning, and it leads to wherever one goes from there. Returns what is new. All
-    else stays, letter for letter. Nobody works on a ticket whose kind has no step for that. Those only hold others together.
-    The program reads a file here, and `-` is none to it."""
     page: Row = colophon_tickets.call(["project", "export", project])
     states: list[Row] = page["statuses"]
     first = {one["id"] for one in states if one["category"] == "todo"} - {STEP}
@@ -154,7 +128,6 @@ Answer with JSON and nothing else: {"could_be_meant": ["one reading", "another o
 
 
 def _wish(row: Row, ticket: Row) -> str:
-    """What the person wants, in their words."""
     said = [f"Title: {ticket['summary']}", f"Text:\n{own_text(row, ticket) or '(nothing more)'}"]  # fmt: skip
     if row.get("said"):
         said.append("Said in the ticket since:\n" + "\n".join(f"- {text}" for text in row["said"]))  # fmt: skip
@@ -162,12 +135,10 @@ def _wish(row: Row, ticket: Row) -> str:
 
 
 def own_text(row: Row, ticket: Row) -> str:
-    """The text of the ticket without the order that stands below it."""
     return ticket_shows.apart(ticket.get("description") or "", [row.get("block", "")])[1].strip()  # fmt: skip
 
 
 def _question(row: Row, ticket: Row, found: str) -> str | None:
-    """What has to be asked before anybody begins. Empty if nothing has to, and None if nobody could be asked."""
     text = f"{_wish(row, ticket)}\n\n{found or 'A search for the places in the program has found none.'}"  # fmt: skip
     answer = ask.ask(_JUDGES, text, limit_s=40).answer
     if answer is None:
@@ -183,7 +154,6 @@ def _quoted(text: str) -> str:
 
 
 def first_words(key: str, row: Row, ticket: Row, found: str, lead: str) -> str:
-    """The order with which the thread begins. What others have written stands in it only as a quotation."""
     whose = "Your user" if row.get("user") else row["by"]
     marked = f"{whose} has marked it for an agent" if not row.get("lead") else f"Whoever leads the project has started it ({row['by']})"  # fmt: skip
     above = f'The thread "{lead}" leads you. What you say with `harness desk say` reaches it.' if lead else "Nobody leads this project right now. What you say with `harness desk say` stands in the ticket."  # fmt: skip
@@ -243,7 +213,6 @@ def _changes(key: str, by: str, text: str) -> str:
 
 
 def begins(state: Path, said: Row) -> Row:
-    """Begin the thread here. Whoever leads it is noted first: T3 only says that a person has begun it."""
     new = move_t3.New(**said["new"])
     lead: list[str] = said["lead"]
     if not new.thread.startswith(MADE):
@@ -265,7 +234,6 @@ def begins(state: Path, said: Row) -> Row:
 
 
 def ends(state: Path, said: Row) -> Row:
-    """Press Stop on the thread of a ticket, with what it has begun, and with the reason. One that rests is left as it is."""
     thread = str(said["thread"])
     if not thread.startswith(MADE):
         raise handed.No("starts_no_ticket", "That is no thread of a ticket.")
@@ -282,8 +250,6 @@ def ends(state: Path, said: Row) -> Row:
 
 
 def says(config: paths.HarnessPaths, what: str, key: str, text: str) -> str:
-    """`start` or `stop` a ticket, for whoever leads its project. A person in a shell of their own may as well. `hold` and `go` are for all
-    tickets, and any lead may say them: nothing is lost by it."""
     state, here = config.state, threads.machine()
     world = desk.world(state, here)
     with suppress(desk.No):
@@ -294,7 +260,6 @@ def says(config: paths.HarnessPaths, what: str, key: str, text: str) -> str:
 
 
 def _to_writer(config: paths.HarnessPaths, world: desk.World, said: Row) -> str:
-    """The one program that writes the tickets hears it, on this machine or another one."""
     name = older.turn(config.state, world)[0] or ""
     place = "" if name == world.here else kept_messages.places(config.state).get(name)
     if not name or place is None:
@@ -303,8 +268,6 @@ def _to_writer(config: paths.HarnessPaths, world: desk.World, said: Row) -> str:
 
 
 class Starts:
-    """The tickets that are to get an agent, or have got one. `rows` is what is kept of each, by its key."""
-
     def __init__(self, config: paths.HarnessPaths, world: desk.World, place: Row, rows: dict[str, Row], now: float, keep: Callable[[], None], clean: Callable[[str, str], str]) -> None:  # fmt: skip
         self.config, self.state, self.world, self.now = config, config.state, world, now
         self.place, self.rows, self.keep, self.clean = place, rows, keep, clean
@@ -314,7 +277,6 @@ class Starts:
         return rules(self.place, key.rpartition("-")[0])
 
     def sets(self, project: str, new: Mapping[str, object] | None) -> Rules | None:
-        """Put it on for a project with these settings, or take it off. What isn't named stays as it was."""
         on: Row = {**self.place.get("starts", {})}
         if new is None:
             on.pop(project, None)
@@ -336,7 +298,6 @@ class Starts:
             self.keep()
 
     def hears(self, change: Row) -> None:
-        """One change that Colophon tells of. Only what came from its screen marks a ticket, takes the mark away or closes it."""
         issue = _table(change.get("issue"))
         key = str(issue.get("key") or "")
         if not (its := self.rules(key)) or change.get("via") != ticket_back.SCREEN:
@@ -360,8 +321,6 @@ class Starts:
             self.stops(key, f"{name} has taken the mark away")
 
     def marks(self, key: str, its: Rules, name: str, at: float, *, user: bool = False, lead: Collection[str] = (), text: str = "") -> str:  # fmt: skip
-        """Somebody wants an agent on this ticket. Returns what comes of it. If whoever marks it may not, what was there stays
-        for whoever may let it go on. One that waited for a yes waits for it again, unless something has to be different."""
         row = self.rows.get(key)
         rests = row and row["stage"] in (PLANS, BUILDS) and self._rests(row)
         ended = row and (row["stage"] == STOPPED or row.get("over") or rests)
@@ -399,14 +358,10 @@ class Starts:
         return f"{key} gets an agent. The ticket says how it goes on."
 
     def _goes_on(self, row: Row) -> bool:
-        """Whether the agent that was here can still be asked. If its machine can't be seen right now, the word waits for it."""
         who = _address(row)
         return who in self.world.states or bool(self.world.machines.get(who[0]))
 
     def takes(self, words: dict[str, Row]) -> None:
-        """What people have written in these tickets, if it is an answer to the program and not to the agent. That it was marked
-        comes from the feed itself (`hears`), and is no news for the agent that has begun because of it. Whoever was stopped
-        isn't woken by a word: they get it once they go on. Whoever may start an agent may say yes to it as well."""
         for name, one in list(words.items()):
             row, text = self.rows.get(one["key"]), one["text"].strip()
             if not row or "sent" in one or one.get("lead"):
@@ -436,7 +391,6 @@ class Starts:
         self.keep()
 
     def answers(self, key: str, by: str, text: str) -> None:
-        """A yes to the order, or what has to be different in it."""
         if _STOP.match(text) or _NO.match(text):
             self.stops(key, f'{by} said "{threads.one_line(text, 120)}"')
         elif _YES.match(text):
@@ -453,7 +407,6 @@ class Starts:
         self.to(key, BUILDS, agreed=self.now)
 
     def who(self) -> dict[str, list[Address]]:
-        """Who works on each of these tickets, also before any machine has told it."""
         return {key: [_address(row)] for key, row in self.rows.items() if row["stage"] in _HAS_THREAD and not row.get("over")}  # fmt: skip
 
     def gives(self, key: str, text: str) -> None:
@@ -461,7 +414,6 @@ class Starts:
         ticket_back.hands(self.state, self.world, [_address(row)], f"start:{key}:{self.now:.0f}", text, self.now)  # fmt: skip
 
     def stops(self, key: str, why: str) -> None:
-        """If its conversation has begun, `press` notes that Stop is still to be pressed there."""
         row = self.rows[key]
         if row["stage"] == STOPPED or row.get("over"):
             return
@@ -481,7 +433,6 @@ class Starts:
         self.to(key, STOPPED)
 
     def offers(self) -> neighbours_list.World:
-        """What every machine has, and how much room."""
         if self._offers is None:
             with neighbours.opened(self.state) as db:
                 if not db:
@@ -490,13 +441,9 @@ class Starts:
         return self._offers
 
     def repos(self, project: str) -> list[str]:
-        """The repositories of this project, by the name that they have on every machine: those whose settings say so, or else those in which
-        its tickets were worked on, the one with the most of them first."""
         return [repo for repo, at in older.repositories(self.state).items() if older.project(at) == project] or [*self.place.get("repos_of", {}).get(project, ())]  # fmt: skip
 
     def project(self, machine: str, repos: Sequence[str]) -> tuple[Row | None, str]:
-        """The project of T3 there that has these repositories. A worktree of a folder without Git counts as a repository of its own, and no
-        project has it, so only those count that one has."""
         said = self.offers().offers.get(machine) or {"projects": []}
         there = {repo for one in said["projects"] for repo in one["repos"]}
         ids = [repo for repo in repos if repo in there]
@@ -504,7 +451,6 @@ class Starts:
         return (found, "") if found or not ids else (neighbours_place.match(said, ids[:1])[0], why)  # fmt: skip
 
     def folder(self, project: str) -> Path | None:
-        """Where its program lies on this machine: a repository, or the folder in which several of them lie side by side."""
         repos, all_ = self.repos(project), older.repositories(self.state)
         its = None
         with suppress(HarnessError):
@@ -514,8 +460,6 @@ class Starts:
         return next(iter(side)) if len(at) > 1 and len(side) == 1 else next(iter(at), None)  # fmt: skip
 
     def leads(self, project: str, who: Address) -> bool:
-        """Whether this thread leads where tickets of this project are worked on, or leads whoever does. Where nobody leads, everybody does
-        whom nobody leads either."""
         up = leads_of(self.world, self.repos(project))
         if not up:
             return not who_hears.leads(self.world, who)
@@ -532,15 +476,12 @@ class Starts:
         return who_hears.matter(self.state, _part(key), key, text[: desk.LETTERS], kind=desk.WORD, folder=folder)  # fmt: skip
 
     def cannot(self, key: str, why: str, *, marked: bool = False) -> None:
-        """Nobody begins, and whoever leads the project hears why. It isn't tried a second time by itself."""
         self.to(key, CANNOT, reason=why)
         after = f"`harness tickets start {key}` begins it" if marked else f"Once that is gone, `harness tickets start {key}` tries it again"  # fmt: skip
         self.rows[key]["told"] = self.asks_lead(key, f"{key} is marked for an agent, and none has begun: {why}. {after}.")  # fmt: skip
         self.keep()
 
     def goes(self, facts: Mapping[str, Facts], paused: Collection[str]) -> None:
-        """Take every ticket as far as it gets now. What takes seconds is done for one ticket in each run, so that what people write to
-        others doesn't wait for it."""
         self.catches()
         for key, row in sorted(self.rows.items(), key=lambda one: one[1]["marked"]):
             its = self.rules(key)
@@ -558,10 +499,6 @@ class Starts:
                 return
 
     def _one(self, key: str, row: Row, its: Rules | None, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:  # fmt: skip
-        """True if it has taken seconds. From its hand-in on it goes its way like every other piece, after a repair too. It may
-        have been built without a yes of the program, if somebody has said that to the agent itself. Whoever builds it may have
-        found that the order was wrong, and says so at the end. First the person sees that it was heard. What takes seconds
-        comes with the next run, right after."""
         stage, known = row["stage"], facts.get(key)
         if row.get("press"):
             self._presses(key, row)
@@ -591,7 +528,6 @@ class Starts:
         return False
 
     def holds(self, key: str, its: Rules, facts: Mapping[str, Facts], paused: Collection[str]) -> str:  # fmt: skip
-        """Why nobody begins now. Empty if somebody can."""
         project = key.rpartition("-")[0]
         if project in paused:
             return "The agents of this project are paused, and it begins when they go on."  # fmt: skip
@@ -607,17 +543,14 @@ class Starts:
         return self.world.states.get(_address(row)) in desk.WORKS
 
     def _before(self, key: str, its: Rules) -> str:
-        """The ticket that has to be finished first, if as many as may are being worked on."""
         project = key.rpartition("-")[0]
         busy = [k for k, row in self.rows.items() if k != key and k.rpartition("-")[0] == project and row["stage"] in _WORKS and not row.get("over") and self._moves(row)]  # fmt: skip
         return busy[0] if len(busy) >= its.at_once else ""
 
     def _rests(self, row: Row) -> bool:
-        """Whether it is known that its agent isn't at it. While T3 begins again nobody can say that."""
         return not self._works(row) and _address(row)[0] not in self.world.unseen
 
     def _moves(self, row: Row) -> bool:
-        """Whether the agent of a ticket is at it. One that has stood still for so long holds up nobody else."""
         last = max(row["since"], self.world.last.get(_address(row), 0) if row.get("thread") else 0)  # fmt: skip
         return last > self.now - STILL_S or (bool(row.get("thread")) and self._works(row))  # fmt: skip
 
@@ -658,7 +591,6 @@ class Starts:
         return True
 
     def _has(self, known: Facts, lead: bool) -> ticket_shows.Who | None:
-        """Who has this ticket already. Whoever leads the project knows of a thread that rests, and wants another one."""
         its = [one for one in known.who if one.state and one.state != ticket_shows.ELSEWHERE]  # fmt: skip
         return next((one for one in its if not lead or one.state in desk.WORKS), None)
 
@@ -670,14 +602,11 @@ class Starts:
         return ""
 
     def _asks(self, key: str, row: Row, question: str) -> None:
-        """One question in the ticket, where Colophon also lists it for the person. It is noted first, so it is asked once."""
         row["asked"] = [*row.get("asked", ()), question]
         self.to(key, ASKS)
         colophon_tickets.call(["decision", "request", key, "--question", question, "--json"])  # fmt: skip
 
     def _claims(self, key: str, row: Row, its: Rules, ticket: Row, found: str, repos: Sequence[str]) -> None:  # fmt: skip
-        """Everything with which the thread begins, noted before anybody is asked to begin it. From here on it is this thread and no
-        other one."""
         lead = leads_of(self.world, repos)
         model = self._model(its, lead)
         number = f"{key}:{int(row['marked'])}"
@@ -716,7 +645,6 @@ class Starts:
         self._launches(key, self.rows[key])
 
     def _model(self, its: Rules, lead: Address | None) -> Row:
-        """The project pin or the fallback to use if no temporary preference applies."""
         if its.model:
             instance, _, name = its.model.partition("/")
             return {"instanceId": instance, "model": name}
@@ -728,9 +656,6 @@ class Starts:
         return found[0] if found else {}
 
     def _place(self, lead: Address | None, repos: Sequence[str], model: Row, number: str, title: str, text: str, *, pinned: bool = False) -> tuple[Row, str]:  # fmt: skip
-        """On which machine it begins and from which commit. Where this machine has the project as well, it is the same choice as for a lead
-        that opens a thread with `auto`. Otherwise confirm a place on the machine with room before handing it out. The complete
-        replacement leaves out `environmentId` on purpose for a confirmed start on this machine."""
         all_, here = self.offers(), self.world.here
         on = [here, *([lead[0]] if lead else ()), *sorted(all_.offers)]
         found = {m: one for m in dict.fromkeys(on) if (one := self.project(m, repos)[0])}  # fmt: skip
@@ -778,7 +703,6 @@ class Starts:
         return call, ""
 
     def _launches(self, key: str, row: Row) -> None:
-        """Perhaps it has begun although nobody answers. The same order says it then, and begins no second one."""
         ask_ = {"do": "ticket-thread", "new": row["new"], "lead": row["leads"]}
         try:
             said = handed.there(self.config, row["place"], ask_)
@@ -805,9 +729,6 @@ class Starts:
             )
 
     def _plans(self, key: str, row: Row) -> bool:
-        """What the thread has written goes into the ticket, below the words of the person. What it changes later does as well, so that no
-        order stands there that nobody builds. If it has read what was to be different and leaves the order as it is, its reason
-        stands on the ticket or in its conversation."""
         text = next((told.get("orders", {}).get(row["thread"], "") for _, told in self.world.tickets.values() if row["thread"] in told.get("orders", {})), "")  # fmt: skip
         if not text:
             return False
@@ -838,14 +759,12 @@ class Starts:
         return True
 
     def _heard(self, key: str, row: Row) -> tuple[list[desk.Ask], str, Address]:
-        """What lies on the desk about this ticket since its last step, what was answered there, and whose desk it is."""
         sender = self.world.here, _part(key)
         asks = [one for one in self.world.asks if one.sender == sender and not one.over and one.at >= row["since"]]  # fmt: skip
         said, lead = next(((said, one.lead) for one in asks if (said := self.world.mark(one.id).said)), ("", desk.NOBODY))  # fmt: skip
         return asks, said, lead
 
     def _anew(self, key: str, row: Row, its: Rules) -> None:
-        """Whoever leads the project has answered why nobody began. A yes begins it, and all else stands in the ticket."""
         _, said, lead = self._heard(key, row)
         if not said or row.get("answer") == said:
             return
@@ -856,7 +775,6 @@ class Starts:
             self.marks(key, its, "Whoever leads the project", self.now, lead=lead, text=more)  # fmt: skip
 
     def _until(self, key: str, row: Row, its: Rules) -> float:
-        """From when on a silence counts as a yes. 0 if it never does."""
         project = key.rpartition("-")[0]
         agreed = sum(bool(one.get("agreed")) for k, one in self.rows.items() if k.rpartition("-")[0] == project)  # fmt: skip
         return row["since"] + 60 * its.minutes if agreed >= its.first else 0
@@ -878,7 +796,6 @@ class Starts:
                 self.keep()
 
     def catches(self) -> None:
-        """The tickets that have the mark, for when this program was away for longer than Colophon remembers its place."""
         on: list[str] = sorted(self.place.get("starts", {}))
         if not on or 0 <= self.now - self.place.get("caught", 0) < CATCH_S:
             return
@@ -895,11 +812,9 @@ class Starts:
                     self.hears({**last, "issue": one, "project": one["project"]})
 
     def shows(self, facts: Mapping[str, Facts]) -> dict[str, Want]:
-        """What each ticket says until it is built. From then on it says what the work itself says."""
         return {key: want for key, row in self.rows.items() if (want := self._says(key, row, facts.get(key)))}  # fmt: skip
 
     def _says(self, key: str, row: Row, known: Facts | None) -> Want | None:
-        """If it has ended without an order, why stands there as for everybody else."""
         stage, since, holds, next_ = row["stage"], clock(row["since"]), "", ""
         its = self.rules(key) or Rules()
         if row.get("over") or stage == BUILDS:
@@ -943,7 +858,6 @@ def _table(said: object) -> Row:
 
 
 def _answer(text: str) -> str:
-    """The answer alone, without the question that stands before it."""
     return text.rpartition("\nAnswer: ")[2].strip()
 
 
@@ -954,8 +868,6 @@ def _reason(exc: Exception) -> str:
 
 
 def leads_of(world: desk.World, repos: Collection[str]) -> Address | None:
-    """Whoever leads the project with these repositories, by the name that they have on every machine, or whoever leads the harness if
-    nobody does."""
     return (
         who_hears.hears(world, who_hears.belongs(world, repos)).whom if repos else None
     )
@@ -970,7 +882,6 @@ def _part(key: str) -> str:
 
 
 def _branch(key: str, title: str, nth: int) -> str:
-    """A new one for each time, because T3 begins nothing on a branch that is there already."""
     words = "-".join(re.findall(r"[a-z0-9]+", title.lower())[:6])
     return (
         f"t3/{key.lower()}-{words[:40].strip('-') or 'ticket'}{f'-{nth}' * (nth > 1)}"
@@ -978,7 +889,6 @@ def _branch(key: str, title: str, nth: int) -> str:
 
 
 def heard(state: Path, said: Row) -> Row:
-    """`harness tickets start` and `stop`, on the machine that writes the tickets."""
     from harness_core import ticket_writer
 
     def does(starts: Starts) -> str:
@@ -1007,7 +917,6 @@ def heard(state: Path, said: Row) -> Row:
 
 
 def leaves(kept: Mapping[str, Row]) -> dict[str, list[str]]:
-    """In which repositories the tickets of each project were worked on, most of them first, for a project that no repository names."""
     found: dict[str, Counter[str]] = {}
     for key, one in kept.items():
         if ticket_of.KEY.fullmatch(key):
