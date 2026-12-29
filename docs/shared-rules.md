@@ -80,6 +80,7 @@ It may be edited by hand. Whatever is taken out or gets other words goes into `r
 | Whoever leads others | `~/.local/share/agent-harness/rules/leads.md` |
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `T3CODE_HOME` lead elsewhere if they are set. Only for a provider that is set up is anything written.
+Every agent of T3 inherits `T3CODE_HOME`. With a `HOME` that isn't the account's own, one outside of it is refused: a trial would reach the real T3.
 A person's own skills in `~/.agents/skills` are copied for Antigravity, because it reads none through a link.
 
 **The whole file is ours.** Whoever changes it by hand is told where the source is. At the next writing it is as in the source again, and
