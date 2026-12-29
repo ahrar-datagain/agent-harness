@@ -65,7 +65,7 @@ def out(*words: str) -> str:
 
 # Two parts of a ticket went out, and a third commit only names it as something to rest on.
 place = HOME / ".local/state/agent-harness/live" / out("rev-list", "--max-parents=0", "HEAD")[:16]  # fmt: skip
-place.mkdir(parents=True, mode=0o700)
+place.mkdir(parents=True, exist_ok=True, mode=0o700)
 runs: list[dict[str, object]] = []
 old = out("rev-parse", "HEAD")
 for n, title in enumerate(("SHOP-7 Open the list at once", "SHOP-7 Show the shop for each delivery", "Round the prices")):  # fmt: skip

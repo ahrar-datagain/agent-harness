@@ -336,7 +336,7 @@ def over(world: World, lead: Address, who: Address) -> bool:
     that no list knows any more its hand-ins say which project that is. They never say who hears of something."""
     if above(world, lead, who):
         return True
-    repos = _place(world, who)[1] or world.handed_in.get(_now(world, who), ())
+    repos = _place(world, who)[1] or world.handed_in.get(world.now(who), ())
     return bool(repos) and whose(world, belongs(world, repos)) == whose(world, lead)
 
 
@@ -989,10 +989,10 @@ def leads_part(state: Path, about: str, *, world: World | None = None) -> Addres
     return _whole(world, belongs(world, (), about), None, 0).whom
 
 
-def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK, folder: Path | None = None) -> bool:  # fmt: skip
+def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK, folder: Path | None = None, to: Address | None = None) -> bool:  # fmt: skip
     """One matter of a ``part`` of the harness, on the desk of the project in this ``folder``, of what it is ``about`` or of the harness,
     as something that can't wait. The same text stays one, and an empty one says that it is over. If nobody leads the harness either, it
-    lies there for the owner until somebody does. Without T3 nobody hears it here, and it is False."""
+    lies there for the owner until somebody does. With ``to`` it lies with that thread. Without T3 nobody hears it here, and it is False."""
     if not (here := threads.machine()):
         return False
     now, mine = time.time(), (here, part)
@@ -1000,9 +1000,8 @@ def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind
     old = [one for one in world.asks if one.sender == mine and not one.over]
     if not why and not old:
         return True
-    # In the home folder lie all projects, so that says nothing.
     repos = desk.works_in(folder) if why and folder and folder != Path.home() else ()
-    to = belongs(world, repos, about)
+    to = to or belongs(world, repos, about)
     if len(old) == 1 and (old[0].text, old[0].lead) == (why, to):
         return True
     with desk.writing(state) as db:
