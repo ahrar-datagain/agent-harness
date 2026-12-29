@@ -398,11 +398,11 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     inside = 0
     for c, its in same.items():
         inside |= under[c] | sum(bit[x] for x in its)
-    anew = Counter(about[c].title for c, its in same.items() if len(its) < 2 and not bit[c] & every)  # fmt: skip
+    anew = Counter(about[c].title for c, its in same.items() if len(its) < 2)  # fmt: skip
 
     def lies(its: int) -> bool:
-        """Whether all of this is in the version, or changed on the way there: then as many commits have the same title that no
-        reader has named, neither themselves nor as another one with the same change."""
+        """Whether all of this is in the version, or changed on the way there: then as many commits have the same title and a change of
+        their own."""
         rest = its & ~inside
         return not rest or rest.bit_count() <= anew.total() and Counter(name for name, some in titles.items() for x in some if bit[x] & rest) <= anew  # fmt: skip
 
