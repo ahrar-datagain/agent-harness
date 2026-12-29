@@ -753,6 +753,13 @@ def required(now: float | None = None) -> str:
     return wish.provider if wish.required and wish.all_projects else ""
 
 
+def open_thread(thread: str) -> bool:
+    columns = {_THREADS: {"thread_id": "TEXT", "payload_json": "TEXT"}}
+    query = f"SELECT 1 FROM {_THREADS} WHERE thread_id = ? AND json_extract(payload_json, '$.settledOverride') IS NOT 'settled'"
+    with t3_runs.table_reader(columns, {}, functions=("json_extract",)) as db:
+        return db.execute(query, (thread,)).fetchone() is not None
+
+
 _CURRENT: Final = f"""
     SELECT k.value, {_json("t", "modelSelection")}, {_json("t", "settledOverride")}, r.status,
            EXISTS (SELECT 1 FROM {_RUNS} q INDEXED BY {_RUNS}_thread_status_idx WHERE q.thread_id = k.value AND q.status = 'queued')
@@ -793,14 +800,20 @@ def selections(
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
             rows = db.execute(_CURRENT, (json.dumps([*names]), prepared, json.dumps([*paused]), releasing)).fetchall()
         shut = {name for name, _, settled, _, _ in rows if settled == "settled"}
-        if shut and auto_settled:
-            shut -= {one.id for one in threads.put_to_rest(shut) if one.state == "completed" and not one.moving}
         now = time.time()
-        skip = shut | threads.moving() | {name for name, rest in threads.rests(names).items() if rest.at or rest.until > now}
+        skip = threads.moving() | {name for name, rest in threads.rests(names).items() if rest.at or rest.until > now}
         if prepared:
             skip.update(_never(names))
         skip.update(masked([name for name, _, _, status, _ in rows if status == "completed"], now))
         only, free = required(), room(refresh=False)
+        if shut and auto_settled:
+            from harness_core import packet
+
+            automatic = {one.id for one in threads.put_to_rest(shut) if one.state == "completed" and not one.moving}
+            with suppress(OSError, sqlite3.Error, HarnessError):
+                sizes = packet.settled(automatic)
+                shut -= {name for name in automatic if sizes.get(name) is not None}
+        skip.update(shut)
         found: dict[str, dict[str, Any]] = {}
         for name, raw, settled, status, queued in rows:
             if name in skip or not prepared and status not in (None, "starting", "running", "completed"):

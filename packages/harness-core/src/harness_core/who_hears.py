@@ -1052,6 +1052,7 @@ def send(
 
     if models is None and not goes_on.required():
         message, flags = (f"{text}\n\n{anew}", ("--fresh",)) if anew else (text, ())
+        move_t3.check_return(thread, auto_settled=auto_settled)
         move_t3.t3("thread", "send", *flags, thread, "-", text=message, seconds=seconds)
         return
     if not models or not (model := models.get(thread)):
