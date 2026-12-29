@@ -74,6 +74,7 @@ class Plan(NamedTuple):
     limit_s: int = 600
     needs: Sequence[str] = ()
     wait_s: float = math.inf
+    pictures: Sequence[str] = ()
 
 
 @dataclass
@@ -86,6 +87,7 @@ class Way:
     notes: list[str] = field(default_factory=list[str])
     seconds: tuple[float, float] = (0, 0)
     alone: str = ""
+    pictures: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
 
     @property
     def stuck(self) -> bool:
@@ -284,7 +286,7 @@ class Place:
             why = f"{why}: {' / '.join(one.strip() for one in said[-3:])[-300:]}"
         return why
 
-    def go(self, trip: _Trip, wants: Plan, names: Sequence[str]) -> _Trip:
+    def go(self, trip: _Trip, wants: Plan, names: Sequence[str], pictures: Sequence[str]) -> _Trip:
         trip.folder.mkdir()
         ways = [[name, wants.ways[name]] for name in names]
         job = {
@@ -292,9 +294,14 @@ class Place:
             "source": str(trip.source),
             "start": wants.start,
             "ways": ways,
+            "pictures": pictures,
             "limit": wants.limit_s,
             "beside": wants.cores,
         }
+        if pictures:
+            from harness_core import ways_pictures
+
+            job["script"] = ways_pictures.SCRIPT
         (trip.folder / "job.json").write_text(json.dumps(job))
         limit = (len(ways) + 1) * wants.limit_s + 60
         why = self.run([sys.executable, "-I", str(_WORKER), str(trip.folder / "job.json")], trip.folder, trip.folder / "worker", wants, limit)
@@ -312,9 +319,10 @@ class Place:
 type _Trips = tuple[list[_Trip], list[_Trip]]
 
 
-def go(folder: Path, task: Task, place: Place) -> Gone:
+def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone:
     plans, commits, names = task.plans, task.commits, task.names
     before, after = plans["old"], plans["new"]
+    pictures = after.pictures if back else ()
     with ThreadPoolExecutor(place.wide) as those:
         folders = [folder / one for one in plans]
         built = dict(zip(plans, those.map(place.build, folders, plans.values()), strict=True))
@@ -336,7 +344,7 @@ def go(folder: Path, task: Task, place: Place) -> Gone:
             def go(one: tuple[str, _Trip]) -> tuple[str, _Trip]:
                 wants = plans[one[0]]
                 ways = [x for x in wants.ways if x in what or (wants.start and x in names)]
-                return one[0], place.go(one[1], wants, ways)
+                return one[0], place.go(one[1], wants, ways, pictures)
 
             done = list(those.map(go, todo))
             return [t for w, t in done if w == "old"], [t for w, t in done if w == "new"]
@@ -348,6 +356,15 @@ def go(folder: Path, task: Task, place: Place) -> Gone:
             more = trips({"old": 1, "new": 1}, again)
             olds, news = [*olds, *more[0]], [*news, *more[1]]
             ways = [_look(way.name, before, after, olds, news, folder) if way.name in again else way for way in ways]
+    if pictures and back and not place.stop.is_set():
+        from harness_core import ways_pictures
+
+        for way in ways:
+            if way.name in pictures:
+                old = [t for t in olds if way.name in t.ways]
+                both = old + [t for t in news if way.name in t.ways]
+                if len(old) >= 2 and len(both) > len(old) and all(t.ways[way.name]["code"] == 0 for t in both):
+                    ways_pictures.compare(back, way, [t.folder / "pictures" / way.name for t in both], len(old))
     return Gone(ways, (olds, news))
 
 
@@ -435,7 +452,7 @@ def there(wide: int, kept: bool) -> int:
         content.git(Path(), "archive", "--format=tar", f"--output={packed}", f"HEAD:{name}")
         unpack(packed, folder / name)
     env = environment(Path(pwd.getpwuid(os.getuid()).pw_dir))
-    gone = go(folder, task, Place(env, Stop(), wide))
+    gone = go(folder, task, Place(env, Stop(), wide), back)
     if kept and gone.trips:
         keep(gone.trips, folder / "kept")
         with tarfile.open(back / KEPT, "w") as tar:

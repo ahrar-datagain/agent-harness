@@ -96,10 +96,11 @@ def _wrong(key: str, reason: str) -> HarnessError:
 def plan(table: Mapping[str, Any]) -> Plan:
     ways: dict[str, str] = {}
     its: dict[str, Any] = {}
+    pictures: list[str] = []
     for key, value in table.items():
         if key == "pictures" and isinstance(value, list):
-            raise _wrong(key, "setting_removed")
-        if key == ROOM and isinstance(value, dict):
+            pictures = cast(list[str], value)
+        elif key == ROOM and isinstance(value, dict):
             its = cast(dict[str, Any], value)
         elif not isinstance(value, str) or not value.strip():
             raise _wrong(key, "expected_command")
@@ -107,6 +108,8 @@ def plan(table: Mapping[str, Any]) -> Plan:
             if not _NAME.fullmatch(key):
                 raise _wrong(key, "expected_short_name")
             ways[key] = value
+    if pictures and (not table.get(START) or not all(isinstance(name, str) and name in ways for name in cast(list[object], pictures))):
+        raise _wrong("pictures", "expected_browser_ways_with_invented_data_and_start")
     if len(ways) > MOST:
         raise _wrong("", "more_than_twenty")
     cores, memory, limit = its.get("cores", 2), its.get("memory", 4), its.get("limit", "10m")
@@ -130,6 +133,7 @@ def plan(table: Mapping[str, Any]) -> Plan:
         seconds("limit", limit),
         cast(list[str], needs),
         seconds("wait", its["wait"]) if "wait" in its else math.inf,
+        pictures,
     )
 
 
@@ -280,6 +284,11 @@ def run(
     elif not names:
         result.why = "The new version names no ways."
     else:
+        if plans["new"].pictures:
+            allowed = set(plans["old"].pictures).intersection(plans["new"].pictures, names)
+            if allowed:
+                allowed.intersection_update(named(root).pictures)
+            plans["new"] = plans["new"]._replace(pictures=sorted(allowed))
         task = Task(plans, (here, there), names)
         looks = _Looks(config, root, wish, result, stop or Stop(), purpose, tell)
         looks.go(task, keep)
@@ -288,7 +297,7 @@ def run(
         elif not only:
             result.ways += [Way(name, SAME, "", notes=[NO_MORE]) for name in before if name not in after]
     result.seconds = round(time.monotonic() - began, 1)
-    _note(config, root, result)
+    _note(config, root, result, purpose)
     return result
 
 
@@ -336,12 +345,21 @@ class _Looks:
     def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:
         own, began = task.plans["new"].wait_s, time.monotonic()
         with _Folder(self.config) as folder:
+            back = folder / "back"
+
+            def brought(on: str, ways: list[Way]) -> tuple[str, list[Way]]:
+                if task.plans["new"].pictures and not self.stop.is_set() and any(w.pictures for w in ways):
+                    from harness_core import ways_pictures
+
+                    ways_pictures.keep(back, self.config.state, picture_store(self.config, self.root), ways)
+                return on, ways
+
             if not here:
                 wait = min(AGAIN_S if been else PATIENCE_S, own)
                 away = ways_away.go(self.root, task, folder, been=been, wait=wait, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)
                 self.result.here = self.result.here or away.why
                 if away.on or self.stop.is_set() or machines.HERE in been:
-                    return away.on, away.ways
+                    return brought(away.on, away.ways)
             place = Place(
                 env=ways_go.environment(Path.home()),
                 stop=self.stop,
@@ -361,10 +379,10 @@ class _Looks:
             )
             for name, commit in zip(task.plans, task.commits, strict=True):
                 export(self.root, commit, folder / name)
-            gone = ways_go.go(folder, task, place)
+            gone = ways_go.go(folder, task, place, back)
             if keep and gone.trips:
                 ways_go.keep(gone.trips, keep)
-            return "", gone.ways
+            return brought("", gone.ways)
 
     def _think(self, ways: Sequence[Way]) -> None:
 
@@ -444,7 +462,7 @@ def version(root: Path, commit: str) -> Plan:
     if "ways" not in table:
         around, file = workspace_policy.section_with_source(root, "ways")
         if file and not ((file.parent / ".git").exists() and calm_git.look(file.parent, "ls-files", "--", file.name)):
-            return plan(around)
+            return plan(around)._replace(pictures=())
     return plan(table.get("ways", {}))
 
 
@@ -551,6 +569,10 @@ def _store(config: paths.HarnessPaths, root: Path) -> Path:
     return config.state / "ways" / f"{inbox.identity(content.common(root))}.json"
 
 
+def picture_store(config: paths.HarnessPaths, root: Path) -> Path:
+    return config.state / "ways" / "pictures" / _store(config, root).stem
+
+
 def _lines(way: Way) -> dict[str, Any]:
     both = sorted(zip(way.differences, way.verdicts, strict=True), key=lambda x: x[1][0] in (MEANT, VERSION))
     rows = [one._asdict() | {"is": is_, "why": why} for one, (is_, why) in both[:LINES]]
@@ -558,11 +580,11 @@ def _lines(way: Way) -> dict[str, Any]:
     return {"differences": cut, "left_out": len(both) - len(rows)}
 
 
-def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
+def _note(config: paths.HarnessPaths, root: Path, result: Result, purpose: Purpose) -> None:
     file = _store(config, root)
     files.ensure_private_dir(file.parent, base=config.state)
     now = int(time.time())
-    row = {
+    row: dict[str, Any] = {
         "at": now,
         "project": content.common(root).parent.name,
         "old": result.old,
@@ -583,6 +605,15 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
             for way in result.ways
         },
     }
+    if pairs := {w.name: w.pictures for w in result.ways if w.pictures and w.state in (SAME, ASKED)}:
+        row["pictures"] = pairs
+        if purpose == "release":
+            from harness_core import live as releases
+
+            with suppress(OSError, HarnessError):
+                runs = [r for r in releases.runs(config, root) if r.state in (releases.FIRST, releases.AHEAD) and (r.old, r.new) == (result.old, result.new)]
+                if len(runs) == 1:
+                    row["attempt"] = [runs[0].id, runs[0].at]
 
     def add(state: Any) -> Any:
         return {"runs": [*(one for one in state.get("runs", []) if one["at"] > now - KEPT_S), row]}
@@ -609,4 +640,7 @@ def last(root: Path, new: str = "") -> dict[str, Any]:
 
 def shown(result: Result) -> dict[str, Any]:
     ways = [{**asdict(way), "differences": [one._asdict() for one in way.differences]} for way in result.ways]
+    for way in ways:
+        if not way["pictures"]:
+            del way["pictures"]
     return {**asdict(result), "ways": ways, "good": result.good}

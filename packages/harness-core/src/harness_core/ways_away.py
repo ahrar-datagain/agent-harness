@@ -19,7 +19,7 @@ from harness_core.room import WHY
 from harness_core.run_service import Purpose, Size, Stop
 from harness_core.ways_go import Task, Way
 
-OWN: Final = ("_ways_worker", "ways_compare", "ways_go", "ways_read")
+OWN: Final = ("_ways_worker", "ways_compare", "ways_go", "ways_read", "ways_pictures")
 CODE: Final = (*(one for one in trip.CODE if "/" not in one), *OWN)
 _NONE: Final = frozenset({"machines_not_set", "room_run_inside_a_run", "room_group_unknown"})
 _WHY: Final = {**WHY, "machine_lacks": "no other machine has what `needs` names"}
@@ -146,9 +146,10 @@ def _tree(store: Path, root: Path, task: Task) -> str:
         return content.git(store, "mktree", data=lines.encode()).decode().strip()
 
     here = Path(__file__).parent
-    code = "".join(f"{here / name}.py\n" for name in CODE)
+    modules = CODE if task.plans["new"].pictures else tuple(name for name in CODE if name != "ways_pictures")
+    code = "".join(f"{here / name}.py\n" for name in modules)
     ids = content.git(store, "hash-object", "-w", "--no-filters", "--stdin-paths", data=code.encode()).decode().split()
-    ours = tree({f"{name}.py": id_ for name, id_ in zip(CODE, ids, strict=True)}, "100644 blob")
+    ours = tree({f"{name}.py": id_ for name, id_ in zip(modules, ids, strict=True)}, "100644 blob")
     old, new = task.commits
     job = json.dumps({"plans": task.plans, "old": old, "new": new, "names": task.names})
     said = content.git(store, "hash-object", "-w", "--stdin", data=job.encode())
