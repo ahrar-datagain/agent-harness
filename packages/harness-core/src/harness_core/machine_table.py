@@ -241,9 +241,7 @@ def _one(
             statuses.append("?")
     if current:
         current.extend(siblings)
-    sample: View = max(
-        (v["host"] for v in current), key=lambda s: s["at"], default=dict[str, Any]()
-    )
+    sample: View = max(current, key=lambda v: ("activity" in v or bool(v.get("t3")), v["host"]["at"]), default={"host": dict[str, Any]()})["host"]  # fmt: skip
     cores = sample.get("cores")
     row: Row = {
         "name": aliases[0],
